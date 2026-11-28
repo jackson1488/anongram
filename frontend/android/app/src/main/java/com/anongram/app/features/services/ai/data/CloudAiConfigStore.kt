@@ -79,12 +79,36 @@ object CloudAiConfigStore {
     }
 
     fun loadProfiles(context: Context): List<CloudProviderProfile> {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PROFILES, null)
         val presets = CloudProviderPresets.defaultPresets()
-        if (raw.isNullOrBlank()) return presets
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (com.anongram.app.core.db.schema.ai.AiDbDao.isAvailable()) {
+            if (com.anongram.app.core.db.schema.ai.AiDbDao.hasProviders()) {
+                val fromDb = com.anongram.app.core.db.schema.ai.AiDbDao.loadProviders(::decryptKey)
+                if (fromDb.isNotEmpty()) {
+                    val savedIds = fromDb.map { it.id }.toSet()
+                    return fromDb + presets.filter { it.id !in savedIds }
+                }
+            }
+            val legacyRaw = prefs.getString(KEY_PROFILES, null)
+            val legacy = parseLegacyProfiles(legacyRaw)
+            if (legacy.isNotEmpty()) {
+                com.anongram.app.core.db.schema.ai.AiDbDao.saveProviders(legacy, ::encryptKey)
+                prefs.edit().remove(KEY_PROFILES).apply()
+                val savedIds = legacy.map { it.id }.toSet()
+                return legacy + presets.filter { it.id !in savedIds }
+            }
+            return presets
+        }
 
-        val saved = runCatching {
+        val saved = parseLegacyProfiles(prefs.getString(KEY_PROFILES, null))
+        if (saved.isEmpty()) return presets
+        val savedIds = saved.map { it.id }.toSet()
+        return saved + presets.filter { it.id !in savedIds }
+    }
+
+    private fun parseLegacyProfiles(raw: String?): List<CloudProviderProfile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { idx ->
                 val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
@@ -114,13 +138,17 @@ object CloudAiConfigStore {
                 )
             }
         }.getOrDefault(emptyList())
-
-        if (saved.isEmpty()) return presets
-        val savedIds = saved.map { it.id }.toSet()
-        return saved + presets.filter { it.id !in savedIds }
     }
 
     fun saveProfiles(context: Context, profiles: List<CloudProviderProfile>) {
+        if (com.anongram.app.core.db.schema.ai.AiDbDao.isAvailable()) {
+            com.anongram.app.core.db.schema.ai.AiDbDao.saveProviders(profiles, ::encryptKey)
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_PROFILES)
+                .apply()
+            return
+        }
         val arr = JSONArray()
         profiles.forEach { p ->
             val obj = JSONObject()

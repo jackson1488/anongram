@@ -142,18 +142,59 @@ object LocalAiStore {
         synchronized(this) {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val dbReady = com.anongram.app.core.db.schema.ai.AiDbDao.isAvailable()
+            val dbSettings = if (dbReady) {
+                com.anongram.app.core.db.schema.ai.AiDbDao.getAllSettings().ifEmpty {
+                    val migrated = migrateLegacySettings(prefs)
+                    if (migrated.isNotEmpty()) {
+                        com.anongram.app.core.db.schema.ai.AiDbDao.putSettingsBatch(migrated)
+                        clearLegacySettingsPrefs(prefs)
+                    }
+                    migrated
+                }
+            } else emptyMap()
+
+            fun readStr(key: String, default: String): String =
+                if (dbReady) (dbSettings[key] ?: prefs.getString(key, default) ?: default)
+                else (prefs.getString(key, default) ?: default)
+
+            fun readBool(key: String, default: Boolean): Boolean =
+                if (dbReady) (dbSettings[key]?.toBooleanStrictOrNull() ?: prefs.getBoolean(key, default))
+                else prefs.getBoolean(key, default)
+
+            fun readFloat(key: String, default: Float): Float =
+                if (dbReady) (dbSettings[key]?.toFloatOrNull() ?: prefs.getFloat(key, default))
+                else prefs.getFloat(key, default)
+
+            fun readInt(key: String, default: Int): Int =
+                if (dbReady) (dbSettings[key]?.toIntOrNull() ?: prefs.getInt(key, default))
+                else prefs.getInt(key, default)
+
             val engineMode = runCatching {
-                AiEngineMode.valueOf(prefs.getString(KEY_ENGINE_MODE, AiEngineMode.LOCAL_GGUF.name)!!)
+                AiEngineMode.valueOf(readStr(KEY_ENGINE_MODE, AiEngineMode.LOCAL_GGUF.name))
             }.getOrDefault(AiEngineMode.LOCAL_GGUF)
             val reasoning = runCatching {
-                AiReasoningLevel.valueOf(prefs.getString(KEY_REASONING, AiReasoningLevel.MEDIUM.name)!!)
+                AiReasoningLevel.valueOf(readStr(KEY_REASONING, AiReasoningLevel.MEDIUM.name))
             }.getOrDefault(AiReasoningLevel.MEDIUM)
             val preset = runCatching {
-                AiSystemPromptPreset.valueOf(prefs.getString(KEY_PROMPT_PRESET, AiSystemPromptPreset.DEFAULT.name)!!)
+                AiSystemPromptPreset.valueOf(readStr(KEY_PROMPT_PRESET, AiSystemPromptPreset.DEFAULT.name))
             }.getOrDefault(AiSystemPromptPreset.DEFAULT)
 
             val cloudProviders = CloudAiConfigStore.loadProfiles(context)
-            val savedSessions = parseSessions(prefs.getString(KEY_SESSIONS_JSON, null))
+            val savedSessions = if (dbReady) {
+                if (com.anongram.app.core.db.schema.ai.AiDbDao.hasChats()) {
+                    com.anongram.app.core.db.schema.ai.AiDbDao.loadSessions()
+                } else {
+                    val legacySessions = parseSessions(prefs.getString(KEY_SESSIONS_JSON, null))
+                    if (legacySessions.isNotEmpty()) {
+                        com.anongram.app.core.db.schema.ai.AiDbDao.saveSessions(legacySessions)
+                        prefs.edit().remove(KEY_SESSIONS_JSON).apply()
+                    }
+                    legacySessions
+                }
+            } else {
+                parseSessions(prefs.getString(KEY_SESSIONS_JSON, null))
+            }
             val initialSession = savedSessions.firstOrNull() ?: AiChatSession(
                 id = UUID.randomUUID().toString(),
                 title = ""
@@ -163,18 +204,18 @@ object LocalAiStore {
             _state.update {
                 it.copy(
                     engineMode = engineMode,
-                    activeModelId = prefs.getString(KEY_ACTIVE_MODEL, it.activeModelId) ?: it.activeModelId,
+                    activeModelId = readStr(KEY_ACTIVE_MODEL, it.activeModelId),
                     cloudProviders = cloudProviders,
-                    activeCloudProviderId = prefs.getString(KEY_ACTIVE_CLOUD_PROVIDER, it.activeCloudProviderId) ?: it.activeCloudProviderId,
-                    activeCloudModelId = prefs.getString(KEY_ACTIVE_CLOUD_MODEL, it.activeCloudModelId) ?: it.activeCloudModelId,
-                    webToolsEnabled = prefs.getBoolean(KEY_WEB_TOOLS, true),
+                    activeCloudProviderId = readStr(KEY_ACTIVE_CLOUD_PROVIDER, it.activeCloudProviderId),
+                    activeCloudModelId = readStr(KEY_ACTIVE_CLOUD_MODEL, it.activeCloudModelId),
+                    webToolsEnabled = readBool(KEY_WEB_TOOLS, true),
                     reasoningLevel = reasoning,
-                    temperature = prefs.getFloat(KEY_TEMP, 0.7f).coerceIn(0f, 1.5f),
-                    cpuThreads = prefs.getInt(KEY_THREADS, 4).coerceIn(1, 8),
-                    contextLength = prefs.getInt(KEY_CTX, 2048).coerceIn(512, 8192),
-                    maxTokens = prefs.getInt(KEY_MAX_TOKENS, 1024).coerceIn(256, 4096),
+                    temperature = readFloat(KEY_TEMP, 0.7f).coerceIn(0f, 1.5f),
+                    cpuThreads = readInt(KEY_THREADS, 4).coerceIn(1, 8),
+                    contextLength = readInt(KEY_CTX, 2048).coerceIn(512, 8192),
+                    maxTokens = readInt(KEY_MAX_TOKENS, 1024).coerceIn(256, 4096),
                     systemPromptPreset = preset,
-                    customSystemPrompt = prefs.getString(KEY_CUSTOM_PROMPT, "") ?: "",
+                    customSystemPrompt = readStr(KEY_CUSTOM_PROMPT, ""),
                     sessions = sessions,
                     activeSessionId = initialSession.id
                 )
@@ -182,6 +223,61 @@ object LocalAiStore {
             refreshInstalledModels(context)
             initialized = true
         }
+    }
+
+    private fun migrateLegacySettings(prefs: android.content.SharedPreferences): Map<String, String> {
+        val map = linkedMapOf<String, String>()
+        listOf(
+            KEY_ENGINE_MODE, KEY_ACTIVE_MODEL, KEY_ACTIVE_CLOUD_PROVIDER,
+            KEY_ACTIVE_CLOUD_MODEL, KEY_REASONING, KEY_PROMPT_PRESET, KEY_CUSTOM_PROMPT
+        ).forEach { k ->
+            prefs.getString(k, null)?.let { map[k] = it }
+        }
+        if (prefs.contains(KEY_WEB_TOOLS)) map[KEY_WEB_TOOLS] = prefs.getBoolean(KEY_WEB_TOOLS, true).toString()
+        if (prefs.contains(KEY_TEMP)) map[KEY_TEMP] = prefs.getFloat(KEY_TEMP, 0.7f).toString()
+        if (prefs.contains(KEY_THREADS)) map[KEY_THREADS] = prefs.getInt(KEY_THREADS, 4).toString()
+        if (prefs.contains(KEY_CTX)) map[KEY_CTX] = prefs.getInt(KEY_CTX, 2048).toString()
+        if (prefs.contains(KEY_MAX_TOKENS)) map[KEY_MAX_TOKENS] = prefs.getInt(KEY_MAX_TOKENS, 1024).toString()
+        return map
+    }
+
+    private fun clearLegacySettingsPrefs(prefs: android.content.SharedPreferences) {
+        prefs.edit()
+            .remove(KEY_ENGINE_MODE)
+            .remove(KEY_ACTIVE_MODEL)
+            .remove(KEY_ACTIVE_CLOUD_PROVIDER)
+            .remove(KEY_ACTIVE_CLOUD_MODEL)
+            .remove(KEY_WEB_TOOLS)
+            .remove(KEY_REASONING)
+            .remove(KEY_TEMP)
+            .remove(KEY_THREADS)
+            .remove(KEY_CTX)
+            .remove(KEY_MAX_TOKENS)
+            .remove(KEY_PROMPT_PRESET)
+            .remove(KEY_CUSTOM_PROMPT)
+            .apply()
+    }
+
+    private fun saveSettings(context: Context, vararg pairs: Pair<String, Any>) {
+        if (com.anongram.app.core.db.schema.ai.AiDbDao.isAvailable()) {
+            com.anongram.app.core.db.schema.ai.AiDbDao.putSettingsBatch(
+                pairs.associate { (k, v) -> k to v.toString() }
+            )
+            val editor = prefs(context).edit()
+            pairs.forEach { (k, _) -> editor.remove(k) }
+            editor.apply()
+            return
+        }
+        val editor = prefs(context).edit()
+        pairs.forEach { (k, v) ->
+            when (v) {
+                is Boolean -> editor.putBoolean(k, v)
+                is Float -> editor.putFloat(k, v)
+                is Int -> editor.putInt(k, v)
+                else -> editor.putString(k, v.toString())
+            }
+        }
+        editor.apply()
     }
 
     private fun modelsDir(context: Context): File =
@@ -217,20 +313,22 @@ object LocalAiStore {
 
     fun selectModel(context: Context, modelId: String) {
         ensureInitialized(context)
-        prefs(context).edit()
-            .putString(KEY_ENGINE_MODE, AiEngineMode.LOCAL_GGUF.name)
-            .putString(KEY_ACTIVE_MODEL, modelId)
-            .apply()
+        saveSettings(
+            context,
+            KEY_ENGINE_MODE to AiEngineMode.LOCAL_GGUF.name,
+            KEY_ACTIVE_MODEL to modelId
+        )
         _state.update { it.copy(engineMode = AiEngineMode.LOCAL_GGUF, activeModelId = modelId) }
     }
 
     fun selectCloudModel(context: Context, providerId: String, modelId: String) {
         ensureInitialized(context)
-        prefs(context).edit()
-            .putString(KEY_ENGINE_MODE, AiEngineMode.CLOUD_OPENAI.name)
-            .putString(KEY_ACTIVE_CLOUD_PROVIDER, providerId)
-            .putString(KEY_ACTIVE_CLOUD_MODEL, modelId)
-            .apply()
+        saveSettings(
+            context,
+            KEY_ENGINE_MODE to AiEngineMode.CLOUD_OPENAI.name,
+            KEY_ACTIVE_CLOUD_PROVIDER to providerId,
+            KEY_ACTIVE_CLOUD_MODEL to modelId
+        )
         _state.update {
             it.copy(
                 engineMode = AiEngineMode.CLOUD_OPENAI,
@@ -242,7 +340,7 @@ object LocalAiStore {
 
     fun setWebToolsEnabled(context: Context, enabled: Boolean) {
         ensureInitialized(context)
-        prefs(context).edit().putBoolean(KEY_WEB_TOOLS, enabled).apply()
+        saveSettings(context, KEY_WEB_TOOLS to enabled)
         _state.update { it.copy(webToolsEnabled = enabled) }
     }
 
@@ -258,11 +356,12 @@ object LocalAiStore {
         CloudAiConfigStore.saveProfiles(context, current)
         val firstModelId = profile.models.firstOrNull()?.id ?: _state.value.activeCloudModelId
         if (activate) {
-            prefs(context).edit()
-                .putString(KEY_ENGINE_MODE, AiEngineMode.CLOUD_OPENAI.name)
-                .putString(KEY_ACTIVE_CLOUD_PROVIDER, profile.id)
-                .putString(KEY_ACTIVE_CLOUD_MODEL, firstModelId)
-                .apply()
+            saveSettings(
+                context,
+                KEY_ENGINE_MODE to AiEngineMode.CLOUD_OPENAI.name,
+                KEY_ACTIVE_CLOUD_PROVIDER to profile.id,
+                KEY_ACTIVE_CLOUD_MODEL to firstModelId
+            )
         }
         _state.update { st ->
             st.copy(
@@ -446,50 +545,51 @@ object LocalAiStore {
 
     fun setReasoningLevel(context: Context, level: AiReasoningLevel) {
         ensureInitialized(context)
-        prefs(context).edit().putString(KEY_REASONING, level.name).apply()
+        saveSettings(context, KEY_REASONING to level.name)
         _state.update { it.copy(reasoningLevel = level) }
     }
 
     fun setTemperature(context: Context, temp: Float) {
         ensureInitialized(context)
         val clamped = temp.coerceIn(0f, 1.5f)
-        prefs(context).edit().putFloat(KEY_TEMP, clamped).apply()
+        saveSettings(context, KEY_TEMP to clamped)
         _state.update { it.copy(temperature = clamped) }
     }
 
     fun setCpuThreads(context: Context, threads: Int) {
         ensureInitialized(context)
         val clamped = threads.coerceIn(1, 8)
-        prefs(context).edit().putInt(KEY_THREADS, clamped).apply()
+        saveSettings(context, KEY_THREADS to clamped)
         _state.update { it.copy(cpuThreads = clamped) }
     }
 
     fun setContextLength(context: Context, ctxLen: Int) {
         ensureInitialized(context)
         val clamped = ctxLen.coerceIn(512, 8192)
-        prefs(context).edit().putInt(KEY_CTX, clamped).apply()
+        saveSettings(context, KEY_CTX to clamped)
         _state.update { it.copy(contextLength = clamped) }
     }
 
     fun setMaxTokens(context: Context, maxTokens: Int) {
         ensureInitialized(context)
         val clamped = maxTokens.coerceIn(256, 4096)
-        prefs(context).edit().putInt(KEY_MAX_TOKENS, clamped).apply()
+        saveSettings(context, KEY_MAX_TOKENS to clamped)
         _state.update { it.copy(maxTokens = clamped) }
     }
 
     fun setSystemPromptPreset(context: Context, preset: AiSystemPromptPreset) {
         ensureInitialized(context)
-        prefs(context).edit().putString(KEY_PROMPT_PRESET, preset.name).apply()
+        saveSettings(context, KEY_PROMPT_PRESET to preset.name)
         _state.update { it.copy(systemPromptPreset = preset) }
     }
 
     fun setCustomSystemPrompt(context: Context, text: String) {
         ensureInitialized(context)
-        prefs(context).edit()
-            .putString(KEY_PROMPT_PRESET, AiSystemPromptPreset.CUSTOM.name)
-            .putString(KEY_CUSTOM_PROMPT, text)
-            .apply()
+        saveSettings(
+            context,
+            KEY_PROMPT_PRESET to AiSystemPromptPreset.CUSTOM.name,
+            KEY_CUSTOM_PROMPT to text
+        )
         _state.update {
             it.copy(systemPromptPreset = AiSystemPromptPreset.CUSTOM, customSystemPrompt = text)
         }
@@ -1106,8 +1206,14 @@ object LocalAiStore {
     }
 
     private fun persistSessions(context: Context) {
+        val currentSessions = _state.value.sessions
+        if (com.anongram.app.core.db.schema.ai.AiDbDao.isAvailable()) {
+            com.anongram.app.core.db.schema.ai.AiDbDao.saveSessions(currentSessions)
+            prefs(context).edit().remove(KEY_SESSIONS_JSON).apply()
+            return
+        }
         val arr = JSONArray()
-        _state.value.sessions.take(30).forEach { s ->
+        currentSessions.take(30).forEach { s ->
             val sObj = JSONObject().apply {
                 put("id", s.id)
                 put("title", s.title)

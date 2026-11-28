@@ -32,10 +32,11 @@ class EncryptionAndSchemaTest {
             MessagesTableSchema,
             MediaIndexSchema,
             ProfileSchema,
-            AuthContactsSchema
+            AuthContactsSchema,
+            com.anongram.app.core.db.schema.ai.AiSchema
         )
         val ids = modules.map { it.moduleId }
-        assertEquals(6, ids.toSet().size)
+        assertEquals(7, ids.toSet().size)
     }
 
     @Test

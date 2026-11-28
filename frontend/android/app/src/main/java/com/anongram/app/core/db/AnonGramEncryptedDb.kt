@@ -51,7 +51,8 @@ object AnonGramEncryptedDb {
         MessagesTableSchema,
         MediaIndexSchema,
         ProfileSchema,
-        AuthContactsSchema
+        AuthContactsSchema,
+        com.anongram.app.core.db.schema.ai.AiSchema
     )
 
     @Synchronized

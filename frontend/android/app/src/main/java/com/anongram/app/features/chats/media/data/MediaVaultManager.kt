@@ -126,6 +126,8 @@ object MediaVaultManager {
                 durationMs = durationMs,
                 createdAt = now
             )
+        }.onFailure {
+            runCatching { if (outFile.exists()) outFile.delete() }
         }.getOrNull()
     }
 
@@ -159,8 +161,20 @@ object MediaVaultManager {
         return CipherInputStream(FileInputStream(file), cipher)
     }
 
-    fun decryptToBytes(fileId: String, cacheInRam: Boolean = true): ByteArray? {
+    fun decryptToBytes(
+        fileId: String,
+        cacheInRam: Boolean = true,
+        maxBytes: Int = 32 * 1024 * 1024
+    ): ByteArray? {
         thumbCache.get(fileId)?.let { return it }
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
+        var sizeBytes = -1L
+        runCatching {
+            db.query("SELECT size_bytes FROM media_index WHERE file_id = ? LIMIT 1", arrayOf(fileId)).use { c ->
+                if (c.moveToFirst()) sizeBytes = c.getLong(0)
+            }
+        }
+        if (sizeBytes > maxBytes) return null
         val bytes = openDecryptedStream(fileId)?.use { it.readBytes() } ?: return null
         if (cacheInRam && bytes.size <= 4 * 1024 * 1024) {
             thumbCache.put(fileId, bytes)
@@ -294,11 +308,18 @@ object MediaVaultManager {
                 MediaVaultCategory.FILES -> "application/octet-stream"
             }
         var tempCacheFile: File? = null
+        var knownSourceSize = -1L
         val stream: InputStream = when (parsed.scheme) {
-            "content" -> runCatching { appCtx.contentResolver.openInputStream(parsed) }.getOrNull()
+            "content" -> runCatching {
+                appCtx.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { afd ->
+                    if (afd.length > 0L) knownSourceSize = afd.length
+                }
+                appCtx.contentResolver.openInputStream(parsed)
+            }.getOrNull()
             "file", null -> parsed.path?.let { path ->
                 val f = File(path)
                 if (f.exists() && f.isFile) {
+                    knownSourceSize = f.length()
                     val isInCache = runCatching {
                         f.canonicalPath.startsWith(appCtx.cacheDir.canonicalPath + File.separator)
                     }.getOrDefault(false)
@@ -308,6 +329,12 @@ object MediaVaultManager {
             }
             else -> null
         } ?: return uriString
+
+        val vaultRoot = File(appCtx.filesDir, ROOT_DIR).apply { mkdirs() }
+        if (knownSourceSize > 0L && vaultRoot.usableSpace > 0L && vaultRoot.usableSpace < knownSourceSize + 4L * 1024L * 1024L) {
+            runCatching { stream.close() }
+            return uriString
+        }
 
         val entry = stream.use { s ->
             encryptAndStore(
