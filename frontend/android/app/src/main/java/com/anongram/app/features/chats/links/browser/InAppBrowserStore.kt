@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
+import android.webkit.WebStorage
 import android.webkit.WebView
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.core.SecureKvDao
@@ -283,23 +284,33 @@ object InAppBrowserStore {
     }
 
     fun clearCookies(context: Context) {
+        val appCtx = context.applicationContext
         runCatching {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
+            val defaultDir = File(appCtx.dataDir, "app_webview/Default")
+            listOf("Cookies", "Cookies-journal").forEach { name ->
+                val f = File(defaultDir, name)
+                if (f.exists()) f.delete()
+            }
         }
-        refreshStorageStats(context)
+        refreshStorageStats(appCtx)
     }
 
     fun clearCache(context: Context) {
+        val appCtx = context.applicationContext
         runCatching {
-            WebView(context.applicationContext).apply {
+            WebStorage.getInstance().deleteAllData()
+            WebView(appCtx).apply {
                 clearCache(true)
                 destroy()
             }
-            val webCacheDir = File(context.applicationContext.cacheDir, "WebView")
+            val webCacheDir = File(appCtx.cacheDir, "WebView")
             if (webCacheDir.exists()) webCacheDir.deleteRecursively()
+            val appWebViewCache = File(appCtx.dataDir, "app_webview/Default/Cache")
+            if (appWebViewCache.exists()) appWebViewCache.deleteRecursively()
         }
-        refreshStorageStats(context)
+        refreshStorageStats(appCtx)
     }
 
     fun refreshStorageStats(context: Context) {

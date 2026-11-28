@@ -293,11 +293,18 @@ object MediaVaultManager {
                 MediaVaultCategory.MUSIC -> "audio/mpeg"
                 MediaVaultCategory.FILES -> "application/octet-stream"
             }
+        var tempCacheFile: File? = null
         val stream: InputStream = when (parsed.scheme) {
             "content" -> runCatching { appCtx.contentResolver.openInputStream(parsed) }.getOrNull()
             "file", null -> parsed.path?.let { path ->
                 val f = File(path)
-                if (f.exists() && f.isFile) FileInputStream(f) else null
+                if (f.exists() && f.isFile) {
+                    val isInCache = runCatching {
+                        f.canonicalPath.startsWith(appCtx.cacheDir.canonicalPath + File.separator)
+                    }.getOrDefault(false)
+                    if (isInCache) tempCacheFile = f
+                    FileInputStream(f)
+                } else null
             }
             else -> null
         } ?: return uriString
@@ -312,7 +319,11 @@ object MediaVaultManager {
                 durationMs = durationMs
             )
         }
-        return if (entry != null) "$VAULT_URI_PREFIX${entry.fileId}" else uriString
+        if (entry != null) {
+            runCatching { tempCacheFile?.delete() }
+            return "$VAULT_URI_PREFIX${entry.fileId}"
+        }
+        return uriString
     }
 
     fun encryptAttachment(context: Context, chatId: String, att: MessageAttachment?): MessageAttachment? {
