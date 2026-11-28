@@ -268,4 +268,12 @@ object InputStringsEn : InputI18nStrings {
     override val selectionCancel: String = "Cancel"
     override val selectionOk: String = "OK"
     override val selectionMore: String = "More"
+
+    override val chatListSwipeTitle: String = "Swipe left in chat list"
+    override val chatListSwipeSubtitle: String = "Choose the action performed when swiping left in the chat list."
+    override val chatListSwipeArchive: String = "Archive"
+    override val chatListSwipeMute: String = "Mute"
+    override val chatListSwipePin: String = "Pin"
+    override val chatListSwipeRead: String = "Read"
+    override val chatListSwipeDelete: String = "Delete"
 }

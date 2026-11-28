@@ -290,4 +290,13 @@ interface InputI18nStrings {
     val selectionCancel: String
     val selectionOk: String
     val selectionMore: String
+
+    // Настройка смахивания влево в списке чатов
+    val chatListSwipeTitle: String
+    val chatListSwipeSubtitle: String
+    val chatListSwipeArchive: String
+    val chatListSwipeMute: String
+    val chatListSwipePin: String
+    val chatListSwipeRead: String
+    val chatListSwipeDelete: String
 }

@@ -58,10 +58,12 @@ fun ChatAppearanceSettingsScreen(
     val context = LocalContext.current
     LaunchedEffect(context) {
         ChatTextSettingsStore.ensureInitialized(context)
+        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.ensureInitialized(context)
     }
 
     val textSizeSp by ChatTextSettingsStore.messageTextSizeSp.collectAsState()
     val registeredUserName by ChatTextSettingsStore.registeredUserName.collectAsState()
+    val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
 
 
     val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
@@ -175,6 +177,15 @@ fun ChatAppearanceSettingsScreen(
                 userName = registeredUserName,
                 onTextSizeChange = { newSize ->
                     ChatTextSettingsStore.setMessageTextSizeSp(context, newSize)
+                }
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            com.anongram.app.features.settings.chat_settings.ui.components.ChatListSwipeActionCard(
+                selectedAction = swipeAction,
+                onActionSelected = { newAction ->
+                    com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.setAction(context, newAction)
                 }
             )
 

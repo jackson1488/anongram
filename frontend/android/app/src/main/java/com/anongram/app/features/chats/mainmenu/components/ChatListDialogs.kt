@@ -20,17 +20,17 @@ internal fun ChatListDialogs(
         )
     }
 
-    state.deleteDialogFor?.let {
+    state.deleteDialogFor?.let { ids ->
         DeleteSessionsDialog(
-            sessions = state.selectedSessions,
+            sessions = state.sessions.filter { it.id in ids },
             onConfirm = viewModel::confirmDeleteSessions,
             onDismiss = viewModel::dismissDeleteDialog
         )
     }
 
-    state.clearDialogFor?.let {
+    state.clearDialogFor?.let { ids ->
         ClearHistoryDialog(
-            sessions = state.selectedSessions,
+            sessions = state.sessions.filter { it.id in ids },
             onConfirm = viewModel::confirmClearHistory,
             onDismiss = viewModel::dismissClearDialog
         )

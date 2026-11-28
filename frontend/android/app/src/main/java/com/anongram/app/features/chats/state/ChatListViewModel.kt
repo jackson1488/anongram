@@ -156,6 +156,25 @@ class ChatListViewModel(private val repository: ChatListRepository) : ViewModel(
         }
     }
 
+    /** Закрепление или открепление одной сессии по свайпу влево. */
+    fun togglePinSession(sessionId: String, pinned: Boolean) {
+        viewModelScope.launch {
+            publish(repository.setPinned(listOf(sessionId), pinned))
+        }
+    }
+
+    /** Включение или отключение звука одной сессии по свайпу влево. */
+    fun toggleMuteSession(sessionId: String, currentlyMuted: Boolean) {
+        viewModelScope.launch {
+            publish(repository.setMuted(listOf(sessionId), if (currentlyMuted) null else 0L))
+        }
+    }
+
+    /** Запрос диалога удаления/выхода для одной сессии по свайпу влево. */
+    fun requestDeleteSession(sessionId: String) {
+        _uiState.update { it.copy(deleteDialogFor = setOf(sessionId)) }
+    }
+
     fun onMarkReadAction() {
         val targets = _uiState.value.selectedIds
         if (targets.isEmpty()) return

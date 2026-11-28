@@ -22,4 +22,6 @@ object ChatsMenuStringsEn : ChatsMenuI18nStrings {
     override val emptyChatsSubtitle: String = "Add a contact via the pencil button or QR shield"
     override val newMessage: String = "New message"
     override val draftPrefix: String = "Draft: "
+    override val leaveGroup: String = "Leave"
+    override val blockPeer: String = "Block"
 }

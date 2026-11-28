@@ -489,6 +489,10 @@ fun ChatsMainMenuScreen(
                     if (displaySessions.isEmpty() && !state.hasArchived) {
                         item(key = "empty") { EmptyChatsState() }
                     } else {
+                        val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
+                        LaunchedEffect(context) {
+                            com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.ensureInitialized(context)
+                        }
                         items(displaySessions, key = { it.id }) { session ->
                             val richDraft = richDrafts[session.id]
                             val draftDisplay = when {
@@ -505,7 +509,21 @@ fun ChatsMainMenuScreen(
                                 isSelected = session.id in state.selectedIds,
                                 draftText = draftDisplay,
                                 isArchiveMode = false,
-                                onSwipeArchive = { viewModel.archiveSession(session.id, archived = true) },
+                                swipeAction = swipeAction,
+                                onSwipeAction = {
+                                    when (swipeAction) {
+                                        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.ARCHIVE ->
+                                            viewModel.archiveSession(session.id, archived = true)
+                                        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.MUTE ->
+                                            viewModel.toggleMuteSession(session.id, session.isMuted)
+                                        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.PIN ->
+                                            viewModel.togglePinSession(session.id, !session.isPinned)
+                                        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.READ ->
+                                            viewModel.markRead(session.id)
+                                        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.DELETE ->
+                                            viewModel.requestDeleteSession(session.id)
+                                    }
+                                },
                                 onClick = {
                                     if (state.isSelection) {
                                         viewModel.toggleSelection(session.id)

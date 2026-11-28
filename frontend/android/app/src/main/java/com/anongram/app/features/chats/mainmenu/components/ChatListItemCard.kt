@@ -31,15 +31,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +57,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
@@ -65,17 +72,17 @@ import androidx.compose.ui.unit.sp
 import com.anongram.app.core.navigation.PhysicsSprings
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.common.IChatSession
+import com.anongram.app.features.chats.group.GroupChatSession
 import com.anongram.app.features.chats.mainmenu.i18n.ChatsMenuI18n
 import com.anongram.app.features.chats.ui.accentColor
+import com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
  * Карточка строки чата в стиле Telegram:
- * - Тематическая подложка `scheme.card` (чтобы тема была чётко видна во всех палитрах);
- * - В режиме выбора слева РЯДОМ с аватаром плавно выезжает кружок (закрашенный с галочкой или контурный);
- * - Свайп влево (когда `!selectionMode`) плавно открывает акцентную плашку «В архив» / «Из архива»;
- * - Приятная скруглённая иконка закрепа `Icons.Rounded.PushPin`.
+ * - Всегда 3-строчная система: 1 строка название + 2 строки сообщение/черновик;
+ * - Свайп влево (когда `!selectionMode`) тянется до конца и выполняет настроенное действие.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -86,7 +93,9 @@ internal fun ChatListItemCard(
     isSelected: Boolean,
     draftText: String? = null,
     isArchiveMode: Boolean = false,
+    swipeAction: ChatListSwipeAction = ChatListSwipeAction.ARCHIVE,
     onSwipeArchive: (() -> Unit)? = null,
+    onSwipeAction: (() -> Unit)? = null,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -98,8 +107,9 @@ internal fun ChatListItemCard(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    val effectiveSwipeCallback = onSwipeAction ?: onSwipeArchive
     val swipeThresholdPx = with(density) { 84.dp.toPx() }
-    val maxSwipePx = with(density) { 128.dp.toPx() }
+    var rowWidthPx by remember { mutableFloatStateOf(with(density) { 360.dp.toPx() }) }
     val offsetX = remember { Animatable(0f) }
     var hapticTriggered by remember { mutableStateOf(false) }
 
@@ -116,16 +126,44 @@ internal fun ChatListItemCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .onSizeChanged { rowWidthPx = it.width.toFloat().coerceAtLeast(1f) }
             .height(IntrinsicSize.Min)
     ) {
-        // Фоновая плашка «В архив» / «Из архива» при свайпе влево
-        if (!selectionMode && onSwipeArchive != null && offsetX.value < -4f) {
+        // Фоновая плашка действия при свайпе влево до конца
+        if (!selectionMode && effectiveSwipeCallback != null && offsetX.value < -4f) {
             val isReady = offsetX.value <= -swipeThresholdPx
+            val (actionIcon, actionLabel, baseBg) = when (swipeAction) {
+                ChatListSwipeAction.ARCHIVE -> Triple(
+                    if (isArchiveMode) Icons.Outlined.Unarchive else Icons.Outlined.Inventory2,
+                    if (isArchiveMode) strings.fromArchive else strings.toArchive,
+                    scheme.accent
+                )
+                ChatListSwipeAction.MUTE -> Triple(
+                    if (session.isMuted) Icons.Outlined.VolumeUp else Icons.Outlined.VolumeOff,
+                    if (session.isMuted) strings.unmute else strings.mute,
+                    scheme.accent
+                )
+                ChatListSwipeAction.PIN -> Triple(
+                    Icons.Rounded.PushPin,
+                    if (session.isPinned) strings.unpin else strings.pin,
+                    scheme.accent
+                )
+                ChatListSwipeAction.READ -> Triple(
+                    Icons.Rounded.DoneAll,
+                    strings.markRead,
+                    scheme.accent
+                )
+                ChatListSwipeAction.DELETE -> Triple(
+                    Icons.Outlined.DeleteOutline,
+                    if (session is GroupChatSession) strings.leaveGroup else strings.delete,
+                    MaterialTheme.colorScheme.error
+                )
+            }
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
-                        scheme.accent.copy(alpha = if (isReady) 0.96f else 0.72f)
+                        baseBg.copy(alpha = if (isReady) 0.96f else 0.72f)
                     )
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd
@@ -135,17 +173,23 @@ internal fun ChatListItemCard(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Icon(
-                        imageVector = if (isArchiveMode) Icons.Outlined.Unarchive else Icons.Outlined.Inventory2,
+                        imageVector = actionIcon,
                         contentDescription = null,
                         tint = scheme.onAccent,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier
+                            .size(22.dp)
+                            .then(
+                                if (swipeAction == ChatListSwipeAction.PIN) Modifier.rotate(35f)
+                                else Modifier
+                            )
                     )
                     Spacer(modifier = Modifier.height(3.dp))
                     Text(
-                        text = if (isArchiveMode) strings.fromArchive else strings.toArchive,
+                        text = actionLabel,
                         color = scheme.onAccent,
                         fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
             }
@@ -157,15 +201,15 @@ internal fun ChatListItemCard(
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .background(rowBg)
                 .then(
-                    if (!selectionMode && onSwipeArchive != null) {
-                        Modifier.pointerInput(session.id, selectionMode) {
+                    if (!selectionMode && effectiveSwipeCallback != null) {
+                        Modifier.pointerInput(session.id, selectionMode, swipeAction, rowWidthPx) {
                             detectHorizontalDragGestures(
                                 onDragEnd = {
                                     val shouldTrigger = offsetX.value <= -swipeThresholdPx
                                     hapticTriggered = false
                                     scope.launch {
                                         if (shouldTrigger) {
-                                            onSwipeArchive()
+                                            effectiveSwipeCallback()
                                         }
                                         offsetX.animateTo(0f, PhysicsSprings.screenSpringSpec())
                                     }
@@ -177,8 +221,8 @@ internal fun ChatListItemCard(
                                     }
                                 },
                                 onHorizontalDrag = { _, dragAmount ->
-                                    // Свайп ТОЛЬКО влево (offsetX <= 0); правый свайп заблокирован
-                                    val next = (offsetX.value + dragAmount).coerceIn(-maxSwipePx, 0f)
+                                    // Свайп влево до конца (до талого)
+                                    val next = (offsetX.value + dragAmount).coerceIn(-rowWidthPx, 0f)
                                     scope.launch { offsetX.snapTo(next) }
                                     if (next <= -swipeThresholdPx && !hapticTriggered) {
                                         hapticTriggered = true
@@ -307,11 +351,11 @@ internal fun ChatListItemCard(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.Top
                 ) {
                     Row(
                         modifier = Modifier.weight(1f).padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = Alignment.Top,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (hasMediaThumb && att != null) {
@@ -331,15 +375,19 @@ internal fun ChatListItemCard(
                                 text = preview,
                                 color = scheme.textSecondary,
                                 fontSize = 12.5.sp,
-                                maxLines = 1,
+                                lineHeight = 16.5.sp,
+                                minLines = 2,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         } else {
                             Text(
                                 text = "",
                                 color = scheme.textMuted,
-                                fontSize = 12.sp,
-                                maxLines = 1
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.5.sp,
+                                minLines = 2,
+                                maxLines = 2
                             )
                         }
                     }

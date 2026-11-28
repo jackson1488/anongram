@@ -268,4 +268,12 @@ object InputStringsRu : InputI18nStrings {
     override val selectionCancel: String = "Отмена"
     override val selectionOk: String = "ОК"
     override val selectionMore: String = "Ещё"
+
+    override val chatListSwipeTitle: String = "Смахивание влево в списке чатов"
+    override val chatListSwipeSubtitle: String = "Выбор действия, которое будет выполняться при смахивании влево в списке чатов."
+    override val chatListSwipeArchive: String = "Архивировать"
+    override val chatListSwipeMute: String = "Выключить звук"
+    override val chatListSwipePin: String = "Закрепить"
+    override val chatListSwipeRead: String = "Прочитать"
+    override val chatListSwipeDelete: String = "Удалить"
 }

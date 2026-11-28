@@ -22,4 +22,6 @@ object ChatsMenuStringsRu : ChatsMenuI18nStrings {
     override val emptyChatsSubtitle: String = "Добавьте контакт: карандаш снизу или QR-щит в центре"
     override val newMessage: String = "Новое сообщение"
     override val draftPrefix: String = "Черновик: "
+    override val leaveGroup: String = "Выйти"
+    override val blockPeer: String = "Заблокировать"
 }

@@ -25,4 +25,6 @@ interface ChatsMenuI18nStrings {
     val emptyChatsSubtitle: String
     val newMessage: String
     val draftPrefix: String
+    val leaveGroup: String
+    val blockPeer: String
 }

@@ -194,6 +194,7 @@ fun ArchiveScreen(
                         }
                     }
 
+                    val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
                     items(archived, key = { it.id }) { session ->
                         ChatListItemCard(
                             session = session,
@@ -203,7 +204,21 @@ fun ArchiveScreen(
                             selectionMode = state.isSelection,
                             isSelected = session.id in state.selectedIds,
                             isArchiveMode = true,
-                            onSwipeArchive = { viewModel.archiveSession(session.id, archived = false) },
+                            swipeAction = swipeAction,
+                            onSwipeAction = {
+                                when (swipeAction) {
+                                    com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.ARCHIVE ->
+                                        viewModel.archiveSession(session.id, archived = false)
+                                    com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.MUTE ->
+                                        viewModel.toggleMuteSession(session.id, session.isMuted)
+                                    com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.PIN ->
+                                        viewModel.togglePinSession(session.id, !session.isPinned)
+                                    com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.READ ->
+                                        viewModel.markRead(session.id)
+                                    com.anongram.app.features.settings.chat_settings.data.ChatListSwipeAction.DELETE ->
+                                        viewModel.requestDeleteSession(session.id)
+                                }
+                            },
                             onClick = {
                                 if (state.isSelection) {
                                     viewModel.toggleSelection(session.id)
