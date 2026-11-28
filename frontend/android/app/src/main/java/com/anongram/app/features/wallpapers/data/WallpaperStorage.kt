@@ -75,6 +75,7 @@ class WallpaperStorage(
      * Сохранить или обновить обои.
      */
     suspend fun saveWallpaper(wallpaper: Wallpaper): Unit = withContext(Dispatchers.IO) {
+        val previous = getWallpaper(wallpaper.chatId)
         val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("id", wallpaper.id)
@@ -98,15 +99,50 @@ class WallpaperStorage(
             put("motion", if (wallpaper.motion) 1 else 0)
         }
 
+        if (wallpaper.chatId == null) {
+            db.delete("wallpapers", "chat_id IS NULL", null)
+        }
         db.insertWithOnConflict("wallpapers", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+
+        val oldPhotoPath = (previous?.source as? WallpaperSource.Photo)?.path
+        val newPhotoPath = (wallpaper.source as? WallpaperSource.Photo)?.path
+        if (!oldPhotoPath.isNullOrBlank() && oldPhotoPath != newPhotoPath) {
+            deletePhotoFileIfUnused(db, oldPhotoPath)
+        }
     }
 
     /**
      * Удалить персональные обои чата.
      */
     suspend fun deleteForChat(chatId: String): Unit = withContext(Dispatchers.IO) {
+        val previous = getWallpaper(chatId)
         val db = dbHelper.writableDatabase
         db.delete("wallpapers", "chat_id = ?", arrayOf(chatId))
+        val oldPhotoPath = (previous?.source as? WallpaperSource.Photo)?.path
+        if (!oldPhotoPath.isNullOrBlank()) {
+            deletePhotoFileIfUnused(db, oldPhotoPath)
+        }
+    }
+
+    private fun deletePhotoFileIfUnused(db: SQLiteDatabase, path: String) {
+        runCatching {
+            val stillReferenced = db.query(
+                "wallpapers",
+                arrayOf("id"),
+                "source_type = 'photo' AND source_value = ?",
+                arrayOf(path),
+                null,
+                null,
+                null
+            ).use { c -> c.moveToFirst() }
+            if (!stillReferenced) {
+                val f = File(path)
+                val inWallpapersDir = f.canonicalPath.startsWith(wallpapersDir.canonicalPath + File.separator)
+                if (inWallpapersDir && f.exists()) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     /**

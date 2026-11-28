@@ -3,11 +3,20 @@ package com.anongram.app.features.profile.avatar
 import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.graphics.Color
+import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.core.db.schema.core.SecureKvDao
+import com.anongram.app.features.chats.media.data.MediaVaultCategory
+import com.anongram.app.features.chats.media.data.MediaVaultManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 const val MAX_PROFILE_VIDEO_MS = 20_000L
 
@@ -69,6 +78,11 @@ object ProfileAvatarStore {
     private const val KEY_BG_START = "bg_start"
     private const val KEY_BG_END = "bg_end"
 
+    private const val VAULT_AVATAR_CHAT_ID = "__profile_avatar__"
+    private const val DB_KEY_AVATARS_JSON = "profile.avatars_json"
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val _avatars = MutableStateFlow<List<ProfileAvatar>>(emptyList())
     val avatars: StateFlow<List<ProfileAvatar>> = _avatars.asStateFlow()
 
@@ -80,21 +94,42 @@ object ProfileAvatarStore {
     fun ensureLoaded(context: Context) {
         if (loaded) return
         loaded = true
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val rawJson = p.getString(KEY_AVATARS_JSON, null)
-        val list = if (!rawJson.isNullOrBlank()) {
-            decodeList(rawJson)
+        val appCtx = context.applicationContext
+        val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val dbReady = AnonGramEncryptedDb.isUnlocked()
+        val dbRaw = if (dbReady) SecureKvDao.get(DB_KEY_AVATARS_JSON) else null
+
+        val list = if (!dbRaw.isNullOrBlank()) {
+            decodeList(dbRaw)
         } else {
-            val legacy = loadLegacySingle(p)
-            if (legacy != ProfileAvatar.None) listOf(legacy) else emptyList()
+            val rawJson = p.getString(KEY_AVATARS_JSON, null)
+            if (!rawJson.isNullOrBlank()) {
+                decodeList(rawJson)
+            } else {
+                val legacy = loadLegacySingle(p)
+                if (legacy != ProfileAvatar.None) listOf(legacy) else emptyList()
+            }
         }
         applyList(list)
+
+        if (dbReady) {
+            ioScope.launch {
+                val encryptedList = encryptPendingAvatars(appCtx, list)
+                if (encryptedList != list || dbRaw.isNullOrBlank()) {
+                    SecureKvDao.put(DB_KEY_AVATARS_JSON, encodeList(encryptedList))
+                    applyList(encryptedList)
+                }
+                cleanupPlaintextAvatarStorage(appCtx, encryptedList, p)
+            }
+        }
     }
 
     fun setAvatar(context: Context, avatar: ProfileAvatar) {
         ensureLoaded(context)
         if (avatar is ProfileAvatar.None) {
+            val previous = _avatars.value
             saveList(context, emptyList())
+            deleteRemovedVaultFiles(previous, emptyList())
         } else {
             addAvatar(context, avatar)
         }
@@ -122,6 +157,7 @@ object ProfileAvatarStore {
         if (index !in current.indices) return
         val updated = current.filterIndexed { i, _ -> i != index }
         saveList(context, updated)
+        deleteRemovedVaultFiles(current, updated)
     }
 
     private fun applyList(list: List<ProfileAvatar>) {
@@ -132,8 +168,102 @@ object ProfileAvatarStore {
     private fun saveList(context: Context, list: List<ProfileAvatar>) {
         loaded = true
         applyList(list)
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        p.edit().putString(KEY_AVATARS_JSON, encodeList(list)).apply()
+        val appCtx = context.applicationContext
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            ioScope.launch {
+                val encryptedList = encryptPendingAvatars(appCtx, list)
+                SecureKvDao.put(DB_KEY_AVATARS_JSON, encodeList(encryptedList))
+                if (encryptedList != list) {
+                    applyList(encryptedList)
+                }
+                val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                cleanupPlaintextAvatarStorage(appCtx, encryptedList, p)
+            }
+        } else {
+            val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            p.edit().putString(KEY_AVATARS_JSON, encodeList(list)).apply()
+        }
+    }
+
+    private fun encryptPendingAvatars(context: Context, list: List<ProfileAvatar>): List<ProfileAvatar> {
+        return list.map { item ->
+            when (item) {
+                is ProfileAvatar.Photo -> {
+                    val encUri = MediaVaultManager.encryptFromUri(
+                        context, VAULT_AVATAR_CHAT_ID, MediaVaultCategory.PHOTO, item.uriString
+                    ) ?: item.uriString
+                    if (encUri != item.uriString) {
+                        deletePlainAvatarFileIfOwned(context, item.uriString)
+                        item.copy(uriString = encUri)
+                    } else item
+                }
+                is ProfileAvatar.Video -> {
+                    val encUri = MediaVaultManager.encryptFromUri(
+                        context, VAULT_AVATAR_CHAT_ID, MediaVaultCategory.VIDEO, item.uriString
+                    ) ?: item.uriString
+                    if (encUri != item.uriString) {
+                        deletePlainAvatarFileIfOwned(context, item.uriString)
+                        item.copy(uriString = encUri)
+                    } else item
+                }
+                else -> item
+            }
+        }
+    }
+
+    private fun deletePlainAvatarFileIfOwned(context: Context, uriString: String) {
+        runCatching {
+            val parsed = Uri.parse(uriString)
+            if (parsed.scheme == "file" || parsed.scheme == null) {
+                val f = File(parsed.path ?: return)
+                val inFiles = f.canonicalPath.startsWith(context.filesDir.canonicalPath + File.separator)
+                if (inFiles && f.name.startsWith("profile_avatar_") && f.exists()) {
+                    f.delete()
+                }
+            }
+        }
+    }
+
+    private fun cleanupPlaintextAvatarStorage(
+        context: Context,
+        encryptedList: List<ProfileAvatar>,
+        prefs: android.content.SharedPreferences
+    ) {
+        val allVaulted = encryptedList.all { item ->
+            when (item) {
+                is ProfileAvatar.Photo -> item.uriString.startsWith(MediaVaultManager.VAULT_URI_PREFIX)
+                is ProfileAvatar.Video -> item.uriString.startsWith(MediaVaultManager.VAULT_URI_PREFIX)
+                else -> true
+            }
+        }
+        if (allVaulted) {
+            prefs.edit().clear().apply()
+            context.filesDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("profile_avatar_")) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
+    }
+
+    private fun deleteRemovedVaultFiles(previous: List<ProfileAvatar>, current: List<ProfileAvatar>) {
+        val keepIds = current.mapNotNull { avatar ->
+            when (avatar) {
+                is ProfileAvatar.Photo -> MediaVaultManager.extractFileId(avatar.uriString)
+                is ProfileAvatar.Video -> MediaVaultManager.extractFileId(avatar.uriString)
+                else -> null
+            }
+        }.toSet()
+        previous.forEach { avatar ->
+            val id = when (avatar) {
+                is ProfileAvatar.Photo -> MediaVaultManager.extractFileId(avatar.uriString)
+                is ProfileAvatar.Video -> MediaVaultManager.extractFileId(avatar.uriString)
+                else -> null
+            }
+            if (id != null && id !in keepIds) {
+                ioScope.launch { MediaVaultManager.deleteMediaFile(id) }
+            }
+        }
     }
 
     private fun loadLegacySingle(p: android.content.SharedPreferences): ProfileAvatar {
