@@ -55,6 +55,7 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
 import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.chats.common.IChatSession
+import com.anongram.app.features.chats.messages.domain.timeLabel
 import com.anongram.app.features.chats.ui.accentColor
 import com.anongram.app.features.contacts.common.Contact
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
@@ -109,7 +110,8 @@ fun ChatSearchScreen(
         ) {
             when {
                 !results.hasQuery -> SearchHint(text = "Введите запрос: имя, отпечаток ключа или текст")
-                results.chats.isEmpty() && results.people.isEmpty() -> SearchHint(text = "Ничего не найдено")
+                results.chats.isEmpty() && results.people.isEmpty() && results.messages.isEmpty() ->
+                    SearchHint(text = "Ничего не найдено")
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -129,6 +131,13 @@ fun ChatSearchScreen(
                         items(results.people.size, key = { "person_${results.people[it].id}" }) { index ->
                             val contact = results.people[index]
                             SearchContactRow(contact = contact, onClick = { onContactOpen(contact) })
+                        }
+                    }
+                    if (results.messages.isNotEmpty()) {
+                        item(key = "messages_header") { SearchSectionHeader(label = "СООБЩЕНИЯ") }
+                        items(results.messages.size, key = { "msg_${results.messages[it].message.id}" }) { index ->
+                            val hit = results.messages[index]
+                            SearchMessageRow(hit = hit, onClick = { onSessionOpen(hit.session) })
                         }
                     }
                 }
@@ -346,6 +355,90 @@ private fun SearchContactRow(contact: Contact, onClick: () -> Unit) {
                 color = scheme.textMuted,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchMessageRow(hit: GlobalMessageSearchHit, onClick: () -> Unit) {
+    val scheme = LocalAnonGramScheme.current
+    val accent = hit.session.accentColor
+    val msg = hit.message
+    val attPrefix = when (val att = msg.attachment) {
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.Photo ->
+            if (att.isVideo) "🎬 " else "🖼️ "
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.MediaAlbum -> "🖼️ "
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.File,
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.FileGroup -> "📎 "
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.Music,
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.MusicGroup -> "🎵 "
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.Voice -> "🎤 "
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle -> "⭕ "
+        is com.anongram.app.features.chats.messages.domain.MessageAttachment.Geo -> "📍 "
+        else -> ""
+    }
+    val snippet = msg.text.ifBlank {
+        when (val att = msg.attachment) {
+            is com.anongram.app.features.chats.messages.domain.MessageAttachment.Photo -> att.label
+            is com.anongram.app.features.chats.messages.domain.MessageAttachment.File -> att.name
+            is com.anongram.app.features.chats.messages.domain.MessageAttachment.Music -> "${att.artist} — ${att.title}"
+            is com.anongram.app.features.chats.messages.domain.MessageAttachment.Geo -> att.address
+            is com.anongram.app.features.chats.messages.domain.MessageAttachment.Contact -> att.name
+            else -> ""
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = hit.session.avatarMonogram ?: "··",
+                fontWeight = FontWeight.Bold,
+                color = scheme.textPrimary,
+                fontSize = 14.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = hit.session.title,
+                    color = scheme.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = msg.timeLabel(),
+                    color = scheme.textMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Text(
+                text = "$attPrefix$snippet".trim(),
+                color = scheme.textSecondary,
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

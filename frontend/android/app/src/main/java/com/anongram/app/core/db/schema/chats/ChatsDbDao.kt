@@ -662,4 +662,92 @@ object ChatsDbDao {
             (beforeTarget.asReversed() + afterTarget).distinctBy { it.id }
         }.getOrDefault(emptyList())
     }
+
+    data class GlobalMessageHit(
+        val chatId: String,
+        val message: ChatMessage
+    )
+
+    /**
+     * Глобальный оффлайн-поиск сообщений по всей зашифрованной БД `anongram.db` (без интернета):
+     * ищет по тексту, описаниям видео/фото, именам файлов, музыке, ссылкам, гео и контактам.
+     */
+    fun searchMessagesGlobal(query: String, limit: Int = 40): List<GlobalMessageHit> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+
+        return runCatching {
+            val hits = mutableListOf<GlobalMessageHit>()
+            val seenIds = HashSet<String>()
+
+            // 1. Быстрый FTS5-поиск по индексу
+            val tokens = trimmed.split(Regex("\\s+"))
+                .map { it.replace("\"", "").trim() }
+                .filter { it.isNotEmpty() }
+            if (tokens.isNotEmpty()) {
+                val ftsQuery = tokens.joinToString(" AND ") { "\"$it\"*" }
+                runCatching {
+                    db.query(
+                        "SELECT m.chat_id, m.message_id, m.sender_id, m.body, m.reply_to_id, " +
+                            "m.status, m.payload_json, m.created_at, m.edited_at " +
+                            "FROM messages m INNER JOIN messages_fts f ON f.message_id = m.message_id " +
+                            "WHERE m.is_deleted = 0 AND messages_fts MATCH ? " +
+                            "ORDER BY m.created_at DESC LIMIT ?",
+                        arrayOf(ftsQuery, limit.toString())
+                    ).use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getString(1)
+                            if (!seenIds.add(id)) continue
+                            hits += GlobalMessageHit(
+                                chatId = c.getString(0),
+                                message = decodeMessage(
+                                    id = id,
+                                    senderId = c.getString(2),
+                                    body = c.getString(3),
+                                    replyToId = if (c.isNull(4)) null else c.getString(4),
+                                    statusOrd = c.getInt(5),
+                                    payloadRaw = c.getString(6),
+                                    createdAt = c.getLong(7),
+                                    isEdited = !c.isNull(8) && c.getLong(8) > 0L
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Добор подстрок (в т.ч. середина слова и старые записи до FTS)
+            val likePattern = "%${trimmed.replace("%", "").replace("_", "")}%"
+            if (hits.size < limit && likePattern.length > 2) {
+                db.query(
+                    "SELECT chat_id, message_id, sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
+                        "FROM messages WHERE is_deleted = 0 " +
+                        "AND (body LIKE ? COLLATE NOCASE OR payload_json LIKE ? COLLATE NOCASE) " +
+                        "ORDER BY created_at DESC LIMIT ?",
+                    arrayOf(likePattern, likePattern, (limit * 2).toString())
+                ).use { c ->
+                    while (c.moveToNext() && hits.size < limit) {
+                        val id = c.getString(1)
+                        if (id in seenIds) continue
+                        val msg = decodeMessage(
+                            id = id,
+                            senderId = c.getString(2),
+                            body = c.getString(3),
+                            replyToId = if (c.isNull(4)) null else c.getString(4),
+                            statusOrd = c.getInt(5),
+                            payloadRaw = c.getString(6),
+                            createdAt = c.getLong(7),
+                            isEdited = !c.isNull(8) && c.getLong(8) > 0L
+                        )
+                        if (msg.matchesQuery(trimmed)) {
+                            seenIds.add(id)
+                            hits += GlobalMessageHit(chatId = c.getString(0), message = msg)
+                        }
+                    }
+                }
+            }
+            hits
+        }.getOrDefault(emptyList())
+    }
 }
