@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -170,6 +171,7 @@ internal fun ChatSearchTopBar(
 @Composable
 internal fun ChatSearchNavigationButtons(
     canNavigate: Boolean,
+    isLoading: Boolean = false,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     modifier: Modifier = Modifier
@@ -181,22 +183,30 @@ internal fun ChatSearchNavigationButtons(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Кнопка «Вверх»
+        // Кнопка «Вверх» (или спиннер догрузки из БД, как в Telegram)
         Box(
             modifier = Modifier
                 .size(44.dp)
                 .clip(CircleShape)
                 .background(scheme.islandBg)
                 .border(1.dp, scheme.islandBorder, CircleShape)
-                .clickable(enabled = canNavigate, onClick = onPrevious),
+                .clickable(enabled = canNavigate && !isLoading, onClick = onPrevious),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = Icons.Outlined.KeyboardArrowUp,
-                contentDescription = strings.prevMatch,
-                tint = if (canNavigate) scheme.textPrimary else scheme.textMuted.copy(alpha = 0.4f),
-                modifier = Modifier.size(22.dp)
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = scheme.accent,
+                    modifier = Modifier.size(20.dp)
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowUp,
+                    contentDescription = strings.prevMatch,
+                    tint = if (canNavigate) scheme.textPrimary else scheme.textMuted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
 
         // Кнопка «Вниз»

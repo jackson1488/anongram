@@ -169,13 +169,15 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(state.searchIndex, state.searchMatches) {
+    LaunchedEffect(state.searchIndex, state.searchMatches, state.messages.size) {
         val currentMatchId = state.searchMatches.getOrNull(state.searchIndex)
         if (currentMatchId != null) {
-            viewModel.highlightMessage(currentMatchId)
             val matchIndex = state.messages.asReversed().indexOfFirst { it.id == currentMatchId }
             if (matchIndex >= 0) {
+                viewModel.highlightMessage(currentMatchId)
                 runCatching { listState.animateScrollAndCenterItem(matchIndex) }
+            } else if (!state.isSearchJumping) {
+                viewModel.ensureSearchMatchLoaded(currentMatchId)
             }
         }
     }

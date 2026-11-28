@@ -602,4 +602,64 @@ object ChatsDbDao {
             resultIds.toList()
         }.getOrDefault(emptyList())
     }
+
+    /**
+     * Догружает из БД непрерывный диапазон сообщений до [targetMessageId] (с запасом 30 сообщений до цели),
+     * чтобы при поиске за пределами начального лимита (1000) можно было прыгнуть к любому старому сообщению.
+     */
+    fun loadMessagesDownTo(chatId: String, targetMessageId: String, contextPadding: Int = 30): List<ChatMessage> {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+        return runCatching {
+            var targetCreatedAt: Long? = null
+            db.query(
+                "SELECT created_at FROM messages WHERE chat_id = ? AND message_id = ? AND is_deleted = 0 LIMIT 1",
+                arrayOf(chatId, targetMessageId)
+            ).use { c ->
+                if (c.moveToFirst()) targetCreatedAt = c.getLong(0)
+            }
+            val targetTs = targetCreatedAt ?: return emptyList()
+
+            val afterTarget = mutableListOf<ChatMessage>()
+            db.query(
+                "SELECT message_id, sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
+                    "FROM messages WHERE chat_id = ? AND is_deleted = 0 AND created_at >= ? ORDER BY created_at ASC",
+                arrayOf(chatId, targetTs.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    afterTarget += decodeMessage(
+                        id = c.getString(0),
+                        senderId = c.getString(1),
+                        body = c.getString(2),
+                        replyToId = if (c.isNull(3)) null else c.getString(3),
+                        statusOrd = c.getInt(4),
+                        payloadRaw = c.getString(5),
+                        createdAt = c.getLong(6),
+                        isEdited = !c.isNull(7) && c.getLong(7) > 0L
+                    )
+                }
+            }
+
+            val beforeTarget = mutableListOf<ChatMessage>()
+            db.query(
+                "SELECT message_id, sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
+                    "FROM messages WHERE chat_id = ? AND is_deleted = 0 AND created_at < ? ORDER BY created_at DESC LIMIT ?",
+                arrayOf(chatId, targetTs.toString(), contextPadding.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    beforeTarget += decodeMessage(
+                        id = c.getString(0),
+                        senderId = c.getString(1),
+                        body = c.getString(2),
+                        replyToId = if (c.isNull(3)) null else c.getString(3),
+                        statusOrd = c.getInt(4),
+                        payloadRaw = c.getString(5),
+                        createdAt = c.getLong(6),
+                        isEdited = !c.isNull(7) && c.getLong(7) > 0L
+                    )
+                }
+            }
+
+            (beforeTarget.asReversed() + afterTarget).distinctBy { it.id }
+        }.getOrDefault(emptyList())
+    }
 }

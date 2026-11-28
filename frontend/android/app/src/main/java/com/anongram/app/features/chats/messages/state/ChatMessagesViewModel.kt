@@ -1234,7 +1234,34 @@ class ChatMessagesViewModel(
         val clamped = index.coerceIn(0, state.searchMatches.lastIndex)
         val matchId = state.searchMatches[clamped]
         _uiState.update { it.copy(searchIndex = clamped) }
-        highlightMessage(matchId)
+        ensureSearchMatchLoaded(matchId)
+    }
+
+    private var searchJumpJob: kotlinx.coroutines.Job? = null
+
+    fun ensureSearchMatchLoaded(matchId: String) {
+        if (_uiState.value.messages.any { it.id == matchId }) {
+            highlightMessage(matchId)
+            return
+        }
+        if (!com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) return
+        searchJumpJob?.cancel()
+        val sid = sessionId
+        searchJumpJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearchJumping = true) }
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.loadMessagesDownTo(sid, matchId)
+            }
+            if (loaded.isNotEmpty()) {
+                _uiState.update { st ->
+                    val merged = (loaded + st.messages).distinctBy { it.id }.sortedBy { it.epochMs }
+                    st.copy(messages = merged, isSearchJumping = false)
+                }
+                highlightMessage(matchId)
+            } else {
+                _uiState.update { it.copy(isSearchJumping = false) }
+            }
+        }
     }
 
     /** Стрелка ВВЕРХ (↑): переход к более старому найденному сообщению (вверх по истории чата). */

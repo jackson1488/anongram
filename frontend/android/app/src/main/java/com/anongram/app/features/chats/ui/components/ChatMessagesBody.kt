@@ -233,6 +233,7 @@ internal fun ChatMessagesBody(
         if (state.isSearchOpen && !isSearchListMode) {
             ChatSearchNavigationButtons(
                 canNavigate = state.searchMatches.isNotEmpty(),
+                isLoading = state.isSearchJumping,
                 onPrevious = viewModel::searchMoveUp,
                 onNext = viewModel::searchMoveDown,
                 modifier = Modifier
