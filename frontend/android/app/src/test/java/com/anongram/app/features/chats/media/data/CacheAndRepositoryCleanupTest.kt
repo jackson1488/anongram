@@ -109,4 +109,49 @@ class CacheAndRepositoryCleanupTest {
         assertTrue(indexed.contains("Обзор заката на Иссык-Куле"))
         assertTrue(indexed.contains("sunset_clip.mp4"))
     }
+
+    @Test
+    fun seekableAesCtrSourceReadsArbitraryUnalignedRangesIdenticallyToStream() {
+        val plain = ByteArray(256 * 1024 + 13).also { java.security.SecureRandom().nextBytes(it) }
+        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val iv = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+
+        val tempFile = Files.createTempFile("anongram_seek_ctr", ".enc").toFile()
+        try {
+            val encCipher = javax.crypto.Cipher.getInstance("AES/CTR/NoPadding").apply {
+                init(
+                    javax.crypto.Cipher.ENCRYPT_MODE,
+                    javax.crypto.spec.SecretKeySpec(key, "AES"),
+                    javax.crypto.spec.IvParameterSpec(iv)
+                )
+            }
+            javax.crypto.CipherOutputStream(tempFile.outputStream(), encCipher).use { cos ->
+                cos.write(plain)
+            }
+
+            SeekableAesCtrSource(tempFile, key, iv).use { source ->
+                assertEquals(plain.size.toLong(), source.size)
+                val probes = listOf(
+                    plain.size - 100 to 100, // seek in tail (like MP4 moov atom)
+                    65537 to 4099,           // unaligned multi-block read
+                    17 to 31,                // offset inside 2nd block
+                    1 to 15,                 // offset inside 1st block
+                    0 to 512,                // head
+                    plain.size - 5 to 64     // clamp past EOF
+                )
+                for ((offset, len) in probes) {
+                    val buf = ByteArray(len)
+                    val read = source.readAt(offset.toLong(), len, buf)
+                    val expectedLen = minOf(len, plain.size - offset)
+                    assertEquals(expectedLen, read)
+                    org.junit.Assert.assertArrayEquals(
+                        plain.copyOfRange(offset, offset + expectedLen),
+                        buf.copyOfRange(0, read)
+                    )
+                }
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
 }

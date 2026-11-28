@@ -161,6 +161,31 @@ object MediaVaultManager {
         return CipherInputStream(FileInputStream(file), cipher)
     }
 
+    fun openSeekableSource(fileId: String): SeekableAesCtrSource? {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
+        var encPath: String? = null
+        var keyNonce: ByteArray? = null
+        db.query(
+            "SELECT enc_path, key_nonce FROM media_index WHERE file_id = ? LIMIT 1",
+            arrayOf(fileId)
+        ).use { c ->
+            if (c.moveToFirst()) {
+                encPath = c.getString(0)
+                keyNonce = c.getBlob(1)
+            }
+        }
+        val path = encPath ?: return null
+        val kn = keyNonce ?: return null
+        if (kn.size < KEY_BYTES + IV_BYTES) return null
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return null
+        return SeekableAesCtrSource(
+            file = file,
+            key = kn.copyOfRange(0, KEY_BYTES),
+            baseIv = kn.copyOfRange(KEY_BYTES, KEY_BYTES + IV_BYTES)
+        )
+    }
+
     fun decryptToBytes(
         fileId: String,
         cacheInRam: Boolean = true,
