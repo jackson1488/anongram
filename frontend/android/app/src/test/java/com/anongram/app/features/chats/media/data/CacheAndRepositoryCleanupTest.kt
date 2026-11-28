@@ -90,4 +90,23 @@ class CacheAndRepositoryCleanupTest {
         assertNull(MediaVaultManager.extractFileId("file:///data/user/0/com.anongram.app/cache/send_vid_1.mp4"))
         assertNull(MediaVaultManager.extractFileId(""))
     }
+
+    @Test
+    fun searchableTextCoversVideoCaptionAndMediaMetadata() {
+        val msg = com.anongram.app.features.chats.messages.domain.ChatMessage(
+            id = "vid_1",
+            direction = com.anongram.app.features.chats.messages.domain.MessageDirection.OUTGOING,
+            text = "Обзор заката на Иссык-Куле",
+            epochMs = 1_700_000_000_000L,
+            attachment = com.anongram.app.features.chats.messages.domain.MessageAttachment.Photo(
+                label = "sunset_clip.mp4",
+                colorSeed = 1,
+                isVideo = true,
+                uri = "content://com.anongram.app.vault/abc-123"
+            )
+        )
+        val indexed = com.anongram.app.core.db.schema.chats.ChatsDbDao.buildSearchableText(msg)
+        assertTrue(indexed.contains("Обзор заката на Иссык-Куле"))
+        assertTrue(indexed.contains("sunset_clip.mp4"))
+    }
 }

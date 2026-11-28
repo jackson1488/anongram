@@ -1183,9 +1183,11 @@ class ChatMessagesViewModel(
         it.copy(isSearchOpen = false, searchQuery = "", searchMatches = emptyList(), searchIndex = 0)
     }
 
+    private var dbSearchJob: kotlinx.coroutines.Job? = null
+
     fun onSearchQueryChange(query: String) {
         val trimmed = query.trim()
-        val matches = if (trimmed.isEmpty()) {
+        val inMemMatches = if (trimmed.isEmpty()) {
             emptyList()
         } else {
             // Новейшие совпадения первыми (снизу вверх по чату)
@@ -1194,7 +1196,21 @@ class ChatMessagesViewModel(
                 .map { it.id }
         }
         _uiState.update {
-            it.copy(searchQuery = query, searchMatches = matches, searchIndex = 0)
+            it.copy(searchQuery = query, searchMatches = inMemMatches, searchIndex = 0)
+        }
+        dbSearchJob?.cancel()
+        if (trimmed.isEmpty() || !com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) return
+        val sid = sessionId
+        dbSearchJob = viewModelScope.launch {
+            val dbMatches = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.searchMessageIdsInChat(sid, trimmed)
+            }
+            if (_uiState.value.searchQuery.trim() == trimmed && dbMatches.isNotEmpty()) {
+                val merged = (inMemMatches + dbMatches).distinct()
+                if (merged != _uiState.value.searchMatches) {
+                    _uiState.update { it.copy(searchMatches = merged) }
+                }
+            }
         }
     }
 

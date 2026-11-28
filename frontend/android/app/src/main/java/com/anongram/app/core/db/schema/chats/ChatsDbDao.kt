@@ -2,6 +2,7 @@ package com.anongram.app.core.db.schema.chats
 
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.FileKind
@@ -9,6 +10,7 @@ import com.anongram.app.features.chats.messages.domain.LinkPreview
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
+import com.anongram.app.features.chats.messages.domain.matchesQuery
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -66,10 +68,19 @@ object ChatsDbDao {
         }.getOrDefault(emptyList())
     }
 
+    private val vaultUriRegex = Regex("content://com\\.anongram\\.app\\.vault/([a-zA-Z0-9-]+)")
+
     fun upsertMessage(chatId: String, message: ChatMessage) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
-            db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, message))
+            db.beginTransaction()
+            try {
+                db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, message))
+                upsertFtsRow(db, chatId, message)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
         }
     }
 
@@ -81,6 +92,7 @@ object ChatsDbDao {
             try {
                 for (msg in messages) {
                     db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, msg))
+                    upsertFtsRow(db, chatId, msg)
                 }
                 db.setTransactionSuccessful()
             } finally {
@@ -92,30 +104,48 @@ object ChatsDbDao {
     fun markMessageDeleted(messageId: String) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
-            // Удаляем связанные зашифрованные медиафайлы с диска и из media_index
             var payloadRaw: String? = null
             db.query("SELECT payload_json FROM messages WHERE message_id = ? LIMIT 1", arrayOf(messageId)).use { c ->
                 if (c.moveToFirst()) payloadRaw = c.getString(0)
             }
-            payloadRaw?.let { raw ->
-                val regex = Regex("content://com\\.anongram\\.app\\.vault/([a-zA-Z0-9-]+)")
-                regex.findAll(raw).forEach { match ->
-                    com.anongram.app.features.chats.media.data.MediaVaultManager.deleteMediaFile(match.groupValues[1])
-                }
-            }
+            val candidateFileIds = extractVaultFileIds(payloadRaw)
+
             db.delete("messages", "message_id = ?", arrayOf(messageId))
             db.delete("messages_fts", "message_id = ?", arrayOf(messageId))
+
+            // Физически удаляем .enc-файл только если это была последняя ссылка (пересланные копии не ломаются)
+            candidateFileIds.forEach { fileId ->
+                if (!isVaultFileReferenced(db, fileId)) {
+                    com.anongram.app.features.chats.media.data.MediaVaultManager.deleteMediaFile(fileId)
+                }
+            }
         }
     }
 
     fun clearChatMessages(chatId: String) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
-            AnonGramEncryptedDb.getAppContextOrNull()?.let { ctx ->
-                com.anongram.app.features.chats.media.data.MediaVaultManager.clearChatMedia(ctx, chatId)
+            val candidateFileIds = linkedSetOf<String>()
+            db.query("SELECT payload_json FROM messages WHERE chat_id = ?", arrayOf(chatId)).use { c ->
+                while (c.moveToNext()) {
+                    candidateFileIds.addAll(extractVaultFileIds(c.getString(0)))
+                }
             }
+            db.query("SELECT file_id FROM media_index WHERE chat_id = ?", arrayOf(chatId)).use { c ->
+                while (c.moveToNext()) {
+                    candidateFileIds.add(c.getString(0))
+                }
+            }
+
             db.delete("messages", "chat_id = ?", arrayOf(chatId))
             db.delete("messages_fts", "chat_id = ?", arrayOf(chatId))
+
+            // Удаляем только те .enc-файлы, на которые больше нет ссылок в других чатах
+            candidateFileIds.forEach { fileId ->
+                if (!isVaultFileReferenced(db, fileId)) {
+                    com.anongram.app.features.chats.media.data.MediaVaultManager.deleteMediaFile(fileId)
+                }
+            }
         }
     }
 
@@ -447,4 +477,129 @@ object ChatsDbDao {
         uri = o.optString("uri", "").ifEmpty { null },
         sizeLabel = o.optString("sizeLabel", "3.7 MB")
     )
+
+    private fun extractVaultFileIds(raw: String?): Set<String> {
+        if (raw.isNullOrBlank()) return emptySet()
+        return vaultUriRegex.findAll(raw).map { it.groupValues[1] }.toSet()
+    }
+
+    private fun isVaultFileReferenced(db: SupportSQLiteDatabase, fileId: String): Boolean {
+        val pattern = "%content://com.anongram.app.vault/$fileId%"
+        val inMessages = db.query(
+            "SELECT 1 FROM messages WHERE is_deleted = 0 AND payload_json LIKE ? LIMIT 1",
+            arrayOf(pattern)
+        ).use { it.moveToFirst() }
+        if (inMessages) return true
+        return db.query(
+            "SELECT 1 FROM core_kv WHERE key = 'profile.avatars_json' AND value LIKE ? LIMIT 1",
+            arrayOf(pattern)
+        ).use { it.moveToFirst() }
+    }
+
+    private fun upsertFtsRow(db: SupportSQLiteDatabase, chatId: String, msg: ChatMessage) {
+        db.delete("messages_fts", "message_id = ?", arrayOf(msg.id))
+        val searchable = buildSearchableText(msg)
+        if (searchable.isNotBlank()) {
+            db.execSQL(
+                "INSERT INTO messages_fts (message_id, chat_id, body) VALUES (?, ?, ?)",
+                arrayOf<Any>(msg.id, chatId, searchable)
+            )
+        }
+    }
+
+    internal fun buildSearchableText(msg: ChatMessage): String {
+        val parts = mutableListOf<String>()
+        if (msg.text.isNotBlank()) parts += msg.text
+        msg.forwardedFrom?.takeIf { it.isNotBlank() }?.let { parts += it }
+        msg.linkPreview?.let { lp ->
+            if (lp.title.isNotBlank()) parts += lp.title
+            if (lp.description.isNotBlank()) parts += lp.description
+            if (lp.domain.isNotBlank()) parts += lp.domain
+            if (lp.url.isNotBlank()) parts += lp.url
+        }
+        when (val att = msg.attachment) {
+            is MessageAttachment.Photo -> if (att.label.isNotBlank()) parts += att.label
+            is MessageAttachment.File -> if (att.name.isNotBlank()) parts += att.name
+            is MessageAttachment.FileGroup -> att.items.forEach { if (it.name.isNotBlank()) parts += it.name }
+            is MessageAttachment.Music -> {
+                if (att.title.isNotBlank()) parts += att.title
+                if (att.artist.isNotBlank()) parts += att.artist
+            }
+            is MessageAttachment.MusicGroup -> att.items.forEach {
+                if (it.title.isNotBlank()) parts += it.title
+                if (it.artist.isNotBlank()) parts += it.artist
+            }
+            is MessageAttachment.Contact -> {
+                if (att.name.isNotBlank()) parts += att.name
+                if (att.phone.isNotBlank()) parts += att.phone
+            }
+            is MessageAttachment.Geo -> if (att.address.isNotBlank()) parts += att.address
+            is MessageAttachment.Sticker -> if (att.symbol.isNotBlank()) parts += att.symbol
+            else -> Unit
+        }
+        return parts.joinToString(" ").trim()
+    }
+
+    /**
+     * Полнотекстовый и подстрочный поиск по всей зашифрованной БД для [chatId]
+     * (текст, описание видео/фото/альбомов, имена файлов, треки, ссылки, гео).
+     */
+    fun searchMessageIdsInChat(chatId: String, query: String, limit: Int = 200): List<String> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+
+        return runCatching {
+            val resultIds = linkedSetOf<String>()
+            // 1. Быстрый FTS5-поиск по индексу
+            val tokens = trimmed.split(Regex("\\s+"))
+                .map { it.replace("\"", "").trim() }
+                .filter { it.isNotEmpty() }
+            if (tokens.isNotEmpty()) {
+                val ftsQuery = tokens.joinToString(" AND ") { "\"$it\"*" }
+                runCatching {
+                    db.query(
+                        "SELECT m.message_id FROM messages m " +
+                            "INNER JOIN messages_fts f ON f.message_id = m.message_id " +
+                            "WHERE m.chat_id = ? AND m.is_deleted = 0 AND messages_fts MATCH ? " +
+                            "ORDER BY m.created_at DESC LIMIT ?",
+                        arrayOf(chatId, ftsQuery, limit.toString())
+                    ).use { c ->
+                        while (c.moveToNext()) resultIds += c.getString(0)
+                    }
+                }
+            }
+
+            // 2. Регистронезависимый добор подстрок (в т.ч. середина слова и старые записи до FTS)
+            val likePattern = "%${trimmed.replace("%", "").replace("_", "")}%"
+            if (resultIds.size < limit && likePattern.length > 2) {
+                db.query(
+                    "SELECT message_id, sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
+                        "FROM messages WHERE chat_id = ? AND is_deleted = 0 " +
+                        "AND (body LIKE ? COLLATE NOCASE OR payload_json LIKE ? COLLATE NOCASE) " +
+                        "ORDER BY created_at DESC LIMIT ?",
+                    arrayOf(chatId, likePattern, likePattern, limit.toString())
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0)
+                        if (id in resultIds) continue
+                        val msg = decodeMessage(
+                            id = id,
+                            senderId = c.getString(1),
+                            body = c.getString(2),
+                            replyToId = if (c.isNull(3)) null else c.getString(3),
+                            statusOrd = c.getInt(4),
+                            payloadRaw = c.getString(5),
+                            createdAt = c.getLong(6),
+                            isEdited = !c.isNull(7) && c.getLong(7) > 0L
+                        )
+                        if (msg.matchesQuery(trimmed)) {
+                            resultIds += id
+                        }
+                    }
+                }
+            }
+            resultIds.toList()
+        }.getOrDefault(emptyList())
+    }
 }
