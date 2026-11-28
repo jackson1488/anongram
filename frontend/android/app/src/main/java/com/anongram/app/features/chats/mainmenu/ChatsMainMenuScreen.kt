@@ -135,6 +135,10 @@ fun ChatsMainMenuScreen(
     var archiveHapticFired by remember { mutableStateOf(false) }
 
     val archiveStrings = ArchiveI18n.current
+    val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
+    LaunchedEffect(context) {
+        com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.ensureInitialized(context)
+    }
 
     // Коммиты из ViewModel дожимают прогресс анимацией (после жеста или архивации).
     LaunchedEffect(state.isArchiveCollapsed, state.hasArchived) {
@@ -489,10 +493,6 @@ fun ChatsMainMenuScreen(
                     if (displaySessions.isEmpty() && !state.hasArchived) {
                         item(key = "empty") { EmptyChatsState() }
                     } else {
-                        val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
-                        LaunchedEffect(context) {
-                            com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.ensureInitialized(context)
-                        }
                         items(displaySessions, key = { it.id }) { session ->
                             val richDraft = richDrafts[session.id]
                             val draftDisplay = when {

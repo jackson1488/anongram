@@ -137,6 +137,8 @@ fun ArchiveScreen(
         }
     }
 
+    val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
+
     AnonGramScreenSurface(
         modifier = modifier,
         applySystemBarsPadding = false
@@ -194,7 +196,6 @@ fun ArchiveScreen(
                         }
                     }
 
-                    val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
                     items(archived, key = { it.id }) { session ->
                         ChatListItemCard(
                             session = session,
