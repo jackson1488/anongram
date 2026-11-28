@@ -150,6 +150,7 @@ internal object VideoCircleExportHelper {
             val sourceFile = resolveSourceFile(context, uriString) ?: return@withContext null
             if (!sourceFile.exists() || sourceFile.length() <= 0L) return@withContext null
 
+            com.anongram.app.features.chats.media.data.TempCacheSweeper.sweepShareCache(context.cacheDir)
             val shareDir = File(context.cacheDir, "shared_cache").apply { mkdirs() }
             val cacheKey = "${sourceFile.nameWithoutExtension}_${sourceFile.length()}_${sourceFile.lastModified()}"
             val outFile = File(shareDir, "circle_sq_$cacheKey.mp4")

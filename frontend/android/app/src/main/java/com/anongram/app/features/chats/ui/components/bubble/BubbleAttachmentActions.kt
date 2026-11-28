@@ -268,6 +268,7 @@ internal suspend fun shareMediaUriSystemChooser(
             } else {
                 val srcFile = File(parsed.path ?: uriString)
                 if (!srcFile.exists() || srcFile.length() <= 0L) return@runCatching null
+                com.anongram.app.features.chats.media.data.TempCacheSweeper.sweepShareCache(context.cacheDir)
                 val shareDir = File(context.cacheDir, "shared_cache").apply { mkdirs() }
                 val targetName = suggestedFileName ?: srcFile.name
                 val cached = File(shareDir, targetName)

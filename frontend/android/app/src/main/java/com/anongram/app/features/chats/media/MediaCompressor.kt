@@ -155,6 +155,17 @@ internal object MediaCompressor {
             val outFile = File(context.cacheDir, "send_img_${UUID.randomUUID()}.jpg")
             onTempFileCreated(outFile)
             outFile.writeBytes(cleanJpeg)
+            if (sourceUri.scheme == "file") {
+                sourceUri.path?.let { srcPath ->
+                    val srcFile = File(srcPath)
+                    val inCache = runCatching {
+                        srcFile.canonicalPath.startsWith(context.cacheDir.canonicalPath + File.separator)
+                    }.getOrDefault(false)
+                    if (inCache && srcFile.canonicalPath != outFile.canonicalPath) {
+                        runCatching { srcFile.delete() }
+                    }
+                }
+            }
             onProgress(1f)
             Uri.fromFile(outFile)
         } catch (ce: CancellationException) {

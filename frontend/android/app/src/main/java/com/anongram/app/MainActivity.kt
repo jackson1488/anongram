@@ -119,6 +119,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.anongram.app.features.chats.media.data.TempCacheSweeper.sweepStaleCachesAsync(applicationContext)
         handleShareIntent(intent)
 
         setContent {
