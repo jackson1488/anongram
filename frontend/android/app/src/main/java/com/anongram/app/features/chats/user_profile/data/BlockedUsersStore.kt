@@ -110,8 +110,8 @@ object BlockedUsersStore {
         val legacy = prefs.getStringSet(KEY_IDS, emptySet())?.toSet() ?: emptySet()
         if (legacy.isNotEmpty()) {
             legacy.forEach { setBlockedInDb(it, true) }
-            prefs.edit().remove(KEY_IDS).apply()
         }
+        runCatching { context.deleteSharedPreferences(PREFS_NAME) }
         val fromDb = runCatching {
             val set = linkedSetOf<String>()
             db.query("SELECT user_id FROM contacts WHERE is_blocked = 1", emptyArray()).use { c ->

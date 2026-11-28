@@ -93,10 +93,11 @@ object CloudAiConfigStore {
             val legacy = parseLegacyProfiles(legacyRaw)
             if (legacy.isNotEmpty()) {
                 com.anongram.app.core.db.schema.ai.AiDbDao.saveProviders(legacy, ::encryptKey)
-                prefs.edit().remove(KEY_PROFILES).apply()
+                runCatching { context.deleteSharedPreferences(PREFS_NAME) }
                 val savedIds = legacy.map { it.id }.toSet()
                 return legacy + presets.filter { it.id !in savedIds }
             }
+            runCatching { context.deleteSharedPreferences(PREFS_NAME) }
             return presets
         }
 

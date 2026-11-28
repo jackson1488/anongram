@@ -221,6 +221,9 @@ object LocalAiStore {
                 )
             }
             refreshInstalledModels(context)
+            if (dbReady) {
+                runCatching { context.applicationContext.deleteSharedPreferences(PREFS_NAME) }
+            }
             initialized = true
         }
     }

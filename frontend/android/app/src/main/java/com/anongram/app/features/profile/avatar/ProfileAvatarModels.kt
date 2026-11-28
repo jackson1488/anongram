@@ -238,6 +238,7 @@ object ProfileAvatarStore {
         }
         if (allVaulted) {
             prefs.edit().clear().apply()
+            runCatching { context.deleteSharedPreferences(PREFS) }
             context.filesDir.listFiles()?.forEach { f ->
                 if (f.isFile && f.name.startsWith("profile_avatar_")) {
                     runCatching { f.delete() }

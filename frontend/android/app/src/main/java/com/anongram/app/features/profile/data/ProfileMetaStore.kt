@@ -118,23 +118,11 @@ object ProfileMetaStore {
                 updatedAt = System.currentTimeMillis()
             )
             UserProfileDao.upsert(migrated)
-            prefs.edit()
-                .remove("display_name")
-                .remove("handle")
-                .remove("bio")
-                .remove("birthday")
-                .apply()
+            runCatching { context.deleteSharedPreferences(PREFS_NAME) }
             _profileFlow.value = migrated
         } else if (fromDb != null) {
             _profileFlow.value = fromDb
-            if (hasLegacy) {
-                prefs.edit()
-                    .remove("display_name")
-                    .remove("handle")
-                    .remove("bio")
-                    .remove("birthday")
-                    .apply()
-            }
+            runCatching { context.deleteSharedPreferences(PREFS_NAME) }
         }
     }
 }
