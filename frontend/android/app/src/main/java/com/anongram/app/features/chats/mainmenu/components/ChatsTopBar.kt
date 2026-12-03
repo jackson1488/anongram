@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -73,39 +72,19 @@ internal fun ChatsTopBar(
             modifier = Modifier.weight(1f)
         )
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .then(searchPillModifier)
+                .clickable(onClick = onOpenSearch),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .then(searchPillModifier)
-                    .clickable(onClick = onOpenQr),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.QrCode2,
-                    contentDescription = "QR",
-                    tint = scheme.textPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .then(searchPillModifier)
-                    .clickable(onClick = onOpenSearch),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Search,
-                    contentDescription = strings.searchPlaceholder,
-                    tint = scheme.textPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = strings.searchPlaceholder,
+                tint = scheme.textPrimary,
+                modifier = Modifier.size(20.dp)
+            )
         }
     }
 }

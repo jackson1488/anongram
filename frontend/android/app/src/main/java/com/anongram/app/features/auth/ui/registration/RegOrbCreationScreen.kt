@@ -99,7 +99,7 @@ fun RegOrbCreationScreen(
                 .fillMaxSize()
                 .safeStatusBarPadding()
                 .safeNavigationBarPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(vertical = 8.dp)
                 .animateContentSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
@@ -111,11 +111,12 @@ fun RegOrbCreationScreen(
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                val orbSize = minOf(maxWidth * 0.98f, maxHeight * 0.96f)
-                    .coerceAtLeast(if (hasBottomCard) 180.dp else 260.dp)
+                val orbSize = minOf(maxWidth, maxHeight)
+                    .coerceAtLeast(if (hasBottomCard) 210.dp else 300.dp)
                 ShieldOrbView(
                     size = orbSize,
-                    pulseCount = (percent / 8)
+                    pulseCount = (percent / 8),
+                    shaderScale = 0.88f
                 )
             }
 
@@ -123,7 +124,7 @@ fun RegOrbCreationScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp, bottom = 4.dp),
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 KineticAnimatedText(
@@ -165,7 +166,7 @@ fun RegOrbCreationScreen(
                     shadowElevation = 14.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp, bottom = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
                     Column(
                         modifier = Modifier

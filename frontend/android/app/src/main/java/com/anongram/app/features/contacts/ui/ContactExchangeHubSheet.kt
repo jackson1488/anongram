@@ -104,21 +104,22 @@ fun ContactExchangeHubSheet(
     val qrTheme = remember { QrThemePalette.getSavedTheme(context) }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
-    var showFullMyQr by remember { mutableStateOf(false) }
+    var showFullMyQr by remember { mutableStateOf(initialTab == ContactExchangeTab.MY_QR) }
     var showScanner by remember { mutableStateOf(initialTab == ContactExchangeTab.SCANNER) }
-    var isFullscreenQr by remember { mutableStateOf(false) }
     var isResolvingQr by remember { mutableStateOf(false) }
     var resolvedTarget by remember { mutableStateOf<ResolvedQrTarget?>(null) }
 
-    BackHandler(enabled = showFullMyQr || showScanner || isFullscreenQr || resolvedTarget != null) {
+    BackHandler(enabled = showFullMyQr || showScanner || resolvedTarget != null) {
         when {
             resolvedTarget != null -> resolvedTarget = null
-            isFullscreenQr -> isFullscreenQr = false
             showScanner -> {
                 showScanner = false
                 if (initialTab == ContactExchangeTab.SCANNER) onDismiss()
             }
-            showFullMyQr -> showFullMyQr = false
+            showFullMyQr -> {
+                showFullMyQr = false
+                if (initialTab == ContactExchangeTab.MY_QR) onDismiss()
+            }
         }
     }
 
@@ -141,7 +142,7 @@ fun ContactExchangeHubSheet(
     Box(modifier = modifier.zIndex(40f)) {
         SwipeDismissBottomSheetContainer(
             onDismiss = onDismiss,
-            canDismiss = !showScanner && !showFullMyQr && !isFullscreenQr && resolvedTarget == null,
+            canDismiss = !showScanner && !showFullMyQr && resolvedTarget == null,
             maxHeight = 650.dp
         ) {
             Column(
@@ -167,18 +168,18 @@ fun ContactExchangeHubSheet(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Переключатель 3 режимов обмена
+                // Два полноразмерных UI: Сканер+Галерея / Поблизости BLE+Wi-Fi + полноэкранный Мой QR
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val tabs = listOf(
                         Triple(ContactExchangeTab.NEARBY, Icons.AutoMirrored.Outlined.BluetoothSearching, strings.tabNearby),
-                        Triple(ContactExchangeTab.MY_QR, Icons.Outlined.QrCode2, strings.tabMyQr),
-                        Triple(ContactExchangeTab.SCANNER, Icons.Outlined.QrCodeScanner, strings.tabScanQr)
+                        Triple(ContactExchangeTab.SCANNER, Icons.Outlined.QrCodeScanner, strings.tabScanQr),
+                        Triple(ContactExchangeTab.MY_QR, Icons.Outlined.QrCode2, strings.tabMyQr)
                     )
                     tabs.forEach { (tab, icon, label) ->
-                        val selected = activeTab == tab
+                        val selected = (tab == ContactExchangeTab.NEARBY && !showScanner && !showFullMyQr)
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -190,9 +191,14 @@ fun ContactExchangeHubSheet(
                                     RoundedCornerShape(20.dp)
                                 )
                                 .clickable {
-                                    activeTab = tab
-                                    if (tab == ContactExchangeTab.SCANNER) {
-                                        showScanner = true
+                                    when (tab) {
+                                        ContactExchangeTab.NEARBY -> {
+                                            activeTab = ContactExchangeTab.NEARBY
+                                            showScanner = false
+                                            showFullMyQr = false
+                                        }
+                                        ContactExchangeTab.SCANNER -> showScanner = true
+                                        ContactExchangeTab.MY_QR -> showFullMyQr = true
                                     }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 9.dp),
@@ -218,81 +224,11 @@ fun ContactExchangeHubSheet(
                     }
                 }
 
-                when (activeTab) {
-                    ContactExchangeTab.NEARBY -> {
-                        NearbyExchangePanel(
-                            onContactConfirmed = { profile ->
-                                resolvedTarget = ResolvedQrTarget.ContactProfile(profile)
-                            }
-                        )
+                NearbyExchangePanel(
+                    onContactConfirmed = { profile ->
+                        resolvedTarget = ResolvedQrTarget.ContactProfile(profile)
                     }
-
-                    ContactExchangeTab.MY_QR -> {
-                        var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
-                        LaunchedEffect(Unit) {
-                            while (isActive) {
-                                delay(1_000L)
-                                val next = System.currentTimeMillis() / 10_000L
-                                if (next != rotSlot) rotSlot = next
-                            }
-                        }
-                        val payload = remember(publicKeyHex, cleanHandle, rotSlot) {
-                            UniversalQrRouter.buildUserQrPayload(
-                                publicKeyHex = publicKeyHex,
-                                handle = cleanHandle.takeIf { it.isNotBlank() },
-                                slot10s = rotSlot
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            QrCodeCard(
-                                handleText = if (cleanHandle.isNotBlank()) "@${cleanHandle.uppercase()}" else "",
-                                publicKeyHex = publicKeyHex,
-                                qrPayload = payload,
-                                qrColor = qrTheme.color,
-                                onClick = { isFullscreenQr = true }
-                            )
-                            Text(
-                                text = strings.openFullscreenQrHint,
-                                color = scheme.textMuted,
-                                fontSize = 11.5.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            Button(
-                                onClick = { showFullMyQr = true },
-                                shape = RoundedCornerShape(22.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = scheme.accent,
-                                    contentColor = scheme.onAccent
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
-                            ) {
-                                Text(strings.tabMyQr, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-
-                    ContactExchangeTab.SCANNER -> {
-                        Button(
-                            onClick = { showScanner = true },
-                            shape = RoundedCornerShape(22.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.accent,
-                                contentColor = scheme.onAccent
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text(strings.tabScanQr, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
+                )
             }
         }
 
@@ -300,7 +236,10 @@ fun ContactExchangeHubSheet(
             MyQrCodeScreen(
                 handle = cleanHandle,
                 publicKeyHex = publicKeyHex,
-                onClose = { showFullMyQr = false },
+                onClose = {
+                    showFullMyQr = false
+                    if (initialTab == ContactExchangeTab.MY_QR) onDismiss()
+                },
                 onOpenScanner = {
                     showFullMyQr = false
                     showScanner = true
@@ -312,25 +251,11 @@ fun ContactExchangeHubSheet(
             QrCameraScannerScreen(
                 onBack = {
                     showScanner = false
-                    activeTab = ContactExchangeTab.NEARBY
+                    if (initialTab == ContactExchangeTab.SCANNER) onDismiss()
                 },
                 isScanningPaused = isResolvingQr || resolvedTarget != null,
                 showGalleryButton = true,
                 onQrDetected = ::handleQrRaw
-            )
-        }
-
-        if (isFullscreenQr) {
-            val payload = UniversalQrRouter.buildUserQrPayload(
-                publicKeyHex = publicKeyHex,
-                handle = cleanHandle.takeIf { it.isNotBlank() }
-            )
-            FullscreenQrCodeDialog(
-                qrPayload = payload,
-                primaryLabel = if (cleanHandle.isNotBlank()) "@${cleanHandle.uppercase()}" else UniversalQrRouter.formatShortFingerprint(publicKeyHex),
-                secondaryLabel = if (cleanHandle.isNotBlank()) "PK ${UniversalQrRouter.formatShortFingerprint(publicKeyHex)}" else "",
-                qrColor = qrTheme.color,
-                onDismiss = { isFullscreenQr = false }
             )
         }
 
@@ -346,7 +271,7 @@ fun ContactExchangeHubSheet(
             },
             onShowContactQr = {
                 resolvedTarget = null
-                activeTab = ContactExchangeTab.MY_QR
+                showFullMyQr = true
             }
         )
     }

@@ -50,9 +50,12 @@ data class VerifiedContactProfile(
     val handle: String?,
     val bio: String?,
     val fingerprintHex: String,
-    val mitmStatus: MitmStatus
+    val mitmStatus: MitmStatus,
+    val note: String = "",
+    val avatarUri: String? = null,
+    val avatarResId: Int? = null
 ) {
-    fun toContact(): Contact = Contact(
+    fun toContact(overrideNote: String? = null): Contact = Contact(
         id = publicIdHex.ifBlank { handle ?: "c_${System.currentTimeMillis()}" },
         name = displayName,
         fingerprint = fingerprintHex,
@@ -60,7 +63,10 @@ data class VerifiedContactProfile(
         isSasVerified = mitmStatus == MitmStatus.VERIFIED,
         handle = handle,
         bio = bio,
-        publicIdHex = publicIdHex
+        publicIdHex = publicIdHex,
+        note = overrideNote ?: note,
+        avatarUri = avatarUri,
+        avatarResId = avatarResId
     )
 }
 

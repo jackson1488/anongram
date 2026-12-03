@@ -456,11 +456,15 @@ fun ChatScreen(
                 onOpenFullEditor = { isFullEditorOpen = true },
                 onOpenReplyPreview = { isReplyPreviewOpen = true },
                 onOpenReplaceAttach = { tab ->
-                    permissionGate.require(
-                        com.anongram.app.core.permissions.permissionDomainForAttachTab(tab.name)
-                    ) {
+                    val domain = com.anongram.app.core.permissions.permissionDomainForAttachTab(tab.name)
+                    if (domain == null) {
                         replaceInitialTab = tab
                         isReplaceAttachSheetOpen = true
+                    } else {
+                        permissionGate.require(domain) {
+                            replaceInitialTab = tab
+                            isReplaceAttachSheetOpen = true
+                        }
                     }
                 },
                 onEditMediaAttachment = {

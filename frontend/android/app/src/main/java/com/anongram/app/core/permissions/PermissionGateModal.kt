@@ -68,10 +68,11 @@ enum class AppPermissionDomain {
     NEARBY_BLUETOOTH
 }
 
-fun permissionDomainForAttachTab(tabName: String): AppPermissionDomain = when (tabName.uppercase()) {
+fun permissionDomainForAttachTab(tabName: String): AppPermissionDomain? = when (tabName.uppercase()) {
     "MUSIC" -> AppPermissionDomain.MUSIC_AUDIO
-    "LOCATION" -> AppPermissionDomain.LOCATION
-    "CONTACTS" -> AppPermissionDomain.CONTACTS
+    // Контакты строго локальны внутри AnonGram (без READ_CONTACTS);
+    // Геолокация опциональна — обрабатывается мягкой карточкой внутри LocationTab.
+    "LOCATION", "CONTACTS" -> null
     else -> AppPermissionDomain.GALLERY_FULL
 }
 
@@ -386,13 +387,13 @@ private fun permissionCopy(
 
     AppPermissionDomain.LOCATION -> PermissionCopy(
         icon = Icons.Outlined.LocationOn,
-        title = if (isRu) "Доступ к геопозиции" else "Location access",
+        title = if (isRu) "Доступ к геолокации" else "Location access",
         description = if (isRu) {
-            "Геопозиция используется только для отображения вашей точки на карте OpenStreetMap, когда вы сами решаете отправить место."
+            "Разрешите доступ к геолокации при использовании приложения, чтобы показать вашу точку на карте OpenStreetMap."
         } else {
-            "Location is only used on your local OpenStreetMap picker when you choose to share a place."
+            "Allow location access while using the app to show your point on the OpenStreetMap picker."
         },
-        actionLabel = if (isRu) "Разрешить геопозицию" else "Allow location"
+        actionLabel = if (isRu) "Разрешить при использовании" else "Allow while using app"
     )
 
     AppPermissionDomain.CONTACTS -> PermissionCopy(

@@ -56,6 +56,7 @@ fun ShieldOrbView(
     size: Dp = 140.dp,
     pulseCount: Int = 0,
     errorCount: Int = 0,
+    shaderScale: Float = 0.54f,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -86,7 +87,8 @@ fun ShieldOrbView(
             ShieldOrbRenderState(
                 palette = palette,
                 lastPulseMs = lastPulseMs,
-                lastErrorMs = lastErrorMs
+                lastErrorMs = lastErrorMs,
+                shaderScale = shaderScale
             )
         )
     }
@@ -94,7 +96,8 @@ fun ShieldOrbView(
         ShieldOrbRenderState(
             palette = palette,
             lastPulseMs = lastPulseMs,
-            lastErrorMs = lastErrorMs
+            lastErrorMs = lastErrorMs,
+            shaderScale = shaderScale
         )
     )
 
@@ -146,7 +149,8 @@ fun ShieldOrbView(
 private data class ShieldOrbRenderState(
     val palette: ShieldOrbPalette,
     val lastPulseMs: Long,
-    val lastErrorMs: Long
+    val lastErrorMs: Long,
+    val shaderScale: Float = 0.54f
 )
 
 @Composable
@@ -358,7 +362,7 @@ private class ShieldOrbGlThread(
 
             GLES20.glUniform2f(sizeLoc, w.toFloat(), h.toFloat())
             GLES20.glUniform1f(timeLoc, orbTime)
-            GLES20.glUniform1f(scaleLoc, 0.54f)
+            GLES20.glUniform1f(scaleLoc, renderState.shaderScale)
             val bg = palette.backgroundColor
             GLES20.glUniform3f(bgLoc, bg.red, bg.green, bg.blue)
             GLES20.glUniform3fv(colorLoc, 6, colors, 0)

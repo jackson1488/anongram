@@ -96,7 +96,6 @@ fun ContactsScreen(
     val serverResults by viewModel.serverResults.collectAsState()
 
     var isSearchExpanded by remember { mutableStateOf(false) }
-    var isNewContactOpen by remember { mutableStateOf(false) }
     var isMyQrOpen by remember { mutableStateOf(false) }
     var exchangeInitialTab by remember { mutableStateOf<ContactExchangeTab?>(null) }
     var previewServerProfile by remember { mutableStateOf<VerifiedContactProfile?>(null) }
@@ -112,12 +111,11 @@ fun ContactsScreen(
     }
     val myPublicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
 
-    BackHandler(enabled = isMyQrOpen || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null || isNewContactOpen) {
+    BackHandler(enabled = isMyQrOpen || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null) {
         when {
             previewServerProfile != null -> previewServerProfile = null
             exchangeInitialTab != null -> exchangeInitialTab = null
             isMyQrOpen -> isMyQrOpen = false
-            isNewContactOpen -> isNewContactOpen = false
             isSearchExpanded -> {
                 viewModel.clearSearch()
                 isSearchExpanded = false
@@ -256,7 +254,6 @@ fun ContactsScreen(
                     item(key = "add_contact") {
                         AddContactCard(
                             onOpenSearch = { isSearchExpanded = true },
-                            onAddNewContact = { isNewContactOpen = true },
                             onOpenExchange = { exchangeInitialTab = ContactExchangeTab.NEARBY }
                         )
                     }
@@ -382,18 +379,7 @@ fun ContactsScreen(
             Text(qrCenterStrings.contactsShowMyQrButton, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
 
-        if (isNewContactOpen) {
-            NewContactScreen(
-                onBack = { isNewContactOpen = false },
-                onCreate = { first, last, _, _ ->
-                    val fullName = listOf(first, last).filter { it.isNotBlank() }.joinToString(" ")
-                    viewModel.addContact(fullName)
-                    isNewContactOpen = false
-                }
-            )
-        }
-
-        // Показ моего QR (унаследованный от Настроек QR, плавно снизу вверх, возврат в Контакты)
+        // Показ моего QR (полноэкранный экран от Настроек QR, плавно снизу вверх, возврат в Контакты)
         AnimatedVisibility(
             visible = isMyQrOpen,
             enter = slideInVertically { it } + fadeIn(),

@@ -61,7 +61,7 @@ fun NewContactScreen(
     statusText: String? = null,
     isEditMode: Boolean = false,
     onBack: () -> Unit,
-    onCreate: (firstName: String, lastName: String, sharePhone: Boolean, note: String) -> Unit,
+    onCreate: (firstName: String, lastName: String, note: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -134,7 +134,7 @@ fun NewContactScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(if (canSubmit) scheme.accent else scheme.accent.copy(alpha = 0.42f))
                         .clickable(enabled = canSubmit) {
-                            onCreate(firstName.trim(), lastName.trim(), false, note.trim())
+                            onCreate(firstName.trim(), lastName.trim(), note.trim())
                         }
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center

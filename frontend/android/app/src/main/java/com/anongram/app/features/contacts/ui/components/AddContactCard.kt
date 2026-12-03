@@ -40,7 +40,6 @@ import com.anongram.app.features.nearby.i18n.NearbyI18n
 internal fun AddContactCard(
     onOpenQr: () -> Unit = {},
     onOpenSearch: () -> Unit,
-    onAddNewContact: (() -> Unit)? = null,
     onOpenExchange: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -63,15 +62,6 @@ internal fun AddContactCard(
                 subtitle = nearbyStrings.addByQrOrNearbySubtitle,
                 accent = scheme.accent,
                 onClick = onOpenExchange
-            )
-        }
-        if (onAddNewContact != null) {
-            AddContactRow(
-                icon = Icons.Outlined.PersonAdd,
-                title = "Добавить контакт",
-                subtitle = "Создать контакт вручную",
-                accent = scheme.accent,
-                onClick = onAddNewContact
             )
         }
         AddContactRow(

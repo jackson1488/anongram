@@ -12,7 +12,10 @@ data class Contact(
     val isSasVerified: Boolean = false,
     val handle: String? = null,
     val bio: String? = null,
-    val publicIdHex: String = ""
+    val publicIdHex: String = "",
+    val note: String = "",
+    val avatarUri: String? = null,
+    val avatarResId: Int? = null
 ) {
     val monogram: String
         get() = name.split(" ")

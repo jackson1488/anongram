@@ -601,14 +601,18 @@ fun AttachSheetContent(
                     AttachTabBar(
                         selectedTab = sheetState.selectedTab,
                         onSelectTab = { newTab ->
-                            permissionGate.require(
-                                com.anongram.app.core.permissions.permissionDomainForAttachTab(newTab.name)
-                            ) {
+                            val switchAction = {
                                 val wasFullLocation = (sheetState.selectedTab == AttachTab.LOCATION && dragState.offsetPx <= H * 0.08f)
                                 sheetState.selectedTab = newTab
                                 if (wasFullLocation && newTab != AttachTab.LOCATION) {
                                     dragState.animateTo(dragState.halfOffset, 260)
                                 }
+                            }
+                            val domain = com.anongram.app.core.permissions.permissionDomainForAttachTab(newTab.name)
+                            if (domain == null) {
+                                switchAction()
+                            } else {
+                                permissionGate.require(domain) { switchAction() }
                             }
                         },
                         visible = !isSingleReplaceMode,

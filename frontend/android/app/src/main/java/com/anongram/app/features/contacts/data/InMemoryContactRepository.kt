@@ -46,7 +46,10 @@ class InMemoryContactRepository : ContactRepository {
                                 isSasVerified = obj.optBoolean("isSasVerified", false),
                                 handle = obj.optString("handle").takeIf { it.isNotBlank() },
                                 bio = obj.optString("bio").takeIf { it.isNotBlank() },
-                                publicIdHex = obj.optString("publicIdHex", "")
+                                publicIdHex = obj.optString("publicIdHex", ""),
+                                note = obj.optString("note", ""),
+                                avatarUri = obj.optString("avatarUri").takeIf { it.isNotBlank() },
+                                avatarResId = obj.optInt("avatarResId", 0).takeIf { it != 0 }
                             )
                         }
                     }
@@ -74,6 +77,19 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
+        fun findByKeyOrId(key: String): Contact? {
+            ensureLoaded()
+            val clean = key.trim()
+            if (clean.isBlank()) return null
+            return synchronized(sharedLock) {
+                sharedContacts.firstOrNull {
+                    it.id.equals(clean, ignoreCase = true) ||
+                        (it.publicIdHex.isNotBlank() && it.publicIdHex.equals(clean, ignoreCase = true)) ||
+                        it.fingerprint.equals(clean, ignoreCase = true)
+                }
+            }
+        }
+
         private fun persistLocked() {
             val ctx = DevModeStore.getAppContextOrNull() ?: return
             val arr = JSONArray()
@@ -88,6 +104,9 @@ class InMemoryContactRepository : ContactRepository {
                         .put("handle", c.handle.orEmpty())
                         .put("bio", c.bio.orEmpty())
                         .put("publicIdHex", c.publicIdHex)
+                        .put("note", c.note)
+                        .put("avatarUri", c.avatarUri.orEmpty())
+                        .put("avatarResId", c.avatarResId ?: 0)
                 )
             }
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

@@ -1,5 +1,6 @@
 package com.anongram.app.features.contacts.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,7 +36,7 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.theme.NeonEmerald
 import com.anongram.app.features.contacts.common.Contact
 
-/** Строка контакта: монограмма, имя, отпечаток, бейдж SAS-верификации. */
+/** Строка контакта: реальный аватар/монограмма, имя, отпечаток, заметка и SAS-бейдж. */
 @Composable
 internal fun ContactListItem(
     contact: Contact,
@@ -59,12 +63,21 @@ internal fun ContactListItem(
                 .border(1.dp, scheme.accent.copy(alpha = 0.75f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = contact.monogram,
-                fontWeight = FontWeight.Bold,
-                color = scheme.textPrimary,
-                fontSize = 15.sp
-            )
+            if (contact.avatarResId != null) {
+                Image(
+                    painter = painterResource(id = contact.avatarResId),
+                    contentDescription = contact.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = contact.monogram,
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.textPrimary,
+                    fontSize = 15.sp
+                )
+            }
         }
 
         Spacer(modifier = Modifier.width(14.dp))
@@ -89,12 +102,27 @@ internal fun ContactListItem(
                     )
                 }
             }
+            if (contact.note.isNotBlank()) {
+                Spacer(modifier = Modifier.size(2.dp))
+                Text(
+                    text = contact.note,
+                    color = scheme.accent,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.size(3.dp))
             Text(
-                text = contact.fingerprint,
+                text = listOfNotNull(
+                    contact.handle?.takeIf { it.isNotBlank() },
+                    contact.fingerprint.takeIf { it.isNotBlank() }
+                ).joinToString(" • ").ifBlank { contact.fingerprint },
                 color = scheme.textSecondary,
                 fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

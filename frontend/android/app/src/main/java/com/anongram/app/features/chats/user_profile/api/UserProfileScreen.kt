@@ -882,13 +882,33 @@ fun UserProfileScreen(
                         .fillMaxSize()
                         .zIndex(50f)
                 ) {
+                    val savedExisting = remember(session.id, session.fingerprint) {
+                        com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(session.id)
+                            ?: com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(session.fingerprint)
+                    }
                     com.anongram.app.features.contacts.ui.NewContactScreen(
-                        initialFirstName = session.title,
+                        initialFirstName = savedExisting?.name ?: session.title,
+                        initialNote = savedExisting?.note.orEmpty(),
                         avatarResId = session.avatarResId,
                         statusText = if (session.isOnline) strings.online else strings.lastSeenRecently,
                         isEditMode = isEditContactMode,
                         onBack = { isNewContactSheetOpen = false },
-                        onCreate = { _, _, _, _ ->
+                        onCreate = { firstName, lastName, note ->
+                            val fullName = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+                            com.anongram.app.features.contacts.data.InMemoryContactRepository.upsertSavedContact(
+                                com.anongram.app.features.contacts.common.Contact(
+                                    id = session.id,
+                                    name = fullName.ifBlank { session.title },
+                                    fingerprint = session.fingerprint.ifBlank { session.id },
+                                    isOnline = session.isOnline,
+                                    isSasVerified = true,
+                                    handle = username?.takeIf { it.isNotBlank() },
+                                    bio = bio?.takeIf { it.isNotBlank() },
+                                    publicIdHex = session.id,
+                                    note = note,
+                                    avatarResId = session.avatarResId
+                                )
+                            )
                             isNewContactSheetOpen = false
                             addedToContactsLocal = true
                             onAddContact?.invoke()

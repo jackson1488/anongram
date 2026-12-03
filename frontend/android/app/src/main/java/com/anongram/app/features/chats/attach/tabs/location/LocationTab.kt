@@ -10,9 +10,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,13 +37,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.LocationOn
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.text.style.TextAlign
+import com.anongram.app.core.i18n.AppLanguage
+import com.anongram.app.core.i18n.LanguageSettingsStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,6 +101,9 @@ fun LocationTab(
     var hasPermission by remember {
         mutableStateOf(PermissionUtils.hasLocationPermission(context))
     }
+    var skippedOptionalLocationPrompt by remember { mutableStateOf(false) }
+    val lang by LanguageSettingsStore.language.collectAsState()
+    val isRu = lang == AppLanguage.RU
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -422,6 +436,102 @@ fun LocationTab(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+        }
+
+        // Опциональная карточка запроса GPS: показывается только если нет разрешения и пользователь не пропустил
+        if (!hasPermission && !skippedOptionalLocationPrompt) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.overlayScrim)
+                    .clickable(enabled = false, onClick = {}),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = scheme.surface,
+                    border = BorderStroke(1.dp, scheme.islandBorder),
+                    shadowElevation = 18.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(scheme.accent.copy(alpha = 0.16f))
+                                .border(1.2.dp, scheme.accent, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.LocationOn,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Text(
+                            text = if (isRu) "Доступ к геолокации" else "Location access",
+                            color = scheme.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = if (isRu) {
+                                "Разрешите доступ к геолокации при использовании приложения — это опционально, точку можно выбрать на карте и вручную."
+                            } else {
+                                "Allow location access while using the app — optional, you can still pick any point on the map manually."
+                            },
+                            color = scheme.textSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Button(
+                            onClick = { launcher.launch(PermissionUtils.getLocationPermissions()) },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.accent,
+                                contentColor = scheme.onAccent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                        ) {
+                            Text(
+                                text = if (isRu) "Разрешить при использовании" else "Allow while using app",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.5.sp
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { skippedOptionalLocationPrompt = true },
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, scheme.islandBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                        ) {
+                            Text(
+                                text = if (isRu) "Выбрать на карте вручную" else "Pick on map manually",
+                                color = scheme.textSecondary,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                    }
                 }
             }
         }
