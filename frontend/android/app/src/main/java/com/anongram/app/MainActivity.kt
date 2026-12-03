@@ -313,6 +313,9 @@ class MainActivity : FragmentActivity() {
                                             }
                                         )
                                 ) {
+                                val activeAccountId by com.anongram.app.features.auth.data.MultiAccountStore
+                                    .activeAccountId.collectAsState()
+                                androidx.compose.runtime.key(activeAccountId ?: "default") {
                                     MainAppShell(
                                         themeController = themeController,
                                         widthSizeClass = windowSizeClass.widthSizeClass,
@@ -322,6 +325,7 @@ class MainActivity : FragmentActivity() {
                                         },
                                         onAddAccount = { isAddingAccount = true }
                                     )
+                                }
                                 }
 
                                 if (shouldBlurRecents) {

@@ -160,31 +160,47 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
     override suspend fun hasMoreOlder(sessionId: String): Boolean =
         (olderPagesLeft[sessionId] ?: 0) > 0
 
+    private val persistLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     private fun persistWithMediaEncryption(sessionId: String, message: ChatMessage) {
-        val ctx = AnonGramEncryptedDb.getAppContextOrNull()
-        val encryptedAtt = if (ctx != null && message.attachment != null) {
-            com.anongram.app.features.chats.media.data.MediaVaultManager.encryptAttachment(
-                ctx, sessionId, message.attachment
-            )
-        } else {
-            message.attachment
-        }
-        val finalMsg = if (encryptedAtt != message.attachment) {
-            message.copy(attachment = encryptedAtt).also { vaulted ->
-                synchronized(threads) {
-                    val list = threads[sessionId]
-                    val idx = list?.indexOfFirst { it.id == vaulted.id } ?: -1
-                    if (list != null && idx >= 0) {
-                        list[idx] = vaulted
+        val lock = persistLocks.computeIfAbsent(message.id) { Any() }
+        synchronized(lock) {
+            val latest = synchronized(threads) {
+                threads[sessionId]?.firstOrNull { it.id == message.id }
+            }
+            val sourceMsg = if (latest != null && latest.attachment != message.attachment &&
+                latest.attachment.toString().contains("vault://") &&
+                !message.attachment.toString().contains("vault://")
+            ) {
+                message.copy(attachment = latest.attachment)
+            } else {
+                message
+            }
+            val ctx = AnonGramEncryptedDb.getAppContextOrNull()
+            val encryptedAtt = if (ctx != null && sourceMsg.attachment != null) {
+                com.anongram.app.features.chats.media.data.MediaVaultManager.encryptAttachment(
+                    ctx, sessionId, sourceMsg.attachment
+                )
+            } else {
+                sourceMsg.attachment
+            }
+            val finalMsg = if (encryptedAtt != sourceMsg.attachment) {
+                sourceMsg.copy(attachment = encryptedAtt).also { vaulted ->
+                    synchronized(threads) {
+                        val list = threads[sessionId]
+                        val idx = list?.indexOfFirst { it.id == vaulted.id } ?: -1
+                        if (list != null && idx >= 0) {
+                            list[idx] = vaulted
+                        }
                     }
                 }
+            } else {
+                sourceMsg
             }
-        } else {
-            message
+            ChatsDbDao.upsertMessage(sessionId, finalMsg)
+            _updatesFlow.tryEmit(sessionId)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageUpsert(sessionId, finalMsg)
         }
-        ChatsDbDao.upsertMessage(sessionId, finalMsg)
-        _updatesFlow.tryEmit(sessionId)
-        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageUpsert(sessionId, finalMsg)
     }
 
     override suspend fun addMessage(sessionId: String, message: ChatMessage) {

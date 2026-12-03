@@ -444,6 +444,8 @@ object MediaVaultManager {
         }
     }
 
+    private val recentUriVaultDedup = java.util.concurrent.ConcurrentHashMap<String, Pair<String, Long>>()
+
     fun encryptFromUri(
         context: Context,
         chatId: String,
@@ -454,6 +456,14 @@ object MediaVaultManager {
         if (uriString.isNullOrBlank()) return uriString
         if (uriString.startsWith(VAULT_URI_PREFIX) || uriString.startsWith("android.resource://")) {
             return uriString
+        }
+        val dedupKey = "$chatId|${category.name}|$uriString"
+        val nowMs = System.currentTimeMillis()
+        recentUriVaultDedup[dedupKey]?.let { (cachedVaultUri, ts) ->
+            val cachedId = extractFileId(cachedVaultUri)
+            if (nowMs - ts < 30_000L && cachedId != null && getIndexedMetadata(cachedId) != null) {
+                return cachedVaultUri
+            }
         }
         val appCtx = context.applicationContext
         val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return uriString
@@ -506,7 +516,9 @@ object MediaVaultManager {
         }
         if (entry != null) {
             runCatching { tempCacheFile?.delete() }
-            return "$VAULT_URI_PREFIX${entry.fileId}"
+            val resultUri = "$VAULT_URI_PREFIX${entry.fileId}"
+            recentUriVaultDedup[dedupKey] = resultUri to System.currentTimeMillis()
+            return resultUri
         }
         return uriString
     }

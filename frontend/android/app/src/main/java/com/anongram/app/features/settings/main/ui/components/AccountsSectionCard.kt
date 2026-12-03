@@ -243,11 +243,6 @@ fun AccountsSectionCard(
             exit = shrinkVertically() + fadeOut()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(
-                    color = scheme.divider,
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
-                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

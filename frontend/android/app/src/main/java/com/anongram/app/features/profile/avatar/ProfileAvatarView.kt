@@ -168,114 +168,126 @@ fun ProfileAvatarView(
                 }
 
                 if (playVideo) {
-                    var player by remember(avatar.uriString, fitInside) { mutableStateOf<MediaPlayer?>(null) }
-                    AndroidView(
-                        factory = { ctx ->
-                            var videoW = 0f
-                            var videoH = 0f
-                            fun TextureView.applyAspectMatrix(viewW: Int, viewH: Int) {
-                                if (videoW <= 0f || videoH <= 0f || viewW <= 0 || viewH <= 0) return
-                                val viewRatio = viewW.toFloat() / viewH.toFloat()
-                                val videoRatio = videoW / videoH
-                                val sx: Float
-                                val sy: Float
-                                if (fitInside) {
-                                    // Полный экран: оригинальные пропорции видео (Fit / Letterbox) без растяжения
-                                    sx = if (videoRatio < viewRatio) videoRatio / viewRatio else 1f
-                                    sy = if (videoRatio > viewRatio) viewRatio / videoRatio else 1f
-                                } else {
-                                    // Шапка профиля: аккуратный Center-Crop без растягивания
-                                    sx = if (videoRatio > viewRatio) videoRatio / viewRatio else 1f
-                                    sy = if (videoRatio < viewRatio) viewRatio / videoRatio else 1f
-                                }
-                                val m = Matrix()
-                                m.setScale(sx, sy, viewW / 2f, viewH / 2f)
-                                setTransform(m)
-                            }
-                            TextureView(ctx).apply {
-                                isOpaque = false
-                                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                    override fun onSurfaceTextureAvailable(
-                                        st: android.graphics.SurfaceTexture,
-                                        w: Int,
-                                        h: Int
-                                    ) {
-                                        val mp = MediaPlayer().apply {
-                                            runCatching {
-                                                val vaultDs = com.anongram.app.features.transfer.RelayMediaTransferManager
-                                                    .openStreamingOrVaultDataSource(ctx, avatar.uriString)
-                                                if (vaultDs != null) {
-                                                    setDataSource(vaultDs)
-                                                } else {
-                                                    setDataSource(ctx, avatar.uri)
-                                                }
-                                                setSurface(android.view.Surface(st))
-                                                setVolume(0f, 0f)
-                                                isLooping = true
-                                                setOnPreparedListener { prepared ->
-                                                    videoW = prepared.videoWidth.toFloat()
-                                                    videoH = prepared.videoHeight.toFloat()
-                                                    applyAspectMatrix(width.takeIf { it > 0 } ?: w, height.takeIf { it > 0 } ?: h)
-                                                    if (avatar.trimStartMs > 0L) {
-                                                        prepared.seekTo(avatar.trimStartMs.toInt())
-                                                    }
-                                                    prepared.start()
-                                                }
-                                                prepareAsync()
-                                            }
-                                        }
-                                        player = mp
-                                    }
-
-                                    override fun onSurfaceTextureSizeChanged(
-                                        st: android.graphics.SurfaceTexture,
-                                        w: Int,
-                                        h: Int
-                                    ) {
-                                        applyAspectMatrix(w, h)
-                                    }
-
-                                    override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-                                        runCatching { player?.release() }
-                                        player = null
-                                        return true
-                                    }
-
-                                    override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) = Unit
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                if (!fitInside) {
-                                    scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
-                                    scaleY = avatar.zoom
-                                    translationX = avatar.panX * size.width
-                                    translationY = avatar.panY * size.height
-                                    rotationZ = avatar.rotationDegrees.toFloat()
-                                }
-                            }
-                    )
-
-                    LaunchedEffect(player, avatar.trimStartMs, avatar.trimEndMs) {
-                        val mp = player ?: return@LaunchedEffect
-                        val start = avatar.trimStartMs.toInt()
-                        val end = avatar.trimEndMs.coerceAtLeast(avatar.trimStartMs + 500L).toInt()
-                        while (true) {
-                            delay(150)
-                            runCatching {
-                                if (mp.isPlaying && mp.currentPosition >= end) {
-                                    mp.seekTo(start)
-                                }
-                            }
+                    var playablePath by remember(avatar.uriString) { mutableStateOf<String?>(null) }
+                    LaunchedEffect(avatar.uriString) {
+                        playablePath = withContext(Dispatchers.IO) {
+                            resolvePlayableAvatarVideoFile(context, avatar.uriString, avatar.uri)?.absolutePath
                         }
                     }
 
-                    DisposableEffect(avatar.uriString, fitInside) {
-                        onDispose {
-                            runCatching { player?.release() }
-                            player = null
+                    val localVideoPath = playablePath
+                    if (localVideoPath != null) {
+                        var player by remember(localVideoPath, fitInside) { mutableStateOf<MediaPlayer?>(null) }
+                        var surfaceRef by remember(localVideoPath, fitInside) { mutableStateOf<android.view.Surface?>(null) }
+                        AndroidView(
+                            factory = { ctx ->
+                                var videoW = 0f
+                                var videoH = 0f
+                                fun TextureView.applyAspectMatrix(viewW: Int, viewH: Int) {
+                                    if (videoW <= 0f || videoH <= 0f || viewW <= 0 || viewH <= 0) return
+                                    val viewRatio = viewW.toFloat() / viewH.toFloat()
+                                    val videoRatio = videoW / videoH
+                                    val sx: Float
+                                    val sy: Float
+                                    if (fitInside) {
+                                        // Полный экран: оригинальные пропорции видео (Fit / Letterbox) без растяжения
+                                        sx = if (videoRatio < viewRatio) videoRatio / viewRatio else 1f
+                                        sy = if (videoRatio > viewRatio) viewRatio / videoRatio else 1f
+                                    } else {
+                                        // Шапка профиля: аккуратный Center-Crop без растягивания
+                                        sx = if (videoRatio > viewRatio) videoRatio / viewRatio else 1f
+                                        sy = if (videoRatio < viewRatio) viewRatio / videoRatio else 1f
+                                    }
+                                    val m = Matrix()
+                                    m.setScale(sx, sy, viewW / 2f, viewH / 2f)
+                                    setTransform(m)
+                                }
+                                TextureView(ctx).apply {
+                                    isOpaque = false
+                                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                        override fun onSurfaceTextureAvailable(
+                                            st: android.graphics.SurfaceTexture,
+                                            w: Int,
+                                            h: Int
+                                        ) {
+                                            val surf = android.view.Surface(st)
+                                            surfaceRef = surf
+                                            val mp = MediaPlayer().apply {
+                                                runCatching {
+                                                    setDataSource(localVideoPath)
+                                                    setSurface(surf)
+                                                    setVolume(0f, 0f)
+                                                    isLooping = true
+                                                    setOnErrorListener { _, _, _ -> true }
+                                                    setOnPreparedListener { prepared ->
+                                                        videoW = prepared.videoWidth.toFloat()
+                                                        videoH = prepared.videoHeight.toFloat()
+                                                        applyAspectMatrix(width.takeIf { it > 0 } ?: w, height.takeIf { it > 0 } ?: h)
+                                                        if (avatar.trimStartMs > 0L) {
+                                                            prepared.seekTo(avatar.trimStartMs.toInt())
+                                                        }
+                                                        prepared.start()
+                                                    }
+                                                    prepareAsync()
+                                                }
+                                            }
+                                            player = mp
+                                        }
+
+                                        override fun onSurfaceTextureSizeChanged(
+                                            st: android.graphics.SurfaceTexture,
+                                            w: Int,
+                                            h: Int
+                                        ) {
+                                            applyAspectMatrix(w, h)
+                                        }
+
+                                        override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
+                                            runCatching { player?.release() }
+                                            runCatching { surfaceRef?.release() }
+                                            player = null
+                                            surfaceRef = null
+                                            return true
+                                        }
+
+                                        override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) = Unit
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    if (!fitInside) {
+                                        scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
+                                        scaleY = avatar.zoom
+                                        translationX = avatar.panX * size.width
+                                        translationY = avatar.panY * size.height
+                                        rotationZ = avatar.rotationDegrees.toFloat()
+                                    }
+                                }
+                        )
+
+                        LaunchedEffect(player, avatar.trimStartMs, avatar.trimEndMs) {
+                            val mp = player ?: return@LaunchedEffect
+                            val start = avatar.trimStartMs.toInt()
+                            val end = avatar.trimEndMs.coerceAtLeast(avatar.trimStartMs + 500L).toInt()
+                            while (true) {
+                                delay(150)
+                                runCatching {
+                                    if (mp.isPlaying && mp.currentPosition >= end) {
+                                        mp.seekTo(start)
+                                    }
+                                }
+                            }
+                        }
+
+                        DisposableEffect(localVideoPath, fitInside) {
+                            onDispose {
+                                runCatching { player?.release() }
+                                runCatching { surfaceRef?.release() }
+                                player = null
+                                surfaceRef = null
+                            }
                         }
                     }
                 }
@@ -370,7 +382,7 @@ private fun decodeRotatedBitmap(bytes: ByteArray): Bitmap? {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
     var sample = 1
-    while (maxDim / sample > 1024) {
+    while (maxDim / sample > 1600) {
         sample *= 2
     }
     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -438,3 +450,29 @@ internal fun extractAvatarVideoFrameBitmap(
         runCatching { retriever.release() }
     }
 }
+
+private fun resolvePlayableAvatarVideoFile(
+    context: Context,
+    uriString: String,
+    uri: Uri
+): java.io.File? = runCatching {
+    val cacheFile = java.io.File(context.cacheDir, "avatar_vid_${uriString.hashCode().toUInt()}.mp4")
+    if (cacheFile.exists() && cacheFile.length() > 1024L) {
+        return@runCatching cacheFile
+    }
+    val vaultId = MediaVaultManager.extractFileId(uriString)
+    if (vaultId != null) {
+        val bytes = MediaVaultManager.decryptToBytes(vaultId, cacheInRam = false, maxBytes = 64 * 1024 * 1024)
+            ?: return@runCatching null
+        cacheFile.writeBytes(bytes)
+        return@runCatching cacheFile
+    }
+    if (uri.scheme == "file" || uri.scheme == null) {
+        val f = java.io.File(uri.path ?: return@runCatching null)
+        if (f.exists() && f.length() > 0L) return@runCatching f
+    }
+    context.contentResolver.openInputStream(uri)?.use { inp ->
+        cacheFile.outputStream().use { out -> inp.copyTo(out) }
+    }
+    if (cacheFile.exists() && cacheFile.length() > 0L) cacheFile else null
+}.getOrNull()

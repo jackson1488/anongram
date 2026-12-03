@@ -49,7 +49,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -106,7 +111,8 @@ fun StorageUsageScreen(
     onOpenChatStorage: (ChatStorageSummary) -> Unit,
     onShowInChat: (String) -> Unit,
     onPreviewEntry: (IndexedMediaEntry) -> Unit,
-    onClearDatabaseConfirmed: () -> Unit
+    onClearDatabaseConfirmed: () -> Unit,
+    onPlayAudioEntry: (IndexedMediaEntry) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -116,9 +122,12 @@ fun StorageUsageScreen(
     val isRu = lang == AppLanguage.RU
 
     val settings by AutoDownloadPreferences.state.collectAsState()
-    var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet()) }
+    var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet() - StorageBucket.MODULES) }
     var isOtherExpanded by remember { mutableStateOf(false) }
     var selectedFileIds by remember { mutableStateOf(emptySet<String>()) }
+    var selectedModuleIds by remember { mutableStateOf(emptySet<String>()) }
+    var selectedTabKey by remember { mutableIntStateOf(STORAGE_TAB_CHATS) }
+    var tabsOffsetYInColumn by remember { mutableFloatStateOf(Float.MAX_VALUE) }
     var overflowOpen by remember { mutableStateOf(false) }
     var confirmClearDbOpen by remember { mutableStateOf(false) }
     var ttlPickerForGroup by remember { mutableStateOf<Boolean?>(null) }
@@ -131,7 +140,7 @@ fun StorageUsageScreen(
     val formattedTotal = StorageUsageManager.formatSize(totalBytes, isRu)
     val totalParts = formattedTotal.split(" ")
 
-    val topBuckets = listOf(StorageBucket.VIDEO, StorageBucket.OTHER_CACHE, StorageBucket.MUSIC)
+    val topBuckets = listOf(StorageBucket.VIDEO, StorageBucket.MODULES, StorageBucket.OTHER_CACHE, StorageBucket.MUSIC)
     val otherSubBuckets = listOf(
         StorageBucket.FILES,
         StorageBucket.PHOTOS,
@@ -144,7 +153,12 @@ fun StorageUsageScreen(
     val selectedBucketsBytes = checkedBuckets.sumOf { report.bytesByBucket[it] ?: 0L }
     val selectedFilesBytes = report.allEntriesNewestFirst
         .filter { it.fileId in selectedFileIds }
-        .sumOf { it.sizeBytes }
+        .sumOf { it.sizeBytes } +
+        report.installedModules
+            .filter { it.id in selectedModuleIds }
+            .sumOf { it.sizeBytes }
+    val totalSelectedCount = selectedFileIds.size + selectedModuleIds.size
+    val hasAnySelection = totalSelectedCount > 0
 
     val maxCacheIndex = when (settings.maxCacheGb) {
         5 -> 0
@@ -167,11 +181,17 @@ fun StorageUsageScreen(
         derivedStateOf { (scrollState.value / 140f).coerceIn(0f, 1f) }
     }
     val animatedHeaderAlpha by animateFloatAsState(
-        targetValue = if (selectedFileIds.isNotEmpty()) 1f else headerScrollFraction,
+        targetValue = if (hasAnySelection) 1f else headerScrollFraction,
         label = "storageHeaderAlpha"
     )
+    val isTabsPinned by remember {
+        derivedStateOf { scrollState.value > 0 && scrollState.value.toFloat() >= (tabsOffsetYInColumn - 140f) }
+    }
+    val mainTabKeys = remember {
+        listOf(STORAGE_TAB_CHATS, STORAGE_TAB_MEDIA, STORAGE_TAB_FILES, STORAGE_TAB_MUSIC, STORAGE_TAB_MODULES)
+    }
 
-    AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
+    AnonGramScreenSurface(modifier = Modifier.fillMaxSize(), applySystemBarsPadding = false) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
@@ -179,7 +199,7 @@ fun StorageUsageScreen(
                     .hazeSource(state = hazeState)
                     .verticalScroll(scrollState)
                     .safeStatusBarPadding()
-                    .padding(top = 10.dp, bottom = 28.dp, start = 14.dp, end = 14.dp)
+                    .padding(top = 8.dp, bottom = 36.dp, start = 14.dp, end = 14.dp)
             ) {
                 // Кольцевая диаграмма
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -475,43 +495,54 @@ fun StorageUsageScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // Вкладки Чаты / Медиа / Файлы / Музыка
-                CachedMediaBrowserSection(
-                    showChatsTab = true,
-                    chatSummaries = report.chatSummaries,
-                    entriesNewestFirst = report.allEntriesNewestFirst,
-                    selectedFileIds = selectedFileIds,
-                    isRu = isRu,
-                    onToggleSelectFile = { fid ->
-                        selectedFileIds = if (fid in selectedFileIds) selectedFileIds - fid else selectedFileIds + fid
-                    },
-                    onOpenChatStorage = onOpenChatStorage,
-                    onShowInChat = onShowInChat,
-                    onPreviewEntry = onPreviewEntry
-                )
+                // Вкладки Чаты / Медиа / Файлы / Музыка / Модули (при прокрутке вниз прилипают под шапкой!)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onGloballyPositioned { coords ->
+                            tabsOffsetYInColumn = coords.positionInParent().y
+                        }
+                ) {
+                    CachedMediaBrowserSection(
+                        showChatsTab = true,
+                        chatSummaries = report.chatSummaries,
+                        entriesNewestFirst = report.allEntriesNewestFirst,
+                        selectedFileIds = selectedFileIds,
+                        isRu = isRu,
+                        onToggleSelectFile = { fid ->
+                            selectedFileIds = if (fid in selectedFileIds) selectedFileIds - fid else selectedFileIds + fid
+                        },
+                        onOpenChatStorage = onOpenChatStorage,
+                        onShowInChat = onShowInChat,
+                        onPreviewEntry = onPreviewEntry,
+                        onPlayAudioEntry = onPlayAudioEntry,
+                        installedModules = report.installedModules,
+                        selectedModuleIds = selectedModuleIds,
+                        onToggleSelectModule = { mid ->
+                            selectedModuleIds = if (mid in selectedModuleIds) selectedModuleIds - mid else selectedModuleIds + mid
+                        },
+                        selectedTabKey = selectedTabKey,
+                        onSelectTabKey = { selectedTabKey = it },
+                        showInternalTabBar = !isTabsPinned
+                    )
+                }
             }
 
-            // Бесшовная стеклянная шапка по теме (Liquid Glass):
-            // - Обычный режим: ← слева | «Использование памяти» по центру | ⋮ справа
-            // - Режим выбора: ✕ слева | жирный объём сверху + кол-во файлов снизу | округлая кнопка «Очистить» справа (без нижней кнопки!)
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
+            // Бесшовная стеклянная шапка (точная высота как в SettingsGlassScaffold!) + плавающие липкие вкладки
+            AnonGramGlassHeaderColumn(
+                hazeState = hazeState,
+                glassBlurEnabled = animState.glassBlurEnabled,
+                scrollFraction = if (isTabsPinned) 1f else animatedHeaderAlpha,
+                modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                AnonGramGlassHeaderBackdrop(
-                    hazeState = hazeState,
-                    glassBlurEnabled = animState.glassBlurEnabled,
-                    scrollFraction = animatedHeaderAlpha,
-                    modifier = Modifier.matchParentSize()
-                )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .safeStatusBarPadding()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .height(48.dp)
                 ) {
-                    if (selectedFileIds.isNotEmpty()) {
+                    if (hasAnySelection) {
                         Row(
                             modifier = Modifier.align(Alignment.CenterStart),
                             verticalAlignment = Alignment.CenterVertically
@@ -520,7 +551,10 @@ fun StorageUsageScreen(
                                 modifier = Modifier
                                     .size(40.dp)
                                     .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
-                                    .clickable { selectedFileIds = emptySet() },
+                                    .clickable {
+                                        selectedFileIds = emptySet()
+                                        selectedModuleIds = emptySet()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -540,7 +574,7 @@ fun StorageUsageScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = strings.selectedFilesCount(selectedFileIds.size),
+                                    text = strings.selectedFilesCount(totalSelectedCount),
                                     color = scheme.textSecondary,
                                     fontSize = 12.sp,
                                     maxLines = 1
@@ -556,9 +590,15 @@ fun StorageUsageScreen(
                                 .clickable {
                                     scope.launch {
                                         withContext(Dispatchers.IO) {
-                                            MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                            if (selectedFileIds.isNotEmpty()) {
+                                                MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                            }
+                                            if (selectedModuleIds.isNotEmpty()) {
+                                                StorageUsageManager.deleteInstalledModules(context, selectedModuleIds)
+                                            }
                                         }
                                         selectedFileIds = emptySet()
+                                        selectedModuleIds = emptySet()
                                         Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
                                         onRefreshReport()
                                     }
@@ -591,11 +631,11 @@ fun StorageUsageScreen(
                             )
                         }
 
-                        if (animatedHeaderAlpha > 0.04f) {
+                        if (animatedHeaderAlpha > 0.04f || isTabsPinned) {
                             Text(
                                 text = strings.storageUsageTitle,
-                                color = scheme.textPrimary.copy(alpha = animatedHeaderAlpha),
-                                fontSize = 17.sp,
+                                color = scheme.textPrimary.copy(alpha = if (isTabsPinned) 1f else animatedHeaderAlpha),
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 modifier = Modifier.align(Alignment.Center)
@@ -631,6 +671,15 @@ fun StorageUsageScreen(
                         }
                     }
                 }
+                if (isTabsPinned) {
+                    StorageTabsPillBar(
+                        visibleTabKeys = mainTabKeys,
+                        activeTabKey = selectedTabKey,
+                        onSelectTabKey = { selectedTabKey = it },
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
             }
         }
     }

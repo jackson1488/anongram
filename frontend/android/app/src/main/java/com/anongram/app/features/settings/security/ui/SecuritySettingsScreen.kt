@@ -96,6 +96,7 @@ private enum class SecuritySubScreen {
 fun SecuritySettingsScreen(
     onBack: () -> Unit,
     openPasscodeCreateDirectly: Boolean = false,
+    onInnerScreenActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -133,6 +134,10 @@ fun SecuritySettingsScreen(
             ?: if (isRu) "через 1 мин." else "in 1 min"
         blurInRecents = prefs.getBoolean("key_blur_in_recents", true)
         twoFactorEnabled = prefs.getBoolean("key_two_factor_enabled", false)
+    }
+
+    LaunchedEffect(subScreen, pendingPasscodeMode) {
+        onInnerScreenActiveChange(subScreen != SecuritySubScreen.MAIN || pendingPasscodeMode != null)
     }
 
     if (pendingPasscodeMode != null) {

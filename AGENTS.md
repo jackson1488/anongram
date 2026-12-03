@@ -51,3 +51,8 @@
 
 ## 6. Целевая архитектура (ABI)
 - Собирать APK **только под `arm64-v8a`** (`abiFilters += listOf("arm64-v8a")` в `frontend/android/app/build.gradle.kts`), не включать `armeabi-v7a`, `x86`, `x86_64` без явного запроса.
+
+## 7. Анимации переходов между экранами (обязательно для всех новых экранов)
+- **Запрещено** переключать новые экраны и подэкраны голым `when (route)` без анимаций перехода.
+- Для всех новых подэкранов обязательно использовать переиспользуемый контейнер [`AnonGramSubScreenTransitionHost`](file:///home/jackson/anongram/frontend/android/app/src/main/java/com/anongram/app/core/navigation/AnonGramSubScreenTransitionHost.kt) (или единый движок `SettingsNavHost`), который автоматически подключает `PredictiveBackHandler` и все выбранные пользователем стили переходов из `AnimationsSettingsStore` (Spring Swipe, Cupertino Parallax, Scale/Fade, Instant).
+- Если подэкран имеет собственный вложенный экран (например, `SecuritySettingsScreen -> PASSCODE_SETTINGS`), обязательно пробрасывать `onInnerScreenActiveChange: (Boolean) -> Unit` в родительский `NavHost`, чтобы жест «Назад» возвращал на предыдущий подэкран, а не в корень настроек.

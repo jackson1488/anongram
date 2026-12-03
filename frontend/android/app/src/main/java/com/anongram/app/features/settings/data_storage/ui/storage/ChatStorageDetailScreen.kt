@@ -102,7 +102,8 @@ fun ChatStorageDetailScreen(
     onBack: () -> Unit,
     onChanged: () -> Unit,
     onShowInChat: (String) -> Unit,
-    onPreviewEntry: (IndexedMediaEntry) -> Unit
+    onPreviewEntry: (IndexedMediaEntry) -> Unit,
+    onPlayAudioEntry: (IndexedMediaEntry) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -389,7 +390,7 @@ fun ChatStorageDetailScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                 }
 
-                // Адаптивные вкладки Медиа / Файлы / Музыка этого чата
+                // Адаптивные вкладки Медиа / Файлы / Музыка / Голосовые этого чата (со свайпом!)
                 CachedMediaBrowserSection(
                     showChatsTab = false,
                     chatSummaries = emptyList(),
@@ -400,7 +401,8 @@ fun ChatStorageDetailScreen(
                         selectedFileIds = if (fid in selectedFileIds) selectedFileIds - fid else selectedFileIds + fid
                     },
                     onShowInChat = onShowInChat,
-                    onPreviewEntry = onPreviewEntry
+                    onPreviewEntry = onPreviewEntry,
+                    onPlayAudioEntry = onPlayAudioEntry
                 )
             }
 
@@ -410,12 +412,20 @@ fun ChatStorageDetailScreen(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .pointerInput(chat.chatId, totalHeightPx) {
+                        val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                         detectVerticalDragGestures(
-                            onDragStart = { animJob?.cancel() },
-                            onVerticalDrag = { _, delta ->
+                            onDragStart = {
+                                animJob?.cancel()
+                                velocityTracker.resetTracking()
+                            },
+                            onVerticalDrag = { change, delta ->
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
                                 offsetPx = (offsetPx + delta).coerceIn(0f, totalHeightPx)
                             },
-                            onDragEnd = { releaseSheet(0f) },
+                            onDragEnd = {
+                                val vy = runCatching { velocityTracker.calculateVelocity().y }.getOrDefault(0f)
+                                releaseSheet(vy)
+                            },
                             onDragCancel = { releaseSheet(0f) }
                         )
                     }

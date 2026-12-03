@@ -58,6 +58,8 @@ object StorageUsageManager {
                 byChat.getOrPut(entry.chatId) { mutableListOf() }.add(entry)
             }
         }
+        val installedModules = scanInstalledModules(context)
+        bucketTotals[StorageBucket.MODULES] = installedModules.sumOf { it.sizeBytes }
         bucketTotals[StorageBucket.OTHER_CACHE] = (bucketTotals[StorageBucket.OTHER_CACHE] ?: 0L) + base.cacheBytes
 
         val chatSummaries = byChat.map { (chatId, list) ->
@@ -93,13 +95,111 @@ object StorageUsageManager {
             deviceTotalBytes = deviceTotal,
             bytesByBucket = bucketTotals,
             chatSummaries = chatSummaries,
-            allEntriesNewestFirst = allEntries.filter { it.chatId != "__profile_avatar__" }
+            allEntriesNewestFirst = allEntries.filter { it.chatId != "__profile_avatar__" },
+            installedModules = installedModules
         )
+    }
+
+    fun scanInstalledModules(context: Context): List<com.anongram.app.features.settings.data_storage.domain.InstalledModuleStorageItem> {
+        val appCtx = context.applicationContext
+        val results = mutableListOf<com.anongram.app.features.settings.data_storage.domain.InstalledModuleStorageItem>()
+
+        // 1. Внешние пакеты (Whisper, Vosk, Офлайн-перевод) из filesDir/anongram_modules/<id>/
+        val modulesDir = File(appCtx.filesDir, "anongram_modules")
+        if (modulesDir.exists() && modulesDir.isDirectory) {
+            modulesDir.listFiles()?.forEach { child ->
+                val sz = dirSize(child)
+                if (sz > 1024L) {
+                    val spec = com.anongram.app.core.assets.ModuleAssetManifest.findById(child.name)
+                    results += com.anongram.app.features.settings.data_storage.domain.InstalledModuleStorageItem(
+                        id = "mod_ext_${child.name}",
+                        title = spec?.titleRu ?: child.name,
+                        subtitle = spec?.category?.name ?: "Module",
+                        path = child.absolutePath,
+                        sizeBytes = sz
+                    )
+                }
+            }
+        }
+
+        // 2. Нативные .so модули (llama, whisper, vosk, translate-kit)
+        val nativeDir = File(appCtx.filesDir, "native_libs/arm64-v8a")
+        if (nativeDir.exists() && nativeDir.isDirectory) {
+            nativeDir.listFiles()?.forEach { f ->
+                val sz = dirSize(f)
+                if (sz > 1024L) {
+                    results += com.anongram.app.features.settings.data_storage.domain.InstalledModuleStorageItem(
+                        id = "mod_so_${f.name}",
+                        title = f.name,
+                        subtitle = "Native Engine (.so)",
+                        path = f.absolutePath,
+                        sizeBytes = sz
+                    )
+                }
+            }
+        }
+
+        // 3. Локальные AI-модели (.gguf)
+        listOf("models", "ai_models", "local_ai", "gguf").forEach { dirName ->
+            val d = File(appCtx.filesDir, dirName)
+            if (d.exists() && d.isDirectory) {
+                d.listFiles()?.forEach { f ->
+                    val sz = dirSize(f)
+                    if (sz > 1024L) {
+                        results += com.anongram.app.features.settings.data_storage.domain.InstalledModuleStorageItem(
+                            id = "mod_ai_${dirName}_${f.name}",
+                            title = f.name,
+                            subtitle = "Local AI Model",
+                            path = f.absolutePath,
+                            sizeBytes = sz
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. ML Kit (переводчик / распознавание)
+        listOfNotNull(appCtx.noBackupFilesDir, appCtx.filesDir).forEach { root ->
+            root.listFiles()?.forEach { f ->
+                val nameLower = f.name.lowercase()
+                if (nameLower.contains("mlkit") || nameLower.contains("translate")) {
+                    val sz = dirSize(f)
+                    if (sz > 1024L) {
+                        results += com.anongram.app.features.settings.data_storage.domain.InstalledModuleStorageItem(
+                            id = "mod_mlkit_${f.absolutePath.hashCode()}",
+                            title = "ML Kit · ${f.name}",
+                            subtitle = "ML Kit / Translation",
+                            path = f.absolutePath,
+                            sizeBytes = sz
+                        )
+                    }
+                }
+            }
+        }
+
+        return results.sortedByDescending { it.sizeBytes }
+    }
+
+    fun deleteInstalledModules(context: Context, moduleIds: Set<String>) {
+        if (moduleIds.isEmpty()) return
+        val installed = scanInstalledModules(context)
+        installed.filter { it.id in moduleIds }.forEach { item ->
+            val f = File(item.path)
+            if (f.isDirectory) deleteChildren(f)
+            runCatching { f.delete() }
+        }
+        runCatching {
+            com.anongram.app.core.assets.ExternalAssetManager.getInstance(context).refreshAllStates()
+        }
     }
 
     fun clearSelectedBuckets(context: Context, buckets: Set<StorageBucket>): DetailedStorageReport {
         if (StorageBucket.OTHER_CACHE in buckets) {
             clearCache(context)
+        }
+        if (StorageBucket.MODULES in buckets) {
+            val allModIds = scanInstalledModules(context).map { it.id }.toSet()
+            deleteInstalledModules(context, allModIds)
         }
         val entries = MediaVaultManager.listAllIndexed(limit = 5000)
         val toDelete = entries.filter { bucketForEntry(it) in buckets }.map { it.fileId }

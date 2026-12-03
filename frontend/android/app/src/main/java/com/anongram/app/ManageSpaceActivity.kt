@@ -60,9 +60,9 @@ class ManageSpaceActivity : FragmentActivity() {
                     PasscodeLockOverlay(
                         mode = PasscodeScreenMode.UNLOCK,
                         subtitleOverride = if (isRu) {
-                            "Введите код-пароль, чтобы открыть «Данные и память»"
+                            "Введите код-пароль, чтобы открыть «Использование памяти»"
                         } else {
-                            "Enter passcode to open Data and Storage"
+                            "Enter passcode to open Storage Usage"
                         },
                         onSuccess = { isUnlocked = true },
                         onBack = { finish() }
@@ -71,6 +71,7 @@ class ManageSpaceActivity : FragmentActivity() {
                     DataStorageSettingsScreen(
                         onBack = { finish() },
                         allowClearAllLocalData = true,
+                        startInStorageUsage = true,
                         onAllLocalDataCleared = {
                             val restartIntent = Intent(this@ManageSpaceActivity, MainActivity::class.java).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)

@@ -272,15 +272,22 @@ fun SettingsNavHost(
         }
     }
 
+    var hasInnerSubScreen by remember { mutableStateOf(false) }
+    LaunchedEffect(currentRoute) {
+        if (currentRoute != SettingsRoute.Security) {
+            hasInnerSubScreen = false
+        }
+    }
+
     val isPureSwipeOrParallax = (navConfig.transitionType == TransitionType.SPRING_SWIPE ||
         navConfig.transitionType == TransitionType.CUPERTINO_PARALLAX) &&
         !navConfig.enableMiniCardCombo &&
         !navConfig.enablePredictiveBackCombo
     val usePredictiveBack = navConfig.transitionType != TransitionType.INSTANT && !isPureSwipeOrParallax
-    androidx.activity.compose.BackHandler(enabled = backStack.size > 1 && !showAvatarPickerSheet && !usePredictiveBack) {
+    androidx.activity.compose.BackHandler(enabled = backStack.size > 1 && !showAvatarPickerSheet && !hasInnerSubScreen && !usePredictiveBack) {
         popBack()
     }
-    PredictiveBackHandler(enabled = backStack.size > 1 && !showAvatarPickerSheet && usePredictiveBack) { backEvents ->
+    PredictiveBackHandler(enabled = backStack.size > 1 && !showAvatarPickerSheet && !hasInnerSubScreen && usePredictiveBack) { backEvents ->
         underlayRoute = backStack[backStack.lastIndex - 1]
         isExiting = true
         isPredictiveHolding = true
@@ -430,7 +437,8 @@ fun SettingsNavHost(
 
             SettingsRoute.Security -> {
                 SecuritySettingsScreen(
-                    onBack = popBack
+                    onBack = popBack,
+                    onInnerScreenActiveChange = { active -> hasInnerSubScreen = active }
                 )
             }
 

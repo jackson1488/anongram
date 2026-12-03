@@ -69,7 +69,10 @@ data class DataStorageStrings(
     val tabMedia: String,
     val tabFiles: String,
     val tabMusic: String,
+    val tabVoice: String,
+    val tabModules: String,
     val emptyMediaLabel: String,
+    val emptyModulesLabel: String,
     val selectAction: String,
     val showInChatAction: String,
     val clearSelectedAction: String,
@@ -151,7 +154,10 @@ object DataStorageI18n {
         tabMedia = "Медиа",
         tabFiles = "Файлы",
         tabMusic = "Музыка",
+        tabVoice = "Голосовые",
+        tabModules = "Модули",
         emptyMediaLabel = "Нет кэшированных файлов",
+        emptyModulesLabel = "Нет скачанных модулей",
         selectAction = "Выбрать",
         showInChatAction = "Показать в чате",
         clearSelectedAction = "Очистить",
@@ -183,6 +189,7 @@ object DataStorageI18n {
         bucketLabel = { b ->
             when (b) {
                 StorageBucket.VIDEO -> "Видео"
+                StorageBucket.MODULES -> "Модули"
                 StorageBucket.OTHER_CACHE -> "Прочее"
                 StorageBucket.MUSIC -> "Музыка"
                 StorageBucket.FILES -> "Файлы"
@@ -261,7 +268,10 @@ object DataStorageI18n {
         tabMedia = "Media",
         tabFiles = "Files",
         tabMusic = "Music",
+        tabVoice = "Voice",
+        tabModules = "Modules",
         emptyMediaLabel = "No cached files yet",
+        emptyModulesLabel = "No downloaded modules",
         selectAction = "Select",
         showInChatAction = "Show in Chat",
         clearSelectedAction = "Clear",
@@ -283,6 +293,7 @@ object DataStorageI18n {
         bucketLabel = { b ->
             when (b) {
                 StorageBucket.VIDEO -> "Videos"
+                StorageBucket.MODULES -> "Modules"
                 StorageBucket.OTHER_CACHE -> "Other"
                 StorageBucket.MUSIC -> "Music"
                 StorageBucket.FILES -> "Files"

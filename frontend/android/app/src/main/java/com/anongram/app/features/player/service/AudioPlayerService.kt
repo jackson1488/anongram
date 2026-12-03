@@ -168,17 +168,12 @@ class AudioPlayerService : Service() {
         }
 
         val largeIcon: Bitmap? = if (isVoice) {
-            val profileAvatarBmp = if (isOut && !identity?.avatarUri.isNullOrBlank()) {
-                runCatching {
-                    contentResolver.openInputStream(Uri.parse(identity!!.avatarUri))?.use {
-                        BitmapFactory.decodeStream(it)
-                    }
-                }.getOrNull()
-            } else null
-            profileAvatarBmp ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
+            val liveAvatarBmp = resolveLiveAvatarBitmap(isOut = isOut, chatId = track.chatId, fallbackUri = identity?.avatarUri)
+            liveAvatarBmp ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
         } else {
             track.albumArtBitmap
                 ?: AudioMetadataHelper.getCachedArt(track.uri.toString())
+                ?: resolveLiveAvatarBitmap(isOut = false, chatId = track.chatId, fallbackUri = null)
                 ?: AudioMetadataHelper.generateFallbackArt(title, artist)
         }
 
@@ -217,6 +212,35 @@ class AudioPlayerService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
+
+    private fun resolveLiveAvatarBitmap(isOut: Boolean, chatId: String, fallbackUri: String?): Bitmap? = runCatching {
+        if (isOut) {
+            com.anongram.app.features.profile.avatar.ProfileAvatarStore.ensureLoaded(this)
+            val myAv = com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
+            val bmp = when (myAv) {
+                is com.anongram.app.features.profile.avatar.ProfileAvatar.Photo ->
+                    com.anongram.app.features.profile.avatar.decodeAvatarBitmap(this, myAv.uriString)
+                is com.anongram.app.features.profile.avatar.ProfileAvatar.Video ->
+                    com.anongram.app.features.profile.avatar.extractAvatarVideoFrameBitmap(
+                        this, myAv.uriString, myAv.uri, myAv.thumbnailFrameMs
+                    )
+                else -> null
+            }
+            if (bmp != null) return@runCatching bmp
+            if (!fallbackUri.isNullOrBlank()) {
+                return@runCatching com.anongram.app.features.profile.avatar.decodeAvatarBitmap(this, fallbackUri)
+            }
+            return@runCatching null
+        }
+        if (chatId.isNotBlank()) {
+            val meta = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadAllChatMeta()[chatId]
+            val avUri = meta?.avatarUri?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            if (avUri != null) {
+                return@runCatching com.anongram.app.features.profile.avatar.decodeAvatarBitmap(this, avUri)
+            }
+        }
+        null
+    }.getOrNull()
 
     private fun buildNotification(
         state: ChatPlayerState,

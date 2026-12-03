@@ -88,14 +88,19 @@ private sealed interface DataStorageSubRoute {
 fun DataStorageSettingsScreen(
     onBack: () -> Unit,
     allowClearAllLocalData: Boolean = false,
-    onAllLocalDataCleared: () -> Unit = {}
+    onAllLocalDataCleared: () -> Unit = {},
+    startInStorageUsage: Boolean = false
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val scope = rememberCoroutineScope()
     val strings = DataStorageI18n.current
 
-    var route by remember { mutableStateOf<DataStorageSubRoute>(DataStorageSubRoute.Main) }
+    var route by remember(startInStorageUsage) {
+        mutableStateOf<DataStorageSubRoute>(
+            if (startInStorageUsage) DataStorageSubRoute.StorageUsage else DataStorageSubRoute.Main
+        )
+    }
     var report by remember {
         mutableStateOf(
             DetailedStorageReport(
@@ -125,83 +130,144 @@ fun DataStorageSettingsScreen(
         reloadReport()
     }
 
-    BackHandler(enabled = previewEntry != null || route != DataStorageSubRoute.Main) {
-        when {
-            previewEntry != null -> previewEntry = null
-            route is DataStorageSubRoute.ChatStorage -> route = DataStorageSubRoute.StorageUsage
-            else -> route = DataStorageSubRoute.Main
+    fun playStorageAudioEntry(entry: IndexedMediaEntry) {
+        val controller = com.anongram.app.features.chats.media.player.ChatAudioController.getInstance(context)
+        val trackId = "storage_${entry.fileId}"
+        val current = controller.state.value
+        if (current.currentTrack?.id == trackId) {
+            controller.togglePlayPause()
+            return
+        }
+        val chatTitle = report.chatSummaries.firstOrNull { it.chatId == entry.chatId }?.title ?: "AnonGram"
+        val isVoice = entry.category == MediaVaultCategory.VOICE
+        val durSec = (entry.durationMs / 1000L).coerceAtLeast(1L)
+        val durLabel = String.format("%d:%02d", durSec / 60L, durSec % 60L)
+        val track = com.anongram.app.features.chats.media.player.ChatTrack(
+            id = trackId,
+            chatId = entry.chatId,
+            uri = Uri.parse(MediaVaultManager.buildVaultUri(entry.fileId)),
+            title = if (isVoice) chatTitle else "Audio ${entry.fileId.take(8)}",
+            artist = if (isVoice) chatTitle else "AnonGram Audio",
+            durationLabel = durLabel,
+            durationMs = entry.durationMs,
+            isVoice = isVoice,
+            isOutgoing = false,
+            chatTitle = chatTitle
+        )
+        if (isVoice) {
+            controller.playVoiceSequence(listOf(track), track)
+        } else {
+            controller.play(listOf(track), track)
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        when (val r = route) {
-            DataStorageSubRoute.Main -> {
-                DataStorageMainScreen(
-                    storageTotalBytes = report.totalOccupiedBytes,
-                    onBack = onBack,
-                    onOpenStorageUsage = {
-                        reloadReport()
-                        route = DataStorageSubRoute.StorageUsage
-                    },
-                    onOpenTrafficUsage = { route = DataStorageSubRoute.TrafficUsage },
-                    onOpenAutoDownload = { isWifi -> route = DataStorageSubRoute.AutoDownload(isWifi) },
-                    allowClearAllLocalData = allowClearAllLocalData,
-                    onRequestClearAllLocalData = { isConfirmClearAllOpen = true }
-                )
-            }
+    BackHandler(enabled = previewEntry != null) {
+        previewEntry = null
+    }
 
-            DataStorageSubRoute.StorageUsage, is DataStorageSubRoute.ChatStorage -> {
-                StorageUsageScreen(
-                    report = report,
-                    onBack = { route = DataStorageSubRoute.Main },
-                    onRefreshReport = { reloadReport() },
-                    onOpenChatStorage = { chat -> route = DataStorageSubRoute.ChatStorage(chat.chatId) },
+    val isNestedRoute = route != DataStorageSubRoute.Main &&
+        !(startInStorageUsage && route == DataStorageSubRoute.StorageUsage)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost(
+            targetState = route,
+            depthOf = { r ->
+                when (r) {
+                    DataStorageSubRoute.Main -> 0
+                    DataStorageSubRoute.StorageUsage,
+                    DataStorageSubRoute.TrafficUsage,
+                    is DataStorageSubRoute.AutoDownload -> 1
+                    is DataStorageSubRoute.ChatStorage -> 1
+                }
+            },
+            contentKey = { r ->
+                when (r) {
+                    DataStorageSubRoute.StorageUsage, is DataStorageSubRoute.ChatStorage -> "storage_usage"
+                    else -> r
+                }
+            },
+            canGoBack = previewEntry == null && isNestedRoute,
+            onBack = {
+                when {
+                    route is DataStorageSubRoute.ChatStorage -> route = DataStorageSubRoute.StorageUsage
+                    startInStorageUsage -> onBack()
+                    else -> route = DataStorageSubRoute.Main
+                }
+            }
+        ) { r ->
+            when (r) {
+                DataStorageSubRoute.Main -> {
+                    DataStorageMainScreen(
+                        storageTotalBytes = report.totalOccupiedBytes,
+                        onBack = onBack,
+                        onOpenStorageUsage = {
+                            reloadReport()
+                            route = DataStorageSubRoute.StorageUsage
+                        },
+                        onOpenTrafficUsage = { route = DataStorageSubRoute.TrafficUsage },
+                        onOpenAutoDownload = { isWifi -> route = DataStorageSubRoute.AutoDownload(isWifi) },
+                        allowClearAllLocalData = allowClearAllLocalData,
+                        onRequestClearAllLocalData = { isConfirmClearAllOpen = true }
+                    )
+                }
+
+                DataStorageSubRoute.StorageUsage, is DataStorageSubRoute.ChatStorage -> {
+                    StorageUsageScreen(
+                        report = report,
+                        onBack = { if (startInStorageUsage) onBack() else route = DataStorageSubRoute.Main },
+                        onRefreshReport = { reloadReport() },
+                        onOpenChatStorage = { chat -> route = DataStorageSubRoute.ChatStorage(chat.chatId) },
+                        onShowInChat = { chatId ->
+                            DataStorageNavigationBus.requestOpenChat(chatId)
+                            onBack()
+                        },
+                        onPreviewEntry = { entry -> previewEntry = entry },
+                        onPlayAudioEntry = { entry -> playStorageAudioEntry(entry) },
+                        onClearDatabaseConfirmed = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    StorageUsageManager.clearAllLocalData(context)
+                                }
+                                Toast.makeText(context, strings.localDataClearedToast, Toast.LENGTH_SHORT).show()
+                                onAllLocalDataCleared()
+                            }
+                        }
+                    )
+                }
+
+                DataStorageSubRoute.TrafficUsage -> {
+                    TrafficUsageScreen(
+                        onBack = { route = DataStorageSubRoute.Main },
+                        onOpenAutoDownload = { isWifi -> route = DataStorageSubRoute.AutoDownload(isWifi) }
+                    )
+                }
+
+                is DataStorageSubRoute.AutoDownload -> {
+                    AutoDownloadDetailScreen(
+                        isWifi = r.isWifi,
+                        onBack = { route = DataStorageSubRoute.Main }
+                    )
+                }
+            }
+        }
+
+        // Полуоткрытая шторка конкретного чата поверх «Использование памяти» (не пересоздаёт StorageUsageScreen!)
+        val activeChatRoute = route as? DataStorageSubRoute.ChatStorage
+        if (activeChatRoute != null) {
+            val chatSummary = report.chatSummaries.firstOrNull { it.chatId == activeChatRoute.chatId }
+            if (chatSummary == null) {
+                LaunchedEffect(activeChatRoute.chatId) { route = DataStorageSubRoute.StorageUsage }
+            } else {
+                ChatStorageDetailScreen(
+                    chat = chatSummary,
+                    onBack = { route = DataStorageSubRoute.StorageUsage },
+                    onChanged = { reloadReport() },
                     onShowInChat = { chatId ->
                         DataStorageNavigationBus.requestOpenChat(chatId)
                         onBack()
                     },
                     onPreviewEntry = { entry -> previewEntry = entry },
-                    onClearDatabaseConfirmed = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                StorageUsageManager.clearAllLocalData(context)
-                            }
-                            Toast.makeText(context, strings.localDataClearedToast, Toast.LENGTH_SHORT).show()
-                            onAllLocalDataCleared()
-                        }
-                    }
-                )
-                if (r is DataStorageSubRoute.ChatStorage) {
-                    val chatSummary = report.chatSummaries.firstOrNull { it.chatId == r.chatId }
-                    if (chatSummary == null) {
-                        LaunchedEffect(r.chatId) { route = DataStorageSubRoute.StorageUsage }
-                    } else {
-                        // Полуоткрытая шторка конкретного чата поверх «Использование памяти» БЕЗ блюра
-                        ChatStorageDetailScreen(
-                            chat = chatSummary,
-                            onBack = { route = DataStorageSubRoute.StorageUsage },
-                            onChanged = { reloadReport() },
-                            onShowInChat = { chatId ->
-                                DataStorageNavigationBus.requestOpenChat(chatId)
-                                onBack()
-                            },
-                            onPreviewEntry = { entry -> previewEntry = entry }
-                        )
-                    }
-                }
-            }
-
-            DataStorageSubRoute.TrafficUsage -> {
-                TrafficUsageScreen(
-                    onBack = { route = DataStorageSubRoute.Main },
-                    onOpenAutoDownload = { isWifi -> route = DataStorageSubRoute.AutoDownload(isWifi) }
-                )
-            }
-
-            is DataStorageSubRoute.AutoDownload -> {
-                AutoDownloadDetailScreen(
-                    isWifi = r.isWifi,
-                    onBack = { route = DataStorageSubRoute.Main }
+                    onPlayAudioEntry = { entry -> playStorageAudioEntry(entry) }
                 )
             }
         }

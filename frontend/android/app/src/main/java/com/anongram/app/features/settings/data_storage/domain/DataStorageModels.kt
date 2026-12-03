@@ -6,6 +6,7 @@ import com.anongram.app.features.chats.media.data.MediaVaultCategory
 
 enum class StorageBucket(val colorHex: Long, val isOtherSubItem: Boolean = false) {
     VIDEO(0xFF4BA3FA),
+    MODULES(0xFF00ACC1),
     OTHER_CACHE(0xFF9C72F8),
     MUSIC(0xFFE95866),
     FILES(0xFF42C767, isOtherSubItem = true),
@@ -15,6 +16,14 @@ enum class StorageBucket(val colorHex: Long, val isOtherSubItem: Boolean = false
 
     val color: Color get() = Color(colorHex)
 }
+
+data class InstalledModuleStorageItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val path: String,
+    val sizeBytes: Long
+)
 
 data class ChatStorageSummary(
     val chatId: String,
@@ -31,7 +40,8 @@ data class DetailedStorageReport(
     val deviceTotalBytes: Long,
     val bytesByBucket: Map<StorageBucket, Long>,
     val chatSummaries: List<ChatStorageSummary>,
-    val allEntriesNewestFirst: List<IndexedMediaEntry>
+    val allEntriesNewestFirst: List<IndexedMediaEntry>,
+    val installedModules: List<InstalledModuleStorageItem> = emptyList()
 ) {
     val totalOccupiedBytes: Long
         get() = bytesByBucket.values.sum().coerceAtLeast(totalCacheBytes)
