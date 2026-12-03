@@ -1153,7 +1153,7 @@ fun ProfileScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(scheme.background.copy(alpha = bgAlpha))
+                        .background(Color.Black.copy(alpha = bgAlpha))
                 ) {
                     HorizontalPager(
                         state = viewerPagerState,
@@ -1249,6 +1249,7 @@ fun ProfileScreen(
                                     monogramFontSize = 68.sp,
                                     emojiFontSize = 96.sp,
                                     playVideo = page == viewerPagerState.currentPage,
+                                    fitInside = true,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }

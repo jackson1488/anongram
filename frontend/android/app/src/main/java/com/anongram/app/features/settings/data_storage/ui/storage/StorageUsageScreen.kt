@@ -2,9 +2,14 @@ package com.anongram.app.features.settings.data_storage.ui.storage
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,13 +42,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +56,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,11 +68,13 @@ import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.ui.AnonGramGlassHeaderBackdrop
 import com.anongram.app.core.ui.AnonGramScreenSurface
-import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.chats.media.data.IndexedMediaEntry
 import com.anongram.app.features.chats.media.data.MediaVaultManager
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import com.anongram.app.features.settings.data_storage.data.AutoDownloadPreferences
 import com.anongram.app.features.settings.data_storage.data.StorageUsageManager
 import com.anongram.app.features.settings.data_storage.domain.ChatStorageSummary
@@ -74,6 +83,8 @@ import com.anongram.app.features.settings.data_storage.domain.StorageBucket
 import com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n
 import com.anongram.app.features.settings.data_storage.ui.components.DonutSegment
 import com.anongram.app.features.settings.data_storage.ui.components.StorageDonutChart
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -149,14 +160,26 @@ fun StorageUsageScreen(
         else -> strings.neverLabel
     }
 
+    val hazeState = remember { HazeState() }
+    val scrollState = rememberScrollState()
+    val animState by AnimationsSettingsStore.state.collectAsState()
+    val headerScrollFraction by remember {
+        derivedStateOf { (scrollState.value / 140f).coerceIn(0f, 1f) }
+    }
+    val animatedHeaderAlpha by animateFloatAsState(
+        targetValue = if (selectedFileIds.isNotEmpty()) 1f else headerScrollFraction,
+        label = "storageHeaderAlpha"
+    )
+
     AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .hazeSource(state = hazeState)
+                    .verticalScroll(scrollState)
                     .safeStatusBarPadding()
-                    .padding(top = 54.dp, bottom = if (selectedFileIds.isNotEmpty()) 90.dp else 28.dp, start = 14.dp, end = 14.dp)
+                    .padding(top = 10.dp, bottom = 28.dp, start = 14.dp, end = 14.dp)
             ) {
                 // Кольцевая диаграмма
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -421,10 +444,13 @@ fun StorageUsageScreen(
                             )
                         }
                     }
-                    Slider(
-                        value = maxCacheIndex.toFloat(),
-                        onValueChange = { v ->
-                            val gb = when (v.roundToInt()) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    ModernCacheLimitSlider(
+                        selectedIndex = maxCacheIndex,
+                        accentColor = scheme.accent,
+                        trackColor = scheme.surface,
+                        onSelectIndex = { idx ->
+                            val gb = when (idx) {
                                 0 -> 5
                                 1 -> 16
                                 2 -> 32
@@ -435,14 +461,7 @@ fun StorageUsageScreen(
                                 MediaVaultManager.enforceCacheLimits(gb, settings.autoDeleteDirectDays, settings.autoDeleteGroupDays)
                                 onRefreshReport()
                             }
-                        },
-                        valueRange = 0f..3f,
-                        steps = 2,
-                        colors = SliderDefaults.colors(
-                            thumbColor = scheme.accent,
-                            activeTrackColor = scheme.accent,
-                            inactiveTrackColor = scheme.surface
-                        )
+                        }
                     )
                 }
                 Spacer(modifier = Modifier.height(6.dp))
@@ -472,141 +491,144 @@ fun StorageUsageScreen(
                 )
             }
 
-            // Топ-бар: заголовок по центру; слева ← / ✕; справа ⋮ превращается в «Очистить выбранное» при выделении!
+            // Бесшовная стеклянная шапка по теме (Liquid Glass):
+            // - Обычный режим: ← слева | «Использование памяти» по центру | ⋮ справа
+            // - Режим выбора: ✕ слева | жирный объём сверху + кол-во файлов снизу | округлая кнопка «Очистить» справа (без нижней кнопки!)
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(scheme.background.copy(alpha = 0.94f))
-                    .safeStatusBarPadding()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
+                AnonGramGlassHeaderBackdrop(
+                    hazeState = hazeState,
+                    glassBlurEnabled = animState.glassBlurEnabled,
+                    scrollFraction = animatedHeaderAlpha,
+                    modifier = Modifier.matchParentSize()
+                )
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(scheme.card)
-                        .border(0.7.dp, scheme.islandBorder, CircleShape)
-                        .clickable {
-                            if (selectedFileIds.isNotEmpty()) selectedFileIds = emptySet() else onBack()
-                        },
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .safeStatusBarPadding()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Icon(
-                        imageVector = if (selectedFileIds.isNotEmpty()) Icons.Outlined.Close else Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        tint = scheme.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                Text(
-                    text = if (selectedFileIds.isNotEmpty()) "${selectedFileIds.size}" else strings.storageUsageTitle,
-                    color = scheme.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-
-                if (selectedFileIds.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(scheme.accent)
-                            .clickable {
-                                scope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        MediaVaultManager.deleteMediaFiles(selectedFileIds)
-                                    }
-                                    selectedFileIds = emptySet()
-                                    Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
-                                    onRefreshReport()
-                                }
+                    if (selectedFileIds.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.align(Alignment.CenterStart),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
+                                    .clickable { selectedFileIds = emptySet() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = null,
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = strings.clearSelectedAction,
-                            color = scheme.onAccent,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                } else {
-                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = StorageUsageManager.formatSize(selectedFilesBytes, isRu),
+                                    color = scheme.textPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = strings.selectedFilesCount(selectedFileIds.size),
+                                    color = scheme.textSecondary,
+                                    fontSize = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(scheme.card)
-                                .border(0.7.dp, scheme.islandBorder, CircleShape)
-                                .clickable { overflowOpen = true },
+                                .align(Alignment.CenterEnd)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.accent)
+                                .clickable {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                        }
+                                        selectedFileIds = emptySet()
+                                        Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                        onRefreshReport()
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(20.dp))
-                        }
-                        DropdownMenu(
-                            expanded = overflowOpen,
-                            onDismissRequest = { overflowOpen = false },
-                            modifier = Modifier
-                                .background(scheme.card, RoundedCornerShape(18.dp))
-                                .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(18.dp))
-                        ) {
-                            DropdownMenuItem(
-                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = CrimsonKillSwitch, modifier = Modifier.size(20.dp)) },
-                                text = { Text(strings.clearDatabaseAction, color = CrimsonKillSwitch, fontSize = 14.5.sp, fontWeight = FontWeight.Medium) },
-                                onClick = {
-                                    overflowOpen = false
-                                    confirmClearDbOpen = true
-                                }
+                            Text(
+                                text = strings.clearSelectedAction,
+                                color = scheme.onAccent,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
                         }
-                    }
-                }
-            }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .size(40.dp)
+                                .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
+                                .clickable(onClick = onBack),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
 
-            // Нижняя кнопка удаления выбранных файлов/фото
-            if (selectedFileIds.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .safeNavigationBarPadding()
-                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                withContext(Dispatchers.IO) {
-                                    MediaVaultManager.deleteMediaFiles(selectedFileIds)
-                                }
-                                selectedFileIds = emptySet()
-                                Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
-                                onRefreshReport()
+                        if (animatedHeaderAlpha > 0.04f) {
+                            Text(
+                                text = strings.storageUsageTitle,
+                                color = scheme.textPrimary.copy(alpha = animatedHeaderAlpha),
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+
+                        Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
+                                    .clickable { overflowOpen = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(20.dp))
                             }
-                        },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = scheme.accent,
-                            contentColor = scheme.onAccent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Text(
-                            text = strings.deleteSelectedAction(
-                                selectedFileIds.size,
-                                StorageUsageManager.formatSize(selectedFilesBytes, isRu)
-                            ),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                            DropdownMenu(
+                                expanded = overflowOpen,
+                                onDismissRequest = { overflowOpen = false },
+                                modifier = Modifier
+                                    .background(scheme.card, RoundedCornerShape(18.dp))
+                                    .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(18.dp))
+                            ) {
+                                DropdownMenuItem(
+                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = CrimsonKillSwitch, modifier = Modifier.size(20.dp)) },
+                                    text = { Text(strings.clearDatabaseAction, color = CrimsonKillSwitch, fontSize = 14.5.sp, fontWeight = FontWeight.Medium) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        confirmClearDbOpen = true
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -737,5 +759,93 @@ private fun BucketCheckRow(
         Text(pctText, color = scheme.textMuted, fontSize = 12.5.sp)
         Spacer(modifier = Modifier.weight(1f))
         Text(sizeText, color = scheme.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ModernCacheLimitSlider(
+    selectedIndex: Int,
+    accentColor: Color,
+    trackColor: Color,
+    onSelectIndex: (Int) -> Unit
+) {
+    val animatedFraction by animateFloatAsState(
+        targetValue = (selectedIndex.coerceIn(0, 3) / 3f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        label = "cacheLimitFraction"
+    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val padPx = 12.dp.toPx()
+                    val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                    val frac = ((offset.x - padPx) / usable).coerceIn(0f, 1f)
+                    onSelectIndex((frac * 3f).roundToInt().coerceIn(0, 3))
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val padPx = 12.dp.toPx()
+                    val usable = (size.width - padPx * 2f).coerceAtLeast(1f)
+                    val frac = ((change.position.x - padPx) / usable).coerceIn(0f, 1f)
+                    onSelectIndex((frac * 3f).roundToInt().coerceIn(0, 3))
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(24.dp)
+        ) {
+            val padPx = 12.dp.toPx()
+            val cy = size.height / 2f
+            val startX = padPx
+            val endX = size.width - padPx
+            val usableW = (endX - startX).coerceAtLeast(1f)
+            val activeX = startX + usableW * animatedFraction
+
+            // Неактивный трек
+            drawLine(
+                color = trackColor,
+                start = Offset(startX, cy),
+                end = Offset(endX, cy),
+                strokeWidth = 4.5.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // Активная полоса
+            drawLine(
+                color = accentColor,
+                start = Offset(startX, cy),
+                end = Offset(activeX, cy),
+                strokeWidth = 4.5.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            // 4 аккуратные точки остановок
+            for (i in 0..3) {
+                val x = startX + usableW * (i / 3f)
+                val passed = i <= selectedIndex
+                drawCircle(
+                    color = if (passed) accentColor else trackColor,
+                    radius = 4.5.dp.toPx(),
+                    center = Offset(x, cy)
+                )
+            }
+            // Современный мягкий бегунок
+            drawCircle(
+                color = accentColor.copy(alpha = 0.24f),
+                radius = 12.dp.toPx(),
+                center = Offset(activeX, cy)
+            )
+            drawCircle(
+                color = accentColor,
+                radius = 8.dp.toPx(),
+                center = Offset(activeX, cy)
+            )
+        }
     }
 }

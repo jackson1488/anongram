@@ -28,7 +28,7 @@ object ProfileStringsEn : ProfileI18nStrings {
     override val tabName: String = "Name"
     override val backgroundEmoji: String = "Background Emoji"
     override val none: String = "None"
-    override val resetProfileColor: String = "Reset Profile Color"
+    override val resetProfileColor: String = "Disable Profile Color"
     override val applyStyle: String = "Apply Style"
     override val styleApplied: String = "Profile style updated"
     override val previewNameHint: String = "Header and name colors apply to your profile and cards"

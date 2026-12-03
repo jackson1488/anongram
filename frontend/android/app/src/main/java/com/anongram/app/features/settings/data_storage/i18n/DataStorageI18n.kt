@@ -73,6 +73,7 @@ data class DataStorageStrings(
     val selectAction: String,
     val showInChatAction: String,
     val clearSelectedAction: String,
+    val selectedFilesCount: (Int) -> String,
     val clearNoCloudWarning: String,
     val mediaDeletedPlaceholder: String,
     val deleteSelectedAction: (Int, String) -> String,
@@ -153,7 +154,18 @@ object DataStorageI18n {
         emptyMediaLabel = "Нет кэшированных файлов",
         selectAction = "Выбрать",
         showInChatAction = "Показать в чате",
-        clearSelectedAction = "Очистить выбранное",
+        clearSelectedAction = "Очистить",
+        selectedFilesCount = { count ->
+            val mod10 = count % 10
+            val mod100 = count % 100
+            val word = when {
+                mod100 in 11..14 -> "файлов"
+                mod10 == 1 -> "файл"
+                mod10 in 2..4 -> "файла"
+                else -> "файлов"
+            }
+            "$count $word"
+        },
         clearNoCloudWarning = "В AnonGram нет облачного хранилища медиа — удалённые файлы нельзя будет загрузить повторно.",
         mediaDeletedPlaceholder = "Медиа удалено с устройства",
         deleteSelectedAction = { count, size -> "Удалить ($count) · $size" },
@@ -252,7 +264,8 @@ object DataStorageI18n {
         emptyMediaLabel = "No cached files yet",
         selectAction = "Select",
         showInChatAction = "Show in Chat",
-        clearSelectedAction = "Clear selected",
+        clearSelectedAction = "Clear",
+        selectedFilesCount = { count -> if (count == 1) "1 file" else "$count files" },
         clearNoCloudWarning = "AnonGram has no cloud media storage — deleted files cannot be re-downloaded.",
         mediaDeletedPlaceholder = "Media deleted from device",
         deleteSelectedAction = { count, size -> "Delete ($count) · $size" },

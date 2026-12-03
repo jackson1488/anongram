@@ -105,13 +105,17 @@ fun CachedMediaBrowserSection(
         }.sortedByDescending { it.createdAt }
     }
 
-    // Адаптивные вкладки: скрываем любую вкладку, если в ней 0 элементов
+    // На главном экране (showChatsTab = true) показываем все 4 базовые вкладки;
+    // внутри конкретного чата (showChatsTab = false) — адаптивно только непустые вкладки.
     val visibleTabKeys = remember(showChatsTab, chatSummaries.size, mediaItems.size, fileItems.size, musicItems.size) {
-        buildList {
-            if (showChatsTab && chatSummaries.isNotEmpty()) add(0)
-            if (mediaItems.isNotEmpty()) add(1)
-            if (fileItems.isNotEmpty()) add(2)
-            if (musicItems.isNotEmpty()) add(3)
+        if (showChatsTab) {
+            listOf(0, 1, 2, 3)
+        } else {
+            buildList {
+                if (mediaItems.isNotEmpty()) add(1)
+                if (fileItems.isNotEmpty()) add(2)
+                if (musicItems.isNotEmpty()) add(3)
+            }
         }
     }
     var selectedTabKey by remember(showChatsTab) { mutableIntStateOf(visibleTabKeys.firstOrNull() ?: 0) }

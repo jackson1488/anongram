@@ -159,17 +159,11 @@ object ProfileAppearanceStore {
     fun appearanceForPeer(peerId: String): ProfileAppearanceState {
         val clean = peerId.trim().lowercase()
         val rawPid = clean.removePrefix("dm_").removePrefix("0x")
-        val custom = _peerAppearances.value[peerId]
+        return _peerAppearances.value[peerId]
             ?: _peerAppearances.value[clean]
             ?: _peerAppearances.value[rawPid]
             ?: _peerAppearances.value["dm_$rawPid"]
-        if (custom != null) return custom
-        val idx = abs(peerId.hashCode()) % (ProfileColorPresets.all.size + 4)
-        return if (idx < ProfileColorPresets.all.size) {
-            ProfileAppearanceState(colorPresetId = ProfileColorPresets.all[idx].id)
-        } else {
-            ProfileAppearanceState()
-        }
+            ?: ProfileAppearanceState()
     }
 
     fun setPeerAppearance(peerId: String, state: ProfileAppearanceState) {

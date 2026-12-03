@@ -1,23 +1,25 @@
 package com.anongram.app.features.settings.data_storage.ui.storage
 
 import android.widget.Toast
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,9 +27,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -39,8 +38,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -53,30 +55,46 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.core.theme.LocalAnonGramScheme
-import com.anongram.app.core.ui.AnonGramScreenSurface
+import com.anongram.app.core.ui.AnonGramGlassHeaderBackdrop
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.chats.media.data.IndexedMediaEntry
 import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.profile.avatar.AnonPeerAvatarContent
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import com.anongram.app.features.settings.data_storage.data.StorageUsageManager
 import com.anongram.app.features.settings.data_storage.domain.ChatStorageSummary
-import com.anongram.app.features.settings.data_storage.domain.StorageBucket
 import com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
- * Детальный экран памяти конкретного чата (аватар в цветном кольце, категории чата,
- * вкладки Медиа / Файлы / Музыка, очистка и переход в чат).
+ * Плавная шторка памяти конкретного чата (механика как в `AttachSheetDragState`):
+ * - Открывается на 50% высоты экрана;
+ * - Перетягивается и фиксируется в ЛЮБОЙ точке от 50% до 100%;
+ * - При прокрутке медиа внутри шторки она сначала плавно дотягивается вверх, а шапка остаётся закреплённой сверху;
+ * - Фон вокруг самой шторки БЕЗ блюра;
+ * - В режиме выбора: слева ✕ + жирный объём сверху / кол-во файлов снизу, справа округлая кнопка «Очистить» (без нижней кнопки выбора).
  */
 @Composable
 fun ChatStorageDetailScreen(
@@ -92,6 +110,7 @@ fun ChatStorageDetailScreen(
     val scope = rememberCoroutineScope()
     val lang by LanguageSettingsStore.language.collectAsState()
     val isRu = lang == AppLanguage.RU
+    val animState by AnimationsSettingsStore.state.collectAsState()
 
     val nonZeroBuckets = remember(chat) {
         chat.bytesByBucket.entries.filter { it.value > 0L }.sortedByDescending { it.value }.map { it.key }
@@ -99,62 +118,162 @@ fun ChatStorageDetailScreen(
     var checkedBuckets by remember(chat.chatId, nonZeroBuckets) { mutableStateOf(nonZeroBuckets.toSet()) }
     var selectedFileIds by remember(chat.chatId) { mutableStateOf(emptySet<String>()) }
 
-    val selectedSizeBytes = if (selectedFileIds.isNotEmpty()) {
+    val selectedFilesBytes = remember(chat.entries, selectedFileIds) {
         chat.entries.filter { it.fileId in selectedFileIds }.sumOf { it.sizeBytes }
-    } else {
+    }
+    val checkedBucketsBytes = remember(chat.bytesByBucket, checkedBuckets) {
         checkedBuckets.sumOf { chat.bytesByBucket[it] ?: 0L }
     }
 
-    var isExpandedSheet by remember(chat.chatId) { mutableStateOf(false) }
-    val sheetHeightFraction by animateFloatAsState(
-        targetValue = if (isExpandedSheet) 0.94f else 0.58f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
-        label = "chatStorageSheetFraction"
-    )
     val scrollState = rememberScrollState()
-    androidx.compose.runtime.LaunchedEffect(scrollState.value) {
-        if (scrollState.value > 24 && !isExpandedSheet) {
-            isExpandedSheet = true
-        }
-    }
+    val sheetHaze = remember { HazeState() }
+    val decelerateEasing = remember { CubicBezierEasing(0.0f, 0.0f, 0.2f, 1.0f) }
+    val smoothInOutEasing = remember { CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f) }
 
-    // Полуоткрытая шторка конкретного чата БЕЗ блюра вокруг
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.40f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onBack
-            )
-    ) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val halfOffset = totalHeightPx * 0.50f
+
+        var offsetPx by remember(chat.chatId, totalHeightPx) { mutableFloatStateOf(totalHeightPx) }
+        var isClosing by remember(chat.chatId) { mutableStateOf(false) }
+        var animJob by remember(chat.chatId) { mutableStateOf<Job?>(null) }
+
+        fun animateOffsetTo(target: Float, ms: Int = 240, isFling: Boolean = false, onEnd: () -> Unit = {}) {
+            animJob?.cancel()
+            val easing = if (isFling) decelerateEasing else smoothInOutEasing
+            animJob = scope.launch {
+                animate(
+                    initialValue = offsetPx,
+                    targetValue = target,
+                    animationSpec = tween(ms, easing = easing)
+                ) { v, _ -> offsetPx = v }
+                onEnd()
+            }
+        }
+
+        fun dismissSheet() {
+            if (isClosing) return
+            isClosing = true
+            animateOffsetTo(totalHeightPx, ms = 220, isFling = true) { onBack() }
+        }
+
+        fun releaseSheet(velocityY: Float) {
+            animJob?.cancel()
+            // В диапазоне от 50% до 100% высоты (offsetPx <= halfOffset) шторка фиксируется в ЛЮБОЙ точке!
+            if (offsetPx <= halfOffset) {
+                offsetPx = offsetPx.coerceIn(0f, halfOffset)
+                return
+            }
+            if (velocityY > 1800f || offsetPx > halfOffset + 80f) {
+                dismissSheet()
+            } else {
+                animateOffsetTo(halfOffset, ms = 200, isFling = false)
+            }
+        }
+
+        LaunchedEffect(chat.chatId, totalHeightPx) {
+            animateOffsetTo(halfOffset, ms = 260, isFling = false)
+        }
+
+        val isNearFull by remember { derivedStateOf { offsetPx <= totalHeightPx * 0.08f } }
+        val scrimAlpha = (1f - (offsetPx / totalHeightPx)).coerceIn(0f, 1f) * 0.42f
+        val topCornerDp = ((offsetPx / (totalHeightPx * 0.12f)).coerceIn(0f, 1f) * 28f).dp
+        val headerScrollFraction by remember {
+            derivedStateOf { (scrollState.value / 120f).coerceIn(0f, 1f) }
+        }
+        val animatedHeaderAlpha by animateFloatAsState(
+            targetValue = if (selectedFileIds.isNotEmpty()) 1f else headerScrollFraction,
+            label = "chatSheetHeaderAlpha"
+        )
+
+        val sheetNestedScroll = remember(totalHeightPx, halfOffset) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    val dy = available.y
+                    // Тянем вверх — сначала плавно дотягиваем шторку к 100%, потом скроллим контент
+                    if (dy < 0f && offsetPx > 0f) {
+                        animJob?.cancel()
+                        val prev = offsetPx
+                        offsetPx = (offsetPx + dy).coerceIn(0f, totalHeightPx)
+                        return Offset(0f, offsetPx - prev)
+                    }
+                    // Тянем вниз при scrollState.value == 0 — двигаем шторку вниз
+                    if (dy > 0f && scrollState.value == 0) {
+                        animJob?.cancel()
+                        val prev = offsetPx
+                        offsetPx = (offsetPx + dy).coerceIn(0f, totalHeightPx)
+                        return Offset(0f, offsetPx - prev)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    if (offsetPx > 0f && (available.y < 0f || scrollState.value == 0)) {
+                        releaseSheet(available.y)
+                        return Velocity(0f, available.y)
+                    }
+                    return Velocity.Zero
+                }
+
+                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                    if (offsetPx > halfOffset) {
+                        releaseSheet(available.y)
+                    }
+                    return Velocity.Zero
+                }
+            }
+        }
+
+        // Фон вокруг шторки — БЕЗ блюра, лёгкое затемнение с закрытием по тапу
         Box(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .fillMaxHeight(sheetHeightFraction)
-                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = scrimAlpha))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { dismissSheet() }
+                )
+        )
+
+        // Сама шторка от 50% до 100%
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offset { IntOffset(0, offsetPx.roundToInt()) }
+                .clip(RoundedCornerShape(topStart = topCornerDp, topEnd = topCornerDp))
                 .background(scheme.background)
-                .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .border(
+                    width = if (isNearFull) 0.dp else 0.7.dp,
+                    color = scheme.islandBorder,
+                    shape = RoundedCornerShape(topStart = topCornerDp, topEnd = topCornerDp)
+                )
+                .nestedScroll(sheetNestedScroll)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {}
                 )
         ) {
+            // Прокручиваемый контент внутри шторки (уходит под закреплённую шапку)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .hazeSource(state = sheetHaze)
                     .verticalScroll(scrollState)
-                    .padding(top = 64.dp, bottom = 92.dp, start = 14.dp, end = 14.dp)
+                    .padding(
+                        top = if (isNearFull) 100.dp else 64.dp,
+                        bottom = if (selectedFileIds.isEmpty() && checkedBucketsBytes > 0L) 94.dp else 28.dp,
+                        start = 14.dp,
+                        end = 14.dp
+                    )
             ) {
                 // Аватар чата в цветном кольце категорий
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(modifier = Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(92.dp), contentAlignment = Alignment.Center) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val strokePx = 4.5.dp.toPx()
                             val inset = strokePx / 2f
@@ -178,7 +297,7 @@ fun ChatStorageDetailScreen(
                         }
                         Box(
                             modifier = Modifier
-                                .size(78.dp)
+                                .size(74.dp)
                                 .clip(CircleShape)
                                 .background(scheme.accent.copy(alpha = 0.24f)),
                             contentAlignment = Alignment.Center
@@ -203,7 +322,7 @@ fun ChatStorageDetailScreen(
                 Text(
                     text = StorageUsageManager.formatSize(chat.totalBytes, isRu),
                     color = scheme.textPrimary,
-                    fontSize = 21.sp,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
@@ -270,7 +389,7 @@ fun ChatStorageDetailScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                 }
 
-                // Вкладки Медиа / Файлы / Музыка этого чата
+                // Адаптивные вкладки Медиа / Файлы / Музыка этого чата
                 CachedMediaBrowserSection(
                     showChatsTab = false,
                     chatSummaries = emptyList(),
@@ -285,102 +404,140 @@ fun ChatStorageDetailScreen(
                 )
             }
 
-            // Верхняя зона шторки: ручка перетягивания + центрированный заголовок + «Очистить выбранное» справа
-            Column(
+            // Закреплённая шапка шторки с бесшовным блюром внутри шторки + перетягиванием в любую точку 50%..100%
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(scheme.background.copy(alpha = 0.96f))
-                    .pointerInput(chat.chatId) {
-                        var dragAccum = 0f
+                    .pointerInput(chat.chatId, totalHeightPx) {
                         detectVerticalDragGestures(
-                            onDragStart = { dragAccum = 0f },
-                            onVerticalDrag = { _, delta -> dragAccum += delta },
-                            onDragEnd = {
-                                when {
-                                    dragAccum < -60f -> isExpandedSheet = true
-                                    dragAccum > 140f -> {
-                                        if (isExpandedSheet) isExpandedSheet = false else onBack()
-                                    }
-                                }
-                            }
+                            onDragStart = { animJob?.cancel() },
+                            onVerticalDrag = { _, delta ->
+                                offsetPx = (offsetPx + delta).coerceIn(0f, totalHeightPx)
+                            },
+                            onDragEnd = { releaseSheet(0f) },
+                            onDragCancel = { releaseSheet(0f) }
                         )
                     }
-                    .padding(top = 8.dp, bottom = 6.dp, start = 12.dp, end = 12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(scheme.textMuted.copy(alpha = 0.45f))
+                AnonGramGlassHeaderBackdrop(
+                    hazeState = sheetHaze,
+                    glassBlurEnabled = animState.glassBlurEnabled,
+                    scrollFraction = animatedHeaderAlpha,
+                    modifier = Modifier.matchParentSize()
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Box(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isNearFull) Modifier.safeStatusBarPadding() else Modifier)
+                        .padding(top = 8.dp, bottom = 6.dp, start = 12.dp, end = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Box(
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(38.dp)
+                            .width(38.dp)
+                            .height(4.dp)
                             .clip(CircleShape)
-                            .background(scheme.card)
-                            .border(0.7.dp, scheme.islandBorder, CircleShape)
-                            .clickable {
-                                if (selectedFileIds.isNotEmpty()) selectedFileIds = emptySet() else onBack()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (selectedFileIds.isNotEmpty()) Icons.Outlined.Close else Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = null,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Text(
-                        text = if (selectedFileIds.isNotEmpty()) "${selectedFileIds.size}" else chat.title,
-                        color = scheme.textPrimary,
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 56.dp)
+                            .background(scheme.textMuted.copy(alpha = 0.45f))
                     )
-                    if (selectedFileIds.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.accent)
-                                .clickable {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            MediaVaultManager.deleteMediaFiles(selectedFileIds)
-                                        }
-                                        selectedFileIds = emptySet()
-                                        Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
-                                        onChanged()
-                                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (selectedFileIds.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.align(Alignment.CenterStart),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .settingsGlassPill(hazeState = sheetHaze, shape = CircleShape)
+                                        .clickable { selectedFileIds = emptySet() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = null,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
                                 }
-                                .padding(horizontal = 11.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        text = StorageUsageManager.formatSize(selectedFilesBytes, isRu),
+                                        color = scheme.textPrimary,
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = strings.selectedFilesCount(selectedFileIds.size),
+                                        color = scheme.textSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(scheme.accent)
+                                    .clickable {
+                                        scope.launch {
+                                            withContext(Dispatchers.IO) {
+                                                MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                            }
+                                            selectedFileIds = emptySet()
+                                            Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                            onChanged()
+                                        }
+                                    }
+                                    .padding(horizontal = 15.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = strings.clearSelectedAction,
+                                    color = scheme.onAccent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .size(38.dp)
+                                    .settingsGlassPill(hazeState = sheetHaze, shape = CircleShape)
+                                    .clickable { dismissSheet() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = null,
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                             Text(
-                                text = strings.clearSelectedAction,
-                                color = scheme.onAccent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                text = chat.title,
+                                color = scheme.textPrimary,
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .padding(horizontal = 52.dp)
                             )
                         }
                     }
                 }
             }
 
-            // Нижняя капсульная кнопка очистки
-            if (selectedSizeBytes > 0L) {
+            // Нижняя кнопка «Очистить кэш» — ТОЛЬКО для полной очистки категорий чата (НЕ в режиме выбора отдельных файлов!)
+            if (selectedFileIds.isEmpty() && checkedBucketsBytes > 0L) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -392,13 +549,8 @@ fun ChatStorageDetailScreen(
                         onClick = {
                             scope.launch {
                                 withContext(Dispatchers.IO) {
-                                    if (selectedFileIds.isNotEmpty()) {
-                                        MediaVaultManager.deleteMediaFiles(selectedFileIds)
-                                    } else {
-                                        StorageUsageManager.clearChatSelectedBuckets(context, chat.chatId, checkedBuckets)
-                                    }
+                                    StorageUsageManager.clearChatSelectedBuckets(context, chat.chatId, checkedBuckets)
                                 }
-                                selectedFileIds = emptySet()
                                 Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
                                 onChanged()
                             }
@@ -412,13 +564,8 @@ fun ChatStorageDetailScreen(
                             .fillMaxWidth()
                             .height(50.dp)
                     ) {
-                        val sizeText = StorageUsageManager.formatSize(selectedSizeBytes, isRu)
                         Text(
-                            text = if (selectedFileIds.isNotEmpty()) {
-                                strings.deleteSelectedAction(selectedFileIds.size, sizeText)
-                            } else {
-                                strings.clearCacheAction(sizeText)
-                            },
+                            text = strings.clearCacheAction(StorageUsageManager.formatSize(checkedBucketsBytes, isRu)),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )

@@ -322,7 +322,7 @@ fun ProfileColorEditorScreen(
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
                 )
 
-                // 3. Кнопка «Сбросить цвет профиля»
+                // 3. Кнопка «Отключить палитру / Сбросить цвет профиля» — сразу отключает и синхронизирует!
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -332,6 +332,8 @@ fun ProfileColorEditorScreen(
                         .border(0.8.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
                         .clickable {
                             draft = ProfileAppearanceState()
+                            ProfileAppearanceStore.resetMyAppearance(context)
+                            Toast.makeText(context, strings.styleApplied, Toast.LENGTH_SHORT).show()
                         }
                         .padding(horizontal = 18.dp, vertical = 15.dp)
                 ) {

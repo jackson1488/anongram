@@ -28,7 +28,7 @@ object ProfileStringsRu : ProfileI18nStrings {
     override val tabName: String = "Имя"
     override val backgroundEmoji: String = "Фоновый эмодзи"
     override val none: String = "Нет"
-    override val resetProfileColor: String = "Сбросить цвет профиля"
+    override val resetProfileColor: String = "Отключить палитру"
     override val applyStyle: String = "Применить стиль"
     override val styleApplied: String = "Стиль профиля обновлён"
     override val previewNameHint: String = "Цвет имени и шапки применяется в вашем профиле и карточках"

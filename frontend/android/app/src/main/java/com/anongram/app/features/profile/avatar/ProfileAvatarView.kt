@@ -54,7 +54,8 @@ fun ProfileAvatarView(
     modifier: Modifier = Modifier,
     monogramFontSize: TextUnit = 32.sp,
     emojiFontSize: TextUnit = 40.sp,
-    playVideo: Boolean = true
+    playVideo: Boolean = true,
+    fitInside: Boolean = false
 ) {
     val scheme = LocalAnonGramScheme.current
     val context = LocalContext.current
@@ -83,12 +84,17 @@ fun ProfileAvatarView(
             }
 
             is ProfileAvatar.Photo -> {
-                var bitmap by remember(avatar.uriString) { mutableStateOf<ImageBitmap?>(null) }
+                var bitmap by remember(avatar.uriString) {
+                    mutableStateOf(getCachedAvatarPhotoImage(avatar.uriString))
+                }
                 LaunchedEffect(avatar.uriString) {
-                    bitmap = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
                     if (bitmap == null) {
-                        delay(180L)
-                        bitmap = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
+                        var loaded = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
+                        if (loaded == null) {
+                            delay(180L)
+                            loaded = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
+                        }
+                        if (loaded != null) bitmap = loaded
                     }
                 }
                 val bmp = bitmap
@@ -96,34 +102,41 @@ fun ProfileAvatarView(
                     Image(
                         bitmap = bmp,
                         contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                        contentScale = if (fitInside) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
-                                scaleY = avatar.zoom
-                                translationX = avatar.panX * size.width
-                                translationY = avatar.panY * size.height
-                                rotationZ = avatar.rotationDegrees.toFloat()
+                                if (!fitInside) {
+                                    scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
+                                    scaleY = avatar.zoom
+                                    translationX = avatar.panX * size.width
+                                    translationY = avatar.panY * size.height
+                                    rotationZ = avatar.rotationDegrees.toFloat()
+                                }
                             }
                     )
                 } else {
-                    MonogramFallback(
-                        displayName = displayName,
-                        monogramFontSize = monogramFontSize
+                    // Никогда не мигаем монограммой, если у профиля установлено реальное фото!
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (fitInside) androidx.compose.ui.graphics.Color.Black else scheme.surface)
                     )
                 }
             }
 
             is ProfileAvatar.Video -> {
                 var thumbBitmap by remember(avatar.uriString, avatar.thumbnailFrameMs) {
-                    mutableStateOf<ImageBitmap?>(null)
+                    mutableStateOf(getCachedAvatarVideoImage(avatar.uriString, avatar.thumbnailFrameMs))
                 }
                 LaunchedEffect(avatar.uriString, avatar.thumbnailFrameMs) {
-                    thumbBitmap = loadAvatarVideoFrame(context, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs)
                     if (thumbBitmap == null) {
-                        delay(180L)
-                        thumbBitmap = loadAvatarVideoFrame(context, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs)
+                        var loaded = loadAvatarVideoFrame(context, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs)
+                        if (loaded == null) {
+                            delay(180L)
+                            loaded = loadAvatarVideoFrame(context, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs)
+                        }
+                        if (loaded != null) thumbBitmap = loaded
                     }
                 }
 
@@ -132,28 +145,53 @@ fun ProfileAvatarView(
                     Image(
                         bitmap = bmp,
                         contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                        contentScale = if (fitInside) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
-                                scaleY = avatar.zoom
-                                translationX = avatar.panX * size.width
-                                translationY = avatar.panY * size.height
-                                rotationZ = avatar.rotationDegrees.toFloat()
+                                if (!fitInside) {
+                                    scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
+                                    scaleY = avatar.zoom
+                                    translationX = avatar.panX * size.width
+                                    translationY = avatar.panY * size.height
+                                    rotationZ = avatar.rotationDegrees.toFloat()
+                                }
                             }
                     )
                 } else {
-                    MonogramFallback(
-                        displayName = displayName,
-                        monogramFontSize = monogramFontSize
+                    // Никогда не мигаем монограммой, если у профиля установлено видео!
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (fitInside) androidx.compose.ui.graphics.Color.Black else scheme.surface)
                     )
                 }
 
                 if (playVideo) {
-                    var player by remember(avatar.uriString) { mutableStateOf<MediaPlayer?>(null) }
+                    var player by remember(avatar.uriString, fitInside) { mutableStateOf<MediaPlayer?>(null) }
                     AndroidView(
                         factory = { ctx ->
+                            var videoW = 0f
+                            var videoH = 0f
+                            fun TextureView.applyAspectMatrix(viewW: Int, viewH: Int) {
+                                if (videoW <= 0f || videoH <= 0f || viewW <= 0 || viewH <= 0) return
+                                val viewRatio = viewW.toFloat() / viewH.toFloat()
+                                val videoRatio = videoW / videoH
+                                val sx: Float
+                                val sy: Float
+                                if (fitInside) {
+                                    // Полный экран: оригинальные пропорции видео (Fit / Letterbox) без растяжения
+                                    sx = if (videoRatio < viewRatio) videoRatio / viewRatio else 1f
+                                    sy = if (videoRatio > viewRatio) viewRatio / videoRatio else 1f
+                                } else {
+                                    // Шапка профиля: аккуратный Center-Crop без растягивания
+                                    sx = if (videoRatio > viewRatio) videoRatio / viewRatio else 1f
+                                    sy = if (videoRatio < viewRatio) viewRatio / videoRatio else 1f
+                                }
+                                val m = Matrix()
+                                m.setScale(sx, sy, viewW / 2f, viewH / 2f)
+                                setTransform(m)
+                            }
                             TextureView(ctx).apply {
                                 isOpaque = false
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -175,18 +213,9 @@ fun ProfileAvatarView(
                                                 setVolume(0f, 0f)
                                                 isLooping = true
                                                 setOnPreparedListener { prepared ->
-                                                    // Center-crop матрица без растягивания видео-аватарки
-                                                    val vw = prepared.videoWidth.toFloat()
-                                                    val vh = prepared.videoHeight.toFloat()
-                                                    if (vw > 0f && vh > 0f && w > 0 && h > 0) {
-                                                        val viewRatio = w.toFloat() / h.toFloat()
-                                                        val videoRatio = vw / vh
-                                                        val sx = if (videoRatio > viewRatio) videoRatio / viewRatio else 1f
-                                                        val sy = if (videoRatio < viewRatio) viewRatio / videoRatio else 1f
-                                                        val m = Matrix()
-                                                        m.setScale(sx, sy, w / 2f, h / 2f)
-                                                        setTransform(m)
-                                                    }
+                                                    videoW = prepared.videoWidth.toFloat()
+                                                    videoH = prepared.videoHeight.toFloat()
+                                                    applyAspectMatrix(width.takeIf { it > 0 } ?: w, height.takeIf { it > 0 } ?: h)
                                                     if (avatar.trimStartMs > 0L) {
                                                         prepared.seekTo(avatar.trimStartMs.toInt())
                                                     }
@@ -202,7 +231,9 @@ fun ProfileAvatarView(
                                         st: android.graphics.SurfaceTexture,
                                         w: Int,
                                         h: Int
-                                    ) = Unit
+                                    ) {
+                                        applyAspectMatrix(w, h)
+                                    }
 
                                     override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
                                         runCatching { player?.release() }
@@ -217,11 +248,13 @@ fun ProfileAvatarView(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
-                                scaleY = avatar.zoom
-                                translationX = avatar.panX * size.width
-                                translationY = avatar.panY * size.height
-                                rotationZ = avatar.rotationDegrees.toFloat()
+                                if (!fitInside) {
+                                    scaleX = avatar.zoom * if (avatar.mirrorHorizontal) -1f else 1f
+                                    scaleY = avatar.zoom
+                                    translationX = avatar.panX * size.width
+                                    translationY = avatar.panY * size.height
+                                    rotationZ = avatar.rotationDegrees.toFloat()
+                                }
                             }
                     )
 
@@ -239,7 +272,7 @@ fun ProfileAvatarView(
                         }
                     }
 
-                    DisposableEffect(avatar.uriString) {
+                    DisposableEffect(avatar.uriString, fitInside) {
                         onDispose {
                             runCatching { player?.release() }
                             player = null
@@ -281,14 +314,33 @@ private fun MonogramFallback(
     }
 }
 
-private val inlineAvatarBitmapCache = LruCache<String, Bitmap>(64)
+private val inlineAvatarBitmapCache = LruCache<String, Bitmap>(96)
+private val avatarImageBitmapCache = LruCache<String, ImageBitmap>(128)
+
+private fun photoCacheKey(uriString: String): String =
+    "p:${uriString.length}:${uriString.hashCode()}"
+
+private fun videoThumbCacheKey(uriString: String, frameMs: Long): String =
+    "v:${uriString.length}:${uriString.hashCode()}:$frameMs"
+
+internal fun getCachedAvatarPhotoImage(uriString: String): ImageBitmap? =
+    avatarImageBitmapCache.get(photoCacheKey(uriString))
+
+internal fun getCachedAvatarVideoImage(uriString: String, frameMs: Long): ImageBitmap? =
+    avatarImageBitmapCache.get(videoThumbCacheKey(uriString, frameMs))
 
 private suspend fun loadAvatarPhotoBitmap(
     context: Context,
     uriString: String,
     uri: Uri
-): ImageBitmap? = withContext(Dispatchers.IO) {
-    decodeAvatarBitmap(context, uriString)?.asImageBitmap()
+): ImageBitmap? {
+    val key = photoCacheKey(uriString)
+    avatarImageBitmapCache.get(key)?.let { return it }
+    return withContext(Dispatchers.IO) {
+        decodeAvatarBitmap(context, uriString)?.asImageBitmap()?.also { img ->
+            avatarImageBitmapCache.put(key, img)
+        }
+    }
 }
 
 internal fun decodeAvatarBitmap(
@@ -353,8 +405,14 @@ private suspend fun loadAvatarVideoFrame(
     uriString: String,
     uri: Uri,
     frameMs: Long
-): ImageBitmap? = withContext(Dispatchers.IO) {
-    extractAvatarVideoFrameBitmap(context, uriString, uri, frameMs)?.asImageBitmap()
+): ImageBitmap? {
+    val key = videoThumbCacheKey(uriString, frameMs)
+    avatarImageBitmapCache.get(key)?.let { return it }
+    return withContext(Dispatchers.IO) {
+        extractAvatarVideoFrameBitmap(context, uriString, uri, frameMs)?.asImageBitmap()?.also { img ->
+            avatarImageBitmapCache.put(key, img)
+        }
+    }
 }
 
 internal fun extractAvatarVideoFrameBitmap(
