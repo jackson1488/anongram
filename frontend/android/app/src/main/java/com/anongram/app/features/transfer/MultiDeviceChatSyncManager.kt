@@ -85,7 +85,9 @@ object MultiDeviceChatSyncManager {
             client.start()
             syncScope.launch {
                 refreshSiblings(appCtx, force = true)
+                restoreOwnProfileFromServerIfEmpty(appCtx)
                 publishOwnAvatarUpdate(appCtx, onlyIfChanged = true)
+                publishOwnAppearanceUpdate(appCtx, onlyIfChanged = true)
             }
         }
     }
@@ -95,6 +97,22 @@ object MultiDeviceChatSyncManager {
         cachedSiblings = emptyList()
         lastSiblingsRefreshMs = 0L
         PendingMediaDownloadStore.resetMemory()
+    }
+
+    private suspend fun restoreOwnProfileFromServerIfEmpty(context: Context) {
+        val vault = KeystoreVault(context)
+        val publicId = vault.loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+        if (publicId.isBlank()) return
+        val meta = AuthRemoteApi.fetchAccountProfileMeta(context, publicId).getOrNull() ?: return
+        ProfileAvatarStore.restoreFromServerIfEmpty(
+            context = context,
+            primarySpec = meta.avatarSpec,
+            avatarsJson = meta.avatarsJson
+        )
+        com.anongram.app.features.profile.appearance.ProfileAppearanceStore.restoreMyAppearanceFromServerIfEmpty(
+            context = context,
+            rawJson = meta.profileAppearanceJson
+        )
     }
 
     fun publishOwnAvatarUpdate(context: Context, onlyIfChanged: Boolean = false) {
@@ -107,10 +125,11 @@ object MultiDeviceChatSyncManager {
             ProfileAvatarStore.ensureLoaded(appCtx)
             val currentAvatar = ProfileAvatarStore.avatar.value
             val spec = ProfileAvatarStore.encodeContactAvatarSpec(currentAvatar, appCtx).orEmpty()
+            val avatarsJson = ProfileAvatarStore.encodeAllAvatarsForServer(appCtx)
 
             val prefs = appCtx.getSharedPreferences("anongram_avatar_sync_state", Context.MODE_PRIVATE)
             val prefKey = "synced_av_$publicId"
-            val currentDigest = "${spec.length}:${spec.hashCode()}"
+            val currentDigest = "${spec.length}:${spec.hashCode()}:${avatarsJson.hashCode()}"
             if (onlyIfChanged && prefs.getString(prefKey, null) == currentDigest) {
                 return@launch
             }
@@ -144,6 +163,64 @@ object MultiDeviceChatSyncManager {
                 publicId = publicId,
                 deviceIdHex = deviceIdHex,
                 avatarSpec = spec,
+                nonce = nonce,
+                ed25519Hex = edHex,
+                mldsaBase64 = mlB64,
+                avatarsJson = avatarsJson
+            )
+            if (res.isSuccess) {
+                prefs.edit().putString(prefKey, currentDigest).apply()
+            }
+        }
+    }
+
+    fun publishOwnAppearanceUpdate(context: Context, onlyIfChanged: Boolean = false) {
+        val appCtx = context.applicationContext
+        syncScope.launch {
+            val vault = KeystoreVault(appCtx)
+            val identity = vault.loadIdentity() ?: return@launch
+            val publicId = identity.publicId.trim().lowercase()
+            if (publicId.isBlank()) return@launch
+            val appearanceStore = com.anongram.app.features.profile.appearance.ProfileAppearanceStore
+            appearanceStore.ensureLoaded(appCtx)
+            val appearanceJson = appearanceStore.encodeAppearanceJson(appearanceStore.myAppearance.value)
+
+            val prefs = appCtx.getSharedPreferences("anongram_avatar_sync_state", Context.MODE_PRIVATE)
+            val prefKey = "synced_app_$publicId"
+            val currentDigest = "${appearanceJson.length}:${appearanceJson.hashCode()}"
+            if (onlyIfChanged && prefs.getString(prefKey, null) == currentDigest) {
+                return@launch
+            }
+
+            val nonce = AuthRemoteApi.fetchChallenge(appCtx, publicId, "set_appearance").getOrNull() ?: return@launch
+            val isMaster = vault.isMasterDevice()
+            val deviceIdHex = if (isMaster) "" else vault.loadDeviceIdHex().lowercase()
+            val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
+            val payload = KeyGenerator.buildAuthSigningMessage(
+                action = "set_appearance",
+                publicId = publicId,
+                nonce = nonce,
+                extra = "$actorTag:${appearanceJson.length}"
+            )
+
+            var edHex = ""
+            var mlB64 = ""
+            if (isMaster) {
+                val phrase = vault.loadSeedPhrase() ?: return@launch
+                val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
+                edHex = hybrid.ed25519Hex
+                mlB64 = hybrid.mldsaBase64
+            } else {
+                val seedHex = vault.loadDeviceSeedHex() ?: return@launch
+                val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return@launch
+                edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
+            }
+
+            val res = AuthRemoteApi.publishAccountAppearance(
+                context = appCtx,
+                publicId = publicId,
+                deviceIdHex = deviceIdHex,
+                profileAppearanceJson = appearanceJson,
                 nonce = nonce,
                 ed25519Hex = edHex,
                 mldsaBase64 = mlB64
@@ -436,6 +513,14 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
+        if (envelope.optString("type") == "profile_appearance_updated") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            if (pid.isBlank()) return
+            val appearanceJson = envelope.optString("profileAppearanceJson", "").trim()
+            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(pid, appearanceJson)
+            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$pid", appearanceJson)
+            return
+        }
         if (envelope.optString("type") == "profile_avatar_updated") {
             AutoDownloadPreferences.ensureLoaded(context)
             if (!AutoDownloadPreferences.state.value.autoDownloadAvatars) return

@@ -88,15 +88,6 @@ fun CachedMediaBrowserSection(
     val scheme = LocalAnonGramScheme.current
     val strings = DataStorageI18n.current
 
-    val tabs = remember(showChatsTab, strings) {
-        if (showChatsTab) {
-            listOf(strings.tabChats, strings.tabMedia, strings.tabFiles, strings.tabMusic)
-        } else {
-            listOf(strings.tabMedia, strings.tabFiles, strings.tabMusic)
-        }
-    }
-    var selectedTab by remember(showChatsTab) { mutableIntStateOf(0) }
-
     val mediaItems = remember(entriesNewestFirst) {
         entriesNewestFirst.filter {
             it.category == MediaVaultCategory.PHOTO ||
@@ -114,8 +105,32 @@ fun CachedMediaBrowserSection(
         }.sortedByDescending { it.createdAt }
     }
 
+    // Адаптивные вкладки: скрываем любую вкладку, если в ней 0 элементов
+    val visibleTabKeys = remember(showChatsTab, chatSummaries.size, mediaItems.size, fileItems.size, musicItems.size) {
+        buildList {
+            if (showChatsTab && chatSummaries.isNotEmpty()) add(0)
+            if (mediaItems.isNotEmpty()) add(1)
+            if (fileItems.isNotEmpty()) add(2)
+            if (musicItems.isNotEmpty()) add(3)
+        }
+    }
+    var selectedTabKey by remember(showChatsTab) { mutableIntStateOf(visibleTabKeys.firstOrNull() ?: 0) }
+    val activeTabKey = if (selectedTabKey in visibleTabKeys) selectedTabKey else (visibleTabKeys.firstOrNull() ?: -1)
+
+    fun tabLabel(key: Int): String = when (key) {
+        0 -> strings.tabChats
+        1 -> strings.tabMedia
+        2 -> strings.tabFiles
+        else -> strings.tabMusic
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        // Пилюли вкладок
+        if (visibleTabKeys.isEmpty()) {
+            EmptyStoragePlaceholder(strings.emptyMediaLabel)
+            return@Column
+        }
+
+        // Пилюли адаптивных вкладок (только непустые)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -125,19 +140,19 @@ fun CachedMediaBrowserSection(
                 .padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            tabs.forEachIndexed { idx, label ->
-                val active = selectedTab == idx
+            visibleTabKeys.forEach { key ->
+                val active = activeTabKey == key
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(18.dp))
                         .background(if (active) scheme.accent.copy(alpha = 0.24f) else Color.Transparent)
-                        .clickable { selectedTab = idx }
+                        .clickable { selectedTabKey = key }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = label,
+                        text = tabLabel(key),
                         color = if (active) scheme.accent else scheme.textSecondary,
                         fontSize = 13.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
@@ -149,8 +164,7 @@ fun CachedMediaBrowserSection(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        val effectiveIndex = if (showChatsTab) selectedTab else selectedTab + 1
-        when (effectiveIndex) {
+        when (activeTabKey) {
             0 -> {
                 // Вкладка «Чаты»
                 if (chatSummaries.isEmpty()) {

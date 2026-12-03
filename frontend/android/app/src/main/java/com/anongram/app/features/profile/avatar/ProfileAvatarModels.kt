@@ -232,6 +232,64 @@ object ProfileAvatarStore {
         "img|" + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }.getOrNull()
 
+    fun encodeAllAvatarsForServer(context: Context): String {
+        ensureLoaded(context)
+        val arr = JSONArray()
+        for (item in _avatars.value.take(6)) {
+            val spec = encodeContactAvatarSpec(item, context)?.takeIf { it.isNotBlank() && it.length <= 160_000 }
+            if (spec != null) arr.put(spec)
+        }
+        return arr.toString()
+    }
+
+    fun restoreFromServerIfEmpty(context: Context, primarySpec: String?, avatarsJson: String?) {
+        ensureLoaded(context)
+        val hasValidLocal = _avatars.value.any { item ->
+            when (item) {
+                is ProfileAvatar.None -> false
+                is ProfileAvatar.Emoji -> true
+                is ProfileAvatar.Photo -> {
+                    val fid = MediaVaultManager.extractFileId(item.uriString)
+                    fid == null || MediaVaultManager.getIndexedMetadata(fid) != null
+                }
+                is ProfileAvatar.Video -> {
+                    val fid = MediaVaultManager.extractFileId(item.uriString)
+                    fid == null || MediaVaultManager.getIndexedMetadata(fid) != null
+                }
+            }
+        }
+        if (hasValidLocal) return
+
+        val restored = buildList {
+            if (!avatarsJson.isNullOrBlank()) {
+                runCatching {
+                    val arr = JSONArray(avatarsJson)
+                    for (i in 0 until arr.length()) {
+                        val spec = arr.optString(i, "").trim()
+                        if (spec.isNotBlank() && !spec.equals("null", true)) {
+                            add(parseContactAvatarSpec(spec))
+                        }
+                    }
+                }
+            }
+            if (isEmpty() && !primarySpec.isNullOrBlank() && !primarySpec.equals("null", true)) {
+                add(parseContactAvatarSpec(primarySpec))
+            }
+        }
+        if (restored.isEmpty()) return
+
+        loaded = true
+        applyList(restored)
+        val appCtx = context.applicationContext
+        val raw = encodeList(restored)
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            SecureKvDao.put(DB_KEY_AVATARS_JSON, raw)
+        } else {
+            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_AVATARS_JSON, raw).apply()
+        }
+    }
+
     fun parseContactAvatarSpec(spec: String): ProfileAvatar {
         val clean = spec.trim()
         if (clean.startsWith("emoji|")) {

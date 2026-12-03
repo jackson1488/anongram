@@ -755,7 +755,8 @@ internal fun ChatRealPhotoBox(
 
     val isScrollingState = com.anongram.app.features.chats.ui.components.LocalIsListScrollingState.current
     val isDownloadDone = pendingDownload == null
-    LaunchedEffect(thumbTargetUri, isVideo, isDownloadDone) {
+    var isLocallyDeleted by remember(uriString) { mutableStateOf(false) }
+    LaunchedEffect(thumbTargetUri, isVideo, isDownloadDone, vaultFileId) {
         if (thumbTargetUri != null && isDownloadDone) {
             if (bitmap == null) {
                 var quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, thumbTargetUri) }
@@ -763,8 +764,18 @@ internal fun ChatRealPhotoBox(
                     delay(180)
                     quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, thumbTargetUri) }
                 }
-                if (quick != null) bitmap = quick.asImageBitmap()
+                if (quick != null) {
+                    bitmap = quick.asImageBitmap()
+                    isLocallyDeleted = false
+                } else if (vaultFileId != null) {
+                    val exists = withContext(Dispatchers.IO) {
+                        com.anongram.app.features.chats.media.data.MediaVaultManager.getIndexedMetadata(vaultFileId) != null
+                    }
+                    isLocallyDeleted = !exists
+                }
             }
+        } else {
+            isLocallyDeleted = false
         }
     }
     val isScrollingNow = isScrollingState.value
@@ -830,6 +841,8 @@ internal fun ChatRealPhotoBox(
                         }
                     } else if (showSelectionBadge) {
                         onPhotoClick()
+                    } else if (isLocallyDeleted) {
+                        // Медиа удалено локально с устройства — не открываем пустой просмотрщик
                     } else if (showSpoiler) {
                         localSpoilerRevealed = true
                     } else {
@@ -1014,7 +1027,7 @@ internal fun ChatRealPhotoBox(
                     )
                 }
             }
-        } else if (isVideo && !showSpoiler && !isUploading && isDownloadDone) {
+        } else if (isVideo && !showSpoiler && !isUploading && isDownloadDone && !isLocallyDeleted) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -1200,6 +1213,42 @@ internal fun ChatRealPhotoBox(
                             .padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
+            }
+        }
+
+        if (isLocallyDeleted && bitmap == null && pendingDownload == null && !isUploading) {
+            val storageStrings = com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n.current
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.card)
+                    .padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(CircleShape)
+                        .background(scheme.surface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = null,
+                        tint = scheme.textMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = storageStrings.mediaDeletedPlaceholder,
+                    color = scheme.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    lineHeight = 16.sp
+                )
             }
         }
 

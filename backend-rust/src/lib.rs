@@ -34,8 +34,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/prekeys/:publicId", get(auth_accounts::get_prekeys))
         .route("/api/v1/push/register", post(auth_accounts::register_push_token))
         .route("/api/v1/server-config", get(auth_accounts::get_server_config))
-        .route("/api/v1/account/avatar", post(auth_accounts::set_account_avatar))
+        .route(
+            "/api/v1/account/avatar",
+            post(auth_accounts::set_account_avatar).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/api/v1/account/:publicId/avatar", get(auth_accounts::get_account_avatar))
+        .route("/api/v1/account/appearance", post(auth_accounts::set_account_appearance))
         // Ephemeral E2EE media relay
         .route(
             "/api/v1/media/upload",

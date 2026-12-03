@@ -150,7 +150,7 @@ fun DataStorageSettingsScreen(
                 )
             }
 
-            DataStorageSubRoute.StorageUsage -> {
+            DataStorageSubRoute.StorageUsage, is DataStorageSubRoute.ChatStorage -> {
                 StorageUsageScreen(
                     report = report,
                     onBack = { route = DataStorageSubRoute.Main },
@@ -171,23 +171,23 @@ fun DataStorageSettingsScreen(
                         }
                     }
                 )
-            }
-
-            is DataStorageSubRoute.ChatStorage -> {
-                val chatSummary = report.chatSummaries.firstOrNull { it.chatId == r.chatId }
-                if (chatSummary == null) {
-                    route = DataStorageSubRoute.StorageUsage
-                } else {
-                    ChatStorageDetailScreen(
-                        chat = chatSummary,
-                        onBack = { route = DataStorageSubRoute.StorageUsage },
-                        onChanged = { reloadReport() },
-                        onShowInChat = { chatId ->
-                            DataStorageNavigationBus.requestOpenChat(chatId)
-                            onBack()
-                        },
-                        onPreviewEntry = { entry -> previewEntry = entry }
-                    )
+                if (r is DataStorageSubRoute.ChatStorage) {
+                    val chatSummary = report.chatSummaries.firstOrNull { it.chatId == r.chatId }
+                    if (chatSummary == null) {
+                        LaunchedEffect(r.chatId) { route = DataStorageSubRoute.StorageUsage }
+                    } else {
+                        // Полуоткрытая шторка конкретного чата поверх «Использование памяти» БЕЗ блюра
+                        ChatStorageDetailScreen(
+                            chat = chatSummary,
+                            onBack = { route = DataStorageSubRoute.StorageUsage },
+                            onChanged = { reloadReport() },
+                            onShowInChat = { chatId ->
+                                DataStorageNavigationBus.requestOpenChat(chatId)
+                                onBack()
+                            },
+                            onPreviewEntry = { entry -> previewEntry = entry }
+                        )
+                    }
                 }
             }
 

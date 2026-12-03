@@ -482,16 +482,33 @@ object AuthRemoteApi {
         postJson(context, "/api/v1/device/revoke", body).map { Unit }
     }
 
+    data class RemoteAccountProfileMeta(
+        val avatarSpec: String,
+        val avatarsJson: String,
+        val profileAppearanceJson: String,
+        val updatedAt: Long
+    )
+
+    suspend fun fetchAccountProfileMeta(
+        context: Context,
+        publicId: String
+    ): Result<RemoteAccountProfileMeta> = withContext(Dispatchers.IO) {
+        val clean = publicId.trim().removePrefix("0x").lowercase()
+        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar").map { json ->
+            RemoteAccountProfileMeta(
+                avatarSpec = json.optString("avatarSpec", "").trim(),
+                avatarsJson = json.optString("avatarsJson", "").trim(),
+                profileAppearanceJson = json.optString("profileAppearanceJson", "").trim(),
+                updatedAt = json.optLong("avatarUpdatedAt", 0L)
+            )
+        }
+    }
+
     suspend fun fetchAccountAvatar(
         context: Context,
         publicId: String
-    ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
-        val clean = publicId.trim().removePrefix("0x").lowercase()
-        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar").map { json ->
-            val spec = json.optString("avatarSpec", "").trim()
-            val updatedAt = json.optLong("avatarUpdatedAt", 0L)
-            spec to updatedAt
-        }
+    ): Result<Pair<String, Long>> = fetchAccountProfileMeta(context, publicId).map { meta ->
+        meta.avatarSpec to meta.updatedAt
     }
 
     suspend fun publishAccountAvatar(
@@ -501,17 +518,39 @@ object AuthRemoteApi {
         avatarSpec: String,
         nonce: String,
         ed25519Hex: String,
-        mldsaBase64: String
+        mldsaBase64: String,
+        avatarsJson: String = ""
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("publicId", publicId)
             if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
             put("avatarSpec", avatarSpec)
+            if (avatarsJson.isNotBlank()) put("avatarsJson", avatarsJson)
             put("nonce", nonce)
             put("ed25519Hex", ed25519Hex)
             if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
         }
         postJson(context, "/api/v1/account/avatar", body).map { Unit }
+    }
+
+    suspend fun publishAccountAppearance(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        profileAppearanceJson: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            put("profileAppearanceJson", profileAppearanceJson)
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+            if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
+        }
+        postJson(context, "/api/v1/account/appearance", body).map { Unit }
     }
 
     suspend fun uploadEncryptedMedia(

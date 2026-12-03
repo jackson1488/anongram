@@ -1,15 +1,20 @@
 package com.anongram.app.features.settings.data_storage.ui.storage
 
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +25,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -97,14 +105,49 @@ fun ChatStorageDetailScreen(
         checkedBuckets.sumOf { chat.bytesByBucket[it] ?: 0L }
     }
 
-    AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.fillMaxSize()) {
+    var isExpandedSheet by remember(chat.chatId) { mutableStateOf(false) }
+    val sheetHeightFraction by animateFloatAsState(
+        targetValue = if (isExpandedSheet) 0.94f else 0.58f,
+        animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+        label = "chatStorageSheetFraction"
+    )
+    val scrollState = rememberScrollState()
+    androidx.compose.runtime.LaunchedEffect(scrollState.value) {
+        if (scrollState.value > 24 && !isExpandedSheet) {
+            isExpandedSheet = true
+        }
+    }
+
+    // Полуоткрытая шторка конкретного чата БЕЗ блюра вокруг
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.40f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onBack
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .fillMaxHeight(sheetHeightFraction)
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(scheme.background)
+                .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .safeStatusBarPadding()
-                    .padding(top = 60.dp, bottom = 92.dp, start = 14.dp, end = 14.dp)
+                    .verticalScroll(scrollState)
+                    .padding(top = 64.dp, bottom = 92.dp, start = 14.dp, end = 14.dp)
             ) {
                 // Аватар чата в цветном кольце категорий
                 Box(
@@ -242,41 +285,98 @@ fun ChatStorageDetailScreen(
                 )
             }
 
-            // Топ-бар: кнопка «Назад» превращается в «✕» при выделении
-            Row(
+            // Верхняя зона шторки: ручка перетягивания + центрированный заголовок + «Очистить выбранное» справа
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(scheme.background.copy(alpha = 0.92f))
-                    .safeStatusBarPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .background(scheme.background.copy(alpha = 0.96f))
+                    .pointerInput(chat.chatId) {
+                        var dragAccum = 0f
+                        detectVerticalDragGestures(
+                            onDragStart = { dragAccum = 0f },
+                            onVerticalDrag = { _, delta -> dragAccum += delta },
+                            onDragEnd = {
+                                when {
+                                    dragAccum < -60f -> isExpandedSheet = true
+                                    dragAccum > 140f -> {
+                                        if (isExpandedSheet) isExpandedSheet = false else onBack()
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .padding(top = 8.dp, bottom = 6.dp, start = 12.dp, end = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .width(38.dp)
+                        .height(4.dp)
                         .clip(CircleShape)
-                        .background(scheme.card)
-                        .border(0.7.dp, scheme.islandBorder, CircleShape)
-                        .clickable {
-                            if (selectedFileIds.isNotEmpty()) selectedFileIds = emptySet() else onBack()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (selectedFileIds.isNotEmpty()) Icons.Outlined.Close else Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        tint = scheme.textPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = if (selectedFileIds.isNotEmpty()) "${selectedFileIds.size}" else chat.title,
-                    color = scheme.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold
+                        .background(scheme.textMuted.copy(alpha = 0.45f))
                 )
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(scheme.card)
+                            .border(0.7.dp, scheme.islandBorder, CircleShape)
+                            .clickable {
+                                if (selectedFileIds.isNotEmpty()) selectedFileIds = emptySet() else onBack()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (selectedFileIds.isNotEmpty()) Icons.Outlined.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = null,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Text(
+                        text = if (selectedFileIds.isNotEmpty()) "${selectedFileIds.size}" else chat.title,
+                        color = scheme.textPrimary,
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 56.dp)
+                    )
+                    if (selectedFileIds.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.accent)
+                                .clickable {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                        }
+                                        selectedFileIds = emptySet()
+                                        Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                        onChanged()
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = strings.clearSelectedAction,
+                                color = scheme.onAccent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             // Нижняя капсульная кнопка очистки

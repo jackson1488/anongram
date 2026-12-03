@@ -155,6 +155,7 @@ fun ProfileAvatarView(
                     AndroidView(
                         factory = { ctx ->
                             TextureView(ctx).apply {
+                                isOpaque = false
                                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                     override fun onSurfaceTextureAvailable(
                                         st: android.graphics.SurfaceTexture,
@@ -163,7 +164,8 @@ fun ProfileAvatarView(
                                     ) {
                                         val mp = MediaPlayer().apply {
                                             runCatching {
-                                                val vaultDs = MediaVaultManager.openMediaDataSource(avatar.uriString)
+                                                val vaultDs = com.anongram.app.features.transfer.RelayMediaTransferManager
+                                                    .openStreamingOrVaultDataSource(ctx, avatar.uriString)
                                                 if (vaultDs != null) {
                                                     setDataSource(vaultDs)
                                                 } else {
@@ -173,7 +175,21 @@ fun ProfileAvatarView(
                                                 setVolume(0f, 0f)
                                                 isLooping = true
                                                 setOnPreparedListener { prepared ->
-                                                    prepared.seekTo(avatar.trimStartMs.toInt())
+                                                    // Center-crop матрица без растягивания видео-аватарки
+                                                    val vw = prepared.videoWidth.toFloat()
+                                                    val vh = prepared.videoHeight.toFloat()
+                                                    if (vw > 0f && vh > 0f && w > 0 && h > 0) {
+                                                        val viewRatio = w.toFloat() / h.toFloat()
+                                                        val videoRatio = vw / vh
+                                                        val sx = if (videoRatio > viewRatio) videoRatio / viewRatio else 1f
+                                                        val sy = if (videoRatio < viewRatio) viewRatio / videoRatio else 1f
+                                                        val m = Matrix()
+                                                        m.setScale(sx, sy, w / 2f, h / 2f)
+                                                        setTransform(m)
+                                                    }
+                                                    if (avatar.trimStartMs > 0L) {
+                                                        prepared.seekTo(avatar.trimStartMs.toInt())
+                                                    }
                                                     prepared.start()
                                                 }
                                                 prepareAsync()

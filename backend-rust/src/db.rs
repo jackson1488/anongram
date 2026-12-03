@@ -163,6 +163,8 @@ impl Db {
             "ALTER TABLE accounts ADD COLUMN session_auto_terminate_secs INTEGER NOT NULL DEFAULT 15552000",
             "ALTER TABLE accounts ADD COLUMN avatar_spec TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE accounts ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE accounts ADD COLUMN avatars_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE accounts ADD COLUMN profile_appearance_json TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'android'",
             "ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN accept_secret_chats INTEGER NOT NULL DEFAULT 1",

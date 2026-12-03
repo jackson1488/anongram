@@ -156,7 +156,7 @@ fun StorageUsageScreen(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .safeStatusBarPadding()
-                    .padding(top = 60.dp, bottom = if (selectedFileIds.isNotEmpty()) 90.dp else 28.dp, start = 14.dp, end = 14.dp)
+                    .padding(top = 54.dp, bottom = if (selectedFileIds.isNotEmpty()) 90.dp else 28.dp, start = 14.dp, end = 14.dp)
             ) {
                 // Кольцевая диаграмма
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -311,6 +311,14 @@ fun StorageUsageScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = strings.clearNoCloudWarning,
+                        color = scheme.textMuted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -464,18 +472,18 @@ fun StorageUsageScreen(
                 )
             }
 
-            // Топ-бар: кнопка «Назад» (←) превращается в крестик (✕) при активном выделении!
-            Row(
+            // Топ-бар: заголовок по центру; слева ← / ✕; справа ⋮ превращается в «Очистить выбранное» при выделении!
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(scheme.background.copy(alpha = 0.92f))
+                    .background(scheme.background.copy(alpha = 0.94f))
                     .safeStatusBarPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Box(
                     modifier = Modifier
+                        .align(Alignment.CenterStart)
                         .size(40.dp)
                         .clip(CircleShape)
                         .background(scheme.card)
@@ -492,41 +500,72 @@ fun StorageUsageScreen(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(12.dp))
+
                 Text(
                     text = if (selectedFileIds.isNotEmpty()) "${selectedFileIds.size}" else strings.storageUsageTitle,
                     color = scheme.textPrimary,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.Center)
                 )
-                Box {
+
+                if (selectedFileIds.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(scheme.card)
-                            .border(0.7.dp, scheme.islandBorder, CircleShape)
-                            .clickable { overflowOpen = true },
+                            .align(Alignment.CenterEnd)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.accent)
+                            .clickable {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                    }
+                                    selectedFileIds = emptySet()
+                                    Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                    onRefreshReport()
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(20.dp))
-                    }
-                    DropdownMenu(
-                        expanded = overflowOpen,
-                        onDismissRequest = { overflowOpen = false },
-                        modifier = Modifier
-                            .background(scheme.card, RoundedCornerShape(18.dp))
-                            .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(18.dp))
-                    ) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = CrimsonKillSwitch, modifier = Modifier.size(20.dp)) },
-                            text = { Text(strings.clearDatabaseAction, color = CrimsonKillSwitch, fontSize = 14.5.sp, fontWeight = FontWeight.Medium) },
-                            onClick = {
-                                overflowOpen = false
-                                confirmClearDbOpen = true
-                            }
+                        Text(
+                            text = strings.clearSelectedAction,
+                            color = scheme.onAccent,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
+                    }
+                } else {
+                    Box(modifier = Modifier.align(Alignment.CenterEnd)) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(scheme.card)
+                                .border(0.7.dp, scheme.islandBorder, CircleShape)
+                                .clickable { overflowOpen = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(20.dp))
+                        }
+                        DropdownMenu(
+                            expanded = overflowOpen,
+                            onDismissRequest = { overflowOpen = false },
+                            modifier = Modifier
+                                .background(scheme.card, RoundedCornerShape(18.dp))
+                                .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(18.dp))
+                        ) {
+                            DropdownMenuItem(
+                                leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = CrimsonKillSwitch, modifier = Modifier.size(20.dp)) },
+                                text = { Text(strings.clearDatabaseAction, color = CrimsonKillSwitch, fontSize = 14.5.sp, fontWeight = FontWeight.Medium) },
+                                onClick = {
+                                    overflowOpen = false
+                                    confirmClearDbOpen = true
+                                }
+                            )
+                        }
                     }
                 }
             }

@@ -103,6 +103,50 @@ object ProfileAppearanceStore {
             .putString(KEY_EMOJI, state.backgroundEmoji)
             .putString(KEY_NAME_COLOR, state.nameColorPresetId)
             .apply()
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishOwnAppearanceUpdate(context)
+    }
+
+    fun restoreMyAppearanceFromServerIfEmpty(context: Context, rawJson: String) {
+        if (rawJson.isBlank()) return
+        ensureLoaded(context)
+        val cur = _myAppearance.value
+        if (cur.colorPresetId != null || cur.backgroundEmoji != null || cur.nameColorPresetId != null) return
+        val parsed = decodeAppearanceJson(rawJson) ?: return
+        _myAppearance.value = parsed
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_COLOR, parsed.colorPresetId)
+            .putString(KEY_EMOJI, parsed.backgroundEmoji)
+            .putString(KEY_NAME_COLOR, parsed.nameColorPresetId)
+            .apply()
+    }
+
+    fun encodeAppearanceJson(state: ProfileAppearanceState): String {
+        return org.json.JSONObject().apply {
+            if (!state.colorPresetId.isNullOrBlank()) put("colorPresetId", state.colorPresetId)
+            if (!state.backgroundEmoji.isNullOrBlank()) put("backgroundEmoji", state.backgroundEmoji)
+            if (!state.nameColorPresetId.isNullOrBlank()) put("nameColorPresetId", state.nameColorPresetId)
+        }.toString()
+    }
+
+    fun decodeAppearanceJson(raw: String): ProfileAppearanceState? {
+        if (raw.isBlank()) return null
+        return runCatching {
+            val o = org.json.JSONObject(raw)
+            ProfileAppearanceState(
+                colorPresetId = o.optString("colorPresetId", "").takeIf { it.isNotBlank() && !it.equals("null", true) },
+                backgroundEmoji = o.optString("backgroundEmoji", "").takeIf { it.isNotBlank() && !it.equals("null", true) },
+                nameColorPresetId = o.optString("nameColorPresetId", "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+            )
+        }.getOrNull()
+    }
+
+    fun applyRemotePeerAppearance(publicId: String, rawJson: String) {
+        val cleanPid = publicId.trim().removePrefix("0x").lowercase()
+        if (cleanPid.isBlank()) return
+        val parsed = decodeAppearanceJson(rawJson) ?: ProfileAppearanceState()
+        _peerAppearances.value = _peerAppearances.value +
+            (cleanPid to parsed) +
+            ("dm_$cleanPid" to parsed)
     }
 
     fun resetMyAppearance(context: Context) {
@@ -111,11 +155,14 @@ object ProfileAppearanceStore {
 
     /**
      * Возвращает оформление для профиля собеседника в чате.
-     * Если пользователь не задал кастомное оформление для этого ID, используется
-     * детерминированный пресет из палитры или пустое (наследующее тему).
      */
     fun appearanceForPeer(peerId: String): ProfileAppearanceState {
+        val clean = peerId.trim().lowercase()
+        val rawPid = clean.removePrefix("dm_").removePrefix("0x")
         val custom = _peerAppearances.value[peerId]
+            ?: _peerAppearances.value[clean]
+            ?: _peerAppearances.value[rawPid]
+            ?: _peerAppearances.value["dm_$rawPid"]
         if (custom != null) return custom
         val idx = abs(peerId.hashCode()) % (ProfileColorPresets.all.size + 4)
         return if (idx < ProfileColorPresets.all.size) {

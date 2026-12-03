@@ -1482,4 +1482,45 @@ async fn test_avatar_realtime_ws_and_ephemeral_media_ack_delete() {
         .await
         .unwrap();
     assert_eq!(gone_resp.status().as_u16(), 404);
+
+    // Profile appearance real-time WS update
+    let app_json = r#"{"colorPresetId":"grad_orchid","backgroundEmoji":"🔥","nameColorPresetId":"solid_violet"}"#;
+    let app_nonce = fetch_challenge(&client, &srv.base_url, &a_pid, "set_appearance").await;
+    let app_sig = sign_auth(
+        &master_sk,
+        "set_appearance",
+        &a_pid,
+        &app_nonce,
+        &format!("master:{}", app_json.len()),
+    );
+    let app_resp = client
+        .post(format!("{}/api/v1/account/appearance", srv.base_url))
+        .json(&json!({
+            "publicId": a_pid,
+            "profileAppearanceJson": app_json,
+            "nonce": app_nonce,
+            "signature": app_sig
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app_resp.status().as_u16(), 200);
+
+    let ws_app: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "profile_appearance_updated" {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting profile_appearance_updated");
+    assert_eq!(ws_app["publicId"], a_pid);
+    assert_eq!(ws_app["profileAppearanceJson"], app_json);
 }

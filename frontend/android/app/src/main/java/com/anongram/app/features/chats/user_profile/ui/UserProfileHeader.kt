@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -280,8 +281,15 @@ internal fun UserProfileHeroHeader(
     val peerAvatarUri = session.avatarUri?.takeIf { it.isNotBlank() }
     val canExpandHero = primaryAvatar != null || peerAvatarUri != null
     val effectiveExpanded = canExpandHero && isExpandedHero
-    val peerAppearance = remember(session.id) {
-        com.anongram.app.features.profile.appearance.ProfileAppearanceStore.appearanceForPeer(session.id)
+    val peerAppearancesMap by com.anongram.app.features.profile.appearance.ProfileAppearanceStore.peerAppearances.collectAsState()
+    val peerAppearance = remember(session.id, session.fingerprint, peerAppearancesMap) {
+        val cleanPid = session.id.removePrefix("dm_").lowercase()
+        val fpPid = session.fingerprint.removePrefix("0x").lowercase()
+        peerAppearancesMap[session.id]
+            ?: peerAppearancesMap[cleanPid]
+            ?: peerAppearancesMap["dm_$cleanPid"]
+            ?: peerAppearancesMap[fpPid]
+            ?: com.anongram.app.features.profile.appearance.ProfileAppearanceStore.appearanceForPeer(session.id)
     }
     val expandFraction by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (effectiveExpanded) 1f else 0f,

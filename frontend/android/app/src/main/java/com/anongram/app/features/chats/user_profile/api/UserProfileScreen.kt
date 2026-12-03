@@ -168,14 +168,24 @@ fun UserProfileScreen(
             else -> session.fingerprint.removePrefix("0x")
         }.trim().lowercase()
         if (candidatePid.length in 32..64 && candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) {
-            val remoteAv = com.anongram.app.features.auth.data.remote.AuthRemoteApi
-                .fetchAccountAvatar(context, candidatePid)
-                .getOrNull()?.first
-            if (remoteAv != null) {
-                val normalized = remoteAv.ifBlank { null }
+            val remoteMeta = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                .fetchAccountProfileMeta(context, candidatePid)
+                .getOrNull()
+            if (remoteMeta != null) {
+                val normalized = remoteMeta.avatarSpec.ifBlank { null }
                 if (normalized != session.avatarUri) {
                     com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerAvatar(candidatePid, normalized)
                     com.anongram.app.features.contacts.data.InMemoryContactRepository.updateAvatarByPublicId(candidatePid, normalized)
+                }
+                if (remoteMeta.profileAppearanceJson.isNotBlank()) {
+                    com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
+                        candidatePid,
+                        remoteMeta.profileAppearanceJson
+                    )
+                    com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
+                        "dm_$candidatePid",
+                        remoteMeta.profileAppearanceJson
+                    )
                 }
             }
         }

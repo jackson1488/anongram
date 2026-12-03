@@ -70,7 +70,8 @@ object DevMediaTestGenerator {
             "голос", "войс", "voice", "аудио",
             "гео", "локац", "карт", "точк", "geo", "location",
             "трек", "музык", "песн", "music",
-            "файл", "документ", "file", "pdf"
+            "файл", "документ", "file", "pdf",
+            "всё", "все", "память", "кэш", "all"
         )
         return nouns.any { n -> lower.contains(n) } &&
             (triggers.any { t -> lower.contains(t) } || extractCount(lower) > 1)
@@ -102,7 +103,7 @@ object DevMediaTestGenerator {
     ): ChatMessage {
         val mediaDir = File(context.cacheDir, "dev_ai_media").apply { mkdirs() }
         val now = System.currentTimeMillis()
-        return when (Random.nextInt(7)) {
+        return when (Random.nextInt(8)) {
             0 -> {
                 val uri = fetchOrCreateRandomPhotos(mediaDir, 1).first()
                 incomingMsg(
@@ -171,17 +172,36 @@ object DevMediaTestGenerator {
                     )
                 )
             }
+            6 -> {
+                val wav = createMusicWavFile(mediaDir, durationSecs = 8, freqHz = 330.0)
+                incomingMsg(
+                    text = "",
+                    epochMs = now,
+                    attachment = MessageAttachment.Music(
+                        title = "AnonGram Ambient #${Random.nextInt(10, 99)}",
+                        artist = if (speakerTag == "bob") "Bob Synth" else "Alice Lo-Fi",
+                        durationLabel = "0:08",
+                        colorSeed = Random.nextInt(100),
+                        uri = Uri.fromFile(wav).toString(),
+                        sizeLabel = "${(wav.length() / 1024).coerceAtLeast(1)} KB"
+                    )
+                )
+            }
             else -> {
-                val txtFile = File(mediaDir, "note_${speakerTag}_${now}.txt")
+                val txtFile = File(mediaDir, "report_${speakerTag}_${now}.txt")
                 withContext(Dispatchers.IO) {
-                    txtFile.writeText("AnonGram E2EE Note\nSender: $speakerTag\nTS: $now\n$captionHint\n")
+                    val sb = StringBuilder("AnonGram E2EE Document\nSender: $speakerTag\nTS: $now\n$captionHint\n\n")
+                    repeat(2048) { idx ->
+                        sb.append("PQ-Block-$idx: ML-KEM-768 + X25519 + AES-256-GCM verified.\n")
+                    }
+                    txtFile.writeText(sb.toString())
                 }
                 incomingMsg(
                     text = "",
                     epochMs = now,
                     attachment = MessageAttachment.File(
                         name = txtFile.name,
-                        sizeLabel = "${txtFile.length()} B",
+                        sizeLabel = "${(txtFile.length() / 1024).coerceAtLeast(1)} KB",
                         kind = FileKind.DOC,
                         uri = Uri.fromFile(txtFile).toString()
                     )
@@ -202,6 +222,66 @@ object DevMediaTestGenerator {
         val count = extractCount(lower).coerceIn(1, 100)
 
         when {
+            lower.contains("всё") || lower.contains("все") || lower.contains("память") ||
+                lower.contains("кэш") || lower.contains("all") -> {
+                val photoUri = fetchOrCreateRandomPhotos(mediaDir, 1).first()
+                results += incomingMsg(
+                    text = "Фото для теста памяти",
+                    epochMs = now,
+                    attachment = MessageAttachment.Photo(
+                        label = "IMG_${Random.nextInt(1000, 9999)}.jpg",
+                        colorSeed = Random.nextInt(100),
+                        isVideo = false,
+                        uri = photoUri
+                    )
+                )
+                val vidFile = createColorfulTestVideo(mediaDir, width = 640, height = 360, isCircle = false)
+                results += incomingMsg(
+                    text = "Видео для теста памяти",
+                    epochMs = now + 80L,
+                    attachment = MessageAttachment.Photo(
+                        label = vidFile.name,
+                        colorSeed = Random.nextInt(100),
+                        isVideo = true,
+                        uri = Uri.fromFile(vidFile).toString()
+                    )
+                )
+                val docFile = File(mediaDir, "anongram_spec_${now}.pdf")
+                withContext(Dispatchers.IO) {
+                    val sb = StringBuilder("%PDF-1.4\n% AnonGram Dev Test File\n")
+                    repeat(3500) { i -> sb.append("Line $i: Encrypted local vault storage test payload.\n") }
+                    docFile.writeText(sb.toString())
+                }
+                results += incomingMsg(
+                    text = "",
+                    epochMs = now + 160L,
+                    attachment = MessageAttachment.File(
+                        name = docFile.name,
+                        sizeLabel = "${(docFile.length() / 1024).coerceAtLeast(1)} KB",
+                        kind = FileKind.PDF,
+                        uri = Uri.fromFile(docFile).toString()
+                    )
+                )
+                val wav = createMusicWavFile(mediaDir, durationSecs = 8, freqHz = 330.0)
+                results += incomingMsg(
+                    text = "",
+                    epochMs = now + 240L,
+                    attachment = MessageAttachment.Music(
+                        title = "Post-Quantum Pulse #${Random.nextInt(10, 99)}",
+                        artist = if (speakerTag == "bob") "Bob Dev Audio" else "Alice Dev Audio",
+                        durationLabel = "0:08",
+                        colorSeed = Random.nextInt(100),
+                        uri = Uri.fromFile(wav).toString(),
+                        sizeLabel = "${(wav.length() / 1024).coerceAtLeast(1)} KB"
+                    )
+                )
+                results += generateVoiceWithText(
+                    context = context,
+                    spokenText = "Готовый набор: фото, видео, документ, музыка и голосовое для проверки раздела памяти!",
+                    speakerTag = speakerTag
+                )
+            }
+
             lower.contains("круж") || lower.contains("circle") -> {
                 val vidFile = createColorfulTestVideo(mediaDir, width = 360, height = 360, isCircle = true)
                 results += incomingMsg(
@@ -299,18 +379,23 @@ object DevMediaTestGenerator {
                 )
             }
 
-            lower.contains("файл") || lower.contains("file") || lower.contains("pdf") -> {
-                val txtFile = File(mediaDir, "dev_sample_${System.currentTimeMillis()}.txt")
+            lower.contains("файл") || lower.contains("документ") || lower.contains("file") || lower.contains("pdf") -> {
+                val ext = if (lower.contains("pdf")) "pdf" else "txt"
+                val txtFile = File(mediaDir, "dev_sample_${System.currentTimeMillis()}.$ext")
                 withContext(Dispatchers.IO) {
-                    txtFile.writeText("AnonGram Dev Media Sample\nTimestamp: $now\nPost-Quantum E2EE Test Payload\n")
+                    val sb = StringBuilder("AnonGram Dev Media Sample\nTimestamp: $now\nPost-Quantum E2EE Test Payload\n\n")
+                    repeat(2500) { idx ->
+                        sb.append("Chunk $idx: X25519 + ML-KEM-768 + AES-256-GCM storage test.\n")
+                    }
+                    txtFile.writeText(sb.toString())
                 }
                 results += incomingMsg(
                     text = "",
                     epochMs = now,
                     attachment = MessageAttachment.File(
                         name = txtFile.name,
-                        sizeLabel = "${txtFile.length()} B",
-                        kind = FileKind.DOC,
+                        sizeLabel = "${(txtFile.length() / 1024).coerceAtLeast(1)} KB",
+                        kind = if (ext == "pdf") FileKind.PDF else FileKind.DOC,
                         uri = Uri.fromFile(txtFile).toString()
                     )
                 )

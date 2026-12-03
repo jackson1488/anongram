@@ -133,6 +133,19 @@ pub struct SetAvatarRequest {
     pub public_id: String,
     pub device_id_hex: Option<String>,
     pub avatar_spec: String,
+    pub avatars_json: Option<String>,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAppearanceRequest {
+    pub public_id: String,
+    pub device_id_hex: Option<String>,
+    pub profile_appearance_json: String,
     pub nonce: String,
     pub signature: Option<SignatureDto>,
     pub ed25519_hex: Option<String>,
@@ -1224,23 +1237,25 @@ pub async fn get_account_avatar(
     if public_id.is_empty() {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
-    let row: Option<(String, String, i64)> = state.db.with_conn(|conn| {
+    let row: Option<(String, String, String, String, i64)> = state.db.with_conn(|conn| {
         conn.query_row(
-            "SELECT status, avatar_spec, avatar_updated_at FROM accounts WHERE public_id = ?1",
+            "SELECT status, avatar_spec, avatars_json, profile_appearance_json, avatar_updated_at FROM accounts WHERE public_id = ?1",
             params![public_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(Into::into)
     })?;
     match row {
         None => Err(AppError::NotFound("account_not_found".to_string())),
-        Some((status, _, _)) if status == "burned" => {
+        Some((status, _, _, _, _)) if status == "burned" => {
             Err(AppError::Gone("account_burned".to_string()))
         }
-        Some((_, avatar_spec, avatar_updated_at)) => Ok(Json(json!({
+        Some((_, avatar_spec, avatars_json, appearance_json, avatar_updated_at)) => Ok(Json(json!({
             "publicId": public_id,
             "avatarSpec": avatar_spec,
+            "avatarsJson": avatars_json,
+            "profileAppearanceJson": appearance_json,
             "avatarUpdatedAt": avatar_updated_at
         }))),
     }
@@ -1336,11 +1351,28 @@ pub async fn set_account_avatar(
         }
     }
 
+    let avatars_json = req
+        .avatars_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if spec.is_empty() { "[]" } else { "" });
+    if avatars_json.len() > 1_048_576 {
+        return Err(AppError::PayloadTooLarge("avatars_json_too_large".to_string()));
+    }
+
     state.db.with_conn(|conn| {
-        conn.execute(
-            "UPDATE accounts SET avatar_spec = ?1, avatar_updated_at = ?2, updated_at = ?2 WHERE public_id = ?3",
-            params![spec, now, public_id],
-        )?;
+        if avatars_json.is_empty() {
+            conn.execute(
+                "UPDATE accounts SET avatar_spec = ?1, avatar_updated_at = ?2, updated_at = ?2 WHERE public_id = ?3",
+                params![spec, now, public_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE accounts SET avatar_spec = ?1, avatars_json = ?2, avatar_updated_at = ?3, updated_at = ?3 WHERE public_id = ?4",
+                params![spec, avatars_json, now, public_id],
+            )?;
+        }
         Ok(())
     })?;
 
@@ -1348,6 +1380,7 @@ pub async fn set_account_avatar(
         "type": "profile_avatar_updated",
         "publicId": public_id,
         "avatarSpec": spec,
+        "avatarsJson": avatars_json,
         "updatedAt": now
     })
     .to_string();
@@ -1357,6 +1390,117 @@ pub async fn set_account_avatar(
         "status": "saved",
         "publicId": public_id,
         "avatarSpec": spec,
+        "avatarsJson": avatars_json,
         "avatarUpdatedAt": now
+    })))
+}
+
+/// `POST /api/v1/account/appearance`
+/// Saves user profile cover/color/emoji palette and broadcasts `profile_appearance_updated` over WS.
+pub async fn set_account_appearance(
+    State(state): State<AppState>,
+    Json(req): Json<SetAppearanceRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let appearance = req.profile_appearance_json.trim();
+    if appearance.len() > 4096 {
+        return Err(AppError::PayloadTooLarge("appearance_too_large".to_string()));
+    }
+
+    let device_id = req
+        .device_id_hex
+        .as_deref()
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let (ed_hex, ml_b64) = if let Some(sig) = &req.signature {
+        (sig.ed25519_hex.as_str(), sig.mldsa_base64.as_str())
+    } else {
+        (
+            req.ed25519_hex.as_deref().unwrap_or(""),
+            req.mldsa_base64.as_deref().unwrap_or(""),
+        )
+    };
+    if ed_hex.is_empty() {
+        return Err(AppError::BadRequest("missing_signature".to_string()));
+    }
+
+    let now = now_unix();
+    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let extra = format!("{}:{}", actor_tag, appearance.len());
+
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "set_appearance", now)?;
+
+    if !ml_b64.is_empty() {
+        let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+        verify_hybrid_auth_signature(
+            &master_vk,
+            "set_appearance",
+            &public_id,
+            req.nonce.trim(),
+            &extra,
+            ed_hex,
+            ml_b64,
+        )?;
+    } else {
+        if device_id.is_empty() {
+            return Err(AppError::Unauthorized("missing_device_id".to_string()));
+        }
+        let dev: Option<(String, String, i64)> = state.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT device_pk_hex, role, revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                params![public_id, device_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+        let (dev_pk, role, revoked) = dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+        if revoked != 0 {
+            return Err(AppError::Forbidden("device_revoked".to_string()));
+        }
+        if verify_device_ed25519_action(&dev_pk, "set_appearance", &public_id, req.nonce.trim(), &extra, ed_hex).is_err() {
+            if role == "master" {
+                verify_device_ed25519_action(&meta.master_ed25519_hex, "set_appearance", &public_id, req.nonce.trim(), &extra, ed_hex)?;
+            } else {
+                return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
+            }
+        }
+    }
+
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE accounts SET profile_appearance_json = ?1, updated_at = ?2 WHERE public_id = ?3",
+            params![appearance, now, public_id],
+        )?;
+        Ok(())
+    })?;
+
+    let frame = json!({
+        "type": "profile_appearance_updated",
+        "publicId": public_id,
+        "profileAppearanceJson": appearance,
+        "updatedAt": now
+    })
+    .to_string();
+    state.ws_hub.broadcast_all(&frame);
+
+    Ok(Json(json!({
+        "status": "saved",
+        "publicId": public_id,
+        "profileAppearanceJson": appearance,
+        "updatedAt": now
     })))
 }
