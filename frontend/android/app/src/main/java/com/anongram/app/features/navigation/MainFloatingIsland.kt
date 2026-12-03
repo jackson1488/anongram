@@ -2,10 +2,14 @@ package com.anongram.app.features.navigation
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,6 +53,8 @@ fun MainFloatingIsland(
     currentTab: Int,
     onTabSelected: (Int) -> Unit,
     onQrClick: () -> Unit,
+    onChatsLongClick: () -> Unit = {},
+    onProfileLongClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -97,7 +103,8 @@ fun MainFloatingIsland(
                 activeColor = scheme.accent,
                 activeBgColor = scheme.accentSoft,
                 inactiveColor = scheme.textSecondary,
-                onClick = { onTabSelected(0) }
+                onClick = { onTabSelected(0) },
+                onLongClick = onChatsLongClick
             )
 
             // 1. Services (FluentUI Shield)
@@ -134,6 +141,7 @@ fun MainFloatingIsland(
                 activeBgColor = scheme.accentSoft,
                 inactiveColor = scheme.textSecondary,
                 onClick = { onTabSelected(3) },
+                onLongClick = onProfileLongClick,
                 avatarContent = if (profileAvatar !is ProfileAvatar.None) {
                     {
                         Box(
@@ -205,6 +213,7 @@ fun MainFloatingIsland(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowScope.NavTabItem(
     label: String,
@@ -214,19 +223,27 @@ private fun RowScope.NavTabItem(
     activeBgColor: Color,
     inactiveColor: Color,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     avatarContent: (@Composable () -> Unit)? = null
 ) {
     val contentColor = if (isSelected) activeColor else inactiveColor
     val fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+    val haptic = LocalHapticFeedback.current
 
     Column(
         modifier = Modifier
             .weight(1f)
             .fillMaxHeight()
-            .clickable(
+            .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick
+                onClick = onClick,
+                onLongClick = onLongClick?.let { cb ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        cb()
+                    }
+                }
             ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center

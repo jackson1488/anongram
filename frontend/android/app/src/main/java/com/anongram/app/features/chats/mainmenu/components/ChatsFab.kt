@@ -6,9 +6,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,11 +18,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 
@@ -28,13 +33,16 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
  * Плавающая кнопка «Новое сообщение» (карандаш, Telegram-style).
  * У AnonGram открывает раздел «Контакты»: добавление через QR или поиск.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatsFab(
     visible: Boolean,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
+    val haptic = LocalHapticFeedback.current
 
     AnimatedVisibility(
         visible = visible,
@@ -66,7 +74,17 @@ internal fun ChatsFab(
                     ),
                     shape = RoundedCornerShape(18.dp)
                 )
-                .clickable(onClick = onClick),
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClick,
+                    onLongClick = onLongClick?.let { cb ->
+                        {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            cb()
+                        }
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(

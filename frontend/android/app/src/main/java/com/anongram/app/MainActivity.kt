@@ -185,6 +185,7 @@ class MainActivity : FragmentActivity() {
                             var isUnlocked by remember { mutableStateOf(!passcodeEnabled || freshlyRegistered) }
                             var showEnablePrompt by remember { mutableStateOf(!passcodeEnabled) }
                             var isCreatingPasscode by remember { mutableStateOf(false) }
+                            var isAddingAccount by remember { mutableStateOf(false) }
                             var blurInRecents by remember {
                                 mutableStateOf(secPrefs.getBoolean("key_blur_in_recents", true))
                             }
@@ -313,7 +314,8 @@ class MainActivity : FragmentActivity() {
                                         onLogout = { authViewModel.logout() },
                                         onBurnAccountForever = { onComplete ->
                                             authViewModel.burnAccountForever(onComplete)
-                                        }
+                                        },
+                                        onAddAccount = { isAddingAccount = true }
                                     )
                                 }
 
@@ -322,6 +324,25 @@ class MainActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .background(scheme.background.copy(alpha = 0.36f))
+                                    )
+                                }
+
+                                AnimatedVisibility(
+                                    visible = isAddingAccount,
+                                    enter = fadeIn(),
+                                    exit = fadeOut(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .zIndex(60f)
+                                ) {
+                                    AuthNavGraph(
+                                        viewModel = authViewModel,
+                                        isAddAccountMode = true,
+                                        onCancelAddAccount = { isAddingAccount = false },
+                                        onAuthSuccess = {
+                                            com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(applicationContext)
+                                            isAddingAccount = false
+                                        }
                                     )
                                 }
 

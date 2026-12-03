@@ -105,6 +105,7 @@ fun ChatsMainMenuScreen(
     onOpenSearch: () -> Unit,
     onOpenArchive: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenContactsLongClick: () -> Unit = {},
     onOpenQr: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -599,6 +600,7 @@ fun ChatsMainMenuScreen(
         ChatsFab(
             visible = !state.isSelection && !state.isLoading,
             onClick = onOpenContacts,
+            onLongClick = onOpenContactsLongClick,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 20.dp, bottom = 116.dp)

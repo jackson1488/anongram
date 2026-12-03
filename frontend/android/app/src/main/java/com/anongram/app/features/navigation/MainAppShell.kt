@@ -59,6 +59,13 @@ import com.anongram.app.features.contacts.data.InMemoryContactRepository
 import com.anongram.app.features.contacts.state.ContactsViewModel
 import com.anongram.app.features.contacts.ui.ContactsScreen
 import com.anongram.app.features.navigation.components.AppHeader
+import com.anongram.app.features.navigation.components.IslandLongPressMenu
+import com.anongram.app.features.navigation.components.IslandLongPressOverlay
+import com.anongram.app.features.contacts.ui.NewContactScreen
+import com.anongram.app.features.auth.data.MultiAccountStore
+import com.anongram.app.features.profile.avatar.ProfileAvatarStore
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import com.anongram.app.features.profile.ui.ProfileScreen
 import com.anongram.app.features.qr.ui.QrHubOverlay
 import com.anongram.app.features.services.ai.ui.LocalAiChatScreen
@@ -84,6 +91,7 @@ fun MainAppShell(
     widthSizeClass: WindowWidthSizeClass,
     onLogout: () -> Unit = {},
     onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
+    onAddAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var currentTab by remember { mutableIntStateOf(0) }
@@ -99,6 +107,9 @@ fun MainAppShell(
     var isLocalAiModulesOpen by remember { mutableStateOf(false) }
     var isSettingsSubScreenOpen by remember { mutableStateOf(false) }
     var isProfileSubScreenOpen by remember { mutableStateOf(false) }
+    var activeLongPressMenu by remember { mutableStateOf(IslandLongPressMenu.NONE) }
+    var isQuickNewContactOpen by remember { mutableStateOf(false) }
+    val rootMenuHaze = remember { HazeState() }
     var selectedSession by remember { mutableStateOf<IChatSession?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -110,6 +121,8 @@ fun MainAppShell(
     androidx.compose.runtime.LaunchedEffect(Unit) {
         AnimationsSettingsStore.ensureInitialized(context)
         com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(context)
+        MultiAccountStore.ensureInitialized(context)
+        ProfileAvatarStore.ensureLoaded(context)
     }
 
     var predictiveSwipeEdge by remember { mutableStateOf(0) }
@@ -347,7 +360,7 @@ fun MainAppShell(
                 .fillMaxSize()
                 .background(rootBgBrush)
         ) {
-        Row(modifier = Modifier.fillMaxSize()) {
+        Row(modifier = Modifier.fillMaxSize().hazeSource(state = rootMenuHaze)) {
             Column(
                 modifier = Modifier
                     .then(
@@ -362,6 +375,7 @@ fun MainAppShell(
                         onOpenSearch = { openSearch() },
                         onOpenArchive = { openArchive() },
                         onOpenContacts = { openContacts() },
+                        onOpenContactsLongClick = { activeLongPressMenu = IslandLongPressMenu.CONTACTS },
                         onOpenQr = { isQrOpen = true }
                     )
 
@@ -826,9 +840,42 @@ fun MainAppShell(
         // (чат, поиск, контакты, архив, QR, язык, AI) его скрывает.
         val isRootScreen = selectedSession == null && !isSearchOpen && !isContactsOpen &&
             !isArchiveOpen && !isQrOpen && !isDirectScannerOpen && !isLanguageOpen && incomingShare == null &&
-            !isLocalAiOpen && !isLocalAiModulesOpen &&
+            !isLocalAiOpen && !isLocalAiModulesOpen && !isQuickNewContactOpen &&
             !(currentTab == 2 && isSettingsSubScreenOpen) &&
             !(currentTab == 3 && isProfileSubScreenOpen)
+
+        val accounts by MultiAccountStore.accounts.collectAsState()
+        val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
+        val currentProfileAvatar by ProfileAvatarStore.avatar.collectAsState()
+        val contactsState by contactsViewModel.uiState.collectAsState()
+        val mainChatsState by chatsViewModel.uiState.collectAsState()
+
+        IslandLongPressOverlay(
+            activeMenu = activeLongPressMenu,
+            hazeState = rootMenuHaze,
+            accounts = accounts,
+            activeAccountId = activeAccountId,
+            currentProfileAvatar = currentProfileAvatar,
+            archivedCount = mainChatsState.archivedSessions.size,
+            contacts = contactsState.contacts,
+            onDismiss = { activeLongPressMenu = IslandLongPressMenu.NONE },
+            onAddAccount = onAddAccount,
+            onSelectAccount = { accountId ->
+                MultiAccountStore.switchAccount(context, accountId)
+                currentTab = 3
+            },
+            onOpenArchive = { openArchive() },
+            onAddContact = { isQuickNewContactOpen = true },
+            onOpenContact = { contact ->
+                scope.launch {
+                    val session = chatsViewModel.findOrCreateDirectChat(
+                        contact.displayName,
+                        contact.fingerprint
+                    )
+                    openSession(session)
+                }
+            }
+        )
 
         AnimatedVisibility(
             visible = isRootScreen,
@@ -840,7 +887,29 @@ fun MainAppShell(
                 currentTab = currentTab,
                 onTabSelected = { currentTab = it },
                 onQrClick = { isDirectScannerOpen = true },
+                onChatsLongClick = { activeLongPressMenu = IslandLongPressMenu.CHATS },
+                onProfileLongClick = { activeLongPressMenu = IslandLongPressMenu.PROFILE },
                 modifier = Modifier.safeNavigationBarPadding()
+            )
+        }
+
+        if (isQuickNewContactOpen) {
+            NewContactScreen(
+                onBack = { isQuickNewContactOpen = false },
+                onCreate = { firstName, lastName, note ->
+                    val fullName = listOf(firstName.trim(), lastName.trim())
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" ")
+                        .ifEmpty { "Anon" }
+                    val newContact = Contact(
+                        id = "c_${System.currentTimeMillis()}",
+                        displayName = fullName,
+                        fingerprint = note.ifBlank { "0x" + System.currentTimeMillis().toString(16).takeLast(8).uppercase() },
+                        isOnline = false
+                    )
+                    contactsViewModel.saveContact(newContact)
+                    isQuickNewContactOpen = false
+                }
             )
         }
 

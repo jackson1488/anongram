@@ -50,6 +50,8 @@ private sealed interface AuthRoute {
 fun AuthNavGraph(
     viewModel: AuthViewModel,
     onAuthSuccess: () -> Unit,
+    isAddAccountMode: Boolean = false,
+    onCancelAddAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -69,7 +71,7 @@ fun AuthNavGraph(
         isQrVisible = false
     }
 
-    BackHandler(enabled = isQrMounted || route != AuthRoute.Welcome) {
+    BackHandler(enabled = isQrMounted || route != AuthRoute.Welcome || isAddAccountMode) {
         when {
             isQrMounted -> closeQrViaDroplet()
             route == AuthRoute.LoginSeedRecovery -> route = AuthRoute.Login
@@ -88,6 +90,7 @@ fun AuthNavGraph(
                 viewModel.registration.reset()
                 route = AuthRoute.Welcome
             }
+            route == AuthRoute.Welcome && isAddAccountMode -> onCancelAddAccount()
         }
     }
 
@@ -122,7 +125,8 @@ fun AuthNavGraph(
                     onOpenLogin = {
                         viewModel.login.reset()
                         route = AuthRoute.Login
-                    }
+                    },
+                    onCancelAddAccount = if (isAddAccountMode) onCancelAddAccount else null
                 )
 
                 AuthRoute.RegistrationPager -> RegistrationFlowScreen(

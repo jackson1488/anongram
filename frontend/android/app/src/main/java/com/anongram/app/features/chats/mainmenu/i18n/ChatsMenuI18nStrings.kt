@@ -27,4 +27,7 @@ interface ChatsMenuI18nStrings {
     val draftPrefix: String
     val leaveGroup: String
     val blockPeer: String
+    val addAccount: String
+    val addContact: String
+    val cancel: String
 }

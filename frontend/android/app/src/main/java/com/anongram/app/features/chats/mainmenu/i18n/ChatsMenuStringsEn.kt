@@ -24,4 +24,7 @@ object ChatsMenuStringsEn : ChatsMenuI18nStrings {
     override val draftPrefix: String = "Draft: "
     override val leaveGroup: String = "Leave"
     override val blockPeer: String = "Block"
+    override val addAccount: String = "Add Account"
+    override val addContact: String = "Add Contact"
+    override val cancel: String = "Cancel"
 }
