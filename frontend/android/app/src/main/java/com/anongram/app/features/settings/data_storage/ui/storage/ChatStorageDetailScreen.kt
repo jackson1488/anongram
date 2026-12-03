@@ -294,21 +294,35 @@ fun ChatStorageDetailScreen(
                             val strokePx = 4.5.dp.toPx()
                             val inset = strokePx / 2f
                             val arcSize = Size(size.width - strokePx, size.height - strokePx)
-                            val tot = chat.totalBytes.coerceAtLeast(1L)
-                            var start = -90f
-                            nonZeroBuckets.forEach { b ->
-                                val v = chat.bytesByBucket[b] ?: 0L
-                                val sweep = (v.toFloat() / tot.toFloat()) * 360f
+                            val activeBuckets = nonZeroBuckets.filter { it in checkedBuckets }
+                            val tot = activeBuckets.sumOf { chat.bytesByBucket[it] ?: 0L }
+                            if (tot <= 0L) {
                                 drawArc(
-                                    color = b.color,
-                                    startAngle = start,
-                                    sweepAngle = (sweep - 3f).coerceAtLeast(4f),
+                                    color = scheme.surface,
+                                    startAngle = 0f,
+                                    sweepAngle = 360f,
                                     useCenter = false,
                                     topLeft = Offset(inset, inset),
                                     size = arcSize,
-                                    style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                    style = Stroke(width = strokePx)
                                 )
-                                start += sweep
+                            } else {
+                                var start = -90f
+                                val gap = if (activeBuckets.size > 1) 3f else 0f
+                                activeBuckets.forEach { b ->
+                                    val v = chat.bytesByBucket[b] ?: 0L
+                                    val sweep = (v.toFloat() / tot.toFloat()) * 360f
+                                    drawArc(
+                                        color = b.color,
+                                        startAngle = start,
+                                        sweepAngle = (sweep - gap).coerceAtLeast(4f),
+                                        useCenter = false,
+                                        topLeft = Offset(inset, inset),
+                                        size = arcSize,
+                                        style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                                    )
+                                    start += sweep
+                                }
                             }
                         }
                         Box(
@@ -336,7 +350,7 @@ fun ChatStorageDetailScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = StorageUsageManager.formatSize(chat.totalBytes, isRu),
+                    text = StorageUsageManager.formatSize(checkedBucketsBytes, isRu),
                     color = scheme.textPrimary,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,

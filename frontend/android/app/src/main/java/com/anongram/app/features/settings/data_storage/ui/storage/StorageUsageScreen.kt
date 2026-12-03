@@ -122,7 +122,7 @@ fun StorageUsageScreen(
     val isRu = lang == AppLanguage.RU
 
     val settings by AutoDownloadPreferences.state.collectAsState()
-    var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet() - StorageBucket.MODULES) }
+    var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet()) }
     var isOtherExpanded by remember { mutableStateOf(false) }
     var isModulesExpanded by remember { mutableStateOf(false) }
     var selectedFileIds by remember { mutableStateOf(emptySet<String>()) }
@@ -154,7 +154,12 @@ fun StorageUsageScreen(
     val otherTotalBytes = otherSubBuckets.sumOf { report.bytesByBucket[it] ?: 0L }
     val allOtherChecked = otherSubBuckets.all { it in checkedBuckets }
 
-    val selectedBucketsBytes = checkedBuckets.sumOf { report.bytesByBucket[it] ?: 0L }
+    val selectedBucketsBytes = checkedBuckets.sumOf { report.bytesByBucket[it] ?: 0L } +
+        if (StorageBucket.MODULES !in checkedBuckets) {
+            report.installedModules.filter { it.id in selectedModuleIds }.sumOf { it.sizeBytes }
+        } else 0L
+    val formattedSelectedDonut = StorageUsageManager.formatSize(selectedBucketsBytes, isRu)
+    val donutParts = formattedSelectedDonut.split(" ")
     val selectedFilesBytes = report.allEntriesNewestFirst
         .filter { it.fileId in selectedFileIds }
         .sumOf { it.sizeBytes } +
@@ -212,14 +217,19 @@ fun StorageUsageScreen(
                         .safeStatusBarPadding()
                         .padding(top = 8.dp, bottom = 36.dp, start = 14.dp, end = 14.dp)
                 ) {
-                // Кольцевая диаграмма
+                // Интерактивная кольцевая диаграмма — динамически перестраивается по выбранным галочкам!
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     StorageDonutChart(
                         segments = StorageBucket.entries.map { b ->
-                            DonutSegment(value = report.bytesByBucket[b] ?: 0L, color = b.color)
+                            val v = when {
+                                b in checkedBuckets -> report.bytesByBucket[b] ?: 0L
+                                b == StorageBucket.MODULES -> report.installedModules.filter { it.id in selectedModuleIds }.sumOf { it.sizeBytes }
+                                else -> 0L
+                            }
+                            DonutSegment(value = v, color = b.color)
                         },
-                        centerValue = totalParts.firstOrNull().orEmpty(),
-                        centerUnit = totalParts.getOrNull(1).orEmpty()
+                        centerValue = donutParts.firstOrNull().orEmpty(),
+                        centerUnit = donutParts.getOrNull(1).orEmpty()
                     )
                 }
 

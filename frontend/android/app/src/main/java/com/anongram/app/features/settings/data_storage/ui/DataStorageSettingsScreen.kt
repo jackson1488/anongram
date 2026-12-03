@@ -115,7 +115,7 @@ fun DataStorageSettingsScreen(
             )
         )
     }
-    var previewEntry by remember { mutableStateOf<IndexedMediaEntry?>(null) }
+    var previewQueue by remember { mutableStateOf<Pair<List<IndexedMediaEntry>, Int>?>(null) }
     var isConfirmClearAllOpen by remember { mutableStateOf(false) }
 
     fun reloadReport() {
@@ -163,11 +163,27 @@ fun DataStorageSettingsScreen(
         }
     }
 
-    val activeChatRoute = route as? DataStorageSubRoute.ChatStorage
-    BackHandler(enabled = previewEntry != null) {
-        previewEntry = null
+    fun openMediaPreview(entry: IndexedMediaEntry, sourceEntries: List<IndexedMediaEntry>) {
+        val mediaList = sourceEntries.filter {
+            it.category == MediaVaultCategory.PHOTO ||
+                it.category == MediaVaultCategory.VIDEO ||
+                it.category == MediaVaultCategory.VIDEO_NOTES ||
+                it.mimeType.lowercase().startsWith("image/") ||
+                it.mimeType.lowercase().startsWith("video/")
+        }.sortedByDescending { it.createdAt }
+        val idx = mediaList.indexOfFirst { it.fileId == entry.fileId }
+        previewQueue = if (idx >= 0) {
+            mediaList to idx
+        } else {
+            listOf(entry) to 0
+        }
     }
-    BackHandler(enabled = previewEntry == null && activeChatRoute != null) {
+
+    val activeChatRoute = route as? DataStorageSubRoute.ChatStorage
+    BackHandler(enabled = previewQueue != null) {
+        previewQueue = null
+    }
+    BackHandler(enabled = previewQueue == null && activeChatRoute != null) {
         route = DataStorageSubRoute.StorageUsage
     }
 
@@ -193,7 +209,7 @@ fun DataStorageSettingsScreen(
                     else -> r
                 }
             },
-            canGoBack = previewEntry == null && activeChatRoute == null && isNestedRoute,
+            canGoBack = previewQueue == null && activeChatRoute == null && isNestedRoute,
             onBack = {
                 when {
                     route is DataStorageSubRoute.ChatStorage -> route = DataStorageSubRoute.StorageUsage
@@ -228,7 +244,7 @@ fun DataStorageSettingsScreen(
                             DataStorageNavigationBus.requestOpenChat(chatId)
                             onBack()
                         },
-                        onPreviewEntry = { entry -> previewEntry = entry },
+                        onPreviewEntry = { entry -> openMediaPreview(entry, report.allEntriesNewestFirst) },
                         onPlayAudioEntry = { entry -> playStorageAudioEntry(entry) },
                         onClearDatabaseConfirmed = {
                             scope.launch {
@@ -272,18 +288,19 @@ fun DataStorageSettingsScreen(
                         DataStorageNavigationBus.requestOpenChat(chatId)
                         onBack()
                     },
-                    onPreviewEntry = { entry -> previewEntry = entry },
+                    onPreviewEntry = { entry -> openMediaPreview(entry, chatSummary.entries) },
                     onPlayAudioEntry = { entry -> playStorageAudioEntry(entry) }
                 )
             }
         }
 
-        // Полноэкранный чистый просмотр фото/видео из «Использование памяти → Медиа»
-        val preview = previewEntry
-        if (preview != null) {
-            StorageMediaFullscreenPreview(
-                entry = preview,
-                onClose = { previewEntry = null }
+        // Модульный полноэкранный просмотр с горизонтальным свайпом и вертикальным закрытием
+        val pq = previewQueue
+        if (pq != null) {
+            com.anongram.app.features.settings.data_storage.ui.storage.StorageMediaFullscreenViewer(
+                entries = pq.first,
+                initialIndex = pq.second,
+                onClose = { previewQueue = null }
             )
         }
     }

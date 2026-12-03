@@ -34,6 +34,7 @@ class ManageSpaceActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        com.anongram.app.features.auth.data.MultiAccountStore.ensureInitialized(applicationContext)
 
         setContent {
             val isSystemDark = isSystemInDarkTheme()
@@ -52,8 +53,30 @@ class ManageSpaceActivity : FragmentActivity() {
             val lang by LanguageSettingsStore.language.collectAsState()
             val isRu = lang == AppLanguage.RU
 
-            val requiresPasscode = remember { PasscodeStore.isPasscodeEnabled(applicationContext) }
+            val activeScope = remember {
+                com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.value
+            }
+            val requiresPasscode = remember(activeScope) {
+                (activeScope != null && PasscodeStore.isPasscodeEnabled(applicationContext, activeScope)) ||
+                    PasscodeStore.isPasscodeEnabled(applicationContext)
+            }
             var isUnlocked by remember { mutableStateOf(!requiresPasscode) }
+            var isDbReady by remember { mutableStateOf(com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) }
+
+            androidx.compose.runtime.LaunchedEffect(isUnlocked, requiresPasscode) {
+                if (isUnlocked && !com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) {
+                    if (!requiresPasscode) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                com.anongram.app.core.db.AnonGramEncryptedDb.ensureOpenWithoutPasscode(applicationContext)
+                            }
+                        }
+                    }
+                    isDbReady = com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()
+                } else if (isUnlocked) {
+                    isDbReady = true
+                }
+            }
 
             AnonGramTheme(scheme = scheme, controller = themeController) {
                 if (!isUnlocked) {
@@ -64,10 +87,13 @@ class ManageSpaceActivity : FragmentActivity() {
                         } else {
                             "Enter passcode to open Storage Usage"
                         },
-                        onSuccess = { isUnlocked = true },
+                        onSuccess = {
+                            isDbReady = com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()
+                            isUnlocked = true
+                        },
                         onBack = { finish() }
                     )
-                } else {
+                } else if (isDbReady) {
                     DataStorageSettingsScreen(
                         onBack = { finish() },
                         allowClearAllLocalData = true,

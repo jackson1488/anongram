@@ -167,13 +167,14 @@ class AudioPlayerService : Service() {
             track.artist.ifBlank { "AnonGram Player" }
         }
 
-        val largeIcon: Bitmap? = if (isVoice) {
+        val largeIcon: Bitmap? = if (isVoice || track.isVideoCircle) {
             val liveAvatarBmp = resolveLiveAvatarBitmap(isOut = isOut, chatId = track.chatId, fallbackUri = identity?.avatarUri)
-            liveAvatarBmp ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
+            val baseBmp = liveAvatarBmp ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
+            baseBmp?.let { cropBitmapToCircle(it) }
         } else {
             track.albumArtBitmap
                 ?: AudioMetadataHelper.getCachedArt(track.uri.toString())
-                ?: resolveLiveAvatarBitmap(isOut = false, chatId = track.chatId, fallbackUri = null)
+                ?: resolveLiveAvatarBitmap(isOut = false, chatId = track.chatId, fallbackUri = null)?.let { cropBitmapToCircle(it) }
                 ?: AudioMetadataHelper.generateFallbackArt(title, artist)
         }
 
@@ -246,6 +247,22 @@ class AudioPlayerService : Service() {
         }
         null
     }.getOrNull()
+
+    private fun cropBitmapToCircle(src: Bitmap): Bitmap = runCatching {
+        val size = minOf(src.width, src.height).coerceAtLeast(1)
+        val xOff = (src.width - size) / 2
+        val yOff = (src.height - size) / 2
+        val squared = Bitmap.createBitmap(src, xOff, yOff, size, size)
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(out)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        val radius = size / 2f
+        canvas.drawCircle(radius, radius, radius, paint)
+        paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+        canvas.drawBitmap(squared, 0f, 0f, paint)
+        if (squared !== src) squared.recycle()
+        out
+    }.getOrDefault(src)
 
     private fun buildNotification(
         state: ChatPlayerState,
