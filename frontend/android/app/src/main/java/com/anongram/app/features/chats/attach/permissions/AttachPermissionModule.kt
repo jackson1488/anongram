@@ -73,20 +73,34 @@ import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 
 /**
- * Шаги модульного разрешения строго для шторки вложений (`features/chats/attach/permissions/`).
+ * Шаги модульного разрешения для шторки вложений, обоев и аватара (`features/chats/attach/permissions/`).
  * Контакты сугубо локальные внутри AnonGram — системный доступ `READ_CONTACTS` никогда не требуется.
  */
 enum class AttachPermissionStep {
     GALLERY,
+    CAMERA,
     MUSIC,
-    LOCATION,
-    CAMERA
+    LOCATION
+}
+
+enum class AttachPermissionFlowMode {
+    NONE,
+    ATTACH_FULL,
+    WALLPAPER_MEDIA
 }
 
 internal object AttachPermissionPrefs {
     private const val PREFS = "anongram_attach_permissions"
+    private const val KEY_CAMERA_SKIPPED = "camera_skipped"
     private const val KEY_MUSIC_SKIPPED = "music_skipped"
     private const val KEY_LOCATION_SKIPPED = "location_skipped"
+
+    fun isCameraSkipped(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CAMERA_SKIPPED, false)
+
+    fun setCameraSkipped(context: Context, skipped: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CAMERA_SKIPPED, skipped).apply()
+    }
 
     fun isMusicSkipped(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MUSIC_SKIPPED, false)
@@ -106,13 +120,32 @@ internal object AttachPermissionPrefs {
 @Stable
 class AttachPermissionCoordinator(private val context: Context) {
     internal var activeStep by mutableStateOf<AttachPermissionStep?>(null)
-    internal var isSequentialFlow by mutableStateOf(false)
+    internal var flowMode by mutableStateOf(AttachPermissionFlowMode.NONE)
     internal var pendingSystemStep by mutableStateOf<AttachPermissionStep?>(null)
     internal var refreshNonce by mutableIntStateOf(0)
     private var pendingCallback: (() -> Unit)? = null
 
+    internal val isOverviewFlow: Boolean
+        get() = flowMode != AttachPermissionFlowMode.NONE
+
     fun openAttachFlow(onReady: () -> Unit) {
-        isSequentialFlow = true
+        flowMode = AttachPermissionFlowMode.ATTACH_FULL
+        pendingCallback = onReady
+        val next = nextRequiredStep(after = null)
+        if (next == null) {
+            dismiss()
+            onReady()
+        } else {
+            activeStep = next
+        }
+    }
+
+    /**
+     * Обзорная проверка медиа-доступов (Галерея + Камера) перед открытием экрана или меню обоев.
+     * Уже выданные разрешения автоматически пропускаются.
+     */
+    fun openWallpaperFlow(onReady: () -> Unit) {
+        flowMode = AttachPermissionFlowMode.WALLPAPER_MEDIA
         pendingCallback = onReady
         val next = nextRequiredStep(after = null)
         if (next == null) {
@@ -128,36 +161,35 @@ class AttachPermissionCoordinator(private val context: Context) {
             onReady()
             return
         }
-        isSequentialFlow = false
+        flowMode = AttachPermissionFlowMode.NONE
         pendingCallback = onReady
         activeStep = step
     }
 
     internal fun isGranted(step: AttachPermissionStep): Boolean = when (step) {
         AttachPermissionStep.GALLERY -> PermissionUtils.hasFullGalleryPermission(context)
+        AttachPermissionStep.CAMERA -> PermissionUtils.hasCameraPermission(context)
         AttachPermissionStep.MUSIC -> PermissionUtils.hasMusicPermission(context)
         AttachPermissionStep.LOCATION -> PermissionUtils.hasLocationPermission(context)
-        AttachPermissionStep.CAMERA -> PermissionUtils.hasCameraPermission(context)
     }
 
     internal fun permissionsFor(step: AttachPermissionStep): Array<String> = when (step) {
         AttachPermissionStep.GALLERY -> PermissionUtils.getFullGalleryRequestPermissions()
+        AttachPermissionStep.CAMERA -> PermissionUtils.getCameraPermissions()
         AttachPermissionStep.MUSIC -> PermissionUtils.getMusicPermissions()
         AttachPermissionStep.LOCATION -> PermissionUtils.getLocationPermissions()
-        AttachPermissionStep.CAMERA -> PermissionUtils.getCameraPermissions()
     }
 
     internal fun firstPendingSequentialStep(): AttachPermissionStep? =
         nextRequiredStep(after = null)
 
-    internal fun nextAfterSequentialGrant(completed: AttachPermissionStep): AttachPermissionStep? =
-        nextRequiredStep(after = completed)
-
     internal fun skipAllOptionalAndContinue() {
-        AttachPermissionPrefs.setMusicSkipped(context, true)
-        AttachPermissionPrefs.setLocationSkipped(context, true)
-        val missingRequired = !isGranted(AttachPermissionStep.GALLERY)
-        if (!missingRequired) {
+        AttachPermissionPrefs.setCameraSkipped(context, true)
+        if (flowMode == AttachPermissionFlowMode.ATTACH_FULL) {
+            AttachPermissionPrefs.setMusicSkipped(context, true)
+            AttachPermissionPrefs.setLocationSkipped(context, true)
+        }
+        if (isGranted(AttachPermissionStep.GALLERY)) {
             val cb = pendingCallback
             dismiss()
             cb?.invoke()
@@ -169,12 +201,13 @@ class AttachPermissionCoordinator(private val context: Context) {
 
     internal fun skipCurrentOptional() {
         val current = activeStep ?: return
-        if (current == AttachPermissionStep.MUSIC) {
-            AttachPermissionPrefs.setMusicSkipped(context, true)
-        } else if (current == AttachPermissionStep.LOCATION) {
-            AttachPermissionPrefs.setLocationSkipped(context, true)
+        when (current) {
+            AttachPermissionStep.CAMERA -> AttachPermissionPrefs.setCameraSkipped(context, true)
+            AttachPermissionStep.MUSIC -> AttachPermissionPrefs.setMusicSkipped(context, true)
+            AttachPermissionStep.LOCATION -> AttachPermissionPrefs.setLocationSkipped(context, true)
+            AttachPermissionStep.GALLERY -> Unit
         }
-        if (isSequentialFlow) {
+        if (isOverviewFlow) {
             val next = nextRequiredStep(after = current)
             if (next == null) {
                 val cb = pendingCallback
@@ -195,7 +228,7 @@ class AttachPermissionCoordinator(private val context: Context) {
 
     internal fun finishIfReadyOrUpdate() {
         refreshNonce++
-        if (isSequentialFlow) {
+        if (isOverviewFlow) {
             val next = nextRequiredStep(after = null)
             if (next == null) {
                 val cb = pendingCallback
@@ -220,15 +253,16 @@ class AttachPermissionCoordinator(private val context: Context) {
     ) {
         refreshNonce++
         val granted = isGranted(step)
-        if (!granted && (step == AttachPermissionStep.MUSIC || step == AttachPermissionStep.LOCATION)) {
-            if (step == AttachPermissionStep.MUSIC) {
-                AttachPermissionPrefs.setMusicSkipped(context, true)
-            } else {
-                AttachPermissionPrefs.setLocationSkipped(context, true)
+        if (!granted && step != AttachPermissionStep.GALLERY) {
+            when (step) {
+                AttachPermissionStep.CAMERA -> AttachPermissionPrefs.setCameraSkipped(context, true)
+                AttachPermissionStep.MUSIC -> AttachPermissionPrefs.setMusicSkipped(context, true)
+                AttachPermissionStep.LOCATION -> AttachPermissionPrefs.setLocationSkipped(context, true)
+                AttachPermissionStep.GALLERY -> Unit
             }
         }
-        val next = nextRequiredStep(after = if (granted || step != AttachPermissionStep.GALLERY) step else null)
         if (granted || step != AttachPermissionStep.GALLERY) {
+            val next = nextRequiredStep(after = step)
             if (next == null) {
                 if (isGranted(AttachPermissionStep.GALLERY)) {
                     val cb = pendingCallback
@@ -257,19 +291,28 @@ class AttachPermissionCoordinator(private val context: Context) {
         activeStep = null
         pendingSystemStep = null
         pendingCallback = null
-        isSequentialFlow = false
+        flowMode = AttachPermissionFlowMode.NONE
     }
 
     private fun nextRequiredStep(after: AttachPermissionStep?): AttachPermissionStep? {
-        val order = listOf(
-            AttachPermissionStep.GALLERY,
-            AttachPermissionStep.MUSIC,
-            AttachPermissionStep.LOCATION
-        )
+        val order = when (flowMode) {
+            AttachPermissionFlowMode.WALLPAPER_MEDIA -> listOf(
+                AttachPermissionStep.GALLERY,
+                AttachPermissionStep.CAMERA
+            )
+            AttachPermissionFlowMode.ATTACH_FULL,
+            AttachPermissionFlowMode.NONE -> listOf(
+                AttachPermissionStep.GALLERY,
+                AttachPermissionStep.CAMERA,
+                AttachPermissionStep.MUSIC,
+                AttachPermissionStep.LOCATION
+            )
+        }
         val startIdx = if (after == null) 0 else (order.indexOf(after) + 1)
         for (i in startIdx until order.size) {
             val step = order[i]
             if (isGranted(step)) continue
+            if (step == AttachPermissionStep.CAMERA && AttachPermissionPrefs.isCameraSkipped(context)) continue
             if (step == AttachPermissionStep.MUSIC && AttachPermissionPrefs.isMusicSkipped(context)) continue
             if (step == AttachPermissionStep.LOCATION && AttachPermissionPrefs.isLocationSkipped(context)) continue
             return step
@@ -287,11 +330,10 @@ fun rememberAttachPermissionCoordinator(): AttachPermissionCoordinator {
 }
 
 /**
- * Единая матовая карточка разрешений шторки вложений (`features/chats/attach/permissions/`):
- * - В основном потоке шторки занимает чуть больше 50% высоты экрана, показывая одну обзорную карточку
- *   «Нужен доступ к этим разделам» со статусами для Фото и видео, Музыки и Геолокации.
- * - Уже выданные разрешения автоматически отмечены и пропускаются, по нажатию «Разрешить доступ»
- *   последовательно запрашиваются только недостающие.
+ * Единая матовая карточка разрешений (`features/chats/attach/permissions/`):
+ * - Для шторки вложений показывает одну карточку (>50% высоты экрана) для Фото/Видео, Камеры, Музыки и Геолокации.
+ * - Перед открытием обоев (из шапки чата и из настроек) показывает ту же карточку для Галереи и Камеры.
+ * - Уже выданные разрешения отмечены «Разрешено» и автоматически пропускаются при выдаче.
  */
 @Composable
 fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
@@ -305,12 +347,13 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
 
     val refreshTick = coordinator.refreshNonce
-    var attemptCount by remember(coordinator.isSequentialFlow, step) { mutableIntStateOf(0) }
+    val mode = coordinator.flowMode
+    var attemptCount by remember(mode, step) { mutableIntStateOf(0) }
     val isPartialGallery = remember(refreshTick) { PermissionUtils.isGalleryPartialAccess(context) }
 
     val activity = remember(context) { context.findActivity() }
-    val activePerms = remember(step, refreshTick) { coordinator.permissionsFor(step) }
     val galleryGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.GALLERY) }
+    val cameraGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.CAMERA) }
     val musicGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.MUSIC) }
     val locationGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.LOCATION) }
 
@@ -322,7 +365,7 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
         attemptCount++
         val launchedStep = coordinator.pendingSystemStep ?: step
         coordinator.pendingSystemStep = null
-        if (coordinator.isSequentialFlow) {
+        if (coordinator.isOverviewFlow) {
             coordinator.handleSequentialResult(launchedStep) { nextStep ->
                 launchSystemForStep(nextStep)
             }
@@ -346,7 +389,7 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val targetForSettingsCheck = if (coordinator.isSequentialFlow) {
+    val targetForSettingsCheck = if (coordinator.isOverviewFlow) {
         coordinator.firstPendingSequentialStep() ?: step
     } else {
         step
@@ -365,7 +408,7 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
 
     val hazeState = remember { HazeState() }
     val sheetMinHeight = (screenHeight * 0.56f).coerceAtLeast(420.dp)
-    val sheetMaxHeight = (screenHeight * 0.86f).coerceAtLeast(sheetMinHeight)
+    val sheetMaxHeight = (screenHeight * 0.88f).coerceAtLeast(sheetMinHeight)
 
     SwipeDismissBottomSheetContainer(
         onDismiss = { coordinator.dismiss() },
@@ -374,7 +417,7 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
         val matteModifier = if (animState.glassBlurEnabled) {
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (coordinator.isSequentialFlow) sheetMinHeight else 320.dp)
+                .heightIn(min = if (coordinator.isOverviewFlow) sheetMinHeight else 320.dp)
                 .hazeSource(state = hazeState)
                 .hazeEffect(
                     state = hazeState,
@@ -388,7 +431,7 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
         } else {
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (coordinator.isSequentialFlow) sheetMinHeight else 320.dp)
+                .heightIn(min = if (coordinator.isOverviewFlow) sheetMinHeight else 320.dp)
                 .background(scheme.surface.copy(alpha = 0.97f))
         }
 
@@ -399,7 +442,8 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (coordinator.isSequentialFlow) {
+            if (coordinator.isOverviewFlow) {
+                val isWallpaperMode = mode == AttachPermissionFlowMode.WALLPAPER_MEDIA
                 Box(
                     modifier = Modifier
                         .size(60.dp)
@@ -417,7 +461,11 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
                 }
 
                 Text(
-                    text = if (isRu) "Нужен доступ к разделам" else "Access needed for attachments",
+                    text = if (isWallpaperMode) {
+                        if (isRu) "Доступ для выбора обоев" else "Permissions for wallpapers"
+                    } else {
+                        if (isRu) "Нужен доступ к разделам" else "Access needed for attachments"
+                    },
                     color = scheme.textPrimary,
                     fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
@@ -425,10 +473,18 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
                 )
 
                 Text(
-                    text = if (isRu) {
-                        "Чтобы шторка вложений сразу открывала альбомы, музыку и карту, выдайте недостающие разрешения. Уже выданные будут пропущены."
+                    text = if (isWallpaperMode) {
+                        if (isRu) {
+                            "Перед открытием обоев проверьте доступ к галерее и камере. Уже выданные разрешения пропускаются."
+                        } else {
+                            "Before opening wallpapers, check access to your gallery and camera. Already granted items are skipped."
+                        }
                     } else {
-                        "Grant missing permissions so your albums, audio tracks, and map work seamlessly inside attachments. Already granted items are skipped."
+                        if (isRu) {
+                            "Чтобы шторка вложений сразу открывала альбомы, камеру, музыку и карту, выдайте недостающие разрешения. Уже выданные будут пропущены."
+                        } else {
+                            "Grant missing permissions so albums, camera, audio tracks, and the map work seamlessly inside attachments. Already granted items are skipped."
+                        }
                     },
                     color = scheme.textSecondary,
                     fontSize = 13.sp,
@@ -466,30 +522,46 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
                     HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
 
                     PermissionOverviewRow(
-                        icon = Icons.Outlined.MusicNote,
-                        title = if (isRu) "Музыка и аудио" else "Music & Audio",
-                        subtitle = if (isRu) "Аудиофайлы устройства для отправки" else "Device audio tracks for sharing",
+                        icon = Icons.Outlined.CameraAlt,
+                        title = if (isRu) "Камера" else "Camera",
+                        subtitle = if (isRu) "Быстрые фото и видео прямо в приложении" else "Capture photos and videos inside the app",
                         statusText = when {
-                            musicGranted -> if (isRu) "Разрешено" else "Allowed"
-                            AttachPermissionPrefs.isMusicSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
+                            cameraGranted -> if (isRu) "Разрешено" else "Allowed"
+                            AttachPermissionPrefs.isCameraSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
                             else -> if (isRu) "Опционально" else "Optional"
                         },
-                        isGranted = musicGranted
+                        isGranted = cameraGranted
                     )
 
-                    HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
+                    if (!isWallpaperMode) {
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
 
-                    PermissionOverviewRow(
-                        icon = Icons.Outlined.LocationOn,
-                        title = if (isRu) "Геолокация" else "Location",
-                        subtitle = if (isRu) "При использовании приложения" else "While using the app",
-                        statusText = when {
-                            locationGranted -> if (isRu) "Разрешено" else "Allowed"
-                            AttachPermissionPrefs.isLocationSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
-                            else -> if (isRu) "Опционально" else "Optional"
-                        },
-                        isGranted = locationGranted
-                    )
+                        PermissionOverviewRow(
+                            icon = Icons.Outlined.MusicNote,
+                            title = if (isRu) "Музыка и аудио" else "Music & Audio",
+                            subtitle = if (isRu) "Аудиофайлы устройства для отправки" else "Device audio tracks for sharing",
+                            statusText = when {
+                                musicGranted -> if (isRu) "Разрешено" else "Allowed"
+                                AttachPermissionPrefs.isMusicSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
+                                else -> if (isRu) "Опционально" else "Optional"
+                            },
+                            isGranted = musicGranted
+                        )
+
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
+
+                        PermissionOverviewRow(
+                            icon = Icons.Outlined.LocationOn,
+                            title = if (isRu) "Геолокация" else "Location",
+                            subtitle = if (isRu) "При использовании приложения" else "While using the app",
+                            statusText = when {
+                                locationGranted -> if (isRu) "Разрешено" else "Allowed"
+                                AttachPermissionPrefs.isLocationSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
+                                else -> if (isRu) "Опционально" else "Optional"
+                            },
+                            isGranted = locationGranted
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.weight(1f, fill = false))
@@ -525,7 +597,13 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
                     )
                 }
 
-                if (galleryGranted && (!musicGranted || !locationGranted)) {
+                val hasPendingOptional = if (isWallpaperMode) {
+                    galleryGranted && !cameraGranted
+                } else {
+                    galleryGranted && (!cameraGranted || !musicGranted || !locationGranted)
+                }
+
+                if (hasPendingOptional) {
                     OutlinedButton(
                         onClick = { coordinator.skipAllOptionalAndContinue() },
                         shape = RoundedCornerShape(24.dp),
@@ -760,6 +838,17 @@ private fun attachCopy(
         }
     )
 
+    AttachPermissionStep.CAMERA -> AttachPermCopy(
+        icon = Icons.Outlined.CameraAlt,
+        title = if (isRu) "Шторка вложений · Камера" else "Attachments · Camera",
+        description = if (isRu) {
+            "Разрешите доступ к камере, чтобы делать фото и видео прямо в приложении."
+        } else {
+            "Allow camera access to capture photos and videos directly in the app."
+        },
+        actionLabel = if (isRu) "Включить камеру" else "Allow camera"
+    )
+
     AttachPermissionStep.MUSIC -> AttachPermCopy(
         icon = Icons.Outlined.MusicNote,
         title = if (isRu) "Шторка вложений · Музыка" else "Attachments · Music",
@@ -780,17 +869,6 @@ private fun attachCopy(
             "Allow location access while using the app (optional — you can still open the map and pick a spot manually)."
         },
         actionLabel = if (isRu) "Разрешить при использовании" else "Allow while using app"
-    )
-
-    AttachPermissionStep.CAMERA -> AttachPermCopy(
-        icon = Icons.Outlined.CameraAlt,
-        title = if (isRu) "Шторка вложений · Камера" else "Attachments · Camera",
-        description = if (isRu) {
-            "Разрешите доступ к камере, чтобы делать фото и видео прямо из шторки вложений."
-        } else {
-            "Allow camera access to capture photos and videos directly from the attachment sheet."
-        },
-        actionLabel = if (isRu) "Включить камеру" else "Allow camera"
     )
 }
 

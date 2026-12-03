@@ -73,7 +73,8 @@ fun PhotoPickerScreen(
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
     var showGallerySheet by remember { mutableStateOf(false) }
-    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+    val permissionCoordinator =
+        com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
 
     Box(
         modifier = modifier
@@ -123,7 +124,7 @@ fun PhotoPickerScreen(
                     .background(scheme.card)
                     .border(1.dp, scheme.cardBorder, RoundedCornerShape(16.dp))
                     .clickable {
-                        permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                        permissionCoordinator.openWallpaperFlow {
                             showGallerySheet = true
                         }
                     }

@@ -273,7 +273,8 @@ fun ProfileScreen(
 
     var subOverlay by remember { mutableStateOf<ProfileSubOverlay>(ProfileSubOverlay.None) }
     var isAvatarPickerOpen by remember { mutableStateOf(false) }
-    val avatarPermissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+    val avatarPermCoordinator =
+        com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
     var showQuickUsernameEditor by remember { mutableStateOf(false) }
     var showQuickBirthdaySheet by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -468,7 +469,7 @@ fun ProfileScreen(
                                             selectedAvatarIndex = 0
                                             isExpandedHero = true
                                         } else {
-                                            avatarPermissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                            avatarPermCoordinator.openWallpaperFlow {
                                                 isAvatarPickerOpen = true
                                             }
                                         }
@@ -627,7 +628,7 @@ fun ProfileScreen(
                                         icon = Icons.Outlined.AddAPhoto,
                                         label = strings.selectPhoto,
                                         onClick = {
-                                            avatarPermissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                            avatarPermCoordinator.openWallpaperFlow {
                                                 isAvatarPickerOpen = true
                                             }
                                         },

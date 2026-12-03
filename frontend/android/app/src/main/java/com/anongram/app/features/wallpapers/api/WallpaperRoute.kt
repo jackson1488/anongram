@@ -45,6 +45,8 @@ fun WallpaperRoute(
     val context = LocalContext.current
     val repository = remember(context) { WallpaperModule.getRepository(context) }
     val storage = remember(context) { WallpaperModule.getStorage(context) }
+    val mediaPermissionCoordinator =
+        com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
 
     var currentScreen by remember { mutableStateOf(WallpaperScreen.THEME_PICKER) }
     var selectedPhotoPath by remember { mutableStateOf<String?>(null) }
@@ -75,7 +77,9 @@ fun WallpaperRoute(
                     viewModel = themeViewModel,
                     onDismiss = onDismiss,
                     onNavigateToPhotos = {
-                        currentScreen = WallpaperScreen.PHOTO_PICKER
+                        mediaPermissionCoordinator.openWallpaperFlow {
+                            currentScreen = WallpaperScreen.PHOTO_PICKER
+                        }
                     },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )

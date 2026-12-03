@@ -549,7 +549,11 @@ fun ChatScreen(
             inputFocusRequester = inputFocusRequester,
             isCircleOverlayActive = isCircleOverlayActive,
             onBack = onBack,
-            onCycleWallpaper = { isWallpaperOpen = true },
+            onCycleWallpaper = {
+                attachPermissionCoordinator.openWallpaperFlow {
+                    isWallpaperOpen = true
+                }
+            },
             onOpenChatTheme = { isChatThemeSheetOpen = true },
             onStartForward = { ids -> forwardingMessageIds = ids },
             onOpenMusicSheet = {

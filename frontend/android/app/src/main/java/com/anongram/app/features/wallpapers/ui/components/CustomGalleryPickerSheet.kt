@@ -65,6 +65,8 @@ fun CustomGalleryPickerSheet(
     val appLanguage by LanguageSettingsStore.language.collectAsState()
     val attachStrings = remember(appLanguage) { AttachI18n.forLanguage(appLanguage) }
     val context = LocalContext.current
+    val attachPermCoordinator =
+        com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
 
     val systemChooserLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -149,7 +151,13 @@ fun CustomGalleryPickerSheet(
                             .fillMaxWidth()
                     ) {
                         GalleryTab(
-                            onLaunchCamera = { sheetState.isCameraOpen = true },
+                            onLaunchCamera = {
+                                attachPermCoordinator.requestSingle(
+                                    com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.CAMERA
+                                ) {
+                                    sheetState.isCameraOpen = true
+                                }
+                            },
                             onOpenEditor = { items ->
                                 items.firstOrNull()?.uri?.let(onPickUri)
                             },

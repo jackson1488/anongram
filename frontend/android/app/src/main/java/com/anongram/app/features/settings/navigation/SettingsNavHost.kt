@@ -157,7 +157,8 @@ fun SettingsNavHost(
     var underlayRoute by remember { mutableStateOf<SettingsRoute?>(null) }
     var isExiting by remember { mutableStateOf(false) }
     var showAvatarPickerSheet by remember { mutableStateOf(false) }
-    val avatarPermissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+    val mediaPermissionCoordinator =
+        com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
     var pendingEditorMedia by remember { mutableStateOf<Triple<Uri, Boolean, Long>?>(null) }
     val transitionProgress = remember { Animatable(0f) }
 
@@ -167,7 +168,7 @@ fun SettingsNavHost(
 
     val navigateTo: (SettingsRoute) -> Unit = { route ->
         if (route == SettingsRoute.ProfileAvatar) {
-            avatarPermissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+            mediaPermissionCoordinator.openWallpaperFlow {
                 showAvatarPickerSheet = true
             }
         } else if (route is SettingsRoute.ProfileAvatarEditor) {
@@ -394,7 +395,11 @@ fun SettingsNavHost(
                     currentThemeId = currentThemeId,
                     onThemeSelect = onThemeSelect,
                     onOpenChatTheme = { navigateTo(SettingsRoute.ChatTheme) },
-                    onOpenChatWallpapers = { navigateTo(SettingsRoute.ChatWallpapers) },
+                    onOpenChatWallpapers = {
+                        mediaPermissionCoordinator.openWallpaperFlow {
+                            navigateTo(SettingsRoute.ChatWallpapers)
+                        }
+                    },
                     onBack = popBack
                 )
             }
