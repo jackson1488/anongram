@@ -82,7 +82,49 @@ impl HybridSigningKey {
     }
 }
 
+/// Signs `msg` directly with a 32-byte Ed25519 seed (used for per-device challenge signatures).
+pub fn sign_ed25519_raw(seed: &[u8; SEED_LEN], msg: &[u8]) -> [u8; ED25519_SIG_LEN] {
+    let sk = EdSigningKey::from_bytes(seed);
+    sk.sign(msg).to_bytes()
+}
+
+/// Verifies a raw Ed25519 signature against a 32-byte Ed25519 verifying key.
+pub fn verify_ed25519_raw(
+    pk: &[u8; ED25519_PK_LEN],
+    msg: &[u8],
+    sig: &[u8; ED25519_SIG_LEN],
+) -> Result<(), CryptoError> {
+    let vk = EdVerifyingKey::from_bytes(pk).map_err(|_| CryptoError::Malformed)?;
+    let sig = EdSignature::from_bytes(sig);
+    vk.verify_strict(msg, &sig)
+        .map_err(|_| CryptoError::Signature)
+}
+
 impl HybridVerifyingKey {
+    /// Serializes as `ed25519(32) || mldsa_vk`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(ED25519_PK_LEN + self.mldsa.len());
+        out.extend_from_slice(&self.ed25519);
+        out.extend_from_slice(&self.mldsa);
+        out
+    }
+
+    /// Parses `ed25519(32) || mldsa_vk` and validates component key encodings.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() <= ED25519_PK_LEN {
+            return Err(CryptoError::Malformed);
+        }
+        let (ed_slice, ml_slice) = bytes.split_at(ED25519_PK_LEN);
+        let ed25519: [u8; ED25519_PK_LEN] = ed_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        let _ = EdVerifyingKey::from_bytes(&ed25519).map_err(|_| CryptoError::Malformed)?;
+        let enc = ml_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        let _ = MlVerifyingKey::<MlDsa87>::decode(&enc);
+        Ok(Self {
+            ed25519,
+            mldsa: ml_slice.to_vec(),
+        })
+    }
+
     /// Returns `Ok(())` only if both signatures are valid.
     pub fn verify(&self, msg: &[u8], sig: &HybridSignature) -> Result<(), CryptoError> {
         let m = framed(msg);
@@ -178,5 +220,38 @@ mod tests {
         let mut vk = sk.verifying_key().clone();
         vk.mldsa.truncate(5);
         assert_eq!(vk.verify(b"m", &sig), Err(CryptoError::Malformed));
+    }
+
+    #[test]
+    fn verifying_key_serialization_roundtrip() {
+        let sk = HybridSigningKey::generate();
+        let bytes = sk.verifying_key().to_bytes();
+        let parsed = HybridVerifyingKey::from_bytes(&bytes).unwrap();
+        assert_eq!(&parsed, sk.verifying_key());
+
+        let sig = sk.sign(b"test-payload");
+        assert!(parsed.verify(b"test-payload", &sig).is_ok());
+
+        assert_eq!(
+            HybridVerifyingKey::from_bytes(&bytes[..32]).err(),
+            Some(CryptoError::Malformed)
+        );
+        assert_eq!(
+            HybridVerifyingKey::from_bytes(&bytes[..64]).err(),
+            Some(CryptoError::Malformed)
+        );
+    }
+
+    #[test]
+    fn raw_ed25519_sign_and_verify() {
+        let seed = [0x42u8; SEED_LEN];
+        let sk = EdSigningKey::from_bytes(&seed);
+        let pk = sk.verifying_key().to_bytes();
+        let sig = sign_ed25519_raw(&seed, b"device-challenge");
+        assert!(verify_ed25519_raw(&pk, b"device-challenge", &sig).is_ok());
+        assert_eq!(
+            verify_ed25519_raw(&pk, b"wrong", &sig),
+            Err(CryptoError::Signature)
+        );
     }
 }

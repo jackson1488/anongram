@@ -142,10 +142,15 @@ impl Passport {
     }
 }
 
-pub fn public_id_of(master: &HybridVerifyingKey) -> String {
+/// Stable 32-byte digest: SHA-256 of the canonical encoded master verifying key.
+pub fn public_id_digest_of(master: &HybridVerifyingKey) -> [u8; 32] {
     let mut w = Writer::default();
     put_vk(&mut w, master);
-    let digest = Sha256::digest(&w.0);
+    Sha256::digest(&w.0).into()
+}
+
+pub fn public_id_of(master: &HybridVerifyingKey) -> String {
+    let digest = public_id_digest_of(master);
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 

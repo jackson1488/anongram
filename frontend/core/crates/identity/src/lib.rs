@@ -1,5 +1,6 @@
 pub mod error;
 pub mod manifest;
+pub mod multi_device;
 pub mod passport;
 pub mod seed;
 

@@ -1,10 +1,25 @@
 //! Android JNI bridge for `com.anongram.app.core.crypto.NativeCryptoBridge`.
 
-use jni::objects::{JByteArray, JClass};
-use jni::sys::{jbyteArray, jint, jstring};
+use std::fs::OpenOptions;
+use std::io::{Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crypto::aead::{self, KEY_LEN};
+use crypto::kem::{self, HybridPublicKey, HybridSecretKey};
+use crypto::sign::{sign_ed25519_raw, HybridVerifyingKey};
+use identity::multi_device::DeviceTransferCrypto;
+use identity::passport::{public_id_of, DeviceEntry, Passport, PassportBody};
+use identity::seed::{MasterSeed, SeedLanguage};
 use media::{open_media, seal_media, strip_image_metadata, MediaType};
 
 #[no_mangle]
@@ -17,8 +32,6 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
         Err(_) => std::ptr::null_mut(),
     }
 }
-
-use sha2::{Digest, Sha256};
 
 #[no_mangle]
 pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeDeriveFingerprint(
@@ -176,5 +189,531 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
             .map(|a| a.into_raw())
             .unwrap_or(std::ptr::null_mut()),
         Err(_) => std::ptr::null_mut(),
+    }
+}
+
+// ==========================================
+// 24-WORD IDENTITY, PASSPORT, TRANSFER & SHRED JNI
+// ==========================================
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DerivedIdentityJson {
+    public_id: String,
+    ed25519_vk_hex: String,
+    mldsa_vk_base64: String,
+    pq_master_vk_hex: String,
+    master_device_id_hex: String,
+    profile_key_hex: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeviceJsonEntry {
+    device_id_hex: String,
+    ed25519_vk_hex: String,
+    #[serde(default)]
+    mldsa_vk_base64: String,
+    #[serde(default)]
+    added_at: u64,
+    #[serde(default)]
+    revoked: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChallengeSignatureJson {
+    ed25519_hex: String,
+    mldsa_base64: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LinkKemKeypairJson {
+    public_key_base64: String,
+    secret_key_base64: String,
+    fingerprint_hex: String,
+}
+
+fn get_jstring(env: &mut JNIEnv, s: &JString) -> Option<Zeroizing<String>> {
+    let java_str = env.get_string(s).ok()?;
+    let rust_str: String = java_str.into();
+    Some(Zeroizing::new(rust_str))
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn parse_seed_language(lang_code: &str) -> Option<SeedLanguage> {
+    match lang_code.trim().to_ascii_lowercase().as_str() {
+        "" | "en" | "english" => Some(SeedLanguage::English),
+        _ => None,
+    }
+}
+
+fn derive_identity_24_json(phrase: &str, passphrase: &str) -> Result<Zeroizing<String>, ()> {
+    let (seed, _) = MasterSeed::from_phrase_24(phrase, passphrase).map_err(|_| ())?;
+    let master_sk = seed.master_signing_key();
+    let vk = master_sk.verifying_key();
+    let profile_key = seed.profile_key();
+
+    let payload = DerivedIdentityJson {
+        public_id: public_id_of(vk),
+        ed25519_vk_hex: hex::encode(vk.ed25519),
+        mldsa_vk_base64: B64.encode(&vk.mldsa),
+        pq_master_vk_hex: hex::encode(Sha256::digest(&vk.mldsa)),
+        master_device_id_hex: hex::encode(seed.master_device_id()),
+        profile_key_hex: hex::encode(profile_key.as_slice()),
+    };
+
+    let json = serde_json::to_string(&payload).map_err(|_| ())?;
+    Ok(Zeroizing::new(json))
+}
+
+fn decode_hex_array<const N: usize>(hex_str: &str) -> Result<[u8; N], ()> {
+    let bytes = hex::decode(hex_str.trim()).map_err(|_| ())?;
+    bytes.try_into().map_err(|_| ())
+}
+
+fn build_signed_passport_bytes(
+    phrase: &str,
+    passphrase: &str,
+    version: u64,
+    devices_json: &str,
+    profile_plain: &[u8],
+) -> Result<Vec<u8>, ()> {
+    let (seed, _) = MasterSeed::from_phrase_24(phrase, passphrase).map_err(|_| ())?;
+    let master_sk = seed.master_signing_key();
+    let master_vk = master_sk.verifying_key().clone();
+    let now = now_unix_secs();
+
+    let parsed_entries: Vec<DeviceJsonEntry> = if devices_json.trim().is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(devices_json).map_err(|_| ())?
+    };
+
+    let mut devices = Vec::with_capacity(parsed_entries.len().max(1));
+    if parsed_entries.is_empty() {
+        devices.push(DeviceEntry {
+            device_id: seed.master_device_id(),
+            key: master_vk.clone(),
+            added_at: now,
+            revoked: false,
+        });
+    } else {
+        for entry in parsed_entries {
+            let device_id = decode_hex_array::<16>(&entry.device_id_hex)?;
+            let ed25519 = decode_hex_array::<32>(&entry.ed25519_vk_hex)?;
+            let mldsa = if entry.mldsa_vk_base64.trim().is_empty() {
+                if ed25519 == master_vk.ed25519 {
+                    master_vk.mldsa.clone()
+                } else {
+                    Vec::new()
+                }
+            } else {
+                B64.decode(entry.mldsa_vk_base64.trim()).map_err(|_| ())?
+            };
+            devices.push(DeviceEntry {
+                device_id,
+                key: HybridVerifyingKey { ed25519, mldsa },
+                added_at: entry.added_at,
+                revoked: entry.revoked,
+            });
+        }
+    }
+
+    let profile_key = seed.profile_key();
+    let encrypted_profile =
+        PassportBody::seal_profile(&master_vk, version, &profile_key, profile_plain)
+            .map_err(|_| ())?;
+    let prekey = kem::generate_keypair().public_key().clone();
+
+    let body = PassportBody {
+        version,
+        created_at: now,
+        master: master_vk,
+        devices,
+        prekey,
+        encrypted_profile,
+    };
+
+    let passport = Passport::sign(body, &master_sk).map_err(|_| ())?;
+    Ok(passport.to_bytes())
+}
+
+fn sign_challenge_json(phrase: &str, passphrase: &str, message: &[u8]) -> Result<String, ()> {
+    let (seed, _) = MasterSeed::from_phrase_24(phrase, passphrase).map_err(|_| ())?;
+    let master_sk = seed.master_signing_key();
+    let sig = master_sk.sign(message);
+    let payload = ChallengeSignatureJson {
+        ed25519_hex: hex::encode(sig.ed25519),
+        mldsa_base64: B64.encode(&sig.mldsa),
+    };
+    serde_json::to_string(&payload).map_err(|_| ())
+}
+
+fn sign_with_device_seed_hex(device_seed_hex: &str, message: &[u8]) -> Result<String, ()> {
+    let raw = Zeroizing::new(hex::decode(device_seed_hex.trim()).map_err(|_| ())?);
+    if raw.len() != 32 {
+        return Err(());
+    }
+    let mut seed = Zeroizing::new([0u8; 32]);
+    seed.copy_from_slice(&raw);
+    let sig = sign_ed25519_raw(&seed, message);
+    Ok(hex::encode(sig))
+}
+
+fn generate_link_kem_keypair_json() -> Result<Zeroizing<String>, ()> {
+    let sk = DeviceTransferCrypto::generate_keypair();
+    let pk_bytes = sk.public_key().to_bytes();
+    let sk_bytes = sk.to_bytes();
+    let fp = sk.public_key().fingerprint();
+    let payload = LinkKemKeypairJson {
+        public_key_base64: B64.encode(&pk_bytes),
+        secret_key_base64: B64.encode(sk_bytes.as_slice()),
+        fingerprint_hex: hex::encode(&fp[..8]),
+    };
+    let json = serde_json::to_string(&payload).map_err(|_| ())?;
+    Ok(Zeroizing::new(json))
+}
+
+fn seal_transfer_archive(ephemeral_pk_b64: &str, plain_archive: &[u8]) -> Result<Vec<u8>, ()> {
+    let pk_bytes = B64.decode(ephemeral_pk_b64.trim()).map_err(|_| ())?;
+    let pk = HybridPublicKey::from_bytes(&pk_bytes).map_err(|_| ())?;
+    DeviceTransferCrypto::seal(&pk, plain_archive).map_err(|_| ())
+}
+
+fn open_transfer_archive(
+    secret_key_b64: &str,
+    sealed_archive: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, ()> {
+    let sk_bytes = Zeroizing::new(B64.decode(secret_key_b64.trim()).map_err(|_| ())?);
+    let sk = HybridSecretKey::from_bytes(&sk_bytes).map_err(|_| ())?;
+    DeviceTransferCrypto::open(&sk, sealed_archive).map_err(|_| ())
+}
+
+fn shred_file_path(path_str: &str) -> bool {
+    let path = Path::new(path_str);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let file_size = meta.len() as usize;
+    let Ok(mut file) = OpenOptions::new().write(true).open(path) else {
+        return false;
+    };
+
+    const CHUNK: usize = 8192;
+    for pattern in [0xAAu8, 0x55u8, 0x00u8] {
+        if file.seek(SeekFrom::Start(0)).is_err() {
+            return false;
+        }
+        let buf = [pattern; CHUNK];
+        let mut remaining = file_size;
+        while remaining > 0 {
+            let n = remaining.min(CHUNK);
+            if file.write_all(&buf[..n]).is_err() {
+                return false;
+            }
+            remaining -= n;
+        }
+        if file.sync_data().is_err() {
+            return false;
+        }
+    }
+
+    let _ = file.set_len(0);
+    drop(file);
+    std::fs::remove_file(path).is_ok()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeGenerateSeed24(
+    mut env: JNIEnv,
+    _class: JClass,
+    lang_code: JString,
+) -> jstring {
+    let Some(lang_str) = get_jstring(&mut env, &lang_code) else {
+        return std::ptr::null_mut();
+    };
+    let Some(lang) = parse_seed_language(&lang_str) else {
+        return std::ptr::null_mut();
+    };
+    let Ok((phrase, _seed)) = MasterSeed::generate_24(lang) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(&*phrase)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeValidateSeed24(
+    mut env: JNIEnv,
+    _class: JClass,
+    phrase: JString,
+) -> jboolean {
+    let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
+        return JNI_FALSE;
+    };
+    if MasterSeed::validate_phrase_24(&phrase_str).is_ok() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeDeriveIdentity24Json(
+    mut env: JNIEnv,
+    _class: JClass,
+    phrase: JString,
+    passphrase: JString,
+) -> jstring {
+    let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
+        return std::ptr::null_mut();
+    };
+    let pass_str = get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let Ok(json) = derive_identity_24_json(&phrase_str, &pass_str) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(&*json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeBuildSignedPassport(
+    mut env: JNIEnv,
+    _class: JClass,
+    phrase: JString,
+    passphrase: JString,
+    version: jlong,
+    devices_json: JString,
+    profile_plain: JByteArray,
+) -> jbyteArray {
+    if version < 0 {
+        return std::ptr::null_mut();
+    }
+    let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
+        return std::ptr::null_mut();
+    };
+    let pass_str = get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let devices_str =
+        get_jstring(&mut env, &devices_json).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let Ok(profile_bytes) = env.convert_byte_array(profile_plain) else {
+        return std::ptr::null_mut();
+    };
+
+    let Ok(blob) = build_signed_passport_bytes(
+        &phrase_str,
+        &pass_str,
+        version as u64,
+        &devices_str,
+        &profile_bytes,
+    ) else {
+        return std::ptr::null_mut();
+    };
+
+    env.byte_array_from_slice(&blob)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeSignChallengeJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    phrase: JString,
+    passphrase: JString,
+    message: JByteArray,
+) -> jstring {
+    let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
+        return std::ptr::null_mut();
+    };
+    let pass_str = get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let Ok(msg_bytes) = env.convert_byte_array(message) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(json) = sign_challenge_json(&phrase_str, &pass_str, &msg_bytes) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeSignWithDeviceSeedHex(
+    mut env: JNIEnv,
+    _class: JClass,
+    device_seed_hex: JString,
+    message: JByteArray,
+) -> jstring {
+    let Some(seed_str) = get_jstring(&mut env, &device_seed_hex) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(msg_bytes) = env.convert_byte_array(message) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(sig_hex) = sign_with_device_seed_hex(&seed_str, &msg_bytes) else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(sig_hex)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeGenerateLinkKemKeypairJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    let Ok(json) = generate_link_kem_keypair_json() else {
+        return std::ptr::null_mut();
+    };
+    env.new_string(&*json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeSealTransferArchive(
+    mut env: JNIEnv,
+    _class: JClass,
+    ephemeral_pk_b64: JString,
+    plain_archive: JByteArray,
+) -> jbyteArray {
+    let Some(pk_b64) = get_jstring(&mut env, &ephemeral_pk_b64) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(plain) = env.convert_byte_array(plain_archive) else {
+        return std::ptr::null_mut();
+    };
+    let plain = Zeroizing::new(plain);
+    let Ok(sealed) = seal_transfer_archive(&pk_b64, &plain) else {
+        return std::ptr::null_mut();
+    };
+    env.byte_array_from_slice(&sealed)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeOpenTransferArchive(
+    mut env: JNIEnv,
+    _class: JClass,
+    secret_key_b64: JString,
+    sealed_archive: JByteArray,
+) -> jbyteArray {
+    let Some(sk_b64) = get_jstring(&mut env, &secret_key_b64) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(sealed) = env.convert_byte_array(sealed_archive) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(plain) = open_transfer_archive(&sk_b64, &sealed) else {
+        return std::ptr::null_mut();
+    };
+    env.byte_array_from_slice(&plain)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeShredFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) -> jboolean {
+    let Some(path_str) = get_jstring(&mut env, &path) else {
+        return JNI_FALSE;
+    };
+    if shred_file_path(&path_str) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jni_helpers_identity_passport_and_challenge_roundtrip() {
+        let (phrase, seed) = MasterSeed::generate_24(SeedLanguage::English).unwrap();
+        let json = derive_identity_24_json(&phrase, "pass123").unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(val["publicId"].as_str().unwrap().len(), 64);
+        assert_eq!(val["ed25519VkHex"].as_str().unwrap().len(), 64);
+        assert!(!val["mldsaVkBase64"].as_str().unwrap().is_empty());
+        assert_eq!(val["pqMasterVkHex"].as_str().unwrap().len(), 64);
+        assert_eq!(val["masterDeviceIdHex"].as_str().unwrap().len(), 32);
+        assert_eq!(val["profileKeyHex"].as_str().unwrap().len(), 64);
+
+        // Passport with empty devicesJson falls back to master device
+        let passport_bytes =
+            build_signed_passport_bytes(&phrase, "pass123", 1, "[]", b"{\"name\":\"Anon\"}")
+                .unwrap();
+        let parsed = Passport::from_bytes(&passport_bytes).unwrap();
+        assert_eq!(parsed.version(), 1);
+        assert_eq!(parsed.body().devices.len(), 1);
+
+        let (restored, _) = MasterSeed::from_phrase_24(&phrase, "pass123").unwrap();
+        assert_eq!(
+            parsed.decrypt_profile(&restored.profile_key()).unwrap(),
+            b"{\"name\":\"Anon\"}"
+        );
+        assert_eq!(parsed.body().devices[0].device_id, restored.master_device_id());
+
+        // Challenge signature verifies against master verifying key
+        let sig_json = sign_challenge_json(&phrase, "pass123", b"challenge-nonce").unwrap();
+        let sig_val: serde_json::Value = serde_json::from_str(&sig_json).unwrap();
+        let ed_hex = sig_val["ed25519Hex"].as_str().unwrap();
+        let ml_b64 = sig_val["mldsaBase64"].as_str().unwrap();
+        assert_eq!(ed_hex.len(), 128);
+        let hybrid_sig = crypto::sign::HybridSignature {
+            ed25519: hex::decode(ed_hex).unwrap().try_into().unwrap(),
+            mldsa: B64.decode(ml_b64).unwrap(),
+        };
+        assert!(restored
+            .master_signing_key()
+            .verifying_key()
+            .verify(b"challenge-nonce", &hybrid_sig)
+            .is_ok());
+        let _ = seed;
+    }
+
+    #[test]
+    fn jni_helpers_device_seed_link_kem_and_shred() {
+        let dev_seed = [0x24u8; 32];
+        let sig_hex = sign_with_device_seed_hex(&hex::encode(dev_seed), b"auth-msg").unwrap();
+        assert_eq!(sig_hex.len(), 128);
+
+        let kp_json = generate_link_kem_keypair_json().unwrap();
+        let kp_val: serde_json::Value = serde_json::from_str(&kp_json).unwrap();
+        let pk_b64 = kp_val["publicKeyBase64"].as_str().unwrap();
+        let sk_b64 = kp_val["secretKeyBase64"].as_str().unwrap();
+        assert_eq!(kp_val["fingerprintHex"].as_str().unwrap().len(), 16);
+
+        let sealed = seal_transfer_archive(pk_b64, b"secret-backup-archive").unwrap();
+        let opened = open_transfer_archive(sk_b64, &sealed).unwrap();
+        assert_eq!(&*opened, b"secret-backup-archive");
+
+        let tmp = std::env::temp_dir().join("anongram_jni_shred_test.bin");
+        std::fs::write(&tmp, b"sensitive-key-material").unwrap();
+        assert!(tmp.exists());
+        assert!(shred_file_path(tmp.to_str().unwrap()));
+        assert!(!tmp.exists());
+        assert!(!shred_file_path(tmp.to_str().unwrap()));
     }
 }

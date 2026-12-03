@@ -56,9 +56,73 @@ pub fn generate_keypair() -> HybridSecretKey {
     }
 }
 
+impl HybridPublicKey {
+    /// Serializes as `x25519(32) || mlkem_pk`.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(X25519_LEN + self.mlkem.len());
+        out.extend_from_slice(&self.x25519);
+        out.extend_from_slice(&self.mlkem);
+        out
+    }
+
+    /// Parses `x25519(32) || mlkem_pk` and validates the ML-KEM-1024 encapsulation key size.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() <= X25519_LEN {
+            return Err(CryptoError::Malformed);
+        }
+        let (x_slice, ml_slice) = bytes.split_at(X25519_LEN);
+        let x25519: [u8; X25519_LEN] = x_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        let _encoded: Encoded<EncapsulationKey<MlKem1024Params>> =
+            ml_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        Ok(Self {
+            x25519,
+            mlkem: ml_slice.to_vec(),
+        })
+    }
+
+    /// SHA-256 fingerprint of the serialized public key.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(self.to_bytes()).into()
+    }
+}
+
 impl HybridSecretKey {
     pub fn public_key(&self) -> &HybridPublicKey {
         &self.public
+    }
+
+    /// Serializes as `x25519_sk(32) || mlkem_dk` inside a zeroizing buffer.
+    pub fn to_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let x_bytes = self.x25519.to_bytes();
+        let ml_bytes = self.mlkem.as_bytes();
+        let mut out = Zeroizing::new(Vec::with_capacity(X25519_LEN + ml_bytes.len()));
+        out.extend_from_slice(&x_bytes);
+        out.extend_from_slice(ml_bytes.as_slice());
+        out
+    }
+
+    /// Parses `x25519_sk(32) || mlkem_dk` and reconstructs the matching public key.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        if bytes.len() <= X25519_LEN {
+            return Err(CryptoError::Malformed);
+        }
+        let (x_slice, ml_slice) = bytes.split_at(X25519_LEN);
+        let x_bytes: [u8; X25519_LEN] = x_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        let encoded: Encoded<DecapsulationKey<MlKem1024Params>> =
+            ml_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        let x_secret = StaticSecret::from(x_bytes);
+        let x_public = XPublic::from(&x_secret);
+        let dk = DecapsulationKey::<MlKem1024Params>::from_bytes(&encoded);
+        let ek = dk.encapsulation_key();
+        let public = HybridPublicKey {
+            x25519: x_public.to_bytes(),
+            mlkem: ek.as_bytes().to_vec(),
+        };
+        Ok(Self {
+            x25519: x_secret,
+            mlkem: dk,
+            public,
+        })
     }
 
     pub fn decapsulate(&self, ct: &HybridCiphertext) -> Result<SharedSecret, CryptoError> {
@@ -193,5 +257,31 @@ mod tests {
         let mut pk = sk.public_key().clone();
         pk.mlkem.truncate(10);
         assert_eq!(encapsulate(&pk).err(), Some(CryptoError::Malformed));
+    }
+
+    #[test]
+    fn key_serialization_roundtrip_and_encap_decap() {
+        let sk = generate_keypair();
+        let pk_bytes = sk.public_key().to_bytes();
+        let sk_bytes = sk.to_bytes();
+
+        let pk2 = HybridPublicKey::from_bytes(&pk_bytes).unwrap();
+        let sk2 = HybridSecretKey::from_bytes(&sk_bytes).unwrap();
+        assert_eq!(&pk2, sk.public_key());
+        assert_eq!(sk2.public_key(), sk.public_key());
+        assert_eq!(pk2.fingerprint(), sk.public_key().fingerprint());
+
+        let (ct, ss_sender) = encapsulate(&pk2).unwrap();
+        let ss_recipient = sk2.decapsulate(&ct).unwrap();
+        assert_eq!(*ss_sender, *ss_recipient);
+
+        assert_eq!(
+            HybridPublicKey::from_bytes(&pk_bytes[..32]).err(),
+            Some(CryptoError::Malformed)
+        );
+        assert_eq!(
+            HybridSecretKey::from_bytes(&sk_bytes[..64]).err(),
+            Some(CryptoError::Malformed)
+        );
     }
 }
