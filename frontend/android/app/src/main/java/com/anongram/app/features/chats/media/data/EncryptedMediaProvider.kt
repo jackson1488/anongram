@@ -48,9 +48,10 @@ class EncryptedMediaProvider : ContentProvider() {
         val seekable = MediaVaultManager.openSeekableSource(fileId)
         val storageManager = context?.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
         if (seekable != null && storageManager != null) {
-            val size = seekable.size
-            val pfd = openSeekableProxy(storageManager, seekable)
-            return AssetFileDescriptor(pfd, 0, size)
+            val pfd = runCatching { openSeekableProxy(storageManager, seekable) }.getOrNull()
+            if (pfd != null) {
+                return AssetFileDescriptor(pfd, 0, seekable.size)
+            }
         }
         seekable?.close()
         return AssetFileDescriptor(openPipeFallback(fileId), 0, AssetFileDescriptor.UNKNOWN_LENGTH)
@@ -62,7 +63,8 @@ class EncryptedMediaProvider : ContentProvider() {
         val seekable = MediaVaultManager.openSeekableSource(fileId)
         val storageManager = context?.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
         if (seekable != null && storageManager != null) {
-            return openSeekableProxy(storageManager, seekable)
+            val pfd = runCatching { openSeekableProxy(storageManager, seekable) }.getOrNull()
+            if (pfd != null) return pfd
         }
         seekable?.close()
         return openPipeFallback(fileId)

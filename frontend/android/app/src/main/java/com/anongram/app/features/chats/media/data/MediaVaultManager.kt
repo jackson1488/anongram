@@ -186,6 +186,11 @@ object MediaVaultManager {
         )
     }
 
+    fun openMediaDataSource(uriOrFileId: String?): VaultMediaDataSource? {
+        val fid = extractFileId(uriOrFileId) ?: uriOrFileId?.takeIf { !it.contains("://") } ?: return null
+        return openSeekableSource(fid)?.let { VaultMediaDataSource(it) }
+    }
+
     fun decryptToBytes(
         fileId: String,
         cacheInRam: Boolean = true,

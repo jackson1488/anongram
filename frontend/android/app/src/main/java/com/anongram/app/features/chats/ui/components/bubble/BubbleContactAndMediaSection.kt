@@ -9,10 +9,12 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -735,10 +737,16 @@ internal fun ChatVideoCircleSection(
     val isPlaying = if (isExpanded) (playerState?.isPlaying == true) else true
 
     val normalSize = 220.dp
-    val expandedSize = (screenWidth - 16.dp).coerceIn(300.dp, 410.dp)
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val maxCircleBound = minOf(
+        maxWidth,
+        screenWidth - 20.dp,
+        (configuration.screenHeightDp.dp - 110.dp)
+    ).coerceAtLeast(normalSize)
+    val expandedSize = maxCircleBound
     val currentSize by animateDpAsState(
         targetValue = if (isExpanded) expandedSize else normalSize,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
         label = "circleSize"
     )
 
@@ -806,9 +814,16 @@ internal fun ChatVideoCircleSection(
         if (uri != null && cacheKey != null) {
             withContext(Dispatchers.IO) {
                 val mmr = MediaMetadataRetriever()
+                var directDs: com.anongram.app.features.chats.media.data.VaultMediaDataSource? = null
                 try {
-                    mmr.setDataSource(context, uri)
+                    directDs = com.anongram.app.features.chats.media.data.MediaVaultManager.openMediaDataSource(attachment.uri)
+                    if (directDs != null) {
+                        mmr.setDataSource(directDs)
+                    } else {
+                        mmr.setDataSource(context, uri)
+                    }
                     val bmp = mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: mmr.frameAtTime
                     val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                     val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -819,6 +834,7 @@ internal fun ChatVideoCircleSection(
                 } catch (_: Exception) {
                 } finally {
                     runCatching { mmr.release() }
+                    runCatching { directDs?.close() }
                 }
             }
         }
@@ -877,7 +893,13 @@ internal fun ChatVideoCircleSection(
                                 try {
                                     android.media.MediaPlayer().apply {
                                         setSurface(mSurf)
-                                        setDataSource(context, uri)
+                                        val ds = com.anongram.app.features.chats.media.data.MediaVaultManager
+                                            .openMediaDataSource(attachment.uri)
+                                        if (ds != null) {
+                                            setDataSource(ds)
+                                        } else {
+                                            setDataSource(context, uri)
+                                        }
                                         setVolume(0f, 0f)
                                         isLooping = true
                                     }
@@ -978,11 +1000,13 @@ internal fun ChatVideoCircleSection(
     val currentOnPlay by rememberUpdatedState(onPlay)
 
     Column(
-        horizontalAlignment = if (isIncoming) Alignment.Start else Alignment.End
+        horizontalAlignment = if (isIncoming) Alignment.Start else Alignment.End,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Box(
             modifier = Modifier
                 .size(currentSize)
+                .aspectRatio(1f)
                 .clip(CircleShape)
                 .background(scheme.surface)
                 .border(
@@ -1077,7 +1101,9 @@ internal fun ChatVideoCircleSection(
                                 override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
                                     val s = minOf(view.width, view.height)
                                     if (s > 0) {
-                                        outline.setOval(-2, -2, view.width + 2, view.height + 2)
+                                        val left = (view.width - s) / 2
+                                        val top = (view.height - s) / 2
+                                        outline.setOval(left, top, left + s, top + s)
                                     }
                                 }
                             }
@@ -1140,6 +1166,7 @@ internal fun ChatVideoCircleSection(
                     },
                     modifier = Modifier
                         .fillMaxSize()
+                        .aspectRatio(1f)
                         .graphicsLayer {
                             clip = true
                             shape = CircleShape
@@ -1254,6 +1281,7 @@ internal fun ChatVideoCircleSection(
                 }
             }
         }
+    }
     }
 }
 

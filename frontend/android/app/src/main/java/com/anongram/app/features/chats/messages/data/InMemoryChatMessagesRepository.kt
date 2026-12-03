@@ -58,10 +58,15 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     init {
         ioScope.launch {
+            var wasUnlocked = false
             AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
                 if (unlocked) {
+                    wasUnlocked = true
                     val keys = synchronized(threads) { threads.keys.toList() }
                     keys.forEach { syncSessionWithDb(it, force = true) }
+                } else if (wasUnlocked) {
+                    wasUnlocked = false
+                    resetInMemoryState()
                 }
             }
         }
@@ -73,6 +78,13 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                 }
             }
         }
+    }
+
+    fun resetInMemoryState() {
+        synchronized(threads) { threads.clear() }
+        synchronized(dbHydratedSessions) { dbHydratedSessions.clear() }
+        replyIndex.clear()
+        olderPagesLeft.clear()
     }
 
     private fun thread(sessionId: String): MutableList<ChatMessage> =
@@ -172,6 +184,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         }
         ChatsDbDao.upsertMessage(sessionId, finalMsg)
         _updatesFlow.tryEmit(sessionId)
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageUpsert(sessionId, finalMsg)
     }
 
     override suspend fun addMessage(sessionId: String, message: ChatMessage) {
@@ -200,7 +213,10 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun deleteMessage(sessionId: String, messageId: String) {
         thread(sessionId).removeAll { it.id == messageId }
-        ioScope.launch { ChatsDbDao.markMessageDeleted(messageId) }
+        ioScope.launch {
+            ChatsDbDao.markMessageDeleted(messageId)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageDelete(sessionId, messageId)
+        }
     }
 
     override suspend fun markAllRead(sessionId: String) {
@@ -213,7 +229,10 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun clearHistory(sessionId: String) {
         thread(sessionId).clear()
-        ioScope.launch { ChatsDbDao.clearChatMessages(sessionId) }
+        ioScope.launch {
+            ChatsDbDao.clearChatMessages(sessionId)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatClear(sessionId)
+        }
     }
 
     override suspend fun generateAutoReply(sessionId: String): ChatMessage? = null

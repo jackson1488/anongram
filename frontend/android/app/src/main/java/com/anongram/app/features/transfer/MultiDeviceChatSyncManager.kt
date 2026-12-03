@@ -1,0 +1,491 @@
+package com.anongram.app.features.transfer
+
+import android.content.Context
+import android.util.LruCache
+import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.core.db.schema.chats.ChatsDbDao
+import com.anongram.app.core.db.schema.chats.PersistedChatMeta
+import com.anongram.app.features.auth.data.crypto.KeyGenerator
+import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.auth.data.crypto.NativeAuthBridgeAdapter
+import com.anongram.app.features.auth.data.remote.ServerConfigStore
+import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
+import com.anongram.app.features.auth.data.wipe.AccountWipeManager
+import com.anongram.app.features.chats.media.data.MediaVaultCategory
+import com.anongram.app.features.chats.media.data.MediaVaultManager
+import com.anongram.app.features.chats.messages.domain.ChatMessage
+import com.anongram.app.features.chats.messages.domain.MessageAttachment
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Координатор реальновременной E2EE-синхронизации чатов, медиафайлов (`vault://`)
+ * и мгновенного отзыва сеанса (`device_revoked`) между устройствами одного аккаунта по `/ws`.
+ */
+object MultiDeviceChatSyncManager {
+
+    private const val SHIELD_LEVEL = "x25519_aes256gcm"
+    private const val MAX_INLINE_MEDIA_BYTES = 6 * 1024 * 1024
+    private const val MAX_TOTAL_MEDIA_BYTES = 8 * 1024 * 1024
+
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val clientRef = AtomicReference<RelayWsSyncClient?>(null)
+    private val recentMessageCache = LruCache<String, Boolean>(512)
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var onDeviceRevokedCallback: ((String) -> Unit)? = null
+
+    @Volatile
+    private var cachedSiblings: List<Pair<String, ByteArray>> = emptyList()
+
+    @Volatile
+    private var lastSiblingsRefreshMs: Long = 0L
+
+    /**
+     * Запускает или переиспользует постоянный WebSocket-клиент для активной сессии
+     * (и Master, и привязанные устройства).
+     */
+    fun ensureStarted(context: Context, onRevoked: (String) -> Unit) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        onDeviceRevokedCallback = onRevoked
+        AccountWipeManager.onVolatileLockHook = { stop() }
+
+        if (clientRef.get() != null) return
+
+        val client = RelayWsSyncClient(
+            wsUrlProvider = { ServerConfigStore.getWsUrl(appCtx) },
+            credentialsProvider = { loadCredentials(appCtx) },
+            challengeSigner = { creds, nonce -> signWsChallenge(appCtx, creds, nonce) },
+            onEnvelope = { envelope -> handleIncomingEnvelope(appCtx, envelope) },
+            onRevoked = { reason ->
+                stop()
+                onDeviceRevokedCallback?.invoke(reason)
+            }
+        )
+        if (clientRef.compareAndSet(null, client)) {
+            client.start()
+            syncScope.launch { refreshSiblings(appCtx, force = true) }
+        }
+    }
+
+    fun stop() {
+        clientRef.getAndSet(null)?.stop()
+        cachedSiblings = emptyList()
+        lastSiblingsRefreshMs = 0L
+    }
+
+    /**
+     * Отправляет новое или отредактированное сообщение (включая зашифрованные медиа-блобы)
+     * всем остальным активным устройствам текущего аккаунта.
+     */
+    fun publishMessageUpsert(chatId: String, message: ChatMessage) {
+        if (chatId.startsWith("otp_")) return
+        val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        val dedupKey = "${chatId}|${message.id}|${message.isEdited}|${message.text.hashCode()}|${message.attachment?.hashCode() ?: 0}"
+        if (recentMessageCache.get(dedupKey) == true) return
+        recentMessageCache.put(dedupKey, true)
+
+        syncScope.launch {
+            val creds = loadCredentials(ctx) ?: return@launch
+            val targets = getSiblingTargets(ctx)
+            if (targets.isEmpty()) return@launch
+
+            val meta = ChatsDbDao.loadAllChatMeta()[chatId]
+            val sanitizedMsg = if (message.forwardedFrom != null) {
+                message.copy(forwardedFrom = null)
+            } else {
+                message
+            }
+            val payloadJson = ChatsDbDao.encodeMessagePayload(sanitizedMsg)
+
+            val mediaBlobs = JSONArray()
+            var totalBytes = 0
+            for (ref in collectMediaRefs(sanitizedMsg.attachment)) {
+                val info = MediaVaultManager.getIndexedMetadata(ref.fileId)
+                if (info != null && info.sizeBytes > MAX_INLINE_MEDIA_BYTES) continue
+                val bytes = MediaVaultManager.decryptToBytes(
+                    fileId = ref.fileId,
+                    cacheInRam = false,
+                    maxBytes = MAX_INLINE_MEDIA_BYTES
+                ) ?: continue
+                if (totalBytes + bytes.size > MAX_TOTAL_MEDIA_BYTES) continue
+                totalBytes += bytes.size
+                mediaBlobs.put(
+                    JSONObject().apply {
+                        put("fileId", ref.fileId)
+                        put("category", (info?.category ?: ref.category).folderName)
+                        put("mimeType", info?.mimeType ?: ref.defaultMime)
+                        put("durationMs", info?.durationMs ?: 0L)
+                        put("b64", Base64.getEncoder().encodeToString(bytes))
+                    }
+                )
+            }
+
+            val body = JSONObject().apply {
+                put("kind", "chat_msg_upsert")
+                put("chatId", chatId)
+                if (meta != null) {
+                    put("chatMeta", JSONObject().apply {
+                        put("title", meta.title)
+                        put("chatType", meta.chatType)
+                        put("fingerprint", meta.fingerprint)
+                        put("lastPreview", meta.lastPreview)
+                        put("lastTs", meta.lastTs)
+                        put("isPinned", meta.isPinned)
+                        put("isArchived", meta.isArchived)
+                    })
+                }
+                put("msg", JSONObject().apply {
+                    put("id", sanitizedMsg.id)
+                    put("direction", sanitizedMsg.direction.name)
+                    put("text", sanitizedMsg.text)
+                    put("epochMs", sanitizedMsg.epochMs)
+                    put("statusOrd", sanitizedMsg.status.ordinal)
+                    sanitizedMsg.replyToId?.let { put("replyToId", it) }
+                    put("isEdited", sanitizedMsg.isEdited)
+                    put("payloadRaw", payloadJson)
+                })
+                if (mediaBlobs.length() > 0) {
+                    put("mediaBlobs", mediaBlobs)
+                }
+            }
+
+            sealAndSend(creds, targets, body)
+        }
+    }
+
+    fun publishMessageDelete(chatId: String, messageId: String) {
+        if (chatId.startsWith("otp_")) return
+        val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        syncScope.launch {
+            val creds = loadCredentials(ctx) ?: return@launch
+            val targets = getSiblingTargets(ctx)
+            if (targets.isEmpty()) return@launch
+            val body = JSONObject().apply {
+                put("kind", "chat_msg_delete")
+                put("chatId", chatId)
+                put("messageId", messageId)
+            }
+            sealAndSend(creds, targets, body)
+        }
+    }
+
+    fun publishChatClear(chatId: String) {
+        if (chatId.startsWith("otp_")) return
+        val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        syncScope.launch {
+            val creds = loadCredentials(ctx) ?: return@launch
+            val targets = getSiblingTargets(ctx)
+            if (targets.isEmpty()) return@launch
+            val body = JSONObject().apply {
+                put("kind", "chat_clear")
+                put("chatId", chatId)
+            }
+            sealAndSend(creds, targets, body)
+        }
+    }
+
+    private fun sealAndSend(
+        creds: RelayWsSyncClient.Credentials,
+        targets: List<Pair<String, ByteArray>>,
+        body: JSONObject
+    ) {
+        val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
+        val plain = body.toString().toByteArray(StandardCharsets.UTF_8)
+        val sealed = MultiDeviceWsCipher.sealForDevices(plain, aad, targets) ?: return
+        val frame = JSONObject().apply {
+            put("type", "multi_envelope")
+            put("recipientId", creds.publicId)
+            put("shieldLevel", SHIELD_LEVEL)
+            put("ciphertextB64", sealed.ciphertextB64)
+            put("wraps", JSONArray().apply {
+                sealed.wraps.forEach { w ->
+                    put(JSONObject().apply {
+                        put("targetDeviceId", w.targetDeviceId)
+                        put("wrappedCekB64", w.wrappedCekB64)
+                    })
+                }
+            })
+        }
+        clientRef.get()?.enqueueJson(frame)
+    }
+
+    private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
+        syncScope.launch {
+            val creds = loadCredentials(context) ?: return@launch
+            val senderId = envelope.optString("senderId", "")
+            val senderDeviceId = envelope.optString("senderDeviceId", "")
+            if (!senderId.equals(creds.publicId, ignoreCase = true) ||
+                senderDeviceId.equals(creds.deviceId, ignoreCase = true)
+            ) {
+                return@launch
+            }
+            if (!AnonGramEncryptedDb.isUnlocked()) return@launch
+
+            val myEdSeed = loadMyEd25519Seed(context) ?: return@launch
+            val wrappedCekB64 = envelope.optString("wrappedCekB64", "")
+            val ciphertextB64 = envelope.optString("ciphertextB64", "")
+            val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
+            val plainBytes = MultiDeviceWsCipher.openForDevice(
+                myDeviceId = creds.deviceId,
+                myEd25519Seed32 = myEdSeed,
+                wrappedCekB64 = wrappedCekB64,
+                ciphertextB64 = ciphertextB64,
+                aad = aad
+            )
+            myEdSeed.fill(0)
+            plainBytes ?: return@launch
+
+            val body = runCatching {
+                JSONObject(String(plainBytes, StandardCharsets.UTF_8))
+            }.getOrNull() ?: return@launch
+
+            when (body.optString("kind")) {
+                "chat_msg_upsert" -> applyIncomingMessageUpsert(context, body)
+                "chat_msg_delete" -> {
+                    val chatId = body.optString("chatId", "")
+                    val messageId = body.optString("messageId", "")
+                    if (chatId.isNotBlank() && messageId.isNotBlank()) {
+                        ChatsDbDao.markMessageDeleted(messageId)
+                        ChatsDbDao.notifyChatUpdated(chatId)
+                    }
+                }
+                "chat_clear" -> {
+                    val chatId = body.optString("chatId", "")
+                    if (chatId.isNotBlank()) {
+                        ChatsDbDao.clearChatMessages(chatId)
+                        ChatsDbDao.notifyChatUpdated(chatId)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyIncomingMessageUpsert(context: Context, body: JSONObject) {
+        val chatId = body.optString("chatId", "").ifBlank { return }
+        if (chatId.startsWith("otp_")) return
+
+        val blobs = body.optJSONArray("mediaBlobs")
+        if (blobs != null) {
+            for (i in 0 until blobs.length()) {
+                val item = blobs.optJSONObject(i) ?: continue
+                val fileId = item.optString("fileId", "")
+                if (fileId.isBlank()) continue
+                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
+                val catFolder = item.optString("category", "files")
+                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
+                    ?: MediaVaultCategory.FILES
+                val mime = item.optString("mimeType", "application/octet-stream")
+                val dur = item.optLong("durationMs", 0L)
+                val bytes = runCatching { Base64.getDecoder().decode(item.optString("b64", "")) }.getOrNull()
+                    ?: continue
+                MediaVaultManager.encryptAndStore(
+                    context = context,
+                    chatId = chatId,
+                    category = cat,
+                    source = ByteArrayInputStream(bytes),
+                    mimeType = mime,
+                    durationMs = dur,
+                    fileId = fileId
+                )
+            }
+        }
+
+        val mObj = body.optJSONObject("msg") ?: return
+        val msgId = mObj.optString("id", "").ifBlank { return }
+        val decoded = ChatsDbDao.decodeMessage(
+            id = msgId,
+            senderId = mObj.optString("direction", "OUTGOING"),
+            body = mObj.optString("text", ""),
+            replyToId = mObj.optString("replyToId", "").ifEmpty { null },
+            statusOrd = mObj.optInt("statusOrd", 2),
+            payloadRaw = mObj.optString("payloadRaw", "{}"),
+            createdAt = mObj.optLong("epochMs", System.currentTimeMillis()),
+            isEdited = mObj.optBoolean("isEdited", false)
+        )
+        val cleanMsg = if (decoded.forwardedFrom != null) decoded.copy(forwardedFrom = null) else decoded
+
+        val dedupKey = "${chatId}|${cleanMsg.id}|${cleanMsg.isEdited}|${cleanMsg.text.hashCode()}|${cleanMsg.attachment?.hashCode() ?: 0}"
+        recentMessageCache.put(dedupKey, true)
+
+        val metaObj = body.optJSONObject("chatMeta")
+        val existing = ChatsDbDao.loadAllChatMeta()[chatId]
+        if (metaObj != null || existing == null) {
+            val incomingTs = metaObj?.optLong("lastTs", cleanMsg.epochMs) ?: cleanMsg.epochMs
+            val defaultTitle = when {
+                chatId == "0" -> "Избранное"
+                chatId == "dev_alice" -> "Алиса"
+                chatId == "dev_bob" -> "Боб"
+                chatId == "dev_alice_bob" -> "Алиса и Боб"
+                else -> "Чат"
+            }
+            val resolvedMeta = PersistedChatMeta(
+                chatId = chatId,
+                title = metaObj?.optString("title", existing?.title ?: defaultTitle) ?: (existing?.title ?: defaultTitle),
+                chatType = metaObj?.optString("chatType", existing?.chatType ?: "direct") ?: (existing?.chatType ?: "direct"),
+                fingerprint = metaObj?.optString("fingerprint", existing?.fingerprint ?: "0x0000") ?: (existing?.fingerprint ?: "0x0000"),
+                lastPreview = metaObj?.optString("lastPreview", cleanMsg.text)?.ifBlank { cleanMsg.text } ?: cleanMsg.text,
+                lastTs = maxOf(incomingTs, existing?.lastTs ?: 0L),
+                unreadCount = existing?.unreadCount ?: 0,
+                isPinned = metaObj?.optBoolean("isPinned", existing?.isPinned ?: (chatId == "0")) ?: (existing?.isPinned ?: (chatId == "0")),
+                isArchived = metaObj?.optBoolean("isArchived", existing?.isArchived ?: false) ?: (existing?.isArchived ?: false),
+                mutedUntilMs = existing?.mutedUntilMs,
+                isDeleted = false
+            )
+            ChatsDbDao.upsertChatMeta(resolvedMeta)
+        }
+
+        ChatsDbDao.upsertMessage(chatId, cleanMsg)
+        ChatsDbDao.notifyChatUpdated(chatId)
+    }
+
+    private suspend fun getSiblingTargets(context: Context): List<Pair<String, ByteArray>> {
+        val now = System.currentTimeMillis()
+        if (cachedSiblings.isEmpty() || now - lastSiblingsRefreshMs > 15_000L) {
+            refreshSiblings(context, force = false)
+        }
+        return cachedSiblings
+    }
+
+    private suspend fun refreshSiblings(context: Context, force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSiblingsRefreshMs < 5_000L) return
+        val creds = loadCredentials(context) ?: return
+        val snapshot = DeviceLinkCoordinator.fetchDevicesSnapshot(context).getOrNull() ?: return
+        val siblings = snapshot.devices.mapNotNull { dev ->
+            if (dev.revoked || dev.deviceIdHex.equals(creds.deviceId, ignoreCase = true)) {
+                null
+            } else {
+                val edPub = runCatching { KeyGenerator.hexToBytes(dev.ed25519VkHex) }.getOrNull()
+                if (edPub != null && edPub.size == 32) {
+                    dev.deviceIdHex.lowercase() to edPub
+                } else null
+            }
+        }
+        cachedSiblings = siblings
+        lastSiblingsRefreshMs = System.currentTimeMillis()
+    }
+
+    private fun loadCredentials(context: Context): RelayWsSyncClient.Credentials? {
+        val vault = KeystoreVault(context)
+        if (!vault.hasSession()) return null
+        val identity = vault.loadIdentity() ?: return null
+        val deviceId = vault.loadDeviceIdHex().ifBlank { return null }.lowercase()
+        return RelayWsSyncClient.Credentials(
+            publicId = identity.publicId.lowercase(),
+            deviceId = deviceId,
+            isMaster = vault.isMasterDevice()
+        )
+    }
+
+    private fun loadMyEd25519Seed(context: Context): ByteArray? {
+        val vault = KeystoreVault(context)
+        val identity = vault.loadIdentity() ?: return null
+        return if (vault.isMasterDevice()) {
+            val phrase = vault.loadSeedPhrase() ?: return null
+            KeyGenerator.deriveMasterEd25519SigningSeed(
+                seedPhrase = phrase,
+                passphrase = "",
+                expectedMasterVkHex = identity.masterVkHex
+            )
+        } else {
+            val hex = vault.loadDeviceSeedHex() ?: return null
+            runCatching { KeyGenerator.hexToBytes(hex) }.getOrNull()?.takeIf { it.size == 32 }
+        }
+    }
+
+    private fun signWsChallenge(
+        context: Context,
+        creds: RelayWsSyncClient.Credentials,
+        nonce: String
+    ): RelayWsSyncClient.AuthSignature? {
+        val vault = KeystoreVault(context)
+        val payload = KeyGenerator.buildAuthSigningMessage(
+            action = "ws_auth",
+            publicId = creds.publicId,
+            nonce = nonce,
+            extra = creds.deviceId
+        )
+        return if (creds.isMaster) {
+            val phrase = vault.loadSeedPhrase() ?: return null
+            val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
+            RelayWsSyncClient.AuthSignature(
+                ed25519Hex = hybrid.ed25519Hex,
+                mldsaBase64 = hybrid.mldsaBase64
+            )
+        } else {
+            val seedHex = vault.loadDeviceSeedHex() ?: return null
+            val nativeJson = NativeAuthBridgeAdapter.signWithDeviceSeedHex(seedHex, payload)
+            val parsedEdHex = nativeJson?.let { raw ->
+                runCatching {
+                    val obj = JSONObject(raw)
+                    obj.optString("ed25519Hex", obj.optString("signatureHex", ""))
+                }.getOrNull()
+            }?.takeIf { it.length == 128 }
+            val edHex = parsedEdHex ?: run {
+                val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return null
+                KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
+            }
+            RelayWsSyncClient.AuthSignature(ed25519Hex = edHex, mldsaBase64 = "")
+        }
+    }
+
+    private data class MediaRef(
+        val fileId: String,
+        val category: MediaVaultCategory,
+        val defaultMime: String
+    )
+
+    private fun collectMediaRefs(att: MessageAttachment?): List<MediaRef> {
+        if (att == null) return emptyList()
+        val out = mutableListOf<MediaRef>()
+        fun addIfVault(uri: String?, cat: MediaVaultCategory, mime: String) {
+            val fid = MediaVaultManager.extractFileId(uri) ?: return
+            if (out.none { it.fileId == fid }) {
+                out += MediaRef(fid, cat, mime)
+            }
+        }
+        when (att) {
+            is MessageAttachment.Photo -> {
+                addIfVault(
+                    att.uri,
+                    if (att.isVideo) MediaVaultCategory.VIDEO else MediaVaultCategory.PHOTO,
+                    if (att.isVideo) "video/mp4" else "image/jpeg"
+                )
+                addIfVault(att.coverUri, MediaVaultCategory.PHOTO, "image/jpeg")
+            }
+            is MessageAttachment.MediaAlbum -> att.items.forEach { item ->
+                addIfVault(
+                    item.uri,
+                    if (item.isVideo) MediaVaultCategory.VIDEO else MediaVaultCategory.PHOTO,
+                    if (item.isVideo) "video/mp4" else "image/jpeg"
+                )
+                addIfVault(item.coverUri, MediaVaultCategory.PHOTO, "image/jpeg")
+            }
+            is MessageAttachment.Voice -> addIfVault(att.uri, MediaVaultCategory.VOICE, "audio/mp4")
+            is MessageAttachment.VideoCircle -> addIfVault(att.uri, MediaVaultCategory.VIDEO_NOTES, "video/mp4")
+            is MessageAttachment.File -> addIfVault(att.uri, MediaVaultCategory.FILES, "application/octet-stream")
+            is MessageAttachment.FileGroup -> att.items.forEach {
+                addIfVault(it.uri, MediaVaultCategory.FILES, "application/octet-stream")
+            }
+            is MessageAttachment.Music -> addIfVault(att.uri, MediaVaultCategory.MUSIC, "audio/mpeg")
+            is MessageAttachment.MusicGroup -> att.items.forEach {
+                addIfVault(it.uri, MediaVaultCategory.MUSIC, "audio/mpeg")
+            }
+            else -> Unit
+        }
+        return out
+    }
+}

@@ -145,7 +145,11 @@ class ChatAudioController private constructor(
                         videoSurface?.let { runCatching { setSurface(it) } }
                     }
                 }
-                if (track.uri.scheme == "content" || track.uri.scheme == "file") {
+                val vaultSource = com.anongram.app.features.chats.media.data.MediaVaultManager
+                    .openMediaDataSource(track.uri.toString())
+                if (vaultSource != null) {
+                    setDataSource(vaultSource)
+                } else if (track.uri.scheme == "content" || track.uri.scheme == "file") {
                     setDataSource(appContext, track.uri)
                 } else if (track.uri.toString().isNotBlank()) {
                     setDataSource(track.uri.toString())

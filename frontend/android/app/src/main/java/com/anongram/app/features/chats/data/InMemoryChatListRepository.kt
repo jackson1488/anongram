@@ -60,10 +60,29 @@ class InMemoryChatListRepository(
             }
         }
         scope.launch {
+            var wasUnlocked = false
             AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
                 if (unlocked) {
+                    wasUnlocked = true
                     hydrateFromDbLocked()
                     syncDevAiSessions(DevModeStore.state.value.enabled)
+                } else if (wasUnlocked) {
+                    wasUnlocked = false
+                    synchronized(sessions) {
+                        sessions.clear()
+                        sessions.add(
+                            DirectChatSession(
+                                id = "0",
+                                title = "Избранное",
+                                fingerprint = "0x0000…SAVED",
+                                lastMessagePreview = "",
+                                lastMessageEpochMs = System.currentTimeMillis(),
+                                isPinned = true,
+                                lastMessageAttachment = null
+                            )
+                        )
+                        _sessionsFlow.value = emptyList()
+                    }
                 }
             }
         }

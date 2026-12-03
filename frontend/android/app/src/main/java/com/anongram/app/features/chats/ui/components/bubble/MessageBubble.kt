@@ -432,7 +432,7 @@ internal fun MessageBubble(
 
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.84f)
+                    .fillMaxWidth(if (isStandaloneCircle) 0.98f else 0.84f)
                     .align(if (isIncoming) Alignment.TopStart else Alignment.TopEnd)
                     .graphicsLayer { translationX = incomingShiftPx }
                     .combinedClickable(

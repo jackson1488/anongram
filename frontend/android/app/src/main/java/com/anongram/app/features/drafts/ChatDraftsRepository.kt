@@ -21,9 +21,14 @@ class ChatDraftsRepository private constructor() {
 
     init {
         ioScope.launch {
+            var wasUnlocked = false
             AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
                 if (unlocked) {
+                    wasUnlocked = true
                     loadFromDb()
+                } else if (wasUnlocked) {
+                    wasUnlocked = false
+                    _drafts.value = emptyMap()
                 }
             }
         }

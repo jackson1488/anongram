@@ -125,7 +125,29 @@ fun MainAppShell(
         ProfileAvatarStore.ensureLoaded(context)
     }
 
-    // Монитор отзыва сеанса на связанных устройствах: при завершении с Master сразу выполняет выход
+    // Постоянная WebSocket-синхронизация чатов и мгновенный отзыв сеанса с любого активного устройства
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        val revokedTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.ensureStarted(context) {
+            if (revokedTriggered.compareAndSet(false, true)) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+                        com.anongram.app.core.i18n.AppLanguage.RU
+                    android.widget.Toast.makeText(
+                        context,
+                        if (isRu) "Сеанс завершён" else "Session terminated",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    onLogout()
+                }
+            }
+        }
+        onDispose {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.stop()
+        }
+    }
+
+    // Монитор отзыва сеанса на связанных устройствах (HTTP-фолбэк на случай недоступности WS)
     androidx.compose.runtime.LaunchedEffect(Unit) {
         val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context)
         if (!vault.isMasterDevice()) {

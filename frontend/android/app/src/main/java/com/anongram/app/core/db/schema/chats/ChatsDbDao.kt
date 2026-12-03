@@ -277,7 +277,7 @@ object ChatsDbDao {
         null -> null
     }
 
-    private fun encodeMessagePayload(msg: ChatMessage): String = JSONObject().apply {
+    fun encodeMessagePayload(msg: ChatMessage): String = JSONObject().apply {
         msg.replyToSubIndex?.let { put("replyToSubIndex", it) }
         if (msg.isUnread) put("isUnread", true)
         msg.forwardedFrom?.let { put("forwardedFrom", it) }
@@ -385,7 +385,7 @@ object ChatsDbDao {
         put("sizeLabel", m.sizeLabel)
     }
 
-    private fun decodeMessage(
+    fun decodeMessage(
         id: String,
         senderId: String,
         body: String,

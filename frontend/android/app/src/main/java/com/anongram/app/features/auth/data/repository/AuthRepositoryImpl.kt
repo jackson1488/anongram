@@ -399,8 +399,9 @@ class AuthRepositoryImpl(
     override suspend fun logout(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             PendingRegistrationSyncManager.clearPending(appContext)
-            AccountWipeManager.wipeDeviceLocally(appContext)
+            AccountWipeManager.lockAndClearVolatileState(appContext)
             _authState.value = AuthState.Unauthenticated
+            AccountWipeManager.launchBackgroundShred(appContext)
         }
     }
 

@@ -752,7 +752,11 @@ internal fun ChatRealPhotoBox(
     LaunchedEffect(thumbTargetUri, isVideo) {
         if (thumbTargetUri != null) {
             if (bitmap == null) {
-                val quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, thumbTargetUri) }
+                var quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, thumbTargetUri) }
+                if (quick == null) {
+                    delay(180)
+                    quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, thumbTargetUri) }
+                }
                 if (quick != null) bitmap = quick.asImageBitmap()
             }
         }
@@ -1159,7 +1163,13 @@ private fun InlineMutedVideoPreview(
                         mediaPlayer = mp
                         activeSurface = winSurface
                         runCatching {
-                            mp.setDataSource(ctx, uri)
+                            val ds = com.anongram.app.features.chats.media.data.MediaVaultManager
+                                .openMediaDataSource(uri.toString())
+                            if (ds != null) {
+                                mp.setDataSource(ds)
+                            } else {
+                                mp.setDataSource(ctx, uri)
+                            }
                             mp.setSurface(winSurface)
                             mp.isLooping = true
                             mp.setVolume(0f, 0f)

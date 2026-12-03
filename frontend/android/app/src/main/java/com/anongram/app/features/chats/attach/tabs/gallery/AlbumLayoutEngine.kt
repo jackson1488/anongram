@@ -36,7 +36,53 @@ internal suspend fun resolveMediaDimensions(
 
     return withContext(Dispatchers.IO) {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull() ?: return@withContext null
-        val rawDims: Pair<Int, Int>? = if (isVideo) {
+        val vaultId = com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uriString)
+        val rawDims: Pair<Int, Int>? = if (vaultId != null) {
+            if (isVideo) {
+                val ds = com.anongram.app.features.chats.media.data.MediaVaultManager.openMediaDataSource(vaultId)
+                if (ds != null) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(ds)
+                        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                        val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                        if (w > 0 && h > 0) {
+                            if (rot == 90 || rot == 270) h to w else w to h
+                        } else null
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        runCatching { retriever.release() }
+                        runCatching { ds.close() }
+                    }
+                } else null
+            } else {
+                val raw = com.anongram.app.features.chats.media.data.MediaVaultManager.decryptToBytes(vaultId)
+                if (raw != null && raw.isNotEmpty()) {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+                    var w = opts.outWidth
+                    var h = opts.outHeight
+                    if (w > 0 && h > 0) {
+                        val orientation = raw.inputStream().use { s ->
+                            ExifInterface(s).getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION,
+                                ExifInterface.ORIENTATION_NORMAL
+                            )
+                        }
+                        if (orientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                            orientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                            orientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                            orientation == ExifInterface.ORIENTATION_TRANSVERSE
+                        ) {
+                            val tmp = w; w = h; h = tmp
+                        }
+                        w to h
+                    } else null
+                } else null
+            }
+        } else if (isVideo) {
             val retriever = MediaMetadataRetriever()
             try {
                 retriever.setDataSource(context, uri)

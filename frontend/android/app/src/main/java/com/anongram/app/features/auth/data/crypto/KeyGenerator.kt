@@ -159,6 +159,82 @@ object KeyGenerator {
         return masterSeed.copyOfRange(0, 32).also { masterSeed.fill(0) }
     }
 
+    /**
+     * Деривирует 32-байтный Ed25519 seed мастер-ключа, согласованный с Rust HKDF-SHA512
+     * (`salt = "anongram/master/v1"`, `info = "identity/ed25519"`), с фолбэком на чистый JVM-вывод.
+     */
+    fun deriveMasterEd25519SigningSeed(
+        seedPhrase: SeedPhrase,
+        passphrase: String = "",
+        expectedMasterVkHex: String? = null
+    ): ByteArray {
+        val masterSeed = deriveMasterSeed(seedPhrase, passphrase)
+        return try {
+            val hkdfEd = hkdfSha512(
+                salt = "anongram/master/v1".toByteArray(StandardCharsets.UTF_8),
+                ikm = masterSeed,
+                info = "identity/ed25519".toByteArray(StandardCharsets.UTF_8),
+                length = 32
+            )
+            if (!expectedMasterVkHex.isNullOrBlank()) {
+                val hkdfVk = deriveEd25519PublicKey(hkdfEd).toHex()
+                if (hkdfVk.equals(expectedMasterVkHex, ignoreCase = true)) {
+                    return hkdfEd
+                }
+                val fallbackEd = masterSeed.copyOfRange(0, 32)
+                val fallbackVk = deriveEd25519PublicKey(fallbackEd).toHex()
+                if (fallbackVk.equals(expectedMasterVkHex, ignoreCase = true)) {
+                    hkdfEd.fill(0)
+                    return fallbackEd
+                }
+                fallbackEd.fill(0)
+            }
+            hkdfEd
+        } finally {
+            masterSeed.fill(0)
+        }
+    }
+
+    /**
+     * RFC 5869 HKDF-SHA512 Extract + Expand.
+     */
+    fun hkdfSha512(
+        salt: ByteArray,
+        ikm: ByteArray,
+        info: ByteArray,
+        length: Int = 32
+    ): ByteArray {
+        require(length in 1..(255 * 64))
+        val effectiveSalt = if (salt.isEmpty()) ByteArray(64) else salt
+        val extractMac = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(effectiveSalt, "HmacSHA512"))
+        }
+        val prk = extractMac.doFinal(ikm)
+        val out = ByteArray(length)
+        var t = ByteArray(0)
+        var offset = 0
+        var counter = 1
+        return try {
+            val expandMac = Mac.getInstance("HmacSHA512").apply {
+                init(SecretKeySpec(prk, "HmacSHA512"))
+            }
+            while (offset < length) {
+                expandMac.reset()
+                expandMac.update(t)
+                expandMac.update(info)
+                expandMac.update(counter.toByte())
+                t = expandMac.doFinal()
+                val copyLen = minOf(t.size, length - offset)
+                System.arraycopy(t, 0, out, offset, copyLen)
+                offset += copyLen
+                counter++
+            }
+            out
+        } finally {
+            prk.fill(0)
+        }
+    }
+
     data class HybridSignatureData(
         val ed25519Hex: String,
         val mldsaBase64: String

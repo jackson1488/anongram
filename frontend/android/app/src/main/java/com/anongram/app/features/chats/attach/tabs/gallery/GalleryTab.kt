@@ -1088,7 +1088,39 @@ internal fun loadMediaThumbnail(context: Context, uri: Uri): Bitmap? {
     thumbnailCache.get(uri)?.let { return it }
     val bmp: Bitmap? = try {
         var loaded: Bitmap? = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content") {
+        val vaultId = com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uri.toString())
+        if (vaultId != null) {
+            val mime = com.anongram.app.features.chats.media.data.MediaVaultManager.getMimeType(vaultId)
+            val isVideo = mime?.startsWith("video/") == true
+            if (isVideo) {
+                val ds = com.anongram.app.features.chats.media.data.MediaVaultManager.openMediaDataSource(vaultId)
+                if (ds != null) {
+                    val retriever = MediaMetadataRetriever()
+                    loaded = try {
+                        retriever.setDataSource(ds)
+                        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        try { retriever.release() } catch (_: Throwable) {}
+                        try { ds.close() } catch (_: Throwable) {}
+                    }
+                }
+            } else {
+                val raw = com.anongram.app.features.chats.media.data.MediaVaultManager.decryptToBytes(vaultId)
+                if (raw != null && raw.isNotEmpty()) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+                    var sample = 1
+                    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (longest > 0 && longest / sample > 360) sample *= 2
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    loaded = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+                }
+            }
+        }
+        if (loaded == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content" && vaultId == null) {
             loaded = try {
                 context.contentResolver.loadThumbnail(uri, Size(360, 360), null)
             } catch (_: Throwable) {
@@ -1144,6 +1176,23 @@ internal fun loadMediaThumbnail(context: Context, uri: Uri): Bitmap? {
  */
 internal fun loadHdBitmap(context: Context, uri: Uri, maxSide: Int = 1600): Bitmap? {
     hdBitmapCache.get(uri)?.let { return it }
+    val vaultId = com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uri.toString())
+    if (vaultId != null) {
+        val raw = com.anongram.app.features.chats.media.data.MediaVaultManager.decryptToBytes(vaultId)
+        if (raw != null && raw.isNotEmpty()) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            var sample = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            while (longest > 0 && longest / sample > maxSide) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+            if (bmp != null) {
+                hdBitmapCache.put(uri, bmp)
+                return bmp
+            }
+        }
+    }
     return try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }

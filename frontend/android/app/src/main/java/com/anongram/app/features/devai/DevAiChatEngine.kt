@@ -104,6 +104,13 @@ object DevAiChatEngine {
         val prompt = lastOutgoing.text.trim()
         val devState = DevModeStore.state.value
 
+        val commitEncrypted: suspend (ChatMessage) -> Unit = { msg ->
+            val vaulted = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                vaultDevMessageMedia(context, sessionId, msg)
+            }
+            onCommitMessage(vaulted)
+        }
+
         if (prompt.isNotBlank() && DevMediaTestGenerator.isMediaCommand(prompt)) {
             val speaker = when (sessionId) {
                 DEV_BOB_SESSION_ID -> "bob"
@@ -116,7 +123,7 @@ object DevAiChatEngine {
                     val prefix = if (speaker == "bob") "Боб" else "Алиса"
                     m.copy(text = "[$prefix]: ${m.text}")
                 } else m
-                onCommitMessage(labeled)
+                commitEncrypted(labeled)
             }
             return
         }
@@ -134,7 +141,7 @@ object DevAiChatEngine {
                 devState = devState,
                 wantsVoiceReply = wantsVoiceReply,
                 onStreamingMessage = onStreamingMessage,
-                onCommitMessage = onCommitMessage
+                onCommitMessage = commitEncrypted
             )
             return
         }
@@ -174,7 +181,7 @@ object DevAiChatEngine {
             speakerTag = speakerTag,
             randomMediaEnabled = devState.randomMediaEnabled,
             multiVoiceTtsEnabled = devState.multiVoiceTtsEnabled,
-            onCommitMessage = onCommitMessage
+            onCommitMessage = commitEncrypted
         )
     }
 

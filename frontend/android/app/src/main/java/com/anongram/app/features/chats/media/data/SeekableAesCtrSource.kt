@@ -88,3 +88,31 @@ class SeekableAesCtrSource(
         }
     }
 }
+
+/**
+ * Потокобезопасный `MediaDataSource` для прямого воспроизведения и чтения метаданных
+ * видео/кружков из AES-256-CTR хранилища в памяти процесса (без IPC `ProxyFileDescriptor`).
+ */
+class VaultMediaDataSource(
+    private val source: SeekableAesCtrSource
+) : android.media.MediaDataSource() {
+
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (position >= source.size) return -1
+        val toRead = minOf(size.toLong(), source.size - position).toInt()
+        if (toRead <= 0) return 0
+        val tmp = if (offset == 0) buffer else ByteArray(toRead)
+        val n = source.readAt(position, toRead, tmp)
+        if (n <= 0) return -1
+        if (offset != 0) {
+            System.arraycopy(tmp, 0, buffer, offset, n)
+        }
+        return n
+    }
+
+    override fun getSize(): Long = source.size
+
+    override fun close() {
+        source.close()
+    }
+}
