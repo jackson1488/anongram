@@ -63,6 +63,7 @@ import com.anongram.app.features.qr.domain.VerifiedContactProfile
 import com.anongram.app.features.qr.i18n.QrCenterI18n
 import com.anongram.app.features.settings.qr.i18n.QrI18n
 import com.anongram.app.features.settings.qr.ui.QrCameraScannerScreen
+import com.anongram.app.features.settings.qr.ui.components.FullscreenQrCodeDialog
 import com.anongram.app.features.settings.qr.ui.components.QrCodeCard
 import com.anongram.app.features.settings.qr.ui.components.QrThemePalette
 import kotlinx.coroutines.launch
@@ -90,15 +91,17 @@ fun QrHubOverlay(
     val vault = remember { KeystoreVault(context) }
     val identity = remember { vault.loadIdentity() }
     val handle = remember(identity) {
-        (identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: vault.loadHandle()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: identity?.nickname?.replace(" ", "")?.uppercase()?.take(10)
-            ?: "ANONGRAM")
+        (identity?.handle?.removePrefix("@")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) }
+            ?: vault.loadHandle()?.removePrefix("@")?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) })
+            .orEmpty()
     }
     val publicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
     val qrTheme = remember { QrThemePalette.getSavedTheme(context) }
 
     var showScanner by remember { mutableStateOf(false) }
+    var isFullscreenQr by remember { mutableStateOf(false) }
     var isResolving by remember { mutableStateOf(false) }
     var resolvedTarget by remember { mutableStateOf<ResolvedQrTarget?>(null) }
 
@@ -200,16 +203,19 @@ fun QrHubOverlay(
                             if (next != rotSlot) rotSlot = next
                         }
                     }
-                    val rotHash = remember(pid, rotSlot) {
-                        MessageDigest.getInstance("SHA-256")
-                            .digest("$pid:$rotSlot".toByteArray(Charsets.UTF_8))
-                            .joinToString("") { "%02x".format(it) }
-                            .take(10)
+                    val currentPayload = remember(pid, handle, rotSlot) {
+                        UniversalQrRouter.buildUserQrPayload(
+                            publicKeyHex = pid,
+                            handle = handle.takeIf { it.isNotBlank() },
+                            slot10s = rotSlot
+                        )
                     }
                     QrCodeCard(
-                        handleText = "@$handle",
-                        qrPayload = "anongram://user?id=$pid&handle=$handle&fp=$publicKeyHex&ts=${rotSlot * 10}&rot=$rotHash",
-                        qrColor = qrTheme.color
+                        handleText = if (handle.isNotBlank()) "@${handle.uppercase()}" else "",
+                        publicKeyHex = pid,
+                        qrPayload = currentPayload,
+                        qrColor = qrTheme.color,
+                        onClick = { isFullscreenQr = true }
                     )
 
                     Spacer(modifier = Modifier.height(20.dp))
@@ -259,6 +265,21 @@ fun QrHubOverlay(
             QrCameraScannerScreen(
                 onBack = { showScanner = false },
                 onQrDetected = ::handleQrRaw
+            )
+        }
+
+        if (isFullscreenQr) {
+            val pid = identity?.publicId ?: publicKeyHex
+            val currentPayload = UniversalQrRouter.buildUserQrPayload(
+                publicKeyHex = pid,
+                handle = handle.takeIf { it.isNotBlank() }
+            )
+            FullscreenQrCodeDialog(
+                qrPayload = currentPayload,
+                primaryLabel = if (handle.isNotBlank()) "@${handle.uppercase()}" else UniversalQrRouter.formatShortFingerprint(pid),
+                secondaryLabel = if (handle.isNotBlank()) "PK ${UniversalQrRouter.formatShortFingerprint(pid)}" else "",
+                qrColor = qrTheme.color,
+                onDismiss = { isFullscreenQr = false }
             )
         }
 

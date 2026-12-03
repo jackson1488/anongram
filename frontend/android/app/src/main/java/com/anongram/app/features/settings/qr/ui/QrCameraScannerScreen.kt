@@ -113,6 +113,7 @@ import kotlin.math.min
 fun QrCameraScannerScreen(
     onBack: () -> Unit,
     isScanningPaused: Boolean = false,
+    showGalleryButton: Boolean = true,
     onQrDetected: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -544,28 +545,30 @@ fun QrCameraScannerScreen(
                     )
                 }
 
-                // Справа — выбор изображения с QR из галереи
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 18.dp)
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(scheme.islandBg.copy(alpha = 0.85f))
-                        .border(1.dp, scheme.islandBorder, CircleShape)
-                        .clickable {
-                            googlePhotoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PhotoLibrary,
-                        contentDescription = strings.pickPhotoDescription,
-                        tint = scheme.textPrimary,
-                        modifier = Modifier.size(25.dp)
-                    )
+                // Справа — выбор изображения с QR из галереи (только в Контактах и Настройках)
+                if (showGalleryButton) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 18.dp)
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(scheme.islandBg.copy(alpha = 0.85f))
+                            .border(1.dp, scheme.islandBorder, CircleShape)
+                            .clickable {
+                                googlePhotoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PhotoLibrary,
+                            contentDescription = strings.pickPhotoDescription,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(25.dp)
+                        )
+                    }
                 }
             }
         }

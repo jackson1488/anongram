@@ -8,6 +8,7 @@ sealed interface SettingsRoute {
     data object Search : SettingsRoute
     data object MyQr : SettingsRoute
     data object QrScanner : SettingsRoute
+    data object DeviceLinkQrScanner : SettingsRoute
     data object Account : SettingsRoute
     data object ChatSettings : SettingsRoute
     data object ChatTheme : SettingsRoute

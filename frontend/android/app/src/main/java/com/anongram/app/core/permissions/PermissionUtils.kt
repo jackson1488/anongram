@@ -47,11 +47,46 @@ object PermissionUtils {
         else -> hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    /** Частичный доступ (Android 14+): плашка «Доступ ограничен, выбрать ещё» */
+    /** Частичный доступ (Android 14+): пользователь выбрал только отдельные фото */
     fun isGalleryPartialAccess(context: Context): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             hasPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) &&
-            !hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES)
+            !hasFullGalleryPermission(context)
+
+    /** Строгая проверка ПОЛНОГО доступа к галерее (без ограниченного режима Android 14+). */
+    fun hasFullGalleryPermission(context: Context): Boolean = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            hasPermission(context, Manifest.permission.READ_MEDIA_IMAGES) &&
+                hasPermission(context, Manifest.permission.READ_MEDIA_VIDEO)
+
+        else -> hasPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    fun getFullGalleryRequestPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO
+        )
+        else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+
+    // --- Bluetooth / Устройства поблизости ---
+
+    fun getNearbyBluetoothPermissions(): Array<String> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_CONNECT
+        )
+        else -> arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.BLUETOOTH,
+            Manifest.permission.BLUETOOTH_ADMIN
+        )
+    }
+
+    fun hasNearbyBluetoothPermissions(context: Context): Boolean =
+        getNearbyBluetoothPermissions().all { hasPermission(context, it) }
 
     // --- Музыка ---
 

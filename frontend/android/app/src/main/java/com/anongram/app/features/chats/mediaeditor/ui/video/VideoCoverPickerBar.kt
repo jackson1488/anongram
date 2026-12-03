@@ -166,6 +166,8 @@ fun VideoCoverPickerOverlay(
         }
     }
 
+    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
@@ -216,7 +218,11 @@ fun VideoCoverPickerOverlay(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(20.dp))
-                        .clickable { showGallerySheet = true }
+                        .clickable {
+                        permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                            showGallerySheet = true
+                        }
+                    }
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }

@@ -273,6 +273,7 @@ fun ProfileScreen(
 
     var subOverlay by remember { mutableStateOf<ProfileSubOverlay>(ProfileSubOverlay.None) }
     var isAvatarPickerOpen by remember { mutableStateOf(false) }
+    val avatarPermissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
     var showQuickUsernameEditor by remember { mutableStateOf(false) }
     var showQuickBirthdaySheet by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -467,7 +468,9 @@ fun ProfileScreen(
                                             selectedAvatarIndex = 0
                                             isExpandedHero = true
                                         } else {
-                                            isAvatarPickerOpen = true
+                                            avatarPermissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                                isAvatarPickerOpen = true
+                                            }
                                         }
                                     }
                             ) {
@@ -623,7 +626,11 @@ fun ProfileScreen(
                                     ProfileActionPill(
                                         icon = Icons.Outlined.AddAPhoto,
                                         label = strings.selectPhoto,
-                                        onClick = { isAvatarPickerOpen = true },
+                                        onClick = {
+                                            avatarPermissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                                isAvatarPickerOpen = true
+                                            }
+                                        },
                                         overlayStyle = true,
                                         heroHaze = activePillHaze,
                                         glassBlurEnabled = animState.glassBlurEnabled,

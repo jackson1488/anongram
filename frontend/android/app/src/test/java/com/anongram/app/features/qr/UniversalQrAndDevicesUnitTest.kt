@@ -36,6 +36,13 @@ class UniversalQrAndDevicesUnitTest {
         val parsedHandle = UniversalQrRouter.parse("@anongram_test")
         assertTrue(parsedHandle is QrScanPayload.ContactUser)
         assertEquals("@anongram_test", (parsedHandle as QrScanPayload.ContactUser).handle)
+
+        val pkOnly = UniversalQrRouter.buildUserQrPayload("A1B2C3D4E5F600112233445566778899", handle = null, slot10s = 123L)
+        assertTrue(pkOnly.startsWith("anongram://user?pk=a1b2c3d4e5f600112233445566778899"))
+        assertFalse(pkOnly.contains("handle="))
+        val parsedPkOnly = UniversalQrRouter.parse(pkOnly) as QrScanPayload.ContactUser
+        assertEquals("a1b2c3d4e5f600112233445566778899", parsedPkOnly.publicIdHex)
+        assertEquals(null, parsedPkOnly.handle)
     }
 
     @Test

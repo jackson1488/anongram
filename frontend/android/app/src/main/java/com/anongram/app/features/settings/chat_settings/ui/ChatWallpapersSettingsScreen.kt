@@ -121,6 +121,8 @@ fun ChatWallpapersSettingsScreen(
         is WallpaperSource.None -> strings.chatWallpapersNoneBtn
     }
 
+    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+
     Box(modifier = modifier.fillMaxSize()) {
         SettingsGlassScaffold(
             title = strings.chatWallpapersTitle,
@@ -219,7 +221,11 @@ fun ChatWallpapersSettingsScreen(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(50))
-                        .clickable { showGallerySheet = true }
+                        .clickable {
+                            permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                showGallerySheet = true
+                            }
+                        }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -497,7 +503,9 @@ fun ChatWallpapersSettingsScreen(
                 onChangePhoto = {
                     editorViewModel.cancelPreview()
                     editingPhotoPath = null
-                    showGallerySheet = true
+                    permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                        showGallerySheet = true
+                    }
                 },
                 onApplied = {
                     editingPhotoPath = null

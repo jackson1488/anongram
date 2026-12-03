@@ -64,6 +64,14 @@ fun OsmMapView(
                 v.parent?.requestDisallowInterceptTouchEvent(true)
                 false
             }
+            onResume()
+        }
+    }
+
+    LaunchedEffect(centerLat, centerLon) {
+        if (recenterNonce == 0) {
+            mapView.controller.setCenter(GeoPoint(centerLat, centerLon))
+            mapView.invalidate()
         }
     }
 

@@ -30,8 +30,8 @@ class SystemVioletThemeTest {
         val dark = AnonGramThemes.byId(AnonGramThemes.SYSTEM_VIOLET_THEME_ID, isSystemDark = true)
         assertEquals(AnonGramThemes.AnonVioletDark, dark)
         assertTrue(dark.isDark)
-        assertEquals(Color(0xFF08070E), dark.background)
-        assertEquals(Color(0xFF8B5CF6), dark.accent)
+        assertEquals(Color(0xFF000000), dark.background)
+        assertEquals(Color(0xFFA855F7), dark.accent)
 
         val light = AnonGramThemes.byId(AnonGramThemes.SYSTEM_VIOLET_THEME_ID, isSystemDark = false)
         assertEquals(AnonGramThemes.AnonVioletLight, light)

@@ -143,6 +143,7 @@ fun ChatScreen(
     val isAudioFullScreenOpen by remember {
         audioController.state.map { it.isFullScreenOpen }.distinctUntilChanged()
     }.collectAsState(initial = false)
+    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
 
     var pendingRecordMode by remember { mutableStateOf<RecordMode?>(null) }
     val recordPermissionLauncher = rememberLauncherForActivityResult(
@@ -455,8 +456,12 @@ fun ChatScreen(
                 onOpenFullEditor = { isFullEditorOpen = true },
                 onOpenReplyPreview = { isReplyPreviewOpen = true },
                 onOpenReplaceAttach = { tab ->
-                    replaceInitialTab = tab
-                    isReplaceAttachSheetOpen = true
+                    permissionGate.require(
+                        com.anongram.app.core.permissions.permissionDomainForAttachTab(tab.name)
+                    ) {
+                        replaceInitialTab = tab
+                        isReplaceAttachSheetOpen = true
+                    }
                 },
                 onEditMediaAttachment = {
                     isEditMediaEditorOpen = true

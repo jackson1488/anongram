@@ -92,10 +92,10 @@ object UniversalQrRouter {
             val host = uri.host.orEmpty().lowercase()
             if (host == "user" || host == "contact" || host == "u" || host == "id") {
                 val params = parseQueryParams(uri.rawQuery)
-                val pid = (params["id"] ?: params["publicid"] ?: params["public_id"] ?: params["pid"])
+                val pid = (params["pk"] ?: params["id"] ?: params["publicid"] ?: params["public_id"] ?: params["pid"])
                     ?.lowercase().orEmpty()
                 val handle = (params["handle"] ?: params["u"] ?: params["username"])
-                    ?.trim()?.takeIf { it.isNotBlank() }
+                    ?.trim()?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) }
                 val name = (params["name"] ?: params["n"] ?: params["title"])
                     ?.trim()?.takeIf { it.isNotBlank() }
                 val bio = (params["bio"] ?: params["about"] ?: params["info"])
@@ -185,12 +185,42 @@ object UniversalQrRouter {
         )
     }
 
+    /**
+     * Канонический URI пользователя AnonGram строится СТРОГО вокруг публичного ключа (`pk`).
+     * Никнейм (`@handle`) — необязательная опция: добавляется только если пользователь реально его задал.
+     */
+    fun buildUserQrPayload(
+        publicKeyHex: String,
+        handle: String? = null,
+        slot10s: Long = System.currentTimeMillis() / 10_000L
+    ): String {
+        val cleanPk = publicKeyHex.removePrefix("0x").removePrefix("0X").trim().lowercase()
+        val rotHash = sha256Hex("$cleanPk:$slot10s").take(10)
+        val cleanHandle = handle?.removePrefix("@")?.trim()
+            ?.takeIf {
+                it.isNotBlank() &&
+                    !it.equals("ANONGRAM", ignoreCase = true) &&
+                    !it.equals("ANON", ignoreCase = true) &&
+                    !it.equals("ПОЛЬЗОВАТЕЛЬ", ignoreCase = true)
+            }
+        val sb = StringBuilder("anongram://user?pk=")
+            .append(cleanPk)
+            .append("&ts=")
+            .append(slot10s * 10L)
+            .append("&rot=")
+            .append(rotHash)
+        if (!cleanHandle.isNullOrBlank()) {
+            sb.append("&handle=").append(java.net.URLEncoder.encode(cleanHandle, "UTF-8"))
+        }
+        return sb.toString()
+    }
+
     private suspend fun resolveContactUser(
         context: Context,
         payload: QrScanPayload.ContactUser
     ): ResolvedQrTarget {
-        val query = payload.handle?.removePrefix("@")
-            ?: payload.publicIdHex.takeIf { it.isNotBlank() }
+        val query = payload.publicIdHex.takeIf { it.isNotBlank() }
+            ?: payload.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
             ?: payload.fingerprintHex.takeIf { it.isNotBlank() }
             ?: return ResolvedQrTarget.Error("Пустые данные контакта в QR")
 

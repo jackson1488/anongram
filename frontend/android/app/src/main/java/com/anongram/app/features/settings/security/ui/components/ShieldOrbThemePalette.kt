@@ -137,6 +137,10 @@ object ShieldOrbPaletteResolver {
 
         // 3. Кураторские 2-цветные переливы под каждый пресет темы
         return when (scheme.id) {
+            // Системный неоново-фиолетовый AnonGram (Чёрный / Белый по теме Android)
+            "anon_violet_dark" -> twoTone(Color(0xFFA855F7), Color(0xFF6D28D9), mid = Color(0xFFD946EF), bg = bg, isLight = false)
+            "anon_violet_light" -> twoTone(Color(0xFF7C3AED), Color(0xFFA855F7), mid = Color(0xFF9333EA), bg = bg, isLight = true)
+
             // Тёмные пресеты
             "cyber_stealth" -> twoTone(Color(0xFF00E5FF), Color(0xFF2563EB), bg = bg, isLight = false)
             "violet_ghost" -> twoTone(Color(0xFF8B5CF6), Color(0xFFEC4899), bg = bg, isLight = false)

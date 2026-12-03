@@ -63,7 +63,9 @@ import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.features.qr.domain.UniversalQrRouter
 import com.anongram.app.features.settings.qr.i18n.QrI18n
+import com.anongram.app.features.settings.qr.ui.components.FullscreenQrCodeDialog
 import com.anongram.app.features.settings.qr.ui.components.QrCodeCard
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
@@ -99,7 +101,10 @@ fun MyQrCodeScreen(
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val strings = remember(currentLanguage) { QrI18n.forLanguage(currentLanguage) }
 
-    val cleanHandle = handle.removePrefix("@").uppercase()
+    val cleanHandle = handle.removePrefix("@").trim()
+        .takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) && !it.equals("ПОЛЬЗОВАТЕЛЬ", true) }
+        ?.uppercase()
+        .orEmpty()
     var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
     LaunchedEffect(Unit) {
         while (isActive) {
@@ -108,13 +113,14 @@ fun MyQrCodeScreen(
             if (next != rotSlot) rotSlot = next
         }
     }
-    val rotHash = remember(publicKeyHex, rotSlot) {
-        MessageDigest.getInstance("SHA-256")
-            .digest("$publicKeyHex:$rotSlot".toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-            .take(10)
+    val qrPayload = remember(publicKeyHex, cleanHandle, rotSlot) {
+        UniversalQrRouter.buildUserQrPayload(
+            publicKeyHex = publicKeyHex,
+            handle = cleanHandle.takeIf { it.isNotBlank() },
+            slot10s = rotSlot
+        )
     }
-    val qrPayload = "anongram://user?id=$publicKeyHex&handle=$cleanHandle&ts=${rotSlot * 10}&rot=$rotHash"
+    var isFullscreenQr by remember { mutableStateOf(false) }
 
     // Загрузка сохранённого пользователем цвета из хранилища (не сбрасывается при перезаходе)
     var selectedTheme by remember { mutableStateOf<QrThemeItem>(QrThemePalette.getSavedTheme(context)) }
@@ -254,9 +260,11 @@ fun MyQrCodeScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     QrCodeCard(
-                        handleText = "@$cleanHandle",
+                        handleText = if (cleanHandle.isNotBlank()) "@$cleanHandle" else "",
+                        publicKeyHex = publicKeyHex,
                         qrPayload = qrPayload,
                         qrColor = selectedTheme.color,
+                        onClick = { isFullscreenQr = true },
                         modifier = Modifier.scale(cardScale)
                     )
                 }
@@ -356,7 +364,8 @@ fun MyQrCodeScreen(
                 Spacer(modifier = Modifier.height(4.dp))
 
                 QrCodeCard(
-                    handleText = "@$cleanHandle",
+                    handleText = if (cleanHandle.isNotBlank()) "@$cleanHandle" else "",
+                    publicKeyHex = publicKeyHex,
                     qrPayload = qrPayload,
                     qrColor = selectedTheme.color,
                     modifier = Modifier
@@ -385,6 +394,16 @@ fun MyQrCodeScreen(
                         .padding(bottom = 6.dp)
                 )
             }
+        }
+
+        if (isFullscreenQr) {
+            FullscreenQrCodeDialog(
+                qrPayload = qrPayload,
+                primaryLabel = if (cleanHandle.isNotBlank()) "@$cleanHandle" else UniversalQrRouter.formatShortFingerprint(publicKeyHex),
+                secondaryLabel = if (cleanHandle.isNotBlank()) "PK ${UniversalQrRouter.formatShortFingerprint(publicKeyHex)}" else "",
+                qrColor = selectedTheme.color,
+                onDismiss = { isFullscreenQr = false }
+            )
         }
     }
 }

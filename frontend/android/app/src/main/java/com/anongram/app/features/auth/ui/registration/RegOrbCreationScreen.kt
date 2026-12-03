@@ -2,37 +2,34 @@ package com.anongram.app.features.auth.ui.registration
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.LaunchedEffect
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
 import com.anongram.app.core.ui.safeNavigationBarPadding
@@ -46,11 +43,11 @@ import com.anongram.app.features.settings.security.ui.components.ShieldOrbView
 import kotlin.math.roundToInt
 
 /**
- * Финальный шаг регистрации: максимально крупный живой OpenGL шейдерный [ShieldOrbView].
- * - Шапка пустая (без заголовка и кнопок);
- * - Сверху над Орбом — процент выполнения (`0%..100%`) и этап генерации;
- * - Во время выполнения церемонии выйти/отменить нельзя;
- * - При отсутствии сети выезжает компактная НЕпрозрачная шторка (до 50%) с кнопкой «Продолжить локально».
+ * Финальный шаг регистрации:
+ * - Максимально крупный живой OpenGL шейдерный [ShieldOrbView] сверху на весь доступный экран;
+ * - Под орбом — статус этапа («Хэшируем...» и т.д.);
+ * - В самом низу — крупный процент (`0%..100%`);
+ * - При оффлайне/ошибке ниже орба компактно помещается карточка «Продолжить локально» без наслоения на орб.
  */
 @Composable
 fun RegOrbCreationScreen(
@@ -67,12 +64,12 @@ fun RegOrbCreationScreen(
     val errorColor = MaterialTheme.colorScheme.error
 
     val isRunning = status is OrbCeremonyStatus.Running
-
     val showOfflineSheet = status is OrbCeremonyStatus.OfflineSheet
     val serverError = (status as? OrbCeremonyStatus.ServerRejected)?.message
+    val hasBottomCard = showOfflineSheet || serverError != null
 
     // Запрещаем системный «Назад» пока идёт генерация и регистрация
-    BackHandler(enabled = isRunning || (!showOfflineSheet && serverError == null)) {
+    BackHandler(enabled = isRunning || !hasBottomCard) {
         // Отмена во время генерации ключей заблокирована
     }
 
@@ -97,113 +94,103 @@ fun RegOrbCreationScreen(
         applySystemBarsPadding = false,
         modifier = modifier
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val maxSheetHeight = maxHeight * 0.5f
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeStatusBarPadding()
+                .safeNavigationBarPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .animateContentSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // 1. Орб сверху — растягивается максимально на всю ширину и высоту экрана
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                val orbSize = minOf(maxWidth * 0.98f, maxHeight * 0.96f)
+                    .coerceAtLeast(if (hasBottomCard) 180.dp else 260.dp)
+                ShieldOrbView(
+                    size = orbSize,
+                    pulseCount = (percent / 8)
+                )
+            }
 
+            // 2. Под орбом — этап генерации («Хэшируем...» и др.) и в самом низу процент
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .safeStatusBarPadding()
-                    .safeNavigationBarPadding()
-                    .padding(top = 24.dp, bottom = 20.dp, start = 16.dp, end = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Сверху (под статус-баром, но БЕЗ шапки): процент + сменяющаяся фраза этапа
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 12.dp, bottom = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
+                KineticAnimatedText(
+                    text = phaseLabel,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    color = scheme.textSecondary,
+                    textAlign = TextAlign.Center,
+                    wordStaggerMs = 40L
+                )
+
+                if (!hasBottomCard) {
+                    Spacer(modifier = Modifier.height(8.dp))
                     Text(
                         text = "$percent%",
                         color = scheme.textPrimary,
-                        fontSize = 40.sp,
+                        fontSize = 42.sp,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontFeatureSettings = "tnum"
                         )
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    KineticAnimatedText(
-                        text = phaseLabel,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = scheme.textSecondary,
-                        wordStaggerMs = 40L
-                    )
                 }
-
-                // По центру: максимально крупный живой OpenGL шейдерный щит AnonGram
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val orbSize = minOf(maxWidth * 0.96f, maxHeight * 0.92f).coerceAtLeast(240.dp)
-                    ShieldOrbView(
-                        size = orbSize,
-                        pulseCount = (percent / 8)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
             }
 
-            // Плавающая НЕпрозрачная шторка снизу (до 50% экрана)
+            // 3. Компактная адаптивная карточка «Продолжить локально» / ошибка ниже орба — идеально влезает
             AnimatedVisibility(
-                visible = showOfflineSheet || serverError != null,
-                enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-                exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter)
+                visible = hasBottomCard,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
             ) {
                 Surface(
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    shape = RoundedCornerShape(24.dp),
                     color = scheme.surface,
                     border = BorderStroke(1.dp, scheme.islandBorder),
-                    shadowElevation = 18.dp,
+                    shadowElevation = 14.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = maxSheetHeight)
+                        .padding(top = 8.dp, bottom = 4.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .safeNavigationBarPadding()
-                            .padding(horizontal = 24.dp, vertical = 20.dp),
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.14f)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(scheme.divider)
-                        )
-
-                        Spacer(modifier = Modifier.height(16.dp))
-
                         if (showOfflineSheet) {
                             Text(
                                 text = strings.orbOfflineSheetTitle,
                                 color = scheme.textPrimary,
-                                fontSize = 19.sp,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = strings.orbOfflineSheetDesc,
                                 color = scheme.textSecondary,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(18.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
                             CleanCapsuleButton(
                                 text = strings.orbContinueOfflineButton,
                                 onClick = onContinueOffline
@@ -212,23 +199,23 @@ fun RegOrbCreationScreen(
                             Text(
                                 text = strings.orbServerErrorTitle,
                                 color = errorColor,
-                                fontSize = 18.sp,
+                                fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = serverError,
                                 color = scheme.textSecondary,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             CleanCapsuleButton(
                                 text = strings.orbEditHandleButton,
                                 onClick = onBackToEditHandle
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             CleanOutlinedCapsuleButton(
                                 text = strings.orbRetryButton,
                                 onClick = onStartOrRetry

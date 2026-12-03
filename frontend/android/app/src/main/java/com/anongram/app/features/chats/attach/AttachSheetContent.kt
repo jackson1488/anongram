@@ -99,6 +99,7 @@ fun AttachSheetContent(
     val appLanguage by LanguageSettingsStore.language.collectAsState()
     val attachStrings = remember(appLanguage) { AttachI18n.forLanguage(appLanguage) }
     val context = LocalContext.current
+    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
     val keyboardController = LocalSoftwareKeyboardController.current
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -337,7 +338,11 @@ fun AttachSheetContent(
                         when (sheetState.selectedTab) {
                             AttachTab.GALLERY -> {
                                 GalleryTab(
-                                    onLaunchCamera = { sheetState.isCameraOpen = true },
+                                    onLaunchCamera = {
+                                        permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.CAMERA) {
+                                            sheetState.isCameraOpen = true
+                                        }
+                                    },
                                     onOpenEditor = { items ->
                                         sheetState.editorItems = items
                                         sheetState.isEditorOpen = true
@@ -596,10 +601,14 @@ fun AttachSheetContent(
                     AttachTabBar(
                         selectedTab = sheetState.selectedTab,
                         onSelectTab = { newTab ->
-                            val wasFullLocation = (sheetState.selectedTab == AttachTab.LOCATION && dragState.offsetPx <= H * 0.08f)
-                            sheetState.selectedTab = newTab
-                            if (wasFullLocation && newTab != AttachTab.LOCATION) {
-                                dragState.animateTo(dragState.halfOffset, 260)
+                            permissionGate.require(
+                                com.anongram.app.core.permissions.permissionDomainForAttachTab(newTab.name)
+                            ) {
+                                val wasFullLocation = (sheetState.selectedTab == AttachTab.LOCATION && dragState.offsetPx <= H * 0.08f)
+                                sheetState.selectedTab = newTab
+                                if (wasFullLocation && newTab != AttachTab.LOCATION) {
+                                    dragState.animateTo(dragState.halfOffset, 260)
+                                }
                             }
                         },
                         visible = !isSingleReplaceMode,

@@ -126,6 +126,7 @@ fun ChatFullTextEditorScreen(
     val scheme = LocalAnonGramScheme.current
     val strings = LocalInputStrings.current
     val context = LocalContext.current
+    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
     val keyboardController = LocalSoftwareKeyboardController.current
     val initialFontMatch = remember(initialText) {
         Regex("^\\[font=(sans|serif|mono|cursive)\\]([\\s\\S]*?)\\[\\/font\\]$").matchEntire(initialText.trim())
@@ -1063,7 +1064,9 @@ fun ChatFullTextEditorScreen(
                             isEmojiOpen = false
                         },
                         onOpenAttach = {
-                            isEditorAttachOpen = true
+                            permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                isEditorAttachOpen = true
+                            }
                         },
                         onSend = {
                             val resolvedAttachment: MessageAttachment? = when {

@@ -88,6 +88,9 @@ fun MainAppShell(
 ) {
     var currentTab by remember { mutableIntStateOf(0) }
     var isQrOpen by remember { mutableStateOf(false) }
+    var isDirectScannerOpen by remember { mutableStateOf(false) }
+    var directScanResolving by remember { mutableStateOf(false) }
+    var directScanTarget by remember { mutableStateOf<com.anongram.app.features.qr.domain.ResolvedQrTarget?>(null) }
     var isSearchOpen by remember { mutableStateOf(false) }
     var isContactsOpen by remember { mutableStateOf(false) }
     var isArchiveOpen by remember { mutableStateOf(false) }
@@ -265,11 +268,15 @@ fun MainAppShell(
     val showDetailPane = false
     val showDetailOverlay = selectedSession != null
 
-    BackHandler(enabled = isQrOpen) {
-        isQrOpen = false
+    BackHandler(enabled = isQrOpen || isDirectScannerOpen) {
+        when {
+            directScanTarget != null -> directScanTarget = null
+            isDirectScannerOpen -> isDirectScannerOpen = false
+            else -> isQrOpen = false
+        }
     }
 
-    val hasTransitionOverlay = !isQrOpen && (
+    val hasTransitionOverlay = !isQrOpen && !isDirectScannerOpen && (
         isLocalAiModulesOpen || isLocalAiOpen || isLanguageOpen || isSearchOpen || isContactsOpen || isArchiveOpen || selectedSession != null
     )
     androidx.compose.runtime.LaunchedEffect(hasTransitionOverlay) {
@@ -370,7 +377,17 @@ fun MainAppShell(
                             onOpenLanguage = { openLanguage() },
                             onLogout = onLogout,
                             onBurnAccountForever = onBurnAccountForever,
-                            onSubScreenVisibilityChange = { isSettingsSubScreenOpen = it }
+                            onSubScreenVisibilityChange = { isSettingsSubScreenOpen = it },
+                            onAddContact = { contact -> contactsViewModel.saveContact(contact) },
+                            onOpenChatWithContact = { profile ->
+                                scope.launch {
+                                    val session = chatsViewModel.findOrCreateDirectChat(
+                                        profile.displayName,
+                                        profile.publicIdHex.ifBlank { profile.fingerprintHex }
+                                    )
+                                    openSession(session)
+                                }
+                            }
                         )
                     }
 
@@ -509,6 +526,16 @@ fun MainAppShell(
                     viewModel = contactsViewModel,
                     onBack = { closeContacts() },
                     onContactClick = { contact -> openContact(contact) },
+                    onOpenChatDirect = { profile ->
+                        scope.launch {
+                            val session = chatsViewModel.findOrCreateDirectChat(
+                                profile.displayName,
+                                profile.publicIdHex.ifBlank { profile.fingerprintHex }
+                            )
+                            closeContacts()
+                            openSession(session)
+                        }
+                    },
                     onOpenQr = { isQrOpen = true },
                     onOpenScannerFromQr = { isQrOpen = true }
                 )
@@ -604,6 +631,64 @@ fun MainAppShell(
                     modifier = Modifier
                         .statusBarsPadding()
                         .navigationBarsPadding()
+                )
+            }
+        }
+
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isDirectScannerOpen,
+            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                com.anongram.app.features.settings.qr.ui.QrCameraScannerScreen(
+                    onBack = {
+                        directScanTarget = null
+                        isDirectScannerOpen = false
+                    },
+                    isScanningPaused = directScanResolving || directScanTarget != null,
+                    showGalleryButton = false,
+                    onQrDetected = { rawQr ->
+                        if (directScanResolving) return@QrCameraScannerScreen
+                        directScanResolving = true
+                        scope.launch {
+                            val res = com.anongram.app.features.qr.domain.UniversalQrRouter.verifyAndResolve(context, rawQr)
+                            directScanResolving = false
+                            when (res) {
+                                is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
+                                    android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_LONG).show()
+                                }
+                                else -> directScanTarget = res
+                            }
+                        }
+                    }
+                )
+
+                com.anongram.app.features.qr.ui.UniversalQrResultHost(
+                    isResolving = directScanResolving,
+                    resolvedTarget = directScanTarget,
+                    onDismissTarget = { directScanTarget = null },
+                    onAddContact = { contact -> contactsViewModel.saveContact(contact) },
+                    onOpenChatWithContact = { profile ->
+                        scope.launch {
+                            val session = chatsViewModel.findOrCreateDirectChat(
+                                profile.displayName,
+                                profile.publicIdHex.ifBlank { profile.fingerprintHex }
+                            )
+                            directScanTarget = null
+                            isDirectScannerOpen = false
+                            openSession(session)
+                        }
+                    },
+                    onShowContactQr = {
+                        directScanTarget = null
+                        isDirectScannerOpen = false
+                        isQrOpen = true
+                    },
+                    onDeviceLinkedSuccess = {
+                        directScanTarget = null
+                        isDirectScannerOpen = false
+                    }
                 )
             }
         }
@@ -740,7 +825,7 @@ fun MainAppShell(
         // Остров виден только на корневых экранах: любой дочерний экран
         // (чат, поиск, контакты, архив, QR, язык, AI) его скрывает.
         val isRootScreen = selectedSession == null && !isSearchOpen && !isContactsOpen &&
-            !isArchiveOpen && !isQrOpen && !isLanguageOpen && incomingShare == null &&
+            !isArchiveOpen && !isQrOpen && !isDirectScannerOpen && !isLanguageOpen && incomingShare == null &&
             !isLocalAiOpen && !isLocalAiModulesOpen &&
             !(currentTab == 2 && isSettingsSubScreenOpen) &&
             !(currentTab == 3 && isProfileSubScreenOpen)
@@ -754,7 +839,7 @@ fun MainAppShell(
             MainFloatingIsland(
                 currentTab = currentTab,
                 onTabSelected = { currentTab = it },
-                onQrClick = { isQrOpen = true },
+                onQrClick = { isDirectScannerOpen = true },
                 modifier = Modifier.safeNavigationBarPadding()
             )
         }

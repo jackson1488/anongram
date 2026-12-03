@@ -94,6 +94,8 @@ fun SettingsNavHost(
     onLogout: () -> Unit = {},
     onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
     onSubScreenVisibilityChange: (Boolean) -> Unit = {},
+    onAddContact: (com.anongram.app.features.contacts.common.Contact) -> Unit = {},
+    onOpenChatWithContact: (com.anongram.app.features.qr.domain.VerifiedContactProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -155,6 +157,7 @@ fun SettingsNavHost(
     var underlayRoute by remember { mutableStateOf<SettingsRoute?>(null) }
     var isExiting by remember { mutableStateOf(false) }
     var showAvatarPickerSheet by remember { mutableStateOf(false) }
+    val avatarPermissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
     var pendingEditorMedia by remember { mutableStateOf<Triple<Uri, Boolean, Long>?>(null) }
     val transitionProgress = remember { Animatable(0f) }
 
@@ -164,7 +167,9 @@ fun SettingsNavHost(
 
     val navigateTo: (SettingsRoute) -> Unit = { route ->
         if (route == SettingsRoute.ProfileAvatar) {
-            showAvatarPickerSheet = true
+            avatarPermissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                showAvatarPickerSheet = true
+            }
         } else if (route is SettingsRoute.ProfileAvatarEditor) {
             pendingEditorMedia = Triple(Uri.parse(route.uriString), route.isVideo, route.durationMs)
         } else if (currentRoute != route) {
@@ -326,6 +331,16 @@ fun SettingsNavHost(
                 QrCameraScannerScreen(
                     onBack = popBack,
                     isScanningPaused = isResolvingQr || resolvedQrTarget != null,
+                    showGalleryButton = true,
+                    onQrDetected = ::handleScannedQr
+                )
+            }
+
+            SettingsRoute.DeviceLinkQrScanner -> {
+                QrCameraScannerScreen(
+                    onBack = popBack,
+                    isScanningPaused = isResolvingQr || resolvedQrTarget != null,
+                    showGalleryButton = false,
                     onQrDetected = ::handleScannedQr
                 )
             }
@@ -445,7 +460,7 @@ fun SettingsNavHost(
 
             SettingsRoute.Devices -> {
                 DevicesSettingsScreen(
-                    onOpenQrScanner = { navigateTo(SettingsRoute.QrScanner) },
+                    onOpenQrScanner = { navigateTo(SettingsRoute.DeviceLinkQrScanner) },
                     onBack = popBack
                 )
             }
@@ -634,16 +649,17 @@ fun SettingsNavHost(
             isResolving = isResolvingQr,
             resolvedTarget = resolvedQrTarget,
             onDismissTarget = { resolvedQrTarget = null },
-            onOpenChatWithContact = { _ ->
+            onAddContact = onAddContact,
+            onOpenChatWithContact = { profile ->
                 resolvedQrTarget = null
-                popBack()
+                onOpenChatWithContact(profile)
             },
             onShowContactQr = {
                 resolvedQrTarget = null
                 navigateTo(SettingsRoute.MyQr)
             },
             onDeviceLinkedSuccess = {
-                if (currentRoute == SettingsRoute.QrScanner) {
+                if (currentRoute == SettingsRoute.QrScanner || currentRoute == SettingsRoute.DeviceLinkQrScanner) {
                     popBack()
                 }
             }

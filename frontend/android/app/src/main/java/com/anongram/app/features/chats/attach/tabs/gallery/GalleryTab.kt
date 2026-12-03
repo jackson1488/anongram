@@ -182,7 +182,7 @@ fun GalleryTab(
 ) {
     val context = LocalContext.current
     var hasPermission by remember {
-        mutableStateOf(PermissionUtils.hasGalleryPermission(context))
+        mutableStateOf(PermissionUtils.hasFullGalleryPermission(context))
     }
     val hasCameraPerm = remember {
         PermissionUtils.hasCameraPermission(context)
@@ -194,14 +194,14 @@ fun GalleryTab(
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        hasPermission = PermissionUtils.hasGalleryPermission(context)
+        hasPermission = PermissionUtils.hasFullGalleryPermission(context)
     }
 
     if (!hasPermission) {
         PermissionDeniedView(
             message = LocalAttachStrings.current.galleryPermissionDesc,
             onRequestPermission = {
-                launcher.launch(PermissionUtils.getGalleryPermissions())
+                launcher.launch(PermissionUtils.getFullGalleryRequestPermissions())
             },
             modifier = modifier
         )

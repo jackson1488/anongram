@@ -80,6 +80,7 @@ fun ContactsScreen(
     viewModel: ContactsViewModel,
     onBack: () -> Unit,
     onContactClick: (Contact) -> Unit,
+    onOpenChatDirect: (VerifiedContactProfile) -> Unit = { onContactClick(it.toContact()) },
     onOpenQr: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenScannerFromQr: () -> Unit = onOpenQr,
@@ -97,20 +98,24 @@ fun ContactsScreen(
     var isSearchExpanded by remember { mutableStateOf(false) }
     var isNewContactOpen by remember { mutableStateOf(false) }
     var isMyQrOpen by remember { mutableStateOf(false) }
+    var exchangeInitialTab by remember { mutableStateOf<ContactExchangeTab?>(null) }
     var previewServerProfile by remember { mutableStateOf<VerifiedContactProfile?>(null) }
 
     val vault = remember { KeystoreVault(context) }
     val identity = remember { vault.loadIdentity() }
     val myHandle = remember(identity) {
-        (identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: vault.loadHandle()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: "ANONGRAM")
+        (identity?.handle?.removePrefix("@")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) }
+            ?: vault.loadHandle()?.removePrefix("@")?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) })
+            .orEmpty()
     }
     val myPublicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
 
-    BackHandler(enabled = isMyQrOpen || isSearchExpanded || previewServerProfile != null || isNewContactOpen) {
+    BackHandler(enabled = isMyQrOpen || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null || isNewContactOpen) {
         when {
             previewServerProfile != null -> previewServerProfile = null
+            exchangeInitialTab != null -> exchangeInitialTab = null
             isMyQrOpen -> isMyQrOpen = false
             isNewContactOpen -> isNewContactOpen = false
             isSearchExpanded -> {
@@ -251,7 +256,8 @@ fun ContactsScreen(
                     item(key = "add_contact") {
                         AddContactCard(
                             onOpenSearch = { isSearchExpanded = true },
-                            onAddNewContact = { isNewContactOpen = true }
+                            onAddNewContact = { isNewContactOpen = true },
+                            onOpenExchange = { exchangeInitialTab = ContactExchangeTab.NEARBY }
                         )
                     }
                 }
@@ -400,12 +406,26 @@ fun ContactsScreen(
                 onClose = { isMyQrOpen = false },
                 onOpenScanner = {
                     isMyQrOpen = false
-                    onOpenScannerFromQr()
+                    exchangeInitialTab = ContactExchangeTab.SCANNER
                 }
             )
         }
 
-        // Карточка найденного контакта с сервера (Имя, Handle, Bio, Добавить, Написать + QR)
+        // Модульный хаб обмена контактами (QR / Галерея / Bluetooth + Wi-Fi Поблизости)
+        val openTab = exchangeInitialTab
+        if (openTab != null) {
+            ContactExchangeHubSheet(
+                initialTab = openTab,
+                onDismiss = { exchangeInitialTab = null },
+                onAddContact = { contact -> viewModel.saveContact(contact) },
+                onOpenChatWithContact = { profile ->
+                    exchangeInitialTab = null
+                    onOpenChatDirect(profile)
+                }
+            )
+        }
+
+        // Карточка найденного контакта с сервера (Имя, Handle, Bio, Добавить, Написать без добавления)
         AnimatedVisibility(
             visible = previewServerProfile != null,
             enter = slideInVertically { it } + fadeIn(),
@@ -418,7 +438,7 @@ fun ContactsScreen(
                     onAddToContacts = { contact -> viewModel.saveContact(contact) },
                     onWriteMessage = { prof ->
                         previewServerProfile = null
-                        onContactClick(prof.toContact())
+                        onOpenChatDirect(prof)
                     },
                     onShowQrCode = {
                         previewServerProfile = null

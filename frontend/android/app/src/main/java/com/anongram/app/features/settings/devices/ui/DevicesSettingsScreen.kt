@@ -706,78 +706,42 @@ private fun DeviceDetailBottomSheet(
         uncheckedTrackColor = scheme.card
     )
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(scheme.overlayScrim)
-            .clickable(onClick = onDismiss),
-        contentAlignment = Alignment.BottomCenter
+    com.anongram.app.core.ui.SwipeDismissBottomSheetContainer(
+        onDismiss = onDismiss,
+        maxHeight = 650.dp
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = scheme.surface,
-            border = BorderStroke(1.dp, scheme.islandBorder),
-            shadowElevation = 22.dp,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 650.dp)
-                .clickable(enabled = false, onClick = {})
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .safeNavigationBarPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .size(58.dp)
+                    .clip(CircleShape)
+                    .background(scheme.accent.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .width(44.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(scheme.divider)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(scheme.card)
-                            .clickable(onClick = onDismiss),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(66.dp)
-                        .clip(CircleShape)
-                        .background(scheme.accent.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = platformIcon(device.platform),
-                        contentDescription = device.platform,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
-
-                Text(
-                    text = device.deviceName,
-                    color = scheme.textPrimary,
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
+                Icon(
+                    imageVector = platformIcon(device.platform),
+                    contentDescription = device.platform,
+                    tint = scheme.accent,
+                    modifier = Modifier.size(30.dp)
                 )
-                Text(
-                    text = formatSessionDateTimeFull(device.lastSeenAtSec),
+            }
+
+            Text(
+                text = device.deviceName,
+                color = scheme.textPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = formatSessionDateTimeFull(device.lastSeenAtSec),
                     color = scheme.textSecondary,
                     fontSize = 13.sp
                 )
@@ -896,7 +860,6 @@ private fun DeviceDetailBottomSheet(
             }
         }
     }
-}
 
 @Composable
 private fun AutoTerminateDrumSheet(

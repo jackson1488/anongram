@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
-import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.core.ui.SwipeDismissBottomSheetContainer
 import com.anongram.app.features.chats.attach.tabs.location.MapLayerMode
 import com.anongram.app.features.chats.attach.tabs.location.OsmMapView
 import com.anongram.app.features.qr.domain.MitmStatus
@@ -95,102 +95,60 @@ fun QrDeviceConfirmSheet(
 
     val mitmColor = if (session.mitmStatus == MitmStatus.MISMATCH) CrimsonKillSwitch else scheme.accent
 
-    Box(
+    SwipeDismissBottomSheetContainer(
+        onDismiss = onReject,
+        canDismiss = !isBusy,
+        maxHeight = 670.dp,
         modifier = modifier
-            .fillMaxSize()
-            .background(scheme.overlayScrim)
-            .clickable(enabled = !isBusy, onClick = onReject),
-        contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            color = scheme.surface,
-            border = BorderStroke(1.dp, scheme.islandBorder),
-            shadowElevation = 22.dp,
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 680.dp)
-                .clickable(enabled = false, onClick = {})
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .safeNavigationBarPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            // Заголовок устройства с иконкой платформы (компактно по центру / в линию)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Ручка + закрытие
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .width(44.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(scheme.divider)
-                    )
-                    if (!isBusy) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(scheme.card)
-                                .clickable(onClick = onReject),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = null,
-                                tint = scheme.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Заголовок устройства с иконкой платформы
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                Box(
+                    modifier = Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(scheme.accent.copy(alpha = 0.16f))
+                        .border(1.4.dp, scheme.accent, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(scheme.accent.copy(alpha = 0.16f))
-                            .border(1.4.dp, scheme.accent, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = platformIcon(session.platform),
-                            contentDescription = session.platform,
-                            tint = scheme.accent,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = session.deviceName,
-                            color = scheme.textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val clientLine = listOfNotNull(
-                            session.platform.uppercase().takeIf { it.isNotBlank() },
-                            session.appVersion.takeIf { it.isNotBlank() }
-                        ).joinToString(" • ")
-                        Text(
-                            text = clientLine.ifBlank { strings.deviceConfirmTitle },
-                            color = scheme.textSecondary,
-                            fontSize = 13.sp
-                        )
-                    }
+                    Icon(
+                        imageVector = platformIcon(session.platform),
+                        contentDescription = session.platform,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(26.dp)
+                    )
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = session.deviceName,
+                        color = scheme.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val clientLine = listOfNotNull(
+                        session.platform.uppercase().takeIf { it.isNotBlank() },
+                        session.appVersion.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
+                    Text(
+                        text = clientLine.ifBlank { strings.deviceConfirmTitle },
+                        color = scheme.textSecondary,
+                        fontSize = 12.5.sp
+                    )
+                }
+            }
 
                 // Анти-MITM отпечаток
                 Row(
@@ -394,7 +352,6 @@ fun QrDeviceConfirmSheet(
             }
         }
     }
-}
 
 fun platformIcon(platform: String): ImageVector {
     return when (platform.trim().lowercase()) {

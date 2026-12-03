@@ -24,6 +24,8 @@ fun SettingsScreen(
     onLogout: () -> Unit = {},
     onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
     onSubScreenVisibilityChange: (Boolean) -> Unit = {},
+    onAddContact: (com.anongram.app.features.contacts.common.Contact) -> Unit = {},
+    onOpenChatWithContact: (com.anongram.app.features.qr.domain.VerifiedContactProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -38,6 +40,8 @@ fun SettingsScreen(
         onLogout = onLogout,
         onBurnAccountForever = onBurnAccountForever,
         onSubScreenVisibilityChange = onSubScreenVisibilityChange,
+        onAddContact = onAddContact,
+        onOpenChatWithContact = onOpenChatWithContact,
         modifier = modifier
     )
 }
