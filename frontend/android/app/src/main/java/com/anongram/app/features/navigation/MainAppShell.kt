@@ -851,12 +851,6 @@ fun MainAppShell(
             !(currentTab == 2 && isSettingsSubScreenOpen) &&
             !(currentTab == 3 && isProfileSubScreenOpen)
 
-        val accounts by MultiAccountStore.accounts.collectAsState()
-        val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
-        val currentProfileAvatar by ProfileAvatarStore.avatar.collectAsState()
-        val contactsList by contactsViewModel.contacts.collectAsState()
-        val mainChatsState by chatsViewModel.uiState.collectAsState()
-
         AnimatedVisibility(
             visible = isRootScreen,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -873,6 +867,12 @@ fun MainAppShell(
             )
         }
         } // end hazeSource(rootMenuHaze)
+
+        val accounts by MultiAccountStore.accounts.collectAsState()
+        val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
+        val currentProfileAvatar by ProfileAvatarStore.avatar.collectAsState()
+        val contactsList by contactsViewModel.contacts.collectAsState()
+        val mainChatsState by chatsViewModel.uiState.collectAsState()
 
         IslandLongPressOverlay(
             activeMenu = activeLongPressMenu,
