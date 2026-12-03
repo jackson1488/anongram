@@ -56,7 +56,7 @@ object MultiAccountStore {
         ProfileMetaStore.ensureLoaded(appCtx)
         val identity = runCatching { KeystoreVault(appCtx).loadIdentity() }.getOrNull()
         val meta = ProfileMetaStore.profileFlow.value
-        val id = identity?.publicKeyHex?.take(16)?.ifBlank { null } ?: "local_primary"
+        val id = identity?.publicId?.take(16)?.ifBlank { null } ?: "local_primary"
         val displayName = meta?.displayName?.takeIf { it.isNotBlank() }
             ?: identity?.nickname?.takeIf { it.isNotBlank() }
             ?: "Anon"

@@ -847,7 +847,7 @@ fun MainAppShell(
         val accounts by MultiAccountStore.accounts.collectAsState()
         val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
         val currentProfileAvatar by ProfileAvatarStore.avatar.collectAsState()
-        val contactsState by contactsViewModel.uiState.collectAsState()
+        val contactsList by contactsViewModel.contacts.collectAsState()
         val mainChatsState by chatsViewModel.uiState.collectAsState()
 
         IslandLongPressOverlay(
@@ -857,7 +857,7 @@ fun MainAppShell(
             activeAccountId = activeAccountId,
             currentProfileAvatar = currentProfileAvatar,
             archivedCount = mainChatsState.archivedSessions.size,
-            contacts = contactsState.contacts,
+            contacts = contactsList,
             onDismiss = { activeLongPressMenu = IslandLongPressMenu.NONE },
             onAddAccount = onAddAccount,
             onSelectAccount = { accountId ->
@@ -869,7 +869,7 @@ fun MainAppShell(
             onOpenContact = { contact ->
                 scope.launch {
                     val session = chatsViewModel.findOrCreateDirectChat(
-                        contact.displayName,
+                        contact.name,
                         contact.fingerprint
                     )
                     openSession(session)
@@ -903,7 +903,7 @@ fun MainAppShell(
                         .ifEmpty { "Anon" }
                     val newContact = Contact(
                         id = "c_${System.currentTimeMillis()}",
-                        displayName = fullName,
+                        name = fullName,
                         fingerprint = note.ifBlank { "0x" + System.currentTimeMillis().toString(16).takeLast(8).uppercase() },
                         isOnline = false
                     )

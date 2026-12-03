@@ -344,13 +344,13 @@ fun IslandLongPressOverlay(
                                             if (contact.avatarResId != null) {
                                                 Image(
                                                     painter = painterResource(id = contact.avatarResId),
-                                                    contentDescription = contact.displayName,
+                                                    contentDescription = contact.name,
                                                     contentScale = ContentScale.Crop,
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             } else {
                                                 Text(
-                                                    text = contact.displayName.take(1).uppercase(),
+                                                    text = contact.name.take(1).uppercase(),
                                                     color = scheme.accent,
                                                     fontSize = 13.sp,
                                                     fontWeight = FontWeight.Bold
@@ -359,7 +359,7 @@ fun IslandLongPressOverlay(
                                         }
                                         Spacer(modifier = Modifier.width(12.dp))
                                         Text(
-                                            text = contact.displayName,
+                                            text = contact.name,
                                             color = scheme.textPrimary,
                                             fontSize = 14.5.sp,
                                             maxLines = 1,
