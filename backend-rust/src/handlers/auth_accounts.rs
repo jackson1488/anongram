@@ -1,0 +1,1180 @@
+use std::collections::HashSet;
+
+use axum::{
+    extract::{Path, Query, State},
+    Json,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use identity::passport::Passport;
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::crypto_auth::{
+    decode_master_vk, hash_lite_token, normalize_hex_id, random_hex, resolve_signature_fields,
+    validate_and_normalize_handle, validate_ed25519_pk_hex, verify_hybrid_auth_signature,
+    verify_lite_token, SignatureDto,
+};
+use crate::db::{now_unix, Db};
+use crate::error::AppError;
+use crate::state::AppState;
+
+const PROTOCOL_VERSION: u32 = 2;
+const CHALLENGE_TTL_SECS: i64 = 120;
+const LITE_MAX_FAILED_ATTEMPTS: i64 = 5;
+const LITE_LOCKOUT_SECS: i64 = 300;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChallengeQuery {
+    pub public_id: String,
+    pub action: String,
+}
+
+#[derive(Deserialize)]
+pub struct HandleCheckQuery {
+    pub handle: String,
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    pub q: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResolveKeyQuery {
+    pub key: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterAccountRequest {
+    pub public_id: String,
+    pub passport_blob_base64: String,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+    pub handle: Option<String>,
+    #[serde(default)]
+    pub lite_auth_token_hex: Option<String>,
+    pub device_id_hex: Option<String>,
+    pub device_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoverLiteRequest {
+    pub public_id: Option<String>,
+    pub handle: Option<String>,
+    pub lite_auth_token_hex: String,
+    pub new_device_id_hex: String,
+    pub new_device_pk_hex: String,
+    pub new_device_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatePassportRequest {
+    pub public_id: String,
+    #[serde(alias = "blobBase64")]
+    pub passport_blob_base64: String,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BurnAccountRequest {
+    pub public_id: String,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadPrekeysRequest {
+    pub public_id: String,
+    pub x25519_hex: String,
+    pub mlkem_base64: String,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterPushTokenRequest {
+    pub public_id: String,
+    pub device_id: String,
+    pub platform: String,
+    pub token: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultItem {
+    pub public_id: String,
+    pub handle: Option<String>,
+    pub master_ed25519_hex: String,
+    pub passport_blob_base64: String,
+}
+
+/// `GET /health`
+pub async fn health() -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "anongram-relay",
+        "protocol": PROTOCOL_VERSION,
+        "timestamp": now_unix()
+    }))
+}
+
+/// `GET /api/v1/auth/challenge?publicId=...&action=...`
+pub async fn get_auth_challenge(
+    State(state): State<AppState>,
+    Query(query): Query<ChallengeQuery>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&query.public_id);
+    let action = query.action.trim();
+    if public_id.is_empty() || public_id.len() > 128 {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    if action.is_empty()
+        || action.len() > 64
+        || !action
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(AppError::BadRequest("invalid_action".to_string()));
+    }
+
+    let nonce = random_hex(32);
+    let expires_at = now_unix() + CHALLENGE_TTL_SECS;
+
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO auth_challenges(nonce, public_id, action, expires_at)
+             VALUES(?1, ?2, ?3, ?4)",
+            params![nonce, public_id, action, expires_at],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(Json(json!({
+        "nonce": nonce,
+        "expiresAt": expires_at
+    })))
+}
+
+/// `GET /api/v1/handle/check?handle=...`
+pub async fn check_handle(
+    State(state): State<AppState>,
+    Query(query): Query<HandleCheckQuery>,
+) -> Result<Json<Value>, AppError> {
+    match validate_and_normalize_handle(&query.handle) {
+        Err(reason) => Ok(Json(json!({
+            "valid": false,
+            "available": false,
+            "normalized": "",
+            "reason": reason
+        }))),
+        Ok(norm_handle) => {
+            let taken = state.db.with_conn(|conn| {
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT 1 FROM handles WHERE handle_norm = ?1",
+                        params![norm_handle.norm],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                Ok(exists.is_some())
+            })?;
+
+            Ok(Json(json!({
+                "valid": true,
+                "available": !taken,
+                "normalized": norm_handle.norm,
+                "reason": if taken { "already_taken" } else { "ok" }
+            })))
+        }
+    }
+}
+
+/// `GET /api/v1/search?q=...`
+pub async fn search_directory(
+    State(state): State<AppState>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<Value>, AppError> {
+    let raw = query.q.trim();
+    if raw.chars().count() < 2 {
+        return Ok(Json(json!({ "results": [] })));
+    }
+
+    let handle_query = raw.strip_prefix('@').unwrap_or(raw).to_lowercase();
+    let hex_query = raw.to_ascii_lowercase();
+    let is_hex_prefix =
+        hex_query.len() >= 6 && hex_query.chars().all(|c| c.is_ascii_hexdigit());
+
+    let results = state.db.with_conn(|conn| {
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+
+        // 1. Exact handle match first
+        if let Some(item) = conn
+            .query_row(
+                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_base64_or_col
+                 FROM (
+                     SELECT public_id, master_ed25519_hex, passport_blob_b64 AS passport_blob_base64_or_col
+                     FROM accounts WHERE status = 'active'
+                 ) a
+                 JOIN handles h ON h.public_id = a.public_id
+                 WHERE h.handle_norm = ?1",
+                params![handle_query],
+                |r| {
+                    Ok(SearchResultItem {
+                        public_id: r.get(0)?,
+                        handle: r.get(1)?,
+                        master_ed25519_hex: r.get(2)?,
+                        passport_blob_base64: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?
+        {
+            if seen.insert(item.public_id.clone()) {
+                items.push(item);
+            }
+        }
+
+        // 2. Handle prefix match
+        let handle_like = format!("{}%", escape_like(&handle_query));
+        let mut stmt = conn.prepare(
+            "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64
+             FROM handles h
+             JOIN accounts a ON a.public_id = h.public_id
+             WHERE a.status = 'active' AND h.handle_norm LIKE ?1 ESCAPE '\\'
+             ORDER BY h.handle_norm ASC
+             LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![handle_like], |r| {
+            Ok(SearchResultItem {
+                public_id: r.get(0)?,
+                handle: r.get(1)?,
+                master_ed25519_hex: r.get(2)?,
+                passport_blob_base64: r.get(3)?,
+            })
+        })?;
+        for row in rows {
+            let item = row?;
+            if seen.insert(item.public_id.clone()) {
+                items.push(item);
+                if items.len() >= 20 {
+                    return Ok(items);
+                }
+            }
+        }
+        drop(stmt);
+
+        // 3. Public ID or Master Ed25519 hex exact/prefix match (>= 6 hex chars)
+        if is_hex_prefix {
+            let hex_like = format!("{}%", escape_like(&hex_query));
+            let mut stmt = conn.prepare(
+                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64
+                 FROM accounts a
+                 LEFT JOIN handles h ON h.public_id = a.public_id
+                 WHERE a.status = 'active'
+                   AND (a.public_id LIKE ?1 ESCAPE '\\' OR a.master_ed25519_hex LIKE ?1 ESCAPE '\\')
+                 LIMIT 20",
+            )?;
+            let rows = stmt.query_map(params![hex_like], |r| {
+                Ok(SearchResultItem {
+                    public_id: r.get(0)?,
+                    handle: r.get(1)?,
+                    master_ed25519_hex: r.get(2)?,
+                    passport_blob_base64: r.get(3)?,
+                })
+            })?;
+            for row in rows {
+                let item = row?;
+                if seen.insert(item.public_id.clone()) {
+                    items.push(item);
+                    if items.len() >= 20 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        Ok(items)
+    })?;
+
+    Ok(Json(json!({ "results": results })))
+}
+
+fn escape_like(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+/// `GET /api/v1/account/resolve-key?key=...`
+pub async fn resolve_key(
+    State(state): State<AppState>,
+    Query(query): Query<ResolveKeyQuery>,
+) -> Result<Json<Value>, AppError> {
+    let key = normalize_hex_id(&query.key);
+    if key.is_empty() {
+        return Err(AppError::BadRequest("missing_key".to_string()));
+    }
+
+    let found = state.db.with_conn(|conn| {
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT public_id, status FROM accounts
+                 WHERE public_id = ?1 OR master_ed25519_hex = ?1",
+                params![key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    })?;
+
+    match found {
+        None => Err(AppError::NotFound("account_not_found".to_string())),
+        Some((_, status)) if status == "burned" => {
+            Err(AppError::Gone("account_burned".to_string()))
+        }
+        Some((public_id, _)) => Ok(Json(json!({
+            "publicId": public_id,
+            "exists": true
+        }))),
+    }
+}
+
+/// `POST /api/v1/account/register`
+pub async fn register_account(
+    State(state): State<AppState>,
+    Json(req): Json<RegisterAccountRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("missing_public_id".to_string()));
+    }
+
+    let (ed_hex, ml_b64) =
+        resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
+
+    let passport_bytes = BASE64
+        .decode(req.passport_blob_base64.trim())
+        .map_err(|_| AppError::BadRequest("invalid_passport_base64".to_string()))?;
+    let passport = Passport::from_bytes(&passport_bytes)
+        .map_err(|_| AppError::BadRequest("invalid_passport_blob".to_string()))?;
+
+    if passport.public_id() != public_id {
+        return Err(AppError::BadRequest("public_id_mismatch".to_string()));
+    }
+
+    let normalized_handle = match req.handle.as_deref() {
+        Some(raw) if !raw.is_empty() => {
+            let norm = validate_and_normalize_handle(raw).map_err(AppError::BadRequest)?;
+            Some(norm)
+        }
+        _ => None,
+    };
+
+    // Reject burned accounts upfront before consuming challenge
+    let existing_status = state.db.with_conn(|conn| {
+        let st: Option<String> = conn
+            .query_row(
+                "SELECT status FROM accounts WHERE public_id = ?1",
+                params![public_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(st)
+    })?;
+    if existing_status.as_deref() == Some("burned") {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    let handle_norm_or_empty = normalized_handle
+        .as_ref()
+        .map(|h| h.norm.as_str())
+        .unwrap_or("");
+    let extra = format!("{handle_norm_or_empty}|{}", passport.version());
+
+    let now = now_unix();
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "register", now)?;
+
+    verify_hybrid_auth_signature(
+        &passport.body().master,
+        "register",
+        &public_id,
+        req.nonce.trim(),
+        &extra,
+        ed_hex,
+        ml_b64,
+    )?;
+
+    let lite_token = req
+        .lite_auth_token_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let lite_verifier = match lite_token {
+        Some(token) => tokio::task::spawn_blocking(move || hash_lite_token(&token))
+            .await
+            .map_err(|e| AppError::internal(format!("join_hash: {e}")))??,
+        None => String::new(),
+    };
+
+    let master_ed_hex = hex::encode(passport.body().master.ed25519);
+    let master_ml_b64 = BASE64.encode(&passport.body().master.mldsa);
+    let passport_version = passport.version() as i64;
+    let requested_device_id = req.device_id_hex.as_deref().map(normalize_hex_id);
+    let device_name = req
+        .device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Primary Device")
+        .to_string();
+
+    state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT status FROM accounts WHERE public_id = ?1",
+                params![public_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match existing.as_deref() {
+            Some("burned") => return Err(AppError::Gone("account_burned".to_string())),
+            Some(_) => return Err(AppError::Conflict("account_already_exists".to_string())),
+            None => {}
+        }
+
+        if let Some(ref h) = normalized_handle {
+            let taken: Option<String> = tx
+                .query_row(
+                    "SELECT public_id FROM handles WHERE handle_norm = ?1",
+                    params![h.norm],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if taken.is_some() {
+                return Err(AppError::Conflict("handle_taken".to_string()));
+            }
+        }
+
+        tx.execute(
+            "INSERT INTO accounts(
+                public_id, master_ed25519_hex, master_mldsa_b64,
+                passport_version, passport_blob_b64, lite_recovery_verifier,
+                lite_failed_attempts, lite_locked_until, status, created_at, updated_at, burned_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 'active', ?7, ?7, NULL)",
+            params![
+                public_id,
+                master_ed_hex,
+                master_ml_b64,
+                passport_version,
+                req.passport_blob_base64.trim(),
+                lite_verifier,
+                now
+            ],
+        )?;
+
+        if let Some(ref h) = normalized_handle {
+            tx.execute(
+                "INSERT INTO handles(handle_norm, handle_display, public_id, updated_at)
+                 VALUES(?1, ?2, ?3, ?4)",
+                params![h.norm, h.display, public_id, now],
+            )?;
+        }
+
+        let devices = &passport.body().devices;
+        if devices.is_empty() {
+            let dev_id = requested_device_id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| public_id[..32.min(public_id.len())].to_string());
+            tx.execute(
+                "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, revoked, added_at, last_seen_at)
+                 VALUES(?1, ?2, ?3, ?4, 'master', 0, ?5, ?5)",
+                params![public_id, dev_id, master_ed_hex, device_name, now],
+            )?;
+        } else {
+            let mut master_assigned = false;
+            for (idx, d) in devices.iter().enumerate() {
+                let did = hex::encode(d.device_id);
+                let dpk = hex::encode(d.key.ed25519);
+                let is_master = match requested_device_id.as_deref() {
+                    Some(req_id) if !req_id.is_empty() => did == req_id,
+                    _ => idx == 0,
+                };
+                if is_master {
+                    master_assigned = true;
+                }
+                let role = if is_master { "master" } else { "linked" };
+                let name = if is_master {
+                    device_name.as_str()
+                } else {
+                    "Linked Device"
+                };
+                tx.execute(
+                    "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, revoked, added_at, last_seen_at)
+                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        public_id,
+                        did,
+                        dpk,
+                        name,
+                        role,
+                        d.revoked as i64,
+                        d.added_at as i64,
+                        now
+                    ],
+                )?;
+            }
+            if !master_assigned {
+                if let Some(req_id) = requested_device_id.filter(|s| !s.is_empty()) {
+                    tx.execute(
+                        "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, revoked, added_at, last_seen_at)
+                         VALUES(?1, ?2, ?3, ?4, 'master', 0, ?5, ?5)",
+                        params![public_id, req_id, master_ed_hex, device_name, now],
+                    )?;
+                }
+            }
+        }
+
+        tx.commit()?;
+        Ok(())
+    })?;
+
+    Ok(Json(json!({
+        "status": "registered",
+        "publicId": public_id,
+        "handle": normalized_handle.map(|h| h.display),
+        "passportVersion": passport_version
+    })))
+}
+
+/// `POST /api/v1/account/recover-lite`
+pub async fn recover_lite(
+    State(state): State<AppState>,
+    Json(req): Json<RecoverLiteRequest>,
+) -> Result<Json<Value>, AppError> {
+    let new_device_id = normalize_hex_id(&req.new_device_id_hex);
+    if new_device_id.is_empty() || !new_device_id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(AppError::BadRequest("invalid_new_device_id_hex".to_string()));
+    }
+    let new_device_pk = validate_ed25519_pk_hex(&req.new_device_pk_hex)?;
+    let new_device_name = req
+        .new_device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Lite Recovered Device")
+        .to_string();
+
+    let now = now_unix();
+
+    // Resolve account by publicId or handle
+    let target_public_id = match (
+        req.public_id.as_deref().map(normalize_hex_id).filter(|s| !s.is_empty()),
+        req.handle.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+    ) {
+        (Some(pid), _) => pid,
+        (None, Some(raw_handle)) => {
+            let norm = validate_and_normalize_handle(raw_handle).map_err(AppError::BadRequest)?;
+            state.db.with_conn(|conn| {
+                let pid: Option<String> = conn
+                    .query_row(
+                        "SELECT public_id FROM handles WHERE handle_norm = ?1",
+                        params![norm.norm],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                pid.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))
+            })?
+        }
+        (None, None) => return Err(AppError::BadRequest("missing_public_id_or_handle".to_string())),
+    };
+
+    struct AccountRow {
+        status: String,
+        verifier: String,
+        failed_attempts: i64,
+        locked_until: i64,
+        passport_version: i64,
+        passport_blob_b64: String,
+    }
+
+    let acc = state.db.with_conn(|conn| {
+        let row: Option<AccountRow> = conn
+            .query_row(
+                "SELECT status, lite_recovery_verifier, lite_failed_attempts, lite_locked_until,
+                        passport_version, passport_blob_b64
+                 FROM accounts WHERE public_id = ?1",
+                params![target_public_id],
+                |r| {
+                    Ok(AccountRow {
+                        status: r.get(0)?,
+                        verifier: r.get(1)?,
+                        failed_attempts: r.get(2)?,
+                        locked_until: r.get(3)?,
+                        passport_version: r.get(4)?,
+                        passport_blob_b64: r.get(5)?,
+                    })
+                },
+            )
+            .optional()?;
+        row.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))
+    })?;
+
+    if acc.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    if acc.verifier.trim().is_empty() {
+        return Err(AppError::BadRequest("lite_recovery_not_configured".to_string()));
+    }
+
+    if req.lite_auth_token_hex.trim().is_empty() {
+        return Err(AppError::BadRequest("missing_lite_auth_token".to_string()));
+    }
+
+    if acc.locked_until > now {
+        return Err(AppError::TooManyRequests {
+            message: "lite_recovery_locked".to_string(),
+            locked_until: acc.locked_until,
+            retry_after_seconds: acc.locked_until - now,
+        });
+    }
+
+    let token = req.lite_auth_token_hex.trim().to_string();
+    let stored_verifier = acc.verifier.clone();
+    let valid = tokio::task::spawn_blocking(move || verify_lite_token(&token, &stored_verifier))
+        .await
+        .map_err(|e| AppError::internal(format!("join_verify: {e}")))??;
+
+    if !valid {
+        let base_attempts = if acc.locked_until > 0 && acc.locked_until <= now {
+            0
+        } else {
+            acc.failed_attempts
+        };
+        let new_attempts = base_attempts + 1;
+        let new_locked_until = if new_attempts >= LITE_MAX_FAILED_ATTEMPTS {
+            now + LITE_LOCKOUT_SECS
+        } else {
+            0
+        };
+
+        state.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE accounts
+                 SET lite_failed_attempts = ?1, lite_locked_until = ?2, updated_at = ?3
+                 WHERE public_id = ?4",
+                params![new_attempts, new_locked_until, now, target_public_id],
+            )?;
+            Ok(())
+        })?;
+
+        return Err(AppError::Unauthorized("invalid_lite_auth_token".to_string()));
+    }
+
+    let handle_display: Option<String> = state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+
+        tx.execute(
+            "UPDATE accounts
+             SET lite_failed_attempts = 0, lite_locked_until = 0, updated_at = ?1
+             WHERE public_id = ?2",
+            params![now, target_public_id],
+        )?;
+
+        let existing_revoked: Option<i64> = tx
+            .query_row(
+                "SELECT revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                params![target_public_id, new_device_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing_revoked == Some(1) {
+            return Err(AppError::Forbidden("device_revoked".to_string()));
+        }
+
+        tx.execute(
+            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, revoked, added_at, last_seen_at)
+             VALUES(?1, ?2, ?3, ?4, 'linked', 0, ?5, ?5)
+             ON CONFLICT(public_id, device_id) DO UPDATE SET
+                device_pk_hex = excluded.device_pk_hex,
+                device_name = excluded.device_name,
+                last_seen_at = excluded.last_seen_at",
+            params![
+                target_public_id,
+                new_device_id,
+                new_device_pk,
+                new_device_name,
+                now
+            ],
+        )?;
+
+        let handle_opt: Option<String> = tx
+            .query_row(
+                "SELECT handle_display FROM handles WHERE public_id = ?1",
+                params![target_public_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        tx.commit()?;
+        Ok(handle_opt)
+    })?;
+
+    Ok(Json(json!({
+        "status": "recovered_lite",
+        "publicId": target_public_id,
+        "handle": handle_display,
+        "passportVersion": acc.passport_version,
+        "passportBlobBase64": acc.passport_blob_b64,
+        "deviceIdHex": new_device_id,
+        "role": "linked",
+        "emptyAccount": true
+    })))
+}
+
+/// `GET /api/v1/passport/:publicId`
+pub async fn get_passport(
+    State(state): State<AppState>,
+    Path(raw_public_id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&raw_public_id);
+    let row = state.db.with_conn(|conn| {
+        let res: Option<(i64, String, String, i64, Option<String>, i64)> = conn
+            .query_row(
+                "SELECT a.passport_version, a.passport_blob_b64, a.status, a.updated_at, h.handle_display, a.session_auto_terminate_secs
+                 FROM accounts a
+                 LEFT JOIN handles h ON h.public_id = a.public_id
+                 WHERE a.public_id = ?1",
+                params![public_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        Ok(res)
+    })?;
+
+    match row {
+        None => Err(AppError::NotFound("passport_not_found".to_string())),
+        Some((_, _, status, _, _, _)) if status == "burned" => {
+            Err(AppError::Gone("account_burned".to_string()))
+        }
+        Some((version, blob_b64, _, updated_at, handle, session_ttl_secs)) => Ok(Json(json!({
+            "publicId": public_id,
+            "version": version,
+            "blobBase64": blob_b64,
+            "passportBlobBase64": blob_b64,
+            "handle": handle,
+            "updatedAt": updated_at,
+            "sessionAutoTerminateSecs": session_ttl_secs
+        }))),
+    }
+}
+
+/// `POST /api/v1/passport`
+pub async fn update_passport(
+    State(state): State<AppState>,
+    Json(req): Json<UpdatePassportRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    let (ed_hex, ml_b64) =
+        resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
+
+    let passport_bytes = BASE64
+        .decode(req.passport_blob_base64.trim())
+        .map_err(|_| AppError::BadRequest("invalid_passport_base64".to_string()))?;
+    let passport = Passport::from_bytes(&passport_bytes)
+        .map_err(|_| AppError::BadRequest("invalid_passport_blob".to_string()))?;
+
+    if passport.public_id() != public_id {
+        return Err(AppError::BadRequest("public_id_mismatch".to_string()));
+    }
+
+    let meta = state.db.with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
+    let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    let new_version = passport.version() as i64;
+    if new_version <= meta.passport_version {
+        return Err(AppError::Conflict(
+            "version_rollback_or_downgrade_rejected".to_string(),
+        ));
+    }
+
+    let stored_master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+    if passport.body().master != stored_master_vk {
+        return Err(AppError::Unauthorized("master_key_mismatch".to_string()));
+    }
+
+    let now = now_unix();
+    let extra = new_version.to_string();
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "update_passport", now)?;
+
+    verify_hybrid_auth_signature(
+        &stored_master_vk,
+        "update_passport",
+        &public_id,
+        req.nonce.trim(),
+        &extra,
+        ed_hex,
+        ml_b64,
+    )?;
+
+    let newly_revoked = state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE accounts
+             SET passport_version = ?1, passport_blob_b64 = ?2, updated_at = ?3
+             WHERE public_id = ?4",
+            params![
+                new_version,
+                req.passport_blob_base64.trim(),
+                now,
+                public_id
+            ],
+        )?;
+
+        let revoked_ids = sync_passport_devices_tx(&tx, &public_id, &passport, now)?;
+        tx.commit()?;
+        Ok(revoked_ids)
+    })?;
+
+    for revoked_did in newly_revoked {
+        let notice = json!({
+            "type": "device_revoked",
+            "deviceId": revoked_did
+        })
+        .to_string();
+        state
+            .ws_hub
+            .disconnect_device(&public_id, &revoked_did, Some(&notice));
+    }
+
+    Ok(Json(json!({
+        "status": "saved",
+        "publicId": public_id,
+        "version": new_version
+    })))
+}
+
+/// Synchronizes `devices` table rows from a verified `Passport` inside an open transaction.
+/// Returns device IDs that are marked `revoked == true`.
+pub fn sync_passport_devices_tx(
+    tx: &rusqlite::Transaction<'_>,
+    public_id: &str,
+    passport: &Passport,
+    now: i64,
+) -> Result<Vec<String>, AppError> {
+    let mut revoked_ids = Vec::new();
+    for d in &passport.body().devices {
+        let did = hex::encode(d.device_id);
+        let dpk = hex::encode(d.key.ed25519);
+        let revoked_flag = if d.revoked { 1i64 } else { 0i64 };
+        if d.revoked {
+            revoked_ids.push(did.clone());
+        }
+        tx.execute(
+            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, revoked, added_at, last_seen_at)
+             VALUES(?1, ?2, ?3, 'Linked Device', 'linked', ?4, ?5, ?6)
+             ON CONFLICT(public_id, device_id) DO UPDATE SET
+                device_pk_hex = excluded.device_pk_hex,
+                revoked = CASE WHEN devices.revoked = 1 THEN 1 ELSE excluded.revoked END",
+            params![public_id, did, dpk, revoked_flag, d.added_at as i64, now],
+        )?;
+    }
+    Ok(revoked_ids)
+}
+
+/// `POST /api/v1/account/burn`
+pub async fn burn_account(
+    State(state): State<AppState>,
+    Json(req): Json<BurnAccountRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    let (ed_hex, ml_b64) =
+        resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
+
+    let meta = state.db.with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
+    let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+
+    let now = now_unix();
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "burn_account", now)?;
+
+    verify_hybrid_auth_signature(
+        &master_vk,
+        "burn_account",
+        &public_id,
+        req.nonce.trim(),
+        "BURN_FOREVER",
+        ed_hex,
+        ml_b64,
+    )?;
+
+    state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE accounts
+             SET status = 'burned',
+                 passport_blob_b64 = '',
+                 lite_recovery_verifier = '',
+                 burned_at = ?1,
+                 updated_at = ?1
+             WHERE public_id = ?2",
+            params![now, public_id],
+        )?;
+        tx.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+        tx.execute("DELETE FROM devices WHERE public_id = ?1", params![public_id])?;
+        tx.execute("DELETE FROM prekeys WHERE public_id = ?1", params![public_id])?;
+        tx.execute(
+            "DELETE FROM offline_envelopes WHERE recipient_id = ?1 OR sender_id = ?1",
+            params![public_id],
+        )?;
+        tx.execute(
+            "DELETE FROM push_tokens WHERE public_id = ?1",
+            params![public_id],
+        )?;
+        tx.execute(
+            "DELETE FROM auth_challenges WHERE public_id = ?1",
+            params![public_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    })?;
+
+    let notice = json!({
+        "type": "account_burned",
+        "publicId": public_id
+    })
+    .to_string();
+    state.ws_hub.disconnect_account(&public_id, Some(&notice));
+
+    Ok(Json(json!({
+        "status": "burned_forever"
+    })))
+}
+
+/// `POST /api/v1/prekeys`
+pub async fn upload_prekeys(
+    State(state): State<AppState>,
+    Json(req): Json<UploadPrekeysRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    let (ed_hex, ml_b64) =
+        resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
+
+    let meta = state.db.with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
+    let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+    let now = now_unix();
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "update_prekeys", now)?;
+
+    let extra = format!("{}:{}", req.x25519_hex.trim(), req.mlkem_base64.trim());
+    verify_hybrid_auth_signature(
+        &master_vk,
+        "update_prekeys",
+        &public_id,
+        req.nonce.trim(),
+        &extra,
+        ed_hex,
+        ml_b64,
+    )?;
+
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO prekeys(public_id, x25519_hex, mlkem_b64, signature_ed25519_hex, signature_mldsa_b64, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(public_id) DO UPDATE SET
+                x25519_hex = excluded.x25519_hex,
+                mlkem_b64 = excluded.mlkem_b64,
+                signature_ed25519_hex = excluded.signature_ed25519_hex,
+                signature_mldsa_b64 = excluded.signature_mldsa_b64,
+                updated_at = excluded.updated_at",
+            params![
+                public_id,
+                req.x25519_hex.trim().to_ascii_lowercase(),
+                req.mlkem_base64.trim(),
+                ed_hex.trim(),
+                ml_b64.trim(),
+                now
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(Json(json!({ "status": "saved", "publicId": public_id })))
+}
+
+/// `GET /api/v1/prekeys/:publicId`
+pub async fn get_prekeys(
+    State(state): State<AppState>,
+    Path(raw_public_id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&raw_public_id);
+    let data = state.db.with_conn(|conn| {
+        let status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM accounts WHERE public_id = ?1",
+                params![public_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match status.as_deref() {
+            None => return Err(AppError::NotFound("account_not_found".to_string())),
+            Some("burned") => return Err(AppError::Gone("account_burned".to_string())),
+            Some(_) => {}
+        }
+
+        let explicit: Option<(String, String, String, String, i64)> = conn
+            .query_row(
+                "SELECT x25519_hex, mlkem_b64, signature_ed25519_hex, signature_mldsa_b64, updated_at
+                 FROM prekeys WHERE public_id = ?1",
+                params![public_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+
+        if let Some((x25519, mlkem, ed, ml, updated_at)) = explicit {
+            return Ok(json!({
+                "publicId": public_id,
+                "x25519Hex": x25519,
+                "mlkemBase64": mlkem,
+                "signature": { "ed25519Hex": ed, "mldsaBase64": ml },
+                "updatedAt": updated_at
+            }));
+        }
+
+        // Fall back to passport-embedded prekey
+        let blob_b64: String = conn.query_row(
+            "SELECT passport_blob_b64 FROM accounts WHERE public_id = ?1",
+            params![public_id],
+            |r| r.get(0),
+        )?;
+        let raw = BASE64
+            .decode(blob_b64)
+            .map_err(|e| AppError::internal(format!("stored_passport_b64: {e}")))?;
+        let passport = Passport::from_bytes(&raw)
+            .map_err(|e| AppError::internal(format!("stored_passport_parse: {e}")))?;
+
+        Ok(json!({
+            "publicId": public_id,
+            "x25519Hex": hex::encode(passport.body().prekey.x25519),
+            "mlkemBase64": BASE64.encode(&passport.body().prekey.mlkem),
+            "source": "passport"
+        }))
+    })?;
+
+    Ok(Json(data))
+}
+
+/// `POST /api/v1/push/register`
+pub async fn register_push_token(
+    State(state): State<AppState>,
+    Json(req): Json<RegisterPushTokenRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    let device_id = normalize_hex_id(&req.device_id);
+    if public_id.is_empty() || device_id.is_empty() || req.token.trim().is_empty() {
+        return Err(AppError::BadRequest("invalid_push_registration".to_string()));
+    }
+
+    let now = now_unix();
+    state.db.with_conn(|conn| {
+        let meta = Db::get_account_status_and_keys(conn, &public_id)?;
+        let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+        if meta.status == "burned" {
+            return Err(AppError::Gone("account_burned".to_string()));
+        }
+
+        let dev: Option<i64> = conn
+            .query_row(
+                "SELECT revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                params![public_id, device_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match dev {
+            None => return Err(AppError::NotFound("device_not_found".to_string())),
+            Some(1) => return Err(AppError::Forbidden("device_revoked".to_string())),
+            Some(_) => {}
+        }
+
+        conn.execute(
+            "INSERT INTO push_tokens(public_id, device_id, platform, token, updated_at)
+             VALUES(?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(public_id, device_id) DO UPDATE SET
+                platform = excluded.platform,
+                token = excluded.token,
+                updated_at = excluded.updated_at",
+            params![
+                public_id,
+                device_id,
+                req.platform.trim(),
+                req.token.trim(),
+                now
+            ],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(Json(json!({ "status": "registered" })))
+}
+
+/// `GET /api/v1/server-config`
+pub async fn get_server_config(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
+    let endpoint = state.db.with_conn(|conn| {
+        let val: Option<String> = conn
+            .query_row(
+                "SELECT value FROM server_config_state WHERE key = 'active_endpoint'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(val)
+    })?;
+
+    Ok(Json(json!({
+        "activeEndpoint": endpoint,
+        "protocol": PROTOCOL_VERSION
+    })))
+}

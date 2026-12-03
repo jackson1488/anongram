@@ -1,0 +1,230 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use tokio::sync::mpsc;
+
+use crate::db::{now_unix, Db};
+use crate::error::AppError;
+
+pub type DeviceKey = (String, String);
+
+#[derive(Clone)]
+struct DeviceSession {
+    conn_id: u64,
+    tx: mpsc::UnboundedSender<String>,
+}
+
+/// In-memory WebSocket connection hub & device-link watcher registry.
+#[derive(Clone)]
+pub struct WsHub {
+    next_conn_id: Arc<AtomicU64>,
+    devices: Arc<Mutex<HashMap<DeviceKey, DeviceSession>>>,
+    link_watchers: Arc<Mutex<HashMap<String, Vec<mpsc::UnboundedSender<String>>>>>,
+}
+
+impl Default for WsHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WsHub {
+    pub fn new() -> Self {
+        Self {
+            next_conn_id: Arc::new(AtomicU64::new(1)),
+            devices: Arc::new(Mutex::new(HashMap::new())),
+            link_watchers: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn register_device(
+        &self,
+        public_id: &str,
+        device_id: &str,
+        tx: mpsc::UnboundedSender<String>,
+    ) -> u64 {
+        let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
+        let key = (public_id.to_string(), device_id.to_string());
+        if let Ok(mut guard) = self.devices.lock() {
+            if let Some(prev) = guard.insert(key, DeviceSession { conn_id, tx }) {
+                let _ = prev.tx.send(
+                    json!({
+                        "type": "session_replaced",
+                        "reason": "new_connection"
+                    })
+                    .to_string(),
+                );
+            }
+        }
+        conn_id
+    }
+
+    pub fn unregister_device(&self, public_id: &str, device_id: &str, conn_id: u64) {
+        let key = (public_id.to_string(), device_id.to_string());
+        if let Ok(mut guard) = self.devices.lock() {
+            if let Some(existing) = guard.get(&key) {
+                if existing.conn_id == conn_id {
+                    guard.remove(&key);
+                }
+            }
+        }
+    }
+
+    /// Sends a serialized JSON frame to a specific `(public_id, device_id)` if online.
+    pub fn send_to_device(&self, public_id: &str, device_id: &str, payload: &str) -> bool {
+        let key = (public_id.to_string(), device_id.to_string());
+        let tx = if let Ok(guard) = self.devices.lock() {
+            guard.get(&key).map(|s| s.tx.clone())
+        } else {
+            None
+        };
+        if let Some(tx) = tx {
+            tx.send(payload.to_string()).is_ok()
+        } else {
+            false
+        }
+    }
+
+    /// Sends a serialized JSON frame to all currently connected devices of `public_id`.
+    /// Returns the list of `device_id`s that received it.
+    pub fn send_to_account_devices(&self, public_id: &str, payload: &str) -> Vec<String> {
+        let targets: Vec<(String, mpsc::UnboundedSender<String>)> =
+            if let Ok(guard) = self.devices.lock() {
+                guard
+                    .iter()
+                    .filter(|((pid, _), _)| pid == public_id)
+                    .map(|((_, did), sess)| (did.clone(), sess.tx.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+        let mut delivered = Vec::new();
+        for (did, tx) in targets {
+            if tx.send(payload.to_string()).is_ok() {
+                delivered.push(did);
+            }
+        }
+        delivered
+    }
+
+    /// Immediately disconnects a specific device (e.g., on `device/revoke`).
+    pub fn disconnect_device(&self, public_id: &str, device_id: &str, notice: Option<&str>) {
+        let key = (public_id.to_string(), device_id.to_string());
+        let removed = if let Ok(mut guard) = self.devices.lock() {
+            guard.remove(&key)
+        } else {
+            None
+        };
+        if let Some(sess) = removed {
+            if let Some(msg) = notice {
+                let _ = sess.tx.send(msg.to_string());
+            }
+            drop(sess);
+        }
+    }
+
+    /// Immediately disconnects all active WS sessions for an account (e.g., on `account/burn`).
+    pub fn disconnect_account(&self, public_id: &str, notice: Option<&str>) {
+        let removed: Vec<DeviceSession> = if let Ok(mut guard) = self.devices.lock() {
+            let keys: Vec<DeviceKey> = guard
+                .keys()
+                .filter(|(pid, _)| pid == public_id)
+                .cloned()
+                .collect();
+            keys.into_iter().filter_map(|k| guard.remove(&k)).collect()
+        } else {
+            Vec::new()
+        };
+
+        for sess in removed {
+            if let Some(msg) = notice {
+                let _ = sess.tx.send(msg.to_string());
+            }
+            drop(sess);
+        }
+    }
+
+    pub fn watch_link_session(&self, session_id: &str, tx: mpsc::UnboundedSender<String>) {
+        if let Ok(mut guard) = self.link_watchers.lock() {
+            guard
+                .entry(session_id.to_string())
+                .or_default()
+                .push(tx);
+        }
+    }
+
+    pub fn notify_link_session(&self, session_id: &str, payload: &str) {
+        let watchers = if let Ok(mut guard) = self.link_watchers.lock() {
+            guard.remove(session_id).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        for tx in watchers {
+            let _ = tx.send(payload.to_string());
+        }
+    }
+
+    /// Broadcasts a payload to every connected device on the relay.
+    pub fn broadcast_all(&self, payload: &str) -> usize {
+        let senders: Vec<mpsc::UnboundedSender<String>> = if let Ok(guard) = self.devices.lock() {
+            guard.values().map(|s| s.tx.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let mut count = 0;
+        for tx in senders {
+            if tx.send(payload.to_string()).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+/// Shared application state passed into Axum router handlers.
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Db,
+    pub transfers_dir: PathBuf,
+    pub ws_hub: WsHub,
+}
+
+impl AppState {
+    pub fn new(db: Db, transfers_dir: impl Into<PathBuf>) -> Self {
+        let dir = transfers_dir.into();
+        let _ = std::fs::create_dir_all(&dir);
+        Self {
+            db,
+            transfers_dir: dir,
+            ws_hub: WsHub::new(),
+        }
+    }
+
+    /// Records a new server endpoint configuration and broadcasts a RotateServerEndpoint push
+    /// event to connected WebSocket clients.
+    pub fn push_endpoint_rotation(&self, new_endpoint: &str) -> Result<usize, AppError> {
+        let now = now_unix();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO server_config_state(key, value, updated_at)
+                 VALUES('active_endpoint', ?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                rusqlite::params![new_endpoint, now],
+            )?;
+            Ok(())
+        })?;
+
+        let frame = json!({
+            "type": "server_config_push",
+            "action": "RotateServerEndpoint",
+            "newEndpoint": new_endpoint,
+            "timestamp": now,
+        })
+        .to_string();
+        Ok(self.ws_hub.broadcast_all(&frame))
+    }
+}

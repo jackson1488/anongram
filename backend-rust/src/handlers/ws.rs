@@ -1,0 +1,785 @@
+use axum::{
+    extract::{
+        ws::{Message, WebSocket, WebSocketUpgrade},
+        State,
+    },
+    response::IntoResponse,
+};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use futures_util::{SinkExt, StreamExt};
+use identity::passport::Passport;
+use rusqlite::{params, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use crate::crypto_auth::{
+    decode_master_vk, normalize_hex_id, random_hex, validate_session_id,
+    verify_device_ed25519_auth, verify_hybrid_auth_signature,
+};
+use crate::db::now_unix;
+use crate::error::AppError;
+use crate::state::AppState;
+
+const WS_CHALLENGE_TTL_SECS: i64 = 60;
+const OFFLINE_ENVELOPE_TTL_SECS: i64 = 7 * 24 * 3600;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WrapEntry {
+    target_device_id: String,
+    wrapped_cek_b64: String,
+}
+
+#[derive(Debug)]
+struct PendingChallenge {
+    public_id: String,
+    device_id: String,
+    nonce: String,
+    expires_at: i64,
+}
+
+#[derive(Debug)]
+struct AuthSession {
+    public_id: String,
+    device_id: String,
+    conn_id: u64,
+}
+
+/// `GET /ws` WebSocket upgrade entrypoint.
+pub async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(socket: WebSocket, state: AppState) {
+    let (mut ws_sender, mut ws_receiver) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+
+    let write_task = tokio::spawn(async move {
+        while let Some(text) = rx.recv().await {
+            if ws_sender.send(Message::Text(text)).await.is_err() {
+                break;
+            }
+        }
+        let _ = ws_sender.send(Message::Close(None)).await;
+    });
+
+    let mut pending: Option<PendingChallenge> = None;
+    let mut authed: Option<AuthSession> = None;
+
+    while let Some(Ok(msg)) = ws_receiver.next().await {
+        let text = match msg {
+            Message::Text(t) => t,
+            Message::Binary(b) => match String::from_utf8(b) {
+                Ok(s) => s,
+                Err(_) => {
+                    let _ = tx.send(json!({ "error": "invalid_utf8" }).to_string());
+                    continue;
+                }
+            },
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) => continue,
+        };
+
+        let val: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => {
+                let _ = tx.send(json!({ "error": "malformed_json" }).to_string());
+                continue;
+            }
+        };
+
+        let msg_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+
+        match msg_type {
+            "ping" => {
+                let _ = tx.send(json!({ "type": "pong", "timestamp": now_unix() }).to_string());
+            }
+
+            "device_link_watch" => {
+                let raw_sid = val
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                match validate_session_id(raw_sid) {
+                    Ok(sid) => {
+                        state.ws_hub.watch_link_session(&sid, tx.clone());
+                        let _ = tx.send(
+                            json!({
+                                "type": "device_link_watching",
+                                "sessionId": sid
+                            })
+                            .to_string(),
+                        );
+                    }
+                    Err(_) => {
+                        let _ = tx.send(json!({ "error": "invalid_session_id" }).to_string());
+                    }
+                }
+            }
+
+            "auth_init" => {
+                let public_id = val
+                    .get("publicId")
+                    .and_then(Value::as_str)
+                    .map(normalize_hex_id)
+                    .unwrap_or_default();
+                let device_id = val
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .map(normalize_hex_id)
+                    .unwrap_or_default();
+
+                if public_id.is_empty() || device_id.is_empty() {
+                    let _ = tx.send(
+                        json!({ "type": "auth_error", "error": "missing_ids" }).to_string(),
+                    );
+                    continue;
+                }
+
+                match check_device_eligible(&state, &public_id, &device_id) {
+                    Ok(()) => {
+                        let nonce = random_hex(32);
+                        pending = Some(PendingChallenge {
+                            public_id,
+                            device_id,
+                            nonce: nonce.clone(),
+                            expires_at: now_unix() + WS_CHALLENGE_TTL_SECS,
+                        });
+                        let _ = tx.send(
+                            json!({
+                                "type": "auth_challenge",
+                                "nonce": nonce
+                            })
+                            .to_string(),
+                        );
+                    }
+                    Err(err_code) => {
+                        let _ = tx.send(
+                            json!({ "type": "auth_error", "error": err_code }).to_string(),
+                        );
+                    }
+                }
+            }
+
+            "auth_verify" => {
+                let public_id = val
+                    .get("publicId")
+                    .and_then(Value::as_str)
+                    .map(normalize_hex_id)
+                    .unwrap_or_default();
+                let device_id = val
+                    .get("deviceId")
+                    .and_then(Value::as_str)
+                    .map(normalize_hex_id)
+                    .unwrap_or_default();
+                let ed25519_hex = val
+                    .get("ed25519Hex")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let mldsa_b64 = val
+                    .get("mldsaBase64")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+
+                let Some(chal) = pending.take() else {
+                    let _ = tx.send(
+                        json!({ "type": "auth_error", "error": "missing_auth_init" }).to_string(),
+                    );
+                    continue;
+                };
+
+                let now = now_unix();
+                if chal.expires_at < now
+                    || chal.public_id != public_id
+                    || chal.device_id != device_id
+                {
+                    let _ = tx.send(
+                        json!({ "type": "auth_error", "error": "challenge_mismatch_or_expired" })
+                            .to_string(),
+                    );
+                    continue;
+                }
+
+                match verify_ws_device_auth(
+                    &state,
+                    &public_id,
+                    &device_id,
+                    &chal.nonce,
+                    ed25519_hex,
+                    mldsa_b64,
+                ) {
+                    Ok(()) => {
+                        if let Some(prev) = authed.take() {
+                            state.ws_hub.unregister_device(
+                                &prev.public_id,
+                                &prev.device_id,
+                                prev.conn_id,
+                            );
+                        }
+                        let conn_id =
+                            state
+                                .ws_hub
+                                .register_device(&public_id, &device_id, tx.clone());
+                        authed = Some(AuthSession {
+                            public_id: public_id.clone(),
+                            device_id: device_id.clone(),
+                            conn_id,
+                        });
+
+                        let _ = tx.send(
+                            json!({
+                                "type": "auth_ack",
+                                "publicId": public_id,
+                                "deviceId": device_id
+                            })
+                            .to_string(),
+                        );
+
+                        flush_offline_envelopes(&state, &public_id, &device_id, &tx);
+                    }
+                    Err(err_code) => {
+                        let _ = tx.send(
+                            json!({ "type": "auth_error", "error": err_code }).to_string(),
+                        );
+                    }
+                }
+            }
+
+            "multi_envelope" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                handle_multi_envelope(&state, sess, &val, &tx);
+            }
+
+            "envelope" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                handle_legacy_envelope(&state, sess, &val, &tx);
+            }
+
+            "call_signal" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                handle_call_signal(&state, sess, &val, &tx);
+            }
+
+            _ => {
+                let _ = tx.send(json!({ "error": "unknown_message_type" }).to_string());
+            }
+        }
+    }
+
+    if let Some(sess) = authed {
+        state
+            .ws_hub
+            .unregister_device(&sess.public_id, &sess.device_id, sess.conn_id);
+    }
+    drop(tx);
+    let _ = write_task.await;
+}
+
+fn check_device_eligible(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+) -> Result<(), &'static str> {
+    state
+        .db
+        .with_conn(|conn| {
+            let acc_status: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM accounts WHERE public_id = ?1",
+                    params![public_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match acc_status.as_deref() {
+                None => return Ok(Err("account_not_found")),
+                Some("burned") => return Ok(Err("account_burned")),
+                Some(_) => {}
+            }
+
+            let revoked: Option<i64> = conn
+                .query_row(
+                    "SELECT revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                    params![public_id, device_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match revoked {
+                None => Ok(Err("device_not_found")),
+                Some(1) => Ok(Err("device_revoked")),
+                Some(_) => Ok(Ok(())),
+            }
+        })
+        .unwrap_or(Err("internal_error"))
+}
+
+fn verify_ws_device_auth(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    nonce: &str,
+    ed25519_hex: &str,
+    mldsa_b64: &str,
+) -> Result<(), &'static str> {
+    let now = now_unix();
+
+    let (device_pk_hex, role, passport_blob_b64, master_ed_hex, master_ml_b64) = state
+        .db
+        .with_conn(|conn| {
+            let acc: Option<(String, String, String, String)> = conn
+                .query_row(
+                    "SELECT status, passport_blob_b64, master_ed25519_hex, master_mldsa_b64
+                     FROM accounts WHERE public_id = ?1",
+                    params![public_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let Some((status, blob, m_ed, m_ml)) = acc else {
+                return Err(AppError::NotFound("account_not_found".to_string()));
+            };
+            if status == "burned" {
+                return Err(AppError::Gone("account_burned".to_string()));
+            }
+
+            let dev: Option<(String, String, i64)> = conn
+                .query_row(
+                    "SELECT device_pk_hex, role, revoked
+                     FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                    params![public_id, device_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((dpk, role, revoked)) = dev else {
+                return Err(AppError::NotFound("device_not_found".to_string()));
+            };
+            if revoked != 0 {
+                return Err(AppError::Forbidden("device_revoked".to_string()));
+            }
+
+            Ok((dpk, role, blob, m_ed, m_ml))
+        })
+        .map_err(|e| match e {
+            AppError::Gone(_) => "account_burned",
+            AppError::Forbidden(_) => "device_revoked",
+            AppError::NotFound(m) if m == "account_not_found" => "account_not_found",
+            AppError::NotFound(_) => "device_not_found",
+            _ => "internal_error",
+        })?;
+
+    // If ML-DSA signature is provided and a HybridVerifyingKey is known from the Passport
+    // (or master key), verify full HybridSignature; otherwise verify Ed25519 DeviceKey.
+    if !mldsa_b64.is_empty() {
+        let mut matched_hybrid_vk = None;
+        if let Ok(raw) = BASE64.decode(passport_blob_b64.trim()) {
+            if let Ok(passport) = Passport::from_bytes(&raw) {
+                for d in &passport.body().devices {
+                    if hex::encode(d.device_id) == device_id {
+                        if d.revoked {
+                            return Err("device_revoked");
+                        }
+                        matched_hybrid_vk = Some(d.key.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        if matched_hybrid_vk.is_none() && role == "master" {
+            if let Ok(mk) = decode_master_vk(&master_ed_hex, &master_ml_b64) {
+                if hex::encode(mk.ed25519) == device_pk_hex {
+                    matched_hybrid_vk = Some(mk);
+                }
+            }
+        }
+
+        if let Some(hvk) = matched_hybrid_vk {
+            verify_hybrid_auth_signature(
+                &hvk,
+                "ws_auth",
+                public_id,
+                nonce,
+                device_id,
+                ed25519_hex,
+                mldsa_b64,
+            )
+            .map_err(|_| "invalid_signature")?;
+        } else {
+            verify_device_ed25519_auth(&device_pk_hex, public_id, nonce, device_id, ed25519_hex)
+                .map_err(|_| "invalid_signature")?;
+        }
+    } else {
+        verify_device_ed25519_auth(&device_pk_hex, public_id, nonce, device_id, ed25519_hex)
+            .map_err(|_| "invalid_signature")?;
+    }
+
+    let _ = state.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE devices SET last_seen_at = ?1 WHERE public_id = ?2 AND device_id = ?3",
+            params![now, public_id, device_id],
+        )?;
+        Ok(())
+    });
+
+    Ok(())
+}
+
+fn flush_offline_envelopes(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let now = now_unix();
+    let rows = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at
+             FROM offline_envelopes
+             WHERE recipient_id = ?1 AND target_device_id = ?2
+             ORDER BY id ASC",
+        )?;
+        let items: Vec<(i64, String, String, String, String, String, i64, i64)> = stmt
+            .query_map(params![public_id, device_id], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        if !items.is_empty() {
+            conn.execute(
+                "DELETE FROM offline_envelopes WHERE recipient_id = ?1 AND target_device_id = ?2",
+                params![public_id, device_id],
+            )?;
+        }
+        Ok(items)
+    });
+
+    if let Ok(items) = rows {
+        for (_id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at) in items {
+            if expires_at < now {
+                continue;
+            }
+            let frame = json!({
+                "type": "envelope",
+                "recipientId": public_id,
+                "targetDeviceId": device_id,
+                "senderId": sender_id,
+                "senderDeviceId": sender_device_id,
+                "shieldLevel": shield_level,
+                "wrappedCekB64": wrapped_cek_b64,
+                "ciphertextB64": ciphertext_b64,
+                "timestamp": created_at
+            })
+            .to_string();
+            let _ = tx.send(frame);
+        }
+    }
+}
+
+fn is_recipient_active(state: &AppState, recipient_id: &str) -> bool {
+    state
+        .db
+        .with_conn(|conn| {
+            let st: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM accounts WHERE public_id = ?1",
+                    params![recipient_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(st.as_deref() == Some("active"))
+        })
+        .unwrap_or(false)
+}
+
+fn handle_multi_envelope(
+    state: &AppState,
+    sess: &AuthSession,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let recipient_id = val
+        .get("recipientId")
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let shield_level = val
+        .get("shieldLevel")
+        .and_then(Value::as_str)
+        .unwrap_or("pq_hybrid");
+    let ciphertext_b64 = val
+        .get("ciphertextB64")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let wraps_val = val.get("wraps").cloned().unwrap_or(Value::Null);
+    let wraps: Vec<WrapEntry> = match serde_json::from_value(wraps_val) {
+        Ok(w) => w,
+        Err(_) => {
+            let _ = tx.send(json!({ "error": "invalid_wraps" }).to_string());
+            return;
+        }
+    };
+
+    if recipient_id.is_empty() || ciphertext_b64.is_empty() || wraps.is_empty() {
+        let _ = tx.send(json!({ "error": "invalid_multi_envelope" }).to_string());
+        return;
+    }
+    if !is_recipient_active(state, &recipient_id) {
+        let _ = tx.send(json!({ "error": "recipient_unavailable" }).to_string());
+        return;
+    }
+
+    let now = now_unix();
+    let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
+    let mut delivered_count = 0usize;
+    let mut queued_count = 0usize;
+
+    for wrap in wraps {
+        let target_device_id = normalize_hex_id(&wrap.target_device_id);
+        if target_device_id.is_empty() {
+            continue;
+        }
+
+        let outbound = json!({
+            "type": "envelope",
+            "recipientId": recipient_id,
+            "targetDeviceId": target_device_id,
+            "senderId": sess.public_id,
+            "senderDeviceId": sess.device_id,
+            "shieldLevel": shield_level,
+            "wrappedCekB64": wrap.wrapped_cek_b64,
+            "ciphertextB64": ciphertext_b64,
+            "timestamp": now
+        })
+        .to_string();
+
+        if state
+            .ws_hub
+            .send_to_device(&recipient_id, &target_device_id, &outbound)
+        {
+            delivered_count += 1;
+        } else {
+            let stored = state.db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO offline_envelopes(
+                        recipient_id, target_device_id, sender_id, sender_device_id,
+                        shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at
+                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        recipient_id,
+                        target_device_id,
+                        sess.public_id,
+                        sess.device_id,
+                        shield_level,
+                        wrap.wrapped_cek_b64,
+                        ciphertext_b64,
+                        now,
+                        expires_at
+                    ],
+                )?;
+                Ok(())
+            });
+            if stored.is_ok() {
+                queued_count += 1;
+            }
+        }
+    }
+
+    let _ = tx.send(
+        json!({
+            "type": "ack",
+            "delivered": delivered_count > 0,
+            "deliveredCount": delivered_count,
+            "queuedCount": queued_count
+        })
+        .to_string(),
+    );
+}
+
+fn handle_legacy_envelope(
+    state: &AppState,
+    sess: &AuthSession,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let recipient_id = val
+        .get("recipientId")
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let target_device_opt = val
+        .get("targetDeviceId")
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .filter(|s| !s.is_empty());
+    let shield_level = val
+        .get("shieldLevel")
+        .and_then(Value::as_str)
+        .unwrap_or("pq_hybrid");
+    let ciphertext_b64 = val
+        .get("ciphertextB64")
+        .or_else(|| val.get("payloadBase64"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let wrapped_cek_b64 = val
+        .get("wrappedCekB64")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    if recipient_id.is_empty() || ciphertext_b64.is_empty() {
+        let _ = tx.send(json!({ "error": "invalid_envelope" }).to_string());
+        return;
+    }
+    if !is_recipient_active(state, &recipient_id) {
+        let _ = tx.send(json!({ "error": "recipient_unavailable" }).to_string());
+        return;
+    }
+
+    let now = now_unix();
+    let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
+
+    let targets: Vec<String> = match target_device_opt {
+        Some(tid) => vec![tid],
+        None => state
+            .db
+            .with_conn(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT device_id FROM devices WHERE public_id = ?1 AND revoked = 0",
+                )?;
+                let ids: Vec<String> = stmt
+                    .query_map(params![recipient_id], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(ids)
+            })
+            .unwrap_or_default(),
+    };
+
+    let mut delivered_any = false;
+    for tid in targets {
+        let outbound = json!({
+            "type": "envelope",
+            "recipientId": recipient_id,
+            "targetDeviceId": tid,
+            "senderId": sess.public_id,
+            "senderDeviceId": sess.device_id,
+            "shieldLevel": shield_level,
+            "wrappedCekB64": wrapped_cek_b64,
+            "ciphertextB64": ciphertext_b64,
+            "payloadBase64": ciphertext_b64,
+            "timestamp": now
+        })
+        .to_string();
+
+        if state
+            .ws_hub
+            .send_to_device(&recipient_id, &tid, &outbound)
+        {
+            delivered_any = true;
+        } else {
+            let _ = state.db.with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO offline_envelopes(
+                        recipient_id, target_device_id, sender_id, sender_device_id,
+                        shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at
+                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        recipient_id,
+                        tid,
+                        sess.public_id,
+                        sess.device_id,
+                        shield_level,
+                        wrapped_cek_b64,
+                        ciphertext_b64,
+                        now,
+                        expires_at
+                    ],
+                )?;
+                Ok(())
+            });
+        }
+    }
+
+    let _ = tx.send(json!({ "type": "ack", "delivered": delivered_any }).to_string());
+}
+
+fn handle_call_signal(
+    state: &AppState,
+    sess: &AuthSession,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let call_id = val.get("callId").and_then(Value::as_str).unwrap_or("");
+    let recipient_id = val
+        .get("recipientId")
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let target_device_opt = val
+        .get("targetDeviceId")
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .filter(|s| !s.is_empty());
+    let signal_type = val
+        .get("signalType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let payload_json = val
+        .get("payloadJson")
+        .and_then(Value::as_str)
+        .unwrap_or("{}");
+
+    if call_id.is_empty() || recipient_id.is_empty() || signal_type.is_empty() {
+        let _ = tx.send(json!({ "error": "invalid_call_signal" }).to_string());
+        return;
+    }
+
+    let frame = json!({
+        "type": "call_signal",
+        "callId": call_id,
+        "senderId": sess.public_id,
+        "senderDeviceId": sess.device_id,
+        "recipientId": recipient_id,
+        "signalType": signal_type,
+        "payloadJson": payload_json,
+        "timestamp": now_unix()
+    })
+    .to_string();
+
+    let delivered = match target_device_opt {
+        Some(tid) => state.ws_hub.send_to_device(&recipient_id, &tid, &frame),
+        None => !state
+            .ws_hub
+            .send_to_account_devices(&recipient_id, &frame)
+            .is_empty(),
+    };
+
+    let _ = tx.send(
+        json!({
+            "type": "call_ack",
+            "callId": call_id,
+            "delivered": delivered
+        })
+        .to_string(),
+    );
+}

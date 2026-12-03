@@ -1,0 +1,1011 @@
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use anongram_relay::{build_router, crypto_auth::build_auth_message, db::Db, AppState};
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+use crypto::kem::generate_keypair;
+use crypto::sign::HybridSigningKey;
+use futures_util::{SinkExt, StreamExt};
+use identity::passport::{DeviceEntry, Passport, PassportBody};
+use identity::seed::MasterSeed;
+use reqwest::Client;
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use tokio_tungstenite::{connect_async, tungstenite::Message as WsMsg};
+
+struct TestServer {
+    base_url: String,
+    ws_url: String,
+    transfers_dir: std::path::PathBuf,
+    _temp_dir: TempDir,
+}
+
+async fn spawn_test_server() -> TestServer {
+    let temp_dir = TempDir::new().unwrap();
+    let transfers_dir = temp_dir.path().join("transfers");
+    let db = Db::open_in_memory().unwrap();
+    let state = AppState::new(db, &transfers_dir);
+    let router = build_router(state);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+
+    TestServer {
+        base_url: format!("http://{addr}"),
+        ws_url: format!("ws://{addr}/ws"),
+        transfers_dir,
+        _temp_dir: temp_dir,
+    }
+}
+
+fn make_signed_passport(
+    seed: &MasterSeed,
+    version: u64,
+    devices: Vec<DeviceEntry>,
+) -> (Passport, String) {
+    let master_sk = seed.master_signing_key();
+    let prekey = generate_keypair();
+    let profile_key = seed.profile_key();
+    let encrypted_profile =
+        PassportBody::seal_profile(master_sk.verifying_key(), version, &profile_key, b"{}")
+            .unwrap();
+    let body = PassportBody {
+        version,
+        created_at: 1_700_000_000,
+        master: master_sk.verifying_key().clone(),
+        devices,
+        prekey: prekey.public_key().clone(),
+        encrypted_profile,
+    };
+    let passport = Passport::sign(body, &master_sk).unwrap();
+    let b64 = BASE64.encode(passport.to_bytes());
+    (passport, b64)
+}
+
+async fn fetch_challenge(client: &Client, base: &str, public_id: &str, action: &str) -> String {
+    let resp = client
+        .get(format!("{base}/api/v1/auth/challenge"))
+        .query(&[("publicId", public_id), ("action", action)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let body: Value = resp.json().await.unwrap();
+    body["nonce"].as_str().unwrap().to_string()
+}
+
+fn sign_auth(
+    sk: &HybridSigningKey,
+    action: &str,
+    public_id: &str,
+    nonce: &str,
+    extra: &str,
+) -> Value {
+    let msg = build_auth_message(action, public_id, nonce, extra);
+    let sig = sk.sign(msg.as_bytes());
+    json!({
+        "ed25519Hex": hex::encode(sig.ed25519),
+        "mldsaBase64": BASE64.encode(&sig.mldsa)
+    })
+}
+
+async fn register_identity(
+    client: &Client,
+    base: &str,
+    handle: Option<&str>,
+    lite_token: &str,
+) -> (MasterSeed, HybridSigningKey, [u8; 16], String, Passport, String) {
+    let (_phrase, seed) = MasterSeed::generate(24).unwrap();
+    let master_sk = seed.master_signing_key();
+    let device_sk = HybridSigningKey::generate();
+    let device_id = [0x11u8; 16];
+    let device_entry = DeviceEntry {
+        device_id,
+        key: device_sk.verifying_key().clone(),
+        added_at: 1_700_000_001,
+        revoked: false,
+    };
+    let (passport, passport_b64) = make_signed_passport(&seed, 1, vec![device_entry]);
+    let public_id = passport.public_id();
+
+    let nonce = fetch_challenge(client, base, &public_id, "register").await;
+    let handle_norm = match handle {
+        Some(h) => {
+            let chk: Value = client
+                .get(format!("{base}/api/v1/handle/check"))
+                .query(&[("handle", h)])
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            chk["normalized"].as_str().unwrap().to_string()
+        }
+        None => String::new(),
+    };
+    let extra = format!("{handle_norm}|{}", passport.version());
+    let sig = sign_auth(&master_sk, "register", &public_id, &nonce, &extra);
+
+    let resp = client
+        .post(format!("{base}/api/v1/account/register"))
+        .json(&json!({
+            "publicId": public_id,
+            "passportBlobBase64": passport_b64,
+            "nonce": nonce,
+            "signature": sig,
+            "handle": handle,
+            "liteAuthTokenHex": lite_token,
+            "deviceIdHex": hex::encode(device_id),
+            "deviceName": "Master Phone"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+
+    (seed, device_sk, device_id, public_id, passport, passport_b64)
+}
+
+async fn ws_connect_and_auth(
+    ws_url: &str,
+    public_id: &str,
+    device_id_hex: &str,
+    device_sk: &HybridSigningKey,
+    send_mldsa: bool,
+) -> (
+    futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        WsMsg,
+    >,
+    futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    >,
+) {
+    let (stream, _) = connect_async(ws_url).await.unwrap();
+    let (mut sink, mut source) = stream.split();
+
+    sink.send(WsMsg::Text(
+        json!({
+            "type": "auth_init",
+            "publicId": public_id,
+            "deviceId": device_id_hex
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let chal_frame: Value = match source.next().await.unwrap().unwrap() {
+        WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("unexpected ws frame: {other:?}"),
+    };
+    assert_eq!(chal_frame["type"], "auth_challenge");
+    let nonce = chal_frame["nonce"].as_str().unwrap();
+
+    let msg = build_auth_message("ws_auth", public_id, nonce, device_id_hex);
+    let sig = device_sk.sign(msg.as_bytes());
+    let mldsa_b64 = if send_mldsa {
+        BASE64.encode(&sig.mldsa)
+    } else {
+        String::new()
+    };
+
+    sink.send(WsMsg::Text(
+        json!({
+            "type": "auth_verify",
+            "publicId": public_id,
+            "deviceId": device_id_hex,
+            "ed25519Hex": hex::encode(sig.ed25519),
+            "mldsaBase64": mldsa_b64
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    let ack_frame: Value = match source.next().await.unwrap().unwrap() {
+        WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("unexpected ws frame: {other:?}"),
+    };
+    assert_eq!(ack_frame["type"], "auth_ack", "auth failed: {ack_frame}");
+
+    (sink, source)
+}
+
+#[tokio::test]
+async fn test_unicode_handles_registration_search_and_burn() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    // 1. Health check
+    let health: Value = client
+        .get(format!("{}/health", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["status"], "ok");
+    assert_eq!(health["protocol"], 2);
+
+    // 2. Unicode handle validation checks
+    for (raw, expected_valid, expected_norm) in [
+        ("АкЖол_өүң", true, "акжол_өүң"),
+        ("@АкЖол_өүң", true, "акжол_өүң"),
+        ("匿名者", true, "匿名者"),
+        ("alice bob", false, ""),
+        (" alice", false, ""),
+        ("a\u{200B}b", false, ""),
+        ("a\u{202E}b", false, ""),
+        ("\u{FEFF}ab", false, ""),
+        ("a", false, ""),
+    ] {
+        let res: Value = client
+            .get(format!("{}/api/v1/handle/check", srv.base_url))
+            .query(&[("handle", raw)])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(res["valid"], expected_valid, "handle={raw:?}");
+        if expected_valid {
+            assert_eq!(res["available"], true);
+            assert_eq!(res["normalized"], expected_norm);
+        }
+    }
+
+    // 3. Register Alice (Kyrgyz handle) & Bob (Chinese handle)
+    let (alice_seed, alice_dev_sk, alice_dev_id, alice_id, _alice_p, _alice_b64) =
+        register_identity(&client, &srv.base_url, Some("@АкЖол_өүң"), "deadbeef01").await;
+    let (_bob_seed, _bob_dev_sk, _bob_dev_id, bob_id, _bob_p, _bob_b64) =
+        register_identity(&client, &srv.base_url, Some("匿名者"), "cafebabe02").await;
+
+    // Taken handle check
+    let taken_chk: Value = client
+        .get(format!("{}/api/v1/handle/check", srv.base_url))
+        .query(&[("handle", "акжол_өүң")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(taken_chk["valid"], true);
+    assert_eq!(taken_chk["available"], false);
+
+    // 4. Search directory by Unicode handle & publicId prefix
+    let search_kyrgyz: Value = client
+        .get(format!("{}/api/v1/search", srv.base_url))
+        .query(&[("q", "АкЖол")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search_kyrgyz["results"].as_array().unwrap().len(), 1);
+    assert_eq!(search_kyrgyz["results"][0]["publicId"], alice_id);
+    assert_eq!(search_kyrgyz["results"][0]["handle"], "АкЖол_өүң");
+
+    let search_zh: Value = client
+        .get(format!("{}/api/v1/search", srv.base_url))
+        .query(&[("q", "匿名者")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search_zh["results"].as_array().unwrap().len(), 1);
+    assert_eq!(search_zh["results"][0]["publicId"], bob_id);
+
+    let prefix = &alice_id[..8];
+    let search_hex: Value = client
+        .get(format!("{}/api/v1/search", srv.base_url))
+        .query(&[("q", prefix)])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(search_hex["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["publicId"] == alice_id));
+
+    // Resolve-key by publicId & masterEd25519Hex
+    let resolve: Value = client
+        .get(format!("{}/api/v1/account/resolve-key", srv.base_url))
+        .query(&[(
+            "key",
+            hex::encode(alice_seed.master_signing_key().verifying_key().ed25519),
+        )])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resolve["publicId"], alice_id);
+    assert_eq!(resolve["exists"], true);
+
+    // 5. Connect Alice on WS, then test non-master cannot burn, then Master burns account
+    let (_ws_tx, mut ws_rx) = ws_connect_and_auth(
+        &srv.ws_url,
+        &alice_id,
+        &hex::encode(alice_dev_id),
+        &alice_dev_sk,
+        true,
+    )
+    .await;
+
+    // Non-master (device key) MUST NOT burn account
+    let bad_burn_nonce = fetch_challenge(&client, &srv.base_url, &alice_id, "burn_account").await;
+    let bad_burn_sig = sign_auth(
+        &alice_dev_sk,
+        "burn_account",
+        &alice_id,
+        &bad_burn_nonce,
+        "BURN_FOREVER",
+    );
+    let bad_burn_resp = client
+        .post(format!("{}/api/v1/account/burn", srv.base_url))
+        .json(&json!({
+            "publicId": alice_id,
+            "nonce": bad_burn_nonce,
+            "signature": bad_burn_sig
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_burn_resp.status().as_u16(), 401);
+
+    // Master burns account forever
+    let burn_nonce = fetch_challenge(&client, &srv.base_url, &alice_id, "burn_account").await;
+    let burn_sig = sign_auth(
+        &alice_seed.master_signing_key(),
+        "burn_account",
+        &alice_id,
+        &burn_nonce,
+        "BURN_FOREVER",
+    );
+    let burn_resp = client
+        .post(format!("{}/api/v1/account/burn", srv.base_url))
+        .json(&json!({
+            "publicId": alice_id,
+            "nonce": burn_nonce,
+            "signature": burn_sig
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(burn_resp.status().as_u16(), 200);
+    let burn_json: Value = burn_resp.json().await.unwrap();
+    assert_eq!(burn_json["status"], "burned_forever");
+
+    // WS session should receive burn notice and close
+    let ws_notice = tokio::time::timeout(Duration::from_secs(2), ws_rx.next())
+        .await
+        .unwrap();
+    if let Some(Ok(WsMsg::Text(txt))) = ws_notice {
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        assert_eq!(v["type"], "account_burned");
+    }
+
+    // Endpoints return 410 Gone for burned account
+    let gone_passport = client
+        .get(format!("{}/api/v1/passport/{}", srv.base_url, alice_id))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone_passport.status().as_u16(), 410);
+
+    let gone_resolve = client
+        .get(format!("{}/api/v1/account/resolve-key", srv.base_url))
+        .query(&[("key", &alice_id)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone_resolve.status().as_u16(), 410);
+
+    // Handle is freed after burn
+    let freed_chk: Value = client
+        .get(format!("{}/api/v1/handle/check", srv.base_url))
+        .query(&[("handle", "АкЖол_өүң")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(freed_chk["available"], true);
+}
+
+#[tokio::test]
+async fn test_recover_lite_and_lockout() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (_seed, _dev_sk, _dev_id, alice_id, _p, _b64) =
+        register_identity(&client, &srv.base_url, Some("lite_tester"), "secret_lite_token_99")
+            .await;
+
+    let new_dev_sk = HybridSigningKey::generate();
+    let new_dev_id = hex::encode([0x22u8; 16]);
+    let new_dev_pk = hex::encode(new_dev_sk.verifying_key().ed25519);
+
+    // 5 failed attempts -> 401
+    for i in 0..5 {
+        let resp = client
+            .post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+            .json(&json!({
+                "publicId": alice_id,
+                "liteAuthTokenHex": format!("wrong_token_{i}"),
+                "newDeviceIdHex": new_dev_id,
+                "newDevicePkHex": new_dev_pk
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 401);
+    }
+
+    // 6th attempt even with right token -> 429 lockout
+    let locked_resp = client
+        .post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+        .json(&json!({
+            "publicId": alice_id,
+            "liteAuthTokenHex": "secret_lite_token_99",
+            "newDeviceIdHex": new_dev_id,
+            "newDevicePkHex": new_dev_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(locked_resp.status().as_u16(), 429);
+
+    // On a fresh account: valid recover-lite succeeds & allows Ed25519 WS auth
+    let (_b_seed, _b_sk, _b_id, bob_id, _bp, _bb64) =
+        register_identity(&client, &srv.base_url, Some("bob_lite"), "bob_token_777").await;
+    let bob_lite_sk = HybridSigningKey::generate();
+    let bob_lite_dev_id = hex::encode([0x33u8; 16]);
+    let bob_lite_pk = hex::encode(bob_lite_sk.verifying_key().ed25519);
+
+    let ok_resp = client
+        .post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+        .json(&json!({
+            "publicId": bob_id,
+            "liteAuthTokenHex": "bob_token_777",
+            "newDeviceIdHex": bob_lite_dev_id,
+            "newDevicePkHex": bob_lite_pk,
+            "newDeviceName": "Tablet Lite"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status().as_u16(), 200);
+    let ok_json: Value = ok_resp.json().await.unwrap();
+    assert_eq!(ok_json["status"], "recovered_lite");
+    assert_eq!(ok_json["role"], "linked");
+    assert_eq!(ok_json["emptyAccount"], true);
+    assert_eq!(ok_json["handle"], "bob_lite");
+
+    // Connect recovered lite device via Ed25519-only WS auth (empty mldsaBase64)
+    let (_ws_tx, _ws_rx) =
+        ws_connect_and_auth(&srv.ws_url, &bob_id, &bob_lite_dev_id, &bob_lite_sk, false).await;
+
+    // Account registered without password (skipped liteAuthTokenHex) cleanly rejects recover-lite
+    let no_pw_seed = MasterSeed::generate_24(identity::seed::SeedLanguage::English).unwrap().1;
+    let no_pw_sk = no_pw_seed.master_signing_key();
+    let no_pw_vk = no_pw_sk.verifying_key().clone();
+    let no_pw_pid = identity::passport::public_id_of(&no_pw_vk);
+    let no_pw_dev_id = hex::encode(no_pw_seed.master_device_id());
+    let no_pw_body = PassportBody {
+        version: 1,
+        created_at: 1_700_000_000,
+        master: no_pw_vk.clone(),
+        devices: vec![DeviceEntry {
+            device_id: no_pw_seed.master_device_id(),
+            key: no_pw_vk,
+            added_at: 1_700_000_000,
+            revoked: false,
+        }],
+        prekey: generate_keypair().public_key().clone(),
+        encrypted_profile: vec![],
+    };
+    let no_pw_passport = Passport::sign(no_pw_body, &no_pw_sk).unwrap();
+    let no_pw_b64 = BASE64.encode(no_pw_passport.to_bytes());
+    let no_pw_nonce = fetch_challenge(&client, &srv.base_url, &no_pw_pid, "register").await;
+    let no_pw_sig = sign_auth(&no_pw_sk, "register", &no_pw_pid, &no_pw_nonce, "|1");
+    let reg_no_pw = client
+        .post(format!("{}/api/v1/account/register", srv.base_url))
+        .json(&json!({
+            "publicId": no_pw_pid,
+            "passportBlobBase64": no_pw_b64,
+            "nonce": no_pw_nonce,
+            "signature": no_pw_sig,
+            "deviceIdHex": no_pw_dev_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reg_no_pw.status().as_u16(), 200);
+
+    let recover_no_pw = client
+        .post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+        .json(&json!({
+            "publicId": no_pw_pid,
+            "liteAuthTokenHex": "any",
+            "newDeviceIdHex": bob_lite_dev_id,
+            "newDevicePkHex": bob_lite_pk
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(recover_no_pw.status().as_u16(), 400);
+}
+
+#[tokio::test]
+async fn test_device_link_qr_ack_deletes_bin_and_revoke_blocks_non_master() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (alice_seed, alice_dev1_sk, alice_dev1_id, alice_id, alice_p1, _b64) =
+        register_identity(&client, &srv.base_url, Some("qr_master"), "qr_token").await;
+
+    // 1. New device initiates QR device-link
+    let eph_kem = generate_keypair();
+    let eph_kem_b64 = BASE64.encode(&eph_kem.public_key().mlkem);
+    let init_resp: Value = client
+        .post(format!("{}/api/v1/device-link/init", srv.base_url))
+        .json(&json!({
+            "ephemeralKemPkB64": eph_kem_b64,
+            "deviceName": "Laptop"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = init_resp["sessionId"].as_str().unwrap().to_string();
+    assert!(init_resp["qrUri"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("anongram://link?sid={sid}&fp=")));
+
+    // 2. Master fetches session
+    let sess_resp: Value = client
+        .get(format!("{}/api/v1/device-link/session/{}", srv.base_url, sid))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sess_resp["status"], "pending");
+    assert_eq!(sess_resp["ephemeralKemPkB64"], eph_kem_b64);
+
+    // 3. Master approves with Passport v2 + encrypted archive
+    let alice_dev2_sk = HybridSigningKey::generate();
+    let alice_dev2_id = [0x44u8; 16];
+    let alice_dev2_id_hex = hex::encode(alice_dev2_id);
+    let mut devices_v2 = alice_p1.body().devices.clone();
+    devices_v2.push(DeviceEntry {
+        device_id: alice_dev2_id,
+        key: alice_dev2_sk.verifying_key().clone(),
+        added_at: 1_700_000_050,
+        revoked: false,
+    });
+    let (_p2, p2_b64) = make_signed_passport(&alice_seed, 2, devices_v2.clone());
+
+    let approve_nonce =
+        fetch_challenge(&client, &srv.base_url, &alice_id, "update_passport").await;
+    let approve_sig = sign_auth(
+        &alice_seed.master_signing_key(),
+        "update_passport",
+        &alice_id,
+        &approve_nonce,
+        "2",
+    );
+    let archive_bytes = b"encrypted_history_archive_payload_12345";
+    let archive_b64 = BASE64.encode(archive_bytes);
+
+    let approve_resp = client
+        .post(format!("{}/api/v1/device-link/approve", srv.base_url))
+        .json(&json!({
+            "sessionId": sid,
+            "publicId": alice_id,
+            "nonce": approve_nonce,
+            "signature": approve_sig,
+            "passportBlobBase64": p2_b64,
+            "newDeviceIdHex": alice_dev2_id_hex,
+            "newDevicePkHex": hex::encode(alice_dev2_sk.verifying_key().ed25519),
+            "newDeviceName": "Laptop",
+            "encryptedArchiveB64": archive_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approve_resp.status().as_u16(), 200);
+
+    let bin_path = srv.transfers_dir.join(format!("{sid}.bin"));
+    assert!(bin_path.exists(), "transfer .bin file must exist before ack");
+
+    // 4. New device polls and retrieves encrypted archive
+    let poll_resp: Value = client
+        .get(format!("{}/api/v1/device-link/poll/{}", srv.base_url, sid))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(poll_resp["status"], "approved");
+    assert_eq!(poll_resp["publicId"], alice_id);
+    assert_eq!(poll_resp["deviceIdHex"], alice_dev2_id_hex);
+    assert_eq!(poll_resp["encryptedArchiveB64"], archive_b64);
+
+    // 5. New device acks -> temp .bin file must be deleted immediately
+    let ack_resp = client
+        .post(format!("{}/api/v1/device-link/ack", srv.base_url))
+        .json(&json!({ "sessionId": sid }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ack_resp.status().as_u16(), 200);
+    assert!(!bin_path.exists(), "transfer .bin file must be deleted on ack");
+
+    // 6. Connect new linked device over WS
+    let (_d2_tx, mut d2_rx) = ws_connect_and_auth(
+        &srv.ws_url,
+        &alice_id,
+        &alice_dev2_id_hex,
+        &alice_dev2_sk,
+        true,
+    )
+    .await;
+
+    // 7. Non-master (linked device) MUST NOT be able to revoke a device
+    let mut devices_v3 = devices_v2.clone();
+    devices_v3[1].revoked = true;
+    let (_p3, p3_b64) = make_signed_passport(&alice_seed, 3, devices_v3);
+
+    let bad_rev_nonce =
+        fetch_challenge(&client, &srv.base_url, &alice_id, "device_revoke").await;
+    let bad_rev_sig = sign_auth(
+        &alice_dev2_sk,
+        "device_revoke",
+        &alice_id,
+        &bad_rev_nonce,
+        &alice_dev2_id_hex,
+    );
+    let bad_rev_resp = client
+        .post(format!("{}/api/v1/device/revoke", srv.base_url))
+        .json(&json!({
+            "publicId": alice_id,
+            "revokedDeviceIdHex": alice_dev2_id_hex,
+            "nonce": bad_rev_nonce,
+            "signature": bad_rev_sig,
+            "passportBlobBase64": p3_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_rev_resp.status().as_u16(), 401);
+
+    // 8. Master revokes linked device
+    let rev_nonce = fetch_challenge(&client, &srv.base_url, &alice_id, "device_revoke").await;
+    let rev_sig = sign_auth(
+        &alice_seed.master_signing_key(),
+        "device_revoke",
+        &alice_id,
+        &rev_nonce,
+        &alice_dev2_id_hex,
+    );
+    let rev_resp = client
+        .post(format!("{}/api/v1/device/revoke", srv.base_url))
+        .json(&json!({
+            "publicId": alice_id,
+            "revokedDeviceIdHex": alice_dev2_id_hex,
+            "nonce": rev_nonce,
+            "signature": rev_sig,
+            "passportBlobBase64": p3_b64
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rev_resp.status().as_u16(), 200);
+
+    // Linked device WS receives device_revoked and cannot reconnect
+    let rev_notice = tokio::time::timeout(Duration::from_secs(2), d2_rx.next())
+        .await
+        .unwrap();
+    if let Some(Ok(WsMsg::Text(txt))) = rev_notice {
+        let v: Value = serde_json::from_str(&txt).unwrap();
+        assert_eq!(v["type"], "device_revoked");
+    }
+
+    let (re_stream, _) = connect_async(&srv.ws_url).await.unwrap();
+    let (mut re_sink, mut re_src) = re_stream.split();
+    re_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "auth_init",
+                "publicId": alice_id,
+                "deviceId": alice_dev2_id_hex
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    let err_frame: Value = match re_src.next().await.unwrap().unwrap() {
+        WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("unexpected ws frame: {other:?}"),
+    };
+    assert_eq!(err_frame["type"], "auth_error");
+    assert_eq!(err_frame["error"], "device_revoked");
+
+    // Master device can still connect cleanly
+    let _ = ws_connect_and_auth(
+        &srv.ws_url,
+        &alice_id,
+        &hex::encode(alice_dev1_id),
+        &alice_dev1_sk,
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_multi_envelope_live_delivery_and_offline_flush() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    // Register Alice (sender) and Bob (recipient with 2 devices)
+    let (_a_seed, a_dev_sk, a_dev_id, alice_id, _ap, _ab64) =
+        register_identity(&client, &srv.base_url, Some("sender_a"), "tok_a").await;
+    let (_b_seed, b_dev1_sk, b_dev1_id, bob_id, _bp, _bb64) =
+        register_identity(&client, &srv.base_url, Some("recip_b"), "tok_b").await;
+
+    // Add second linked device for Bob via recover-lite
+    let b_dev2_sk = HybridSigningKey::generate();
+    let b_dev2_id_hex = hex::encode([0x55u8; 16]);
+    let rec_resp = client
+        .post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+        .json(&json!({
+            "publicId": bob_id,
+            "liteAuthTokenHex": "tok_b",
+            "newDeviceIdHex": b_dev2_id_hex,
+            "newDevicePkHex": hex::encode(b_dev2_sk.verifying_key().ed25519)
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rec_resp.status().as_u16(), 200);
+
+    // Connect Alice & Bob Device 1 (Bob Device 2 stays offline)
+    let (mut a_tx, mut a_rx) = ws_connect_and_auth(
+        &srv.ws_url,
+        &alice_id,
+        &hex::encode(a_dev_id),
+        &a_dev_sk,
+        true,
+    )
+    .await;
+    let b_dev1_id_hex = hex::encode(b_dev1_id);
+    let (_b1_tx, mut b1_rx) =
+        ws_connect_and_auth(&srv.ws_url, &bob_id, &b_dev1_id_hex, &b_dev1_sk, true).await;
+
+    // Alice sends multi_envelope for both Bob devices
+    let cipher_b64 = BASE64.encode(b"super_secret_pq_ciphertext");
+    let wrap1_b64 = BASE64.encode(b"cek_for_dev1");
+    let wrap2_b64 = BASE64.encode(b"cek_for_dev2");
+    a_tx.send(WsMsg::Text(
+        json!({
+            "type": "multi_envelope",
+            "recipientId": bob_id,
+            "wraps": [
+                { "targetDeviceId": b_dev1_id_hex, "wrappedCekB64": wrap1_b64 },
+                { "targetDeviceId": b_dev2_id_hex, "wrappedCekB64": wrap2_b64 }
+            ],
+            "shieldLevel": "pq_hybrid",
+            "ciphertextB64": cipher_b64
+        })
+        .to_string(),
+    ))
+    .await
+    .unwrap();
+
+    // Sender receives ack (1 delivered, 1 queued)
+    let ack: Value = match tokio::time::timeout(Duration::from_secs(2), a_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("unexpected: {other:?}"),
+    };
+    assert_eq!(ack["type"], "ack");
+    assert_eq!(ack["delivered"], true);
+    assert_eq!(ack["deliveredCount"], 1);
+    assert_eq!(ack["queuedCount"], 1);
+
+    // Bob Device 1 receives live envelope immediately
+    let b1_env: Value = match tokio::time::timeout(Duration::from_secs(2), b1_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("unexpected: {other:?}"),
+    };
+    assert_eq!(b1_env["type"], "envelope");
+    assert_eq!(b1_env["senderId"], alice_id);
+    assert_eq!(b1_env["wrappedCekB64"], wrap1_b64);
+    assert_eq!(b1_env["ciphertextB64"], cipher_b64);
+
+    // Bob Device 2 connects later -> receives queued offline envelope right after auth_ack
+    let (_b2_tx, mut b2_rx) =
+        ws_connect_and_auth(&srv.ws_url, &bob_id, &b_dev2_id_hex, &b_dev2_sk, false).await;
+    let b2_env: Value = match tokio::time::timeout(Duration::from_secs(2), b2_rx.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    {
+        WsMsg::Text(t) => serde_json::from_str(&t).unwrap(),
+        other => panic!("unexpected: {other:?}"),
+    };
+    assert_eq!(b2_env["type"], "envelope");
+    assert_eq!(b2_env["targetDeviceId"], b_dev2_id_hex);
+    assert_eq!(b2_env["wrappedCekB64"], wrap2_b64);
+    assert_eq!(b2_env["ciphertextB64"], cipher_b64);
+}
+
+#[tokio::test]
+async fn test_device_capabilities_reject_session_ttl_and_dev_ai_models() {
+    let srv = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let (seed, master_dev_sk, master_dev_id, public_id, _passport, _blob) =
+        register_identity(&client, &srv.base_url, Some("devices_owner"), "tok_dev").await;
+
+    // 1. Dev AI models endpoint is available cleanly without exposing keys
+    let models_resp = client
+        .get(format!("{}/api/v1/dev-ai/models", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status().as_u16(), 200);
+    let models_json: Value = models_resp.json().await.unwrap();
+    assert!(!models_json["models"].as_array().unwrap().is_empty());
+
+    // 2. Link init with platform metadata + reject immediately deletes session
+    let init_reject = client
+        .post(format!("{}/api/v1/device-link/init", srv.base_url))
+        .json(&json!({
+            "ephemeralKemPkB64": BASE64.encode(b"eph_reject_pk"),
+            "deviceName": "Firefox 160 Web",
+            "platform": "firefox",
+            "appVersion": "AnonGram Web 2.3"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(init_reject.status().as_u16(), 200);
+    let init_rej_json: Value = init_reject.json().await.unwrap();
+    let rej_sid = init_rej_json["sessionId"].as_str().unwrap().to_string();
+    assert_eq!(init_rej_json["platform"], "firefox");
+
+    let sess_resp = client
+        .get(format!("{}/api/v1/device-link/session/{rej_sid}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sess_resp.status().as_u16(), 200);
+    let sess_json: Value = sess_resp.json().await.unwrap();
+    assert_eq!(sess_json["platform"], "firefox");
+    assert_eq!(sess_json["appVersion"], "AnonGram Web 2.3");
+
+    let reject_resp = client
+        .post(format!("{}/api/v1/device-link/reject", srv.base_url))
+        .json(&json!({ "sessionId": rej_sid }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reject_resp.status().as_u16(), 200);
+
+    let after_reject = client
+        .get(format!("{}/api/v1/device-link/session/{rej_sid}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_reject.status().as_u16(), 404);
+
+    // 3. Link second device via recover-lite, update capabilities & session TTL
+    let linked_sk = HybridSigningKey::generate();
+    let linked_id_hex = hex::encode([0x77u8; 16]);
+    let rec_resp = client
+        .post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+        .json(&json!({
+            "publicId": public_id,
+            "liteAuthTokenHex": "tok_dev",
+            "newDeviceIdHex": linked_id_hex,
+            "newDevicePkHex": hex::encode(linked_sk.verifying_key().ed25519)
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rec_resp.status().as_u16(), 200);
+
+    // Update capabilities on linked device
+    let nonce_cap = fetch_challenge(&client, &srv.base_url, &public_id, "device_cap").await;
+    let master_sk = seed.master_signing_key();
+    let cap_extra = format!("{linked_id_hex}:0:1");
+    let cap_sig_json = sign_auth(&master_sk, "device_cap", &public_id, &nonce_cap, &cap_extra);
+    let cap_resp = client
+        .post(format!("{}/api/v1/device/capabilities", srv.base_url))
+        .json(&json!({
+            "publicId": public_id,
+            "deviceIdHex": linked_id_hex,
+            "acceptSecretChats": false,
+            "acceptCalls": true,
+            "nonce": nonce_cap,
+            "signature": cap_sig_json
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cap_resp.status().as_u16(), 200);
+
+    // Update session auto-terminate TTL (365 days = 1 год ровно)
+    let nonce_ttl = fetch_challenge(&client, &srv.base_url, &public_id, "session_ttl").await;
+    let ttl_secs = 365i64 * 86400i64;
+    let ttl_sig_json = sign_auth(&master_sk, "session_ttl", &public_id, &nonce_ttl, &ttl_secs.to_string());
+    let ttl_resp = client
+        .post(format!("{}/api/v1/account/session-ttl", srv.base_url))
+        .json(&json!({
+            "publicId": public_id,
+            "ttlSecs": ttl_secs,
+            "nonce": nonce_ttl,
+            "signature": ttl_sig_json
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ttl_resp.status().as_u16(), 200);
+
+    // Verify GET /api/v1/account/:id/devices returns updated TTL & capabilities
+    let devs_json: Value = client
+        .get(format!("{}/api/v1/account/{public_id}/devices", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(devs_json["sessionAutoTerminateSecs"].as_i64(), Some(ttl_secs));
+    let devs = devs_json["devices"].as_array().unwrap();
+    let linked_entry = devs
+        .iter()
+        .find(|d| d["deviceIdHex"].as_str() == Some(linked_id_hex.as_str()))
+        .unwrap();
+    assert_eq!(linked_entry["acceptSecretChats"].as_bool(), Some(false));
+    assert_eq!(linked_entry["acceptCalls"].as_bool(), Some(true));
+    let _ = (master_dev_sk, master_dev_id);
+}
