@@ -249,7 +249,8 @@ object DeviceLinkCoordinator {
         val currentPassport = AuthRemoteApi.fetchPassport(appCtx, identity.publicId).getOrNull()
         val currentVersion = currentPassport?.optLong("version", 1L) ?: 1L
         val nextVersion = currentVersion + 1L
-        val existingDevices = currentPassport?.let { parseDevicesFromPassportResponse(it) } ?: emptyList()
+        val existingDevices = fetchDevicesSnapshot(appCtx).getOrNull()?.devices
+            ?: currentPassport?.let { parseDevicesFromPassportResponse(it) }.orEmpty()
 
         val newDevice = RemoteDeviceItem(
             deviceIdHex = linkedDeviceIdHex,
@@ -359,7 +360,8 @@ object DeviceLinkCoordinator {
 
         val currentPassport = AuthRemoteApi.fetchPassport(appCtx, identity.publicId).getOrNull()
         val nextVer = (currentPassport?.optLong("version", 1L) ?: 1L) + 1L
-        val existingDevices = currentPassport?.let { parseDevicesFromPassportResponse(it) } ?: emptyList()
+        val existingDevices = fetchDevicesSnapshot(appCtx).getOrNull()?.devices
+            ?: currentPassport?.let { parseDevicesFromPassportResponse(it) }.orEmpty()
         val updatedDevices = existingDevices.map { d ->
             if (d.deviceIdHex.equals(keepId, true) || d.isMaster) d else d.copy(revoked = true)
         }
@@ -407,7 +409,8 @@ object DeviceLinkCoordinator {
         val currentPassport = AuthRemoteApi.fetchPassport(appCtx, identity.publicId).getOrNull()
         val currentVersion = currentPassport?.optLong("version", 1L) ?: 1L
         val nextVersion = currentVersion + 1L
-        val existingDevices = currentPassport?.let { parseDevicesFromPassportResponse(it) } ?: emptyList()
+        val existingDevices = fetchDevicesSnapshot(appCtx).getOrNull()?.devices
+            ?: currentPassport?.let { parseDevicesFromPassportResponse(it) }.orEmpty()
 
         val updatedDevices = existingDevices.map { dev ->
             if (dev.deviceIdHex.equals(targetDeviceIdHex, ignoreCase = true)) {

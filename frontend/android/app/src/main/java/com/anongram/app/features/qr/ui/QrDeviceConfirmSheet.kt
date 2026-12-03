@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LaptopMac
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.PhoneIphone
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -49,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +59,9 @@ import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.SwipeDismissBottomSheetContainer
+import com.anongram.app.features.chats.attach.tabs.location.MapLayerMode
+import com.anongram.app.features.chats.attach.tabs.location.OsmMapView
+import com.anongram.app.features.qr.domain.ClientOnlyRegionResolver
 import com.anongram.app.features.qr.domain.MitmStatus
 import com.anongram.app.features.qr.domain.VerifiedDeviceSession
 import com.anongram.app.features.qr.i18n.QrCenterI18n
@@ -180,28 +185,70 @@ fun QrDeviceConfirmSheet(
                     }
                 }
 
-                if (session.approxLocationLabel.isNotBlank()) {
-                    Row(
+                val context = LocalContext.current
+                val resolvedRegion = remember(session.parsed.sessionId, session.approxLocationLabel) {
+                    if (session.approxLocationLabel.isNotBlank() &&
+                        (session.approxLat != 0.0 || session.approxLon != 0.0)
+                    ) {
+                        ClientOnlyRegionResolver.ClientRegion(
+                            label = session.approxLocationLabel,
+                            lat = session.approxLat,
+                            lon = session.approxLon,
+                            isFromGps = false
+                        )
+                    } else {
+                        ClientOnlyRegionResolver.resolveLocalOnlyRegion(context)
+                    }
+                }
+
+                // Скруглённая мини-карта с городом и страной
+                if (resolvedRegion.label.isNotBlank()) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(20.dp))
                             .background(scheme.card)
-                            .border(1.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            .border(1.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = session.approxLocationLabel,
-                                color = scheme.textPrimary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(136.dp)
+                                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                        ) {
+                            OsmMapView(
+                                centerLat = resolvedRegion.lat,
+                                centerLon = resolvedRegion.lon,
+                                recenterNonce = 0,
+                                userLat = null,
+                                userLon = null,
+                                layerMode = MapLayerMode.STANDARD,
+                                targetPinLat = resolvedRegion.lat,
+                                targetPinLon = resolvedRegion.lon,
+                                initialZoom = 11.5,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = strings.deviceLocationPrivacyNote,
-                                color = scheme.textMuted,
-                                fontSize = 11.5.sp
+                                text = resolvedRegion.label,
+                                color = scheme.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }

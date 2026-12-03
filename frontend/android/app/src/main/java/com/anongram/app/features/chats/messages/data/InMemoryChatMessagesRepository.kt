@@ -110,7 +110,22 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         if (AnonGramEncryptedDb.isUnlocked()) {
             withContext(Dispatchers.IO) { syncSessionWithDb(sessionId) }
         }
-        return synchronized(threads) { thread(sessionId).toList() }
+        val list = synchronized(threads) { thread(sessionId).toList() }
+        if (list.isEmpty() &&
+            com.anongram.app.features.devai.DevAiChatEngine.isDevSession(sessionId) &&
+            com.anongram.app.features.settings.dev.data.DevModeStore.isEnabled() &&
+            !com.anongram.app.features.transfer.TransferProgressRegistry.state.value.isChatSyncing(sessionId)
+        ) {
+            val welcome = com.anongram.app.features.devai.DevAiChatEngine.createWelcomeMessage(sessionId)
+            withContext(Dispatchers.IO) {
+                synchronized(threads) { thread(sessionId).add(welcome) }
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    ChatsDbDao.upsertMessage(sessionId, welcome)
+                }
+            }
+            return listOf(welcome)
+        }
+        return list
     }
 
     override suspend fun loadOlder(sessionId: String, beforeEpochMs: Long): List<ChatMessage> {

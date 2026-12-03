@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 data class DevModeState(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val selectedModel: String = "DeepSeek-V4-Flash",
     val aliceModel: String = "DeepSeek-V4-Flash",
     val bobModel: String = "qwen4-max",
@@ -73,7 +73,7 @@ object DevModeStore {
             val fallbackModel = prefs.getString(KEY_MODEL, "DeepSeek-V4-Flash")
                 ?.takeIf { it.isNotBlank() } ?: "DeepSeek-V4-Flash"
             _state.value = DevModeState(
-                enabled = prefs.getBoolean(KEY_ENABLED, false),
+                enabled = prefs.getBoolean(KEY_ENABLED, true),
                 selectedModel = fallbackModel,
                 aliceModel = prefs.getString(KEY_ALICE_MODEL, fallbackModel)?.takeIf { it.isNotBlank() }
                     ?: fallbackModel,

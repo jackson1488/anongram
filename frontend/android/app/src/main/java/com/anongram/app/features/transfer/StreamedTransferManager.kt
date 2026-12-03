@@ -436,8 +436,13 @@ object StreamedTransferManager {
                     val res = AuthRemoteApi.fetchTransferChunks(appCtx, sessionId, afterSeq = afterSeq, limit = 6)
                     val json = res.getOrNull()
                     if (json == null) {
+                        val err = res.exceptionOrNull()
+                        val code = (err as? com.anongram.app.features.auth.data.remote.HttpApiException)?.statusCode
+                        if (code == 404 || code == 410) {
+                            break
+                        }
                         emptyPolls++
-                        if (emptyPolls > 90) break
+                        if (emptyPolls > 40) break
                         delay(800L)
                         continue
                     }

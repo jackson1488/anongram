@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -19,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,12 +35,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.SwipeDismissBottomSheetContainer
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
+import com.anongram.app.features.chats.attach.tabs.location.MapLayerMode
+import com.anongram.app.features.chats.attach.tabs.location.OsmMapView
 import com.anongram.app.features.settings.devices.i18n.DevicesI18n
 import java.text.DateFormat
 import java.util.Date
@@ -150,18 +155,55 @@ fun QrDeviceDetailSheet(
 
                 if (localRegion.label.isNotBlank()) {
                     HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = localRegion.label,
-                            color = scheme.textPrimary,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = strings.detailLocationPrivacyLabel,
-                            color = scheme.textMuted,
-                            fontSize = 11.5.sp
-                        )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .border(1.dp, scheme.cardBorder, RoundedCornerShape(16.dp))
+                    ) {
+                        if (localRegion.lat != 0.0 || localRegion.lon != 0.0) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(116.dp)
+                                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                            ) {
+                                OsmMapView(
+                                    centerLat = localRegion.lat,
+                                    centerLon = localRegion.lon,
+                                    recenterNonce = 0,
+                                    userLat = null,
+                                    userLon = null,
+                                    layerMode = MapLayerMode.STANDARD,
+                                    targetPinLat = localRegion.lat,
+                                    targetPinLon = localRegion.lon,
+                                    initialZoom = 11.5,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LocationOn,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = localRegion.label,
+                                color = scheme.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 

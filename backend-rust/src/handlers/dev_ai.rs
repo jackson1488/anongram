@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::{
     body::Body,
     http::{header, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
     Json,
 };
 use reqwest::Client;

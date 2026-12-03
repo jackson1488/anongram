@@ -27,6 +27,7 @@ data class DirectChatSession(
 
     override val avatarMonogram: String
         get() = title.split(" ")
+            .map { word -> word.filter { it.isLetterOrDigit() } }
             .filter { it.isNotBlank() }
             .take(2)
             .joinToString("") { it.first().uppercase() }

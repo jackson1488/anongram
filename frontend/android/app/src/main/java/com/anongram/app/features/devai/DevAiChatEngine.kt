@@ -38,27 +38,27 @@ object DevAiChatEngine {
 
     // Обратная совместимость для существующих вызовов
     const val DEV_AI_SESSION_ID = DEV_ALICE_SESSION_ID
-    const val DEV_AI_TITLE = "Алиса (AI · Dev)"
+    const val DEV_AI_TITLE = "Алиса"
     const val DEV_AI_FINGERPRINT = "0xDEV…AL1C"
 
     val DEV_PRESETS = listOf(
         DevSessionPreset(
             id = DEV_ALICE_SESSION_ID,
-            title = "Алиса (AI · Dev)",
+            title = "Алиса",
             fingerprint = "0xDEV…AL1C",
             isGroup = false,
             botKey = "alice"
         ),
         DevSessionPreset(
             id = DEV_BOB_SESSION_ID,
-            title = "Боб (AI · Dev)",
+            title = "Боб",
             fingerprint = "0xDEV…B0B0",
             isGroup = false,
             botKey = "bob"
         ),
         DevSessionPreset(
             id = DEV_GROUP_SESSION_ID,
-            title = "Алиса + Боб (Группа · Dev)",
+            title = "Алиса и Боб",
             fingerprint = "0xDEV…GRP3",
             isGroup = true,
             memberCount = 3,
@@ -71,6 +71,24 @@ object DevAiChatEngine {
             sessionId == DEV_BOB_SESSION_ID ||
             sessionId == DEV_GROUP_SESSION_ID ||
             sessionId == "dev_ai"
+
+    fun createWelcomeMessage(sessionId: String): ChatMessage {
+        val text = when (sessionId) {
+            DEV_BOB_SESSION_ID ->
+                "Привет! Я Боб (AI). Могу общаться, скинуть «10 фото», «альбом», «видео», «кружок», «голосовое», «файл», «гео» или ответить своим голосом."
+            DEV_GROUP_SESSION_ID ->
+                "Алиса и Боб на связи! Напишите любую тему — обсудим вдвоём разными моделями ИИ и голосами."
+            else ->
+                "Привет! Я Алиса (AI). Пиши любой вопрос или команду: «скинь 10 фото», «скинь видео», «скинь кружок», «скинь голосовое», «скинь гео»."
+        }
+        return ChatMessage(
+            id = "dev_welcome_$sessionId",
+            direction = MessageDirection.INCOMING,
+            text = text,
+            epochMs = System.currentTimeMillis() - 5_000L,
+            status = MessageStatus.READ
+        )
+    }
 
     suspend fun streamResponse(
         context: Context,

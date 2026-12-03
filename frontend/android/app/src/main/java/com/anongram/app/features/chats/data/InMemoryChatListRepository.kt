@@ -440,10 +440,12 @@ class InMemoryChatListRepository(
     private fun metaToSession(meta: PersistedChatMeta): IChatSession {
         val t = meta.chatType.trim().lowercase()
         val isDev = DevAiChatEngine.isDevSession(meta.chatId)
+        val displayTitle = DevAiChatEngine.DEV_PRESETS.firstOrNull { it.id == meta.chatId }?.title
+            ?: meta.title
         return when {
             t == "otp" || t == "otp_pad" -> OtpBurnChatSession(
                 id = meta.chatId,
-                title = meta.title,
+                title = displayTitle,
                 fingerprint = meta.fingerprint,
                 lastMessagePreview = meta.lastPreview,
                 lastMessageEpochMs = meta.lastTs,
@@ -455,7 +457,7 @@ class InMemoryChatListRepository(
             )
             t == "group" || t == "group_pq" -> GroupChatSession(
                 id = meta.chatId,
-                title = meta.title,
+                title = displayTitle,
                 fingerprint = meta.fingerprint,
                 lastMessagePreview = meta.lastPreview,
                 lastMessageEpochMs = meta.lastTs,
@@ -468,7 +470,7 @@ class InMemoryChatListRepository(
             )
             else -> DirectChatSession(
                 id = meta.chatId,
-                title = meta.title.ifBlank { if (meta.chatId == "0") "Избранное" else "Чат" },
+                title = displayTitle.ifBlank { if (meta.chatId == "0") "Избранное" else "Чат" },
                 fingerprint = meta.fingerprint,
                 lastMessagePreview = meta.lastPreview,
                 lastMessageEpochMs = meta.lastTs,

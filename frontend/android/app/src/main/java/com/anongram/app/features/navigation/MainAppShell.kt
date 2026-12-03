@@ -125,6 +125,46 @@ fun MainAppShell(
         ProfileAvatarStore.ensureLoaded(context)
     }
 
+    // Монитор отзыва сеанса на связанных устройствах: при завершении с Master сразу выполняет выход
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context)
+        if (!vault.isMasterDevice()) {
+            val identity = vault.loadIdentity()
+            val myDeviceId = vault.loadDeviceIdHex()
+            if (identity != null && myDeviceId.isNotBlank()) {
+                kotlinx.coroutines.delay(2_000L)
+                while (true) {
+                    val res = com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
+                        .fetchDevicesSnapshot(context)
+                    val err = res.exceptionOrNull()
+                    val statusCode = (err as? com.anongram.app.features.auth.data.remote.HttpApiException)?.statusCode
+                    val snapshot = res.getOrNull()
+                    val revokedOnServer = if (statusCode == 410) {
+                        true
+                    } else if (snapshot != null && snapshot.devices.isNotEmpty()) {
+                        snapshot.devices.none { dev ->
+                            dev.deviceIdHex.equals(myDeviceId, ignoreCase = true) && !dev.revoked
+                        }
+                    } else {
+                        false
+                    }
+                    if (revokedOnServer) {
+                        val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+                            com.anongram.app.core.i18n.AppLanguage.RU
+                        android.widget.Toast.makeText(
+                            context,
+                            if (isRu) "Сеанс завершён" else "Session terminated",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                        onLogout()
+                        break
+                    }
+                    kotlinx.coroutines.delay(5_000L)
+                }
+            }
+        }
+    }
+
     var predictiveSwipeEdge by remember { mutableStateOf(0) }
     var predictiveTouchYFraction by remember { mutableStateOf(0.5f) }
     var isPredictiveHolding by remember { mutableStateOf(false) }
