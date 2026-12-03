@@ -24,15 +24,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalContext
-import com.anongram.app.features.profile.avatar.ProfileAvatar
-import com.anongram.app.features.profile.avatar.ProfileAvatarStore
-import com.anongram.app.features.profile.avatar.ProfileAvatarView
-import com.anongram.app.features.profile.data.ProfileMetaStore
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -329,44 +321,19 @@ private fun QrMatrixWithLogo(
             }
         }
 
-        val context = LocalContext.current
-        LaunchedEffect(Unit) {
-            ProfileAvatarStore.ensureLoaded(context)
-            ProfileMetaStore.ensureLoaded(context)
-        }
-        val activeAvatar by ProfileAvatarStore.avatar.collectAsState()
-        val profileMeta by ProfileMetaStore.profileFlow.collectAsState()
-        val identity = remember {
-            runCatching {
-                com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
-            }.getOrNull()
-        }
-        val avatarTitle = profileMeta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-            ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-            ?: profileMeta?.username?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
-            ?: "Anon"
-        val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
-
         Box(
             modifier = Modifier
                 .size(badgeSize)
                 .clip(CircleShape)
-                .background(
-                    androidx.compose.ui.graphics.Brush.linearGradient(
-                        listOf(scheme.accent, effectiveColor.takeIf { it != Color.Black } ?: scheme.accent.copy(alpha = 0.78f))
-                    )
-                )
+                .background(effectiveColor)
                 .border(2.5.dp, Color.White, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            ProfileAvatarView(
-                avatar = activeAvatar,
-                displayName = avatarTitle,
-                monogramFontSize = (badgeSize.value * 0.40f).sp,
-                emojiFontSize = (badgeSize.value * 0.50f).sp,
-                playVideo = false,
-                modifier = Modifier.fillMaxSize()
+            Icon(
+                painter = painterResource(id = R.drawable.ic_stat_anongram),
+                contentDescription = "AnonGram Stealth Logo",
+                tint = Color.White,
+                modifier = Modifier.size(badgeSize * 0.53f)
             )
         }
     }
