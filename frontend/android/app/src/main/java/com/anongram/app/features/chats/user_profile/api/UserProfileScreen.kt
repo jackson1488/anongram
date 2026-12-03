@@ -209,7 +209,20 @@ fun UserProfileScreen(
     var isQrScannerOpen by remember { mutableStateOf(false) }
     var isMutedLocal by remember(session.id, session.isMuted) { mutableStateOf(session.isMuted) }
     var isSoundMutedLocal by remember(session.id) { mutableStateOf(false) }
-    var addedToContactsLocal by remember(session.id) { mutableStateOf(isContact) }
+    val savedContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+    val savedContactMatch = remember(savedContacts, session.id, session.fingerprint) {
+        val cleanPid = session.id.removePrefix("dm_").ifBlank { session.fingerprint.removePrefix("0x") }.trim().lowercase()
+        savedContacts.firstOrNull { c ->
+            c.id == session.id ||
+                (cleanPid.isNotBlank() && (
+                    c.publicIdHex.removePrefix("dm_").equals(cleanPid, ignoreCase = true) ||
+                        c.fingerprint.removePrefix("dm_").removePrefix("0x").equals(cleanPid, ignoreCase = true)
+                    ))
+        }
+    }
+    var addedToContactsLocal by remember(session.id, isContact, savedContactMatch) {
+        mutableStateOf(isContact || savedContactMatch != null)
+    }
     var gridColumns by remember { mutableIntStateOf(3) }
     var selectedKeys by remember(session.id) { mutableStateOf(emptySet<String>()) }
     val hazeState = remember { HazeState() }
@@ -239,9 +252,12 @@ fun UserProfileScreen(
         }
     }
 
-    val derivedHandle = remember(username, session.title) {
-        username?.takeIf { it.isNotBlank() }
-            ?: session.title.lowercase().replace(Regex("[^a-z0-9_а-яё]"), "_").take(20)
+    // Локальное имя контакта НЕ является @username! Показываем @username только если он реально задан.
+    val realUsername = remember(username, savedContactMatch?.handle) {
+        (username ?: savedContactMatch?.handle)
+            ?.trim()
+            ?.removePrefix("@")
+            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
     }
 
     val hasInnerModal = isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
@@ -383,7 +399,7 @@ fun UserProfileScreen(
                     Box(modifier = Modifier.hazeSource(state = hazeState)) {
                         UserProfileInfoCard(
                             anonIdOrFingerprint = session.fingerprint,
-                            username = derivedHandle,
+                            username = realUsername,
                             bio = bio,
                             birthday = birthday,
                             securityLabel = session.securityLabel,
@@ -885,7 +901,7 @@ fun UserProfileScreen(
                         .zIndex(40f)
                 ) {
                     MyQrCodeScreen(
-                        handle = derivedHandle,
+                        handle = realUsername.orEmpty(),
                         publicKeyHex = session.fingerprint,
                         onClose = { isQrOverlayOpen = false },
                         onOpenScanner = { isQrScannerOpen = true }

@@ -120,20 +120,6 @@ fun AccountsSectionCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(scheme.accentSoft)
-                        .padding(horizontal = 7.dp, vertical = 1.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = accounts.size.coerceAtLeast(1).toString(),
-                        color = scheme.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
             Icon(
                 imageVector = Icons.Default.KeyboardArrowDown,

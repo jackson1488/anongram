@@ -195,16 +195,23 @@ fun StorageUsageScreen(
         listOf(STORAGE_TAB_CHATS, STORAGE_TAB_MEDIA, STORAGE_TAB_FILES, STORAGE_TAB_MUSIC)
     }
 
+    val bgBrush = com.anongram.app.core.theme.rememberRainbowBackgroundBrush(scheme)
     AnonGramScreenSurface(modifier = Modifier.fillMaxSize(), applySystemBarsPadding = false) {
         Box(modifier = Modifier.fillMaxSize()) {
-            Column(
+            // Контейнер-источник Haze с реальным фоном (точно как в SettingsMainScreen) для видимого бесшовного блюра!
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(state = hazeState)
-                    .verticalScroll(scrollState)
-                    .safeStatusBarPadding()
-                    .padding(top = 8.dp, bottom = 36.dp, start = 14.dp, end = 14.dp)
+                    .background(bgBrush)
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .safeStatusBarPadding()
+                        .padding(top = 8.dp, bottom = 36.dp, start = 14.dp, end = 14.dp)
+                ) {
                 // Кольцевая диаграмма
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     StorageDonutChart(
@@ -613,6 +620,7 @@ fun StorageUsageScreen(
                         showInternalTabBar = !isTabsPinned
                     )
                 }
+            }
             }
 
             // Бесшовная матовая шапка — ТОЧНО как в Главном меню Настроек (`SettingsMainScreen`)

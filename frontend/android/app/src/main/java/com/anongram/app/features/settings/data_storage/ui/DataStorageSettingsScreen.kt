@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -332,41 +334,77 @@ private fun StorageMediaFullscreenPreview(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val vaultUriStr = remember(entry.fileId) { MediaVaultManager.buildVaultUri(entry.fileId) }
-    val isVideo = entry.category == MediaVaultCategory.VIDEO || entry.category == MediaVaultCategory.VIDEO_NOTES
+    val isVideo = entry.category == MediaVaultCategory.VIDEO ||
+        entry.category == MediaVaultCategory.VIDEO_NOTES ||
+        entry.mimeType.lowercase().startsWith("video/")
+
+    val dragY = remember(entry.fileId) { androidx.compose.animation.core.Animatable(0f) }
+    val dismissThresholdPx = with(androidx.compose.ui.platform.LocalDensity.current) { 120.dp.toPx() }
+    val dragProgress = (kotlin.math.abs(dragY.value) / (dismissThresholdPx * 2.2f)).coerceIn(0f, 1f)
+    val bgAlpha = (1f - dragProgress * 0.85f).coerceIn(0.15f, 1f)
+    val contentScale = (1f - dragProgress * 0.14f).coerceIn(0.84f, 1f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        if (isVideo) {
-            var showControls by remember(entry.fileId) { mutableStateOf(true) }
-            val playbackState = remember(entry.fileId) { ViewerVideoPlaybackState() }
-            ViewerVideoPage(
-                uriString = vaultUriStr,
-                isActivePage = true,
-                showControls = showControls,
-                playbackSpeed = 1f,
-                isLooping = true,
-                playbackState = playbackState,
-                onTap = { showControls = !showControls },
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            var bmp by remember(entry.fileId) { mutableStateOf<ImageBitmap?>(null) }
-            LaunchedEffect(entry.fileId) {
-                bmp = withContext(Dispatchers.IO) {
-                    loadHdBitmap(context, Uri.parse(vaultUriStr))?.asImageBitmap()
+            .background(Color.Black.copy(alpha = bgAlpha))
+            .draggable(
+                orientation = androidx.compose.foundation.gestures.Orientation.Vertical,
+                state = androidx.compose.foundation.gestures.rememberDraggableState { delta ->
+                    scope.launch { dragY.snapTo(dragY.value + delta) }
+                },
+                onDragStopped = { velocity ->
+                    scope.launch {
+                        if (kotlin.math.abs(dragY.value) > dismissThresholdPx || kotlin.math.abs(velocity) > 1200f) {
+                            val targetY = if (dragY.value >= 0f) dismissThresholdPx * 4f else -dismissThresholdPx * 4f
+                            dragY.animateTo(targetY, androidx.compose.animation.core.tween(170))
+                            onClose()
+                        } else {
+                            dragY.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.84f, stiffness = 360f))
+                        }
+                    }
                 }
-            }
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp!!,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = dragY.value
+                    scaleX = contentScale
+                    scaleY = contentScale
+                }
+        ) {
+            if (isVideo) {
+                var showControls by remember(entry.fileId) { mutableStateOf(true) }
+                val playbackState = remember(entry.fileId) { ViewerVideoPlaybackState() }
+                ViewerVideoPage(
+                    uriString = vaultUriStr,
+                    isActivePage = true,
+                    showControls = showControls,
+                    playbackSpeed = 1f,
+                    isLooping = true,
+                    playbackState = playbackState,
+                    onTap = { showControls = !showControls },
                     modifier = Modifier.fillMaxSize()
                 )
+            } else {
+                var bmp by remember(entry.fileId) { mutableStateOf<ImageBitmap?>(null) }
+                LaunchedEffect(entry.fileId) {
+                    bmp = withContext(Dispatchers.IO) {
+                        loadHdBitmap(context, Uri.parse(vaultUriStr))?.asImageBitmap()
+                    }
+                }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp!!,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
@@ -377,7 +415,7 @@ private fun StorageMediaFullscreenPreview(
                 .padding(14.dp)
                 .size(40.dp)
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.56f))
+                .background(Color.Black.copy(alpha = 0.56f * bgAlpha))
                 .clickable(onClick = onClose),
             contentAlignment = Alignment.Center
         ) {

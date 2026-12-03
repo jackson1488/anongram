@@ -752,9 +752,13 @@ object MultiDeviceChatSyncManager {
                     ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?: existing?.title
                 ?: "Anon ${peerSenderPublicId.take(6).uppercase()}"
+            val savedContact = InMemoryContactRepository.findByKeyOrId(peerSenderPublicId)
+                ?: InMemoryContactRepository.findByKeyOrId(chatId)
             val resolvedMeta = PersistedChatMeta(
                 chatId = chatId,
-                title = existing?.title?.takeIf { it.isNotBlank() && !it.startsWith("Anon ") } ?: senderName,
+                title = savedContact?.name?.takeIf { it.isNotBlank() }
+                    ?: existing?.title?.takeIf { it.isNotBlank() && !it.startsWith("Anon ") }
+                    ?: senderName,
                 chatType = "direct",
                 fingerprint = peerSenderPublicId,
                 lastPreview = cleanMsg.text.ifBlank { "Медиа" },
@@ -764,7 +768,7 @@ object MultiDeviceChatSyncManager {
                 isArchived = false,
                 mutedUntilMs = existing?.mutedUntilMs,
                 isDeleted = false,
-                avatarUri = senderAvatarSpec ?: existing?.avatarUri
+                avatarUri = senderAvatarSpec ?: savedContact?.avatarUri ?: existing?.avatarUri
             )
             ChatsDbDao.upsertChatMeta(resolvedMeta)
         } else if (metaObj != null || existing == null) {

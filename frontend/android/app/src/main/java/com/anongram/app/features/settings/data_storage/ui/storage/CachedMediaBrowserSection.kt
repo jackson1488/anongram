@@ -219,12 +219,12 @@ fun CachedMediaBrowserSection(
 
         LaunchedEffect(selectedTabKey, visibleTabKeys) {
             val targetIdx = visibleTabKeys.indexOf(selectedTabKey)
-            if (targetIdx >= 0 && targetIdx != pagerState.currentPage) {
+            if (targetIdx >= 0 && targetIdx != pagerState.currentPage && !pagerState.isScrollInProgress) {
                 pagerState.animateScrollToPage(targetIdx)
             }
         }
-        LaunchedEffect(pagerState.currentPage, visibleTabKeys) {
-            val currentKey = visibleTabKeys.getOrNull(pagerState.currentPage)
+        LaunchedEffect(pagerState.settledPage, visibleTabKeys) {
+            val currentKey = visibleTabKeys.getOrNull(pagerState.settledPage)
             if (currentKey != null && currentKey != selectedTabKey) {
                 onSelectTabKey?.invoke(currentKey)
             }
@@ -251,6 +251,8 @@ fun CachedMediaBrowserSection(
         val minPagerH = if (showChatsTab) (screenH - 115).coerceAtLeast(620).dp else 280.dp
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
+            userScrollEnabled = true,
             verticalAlignment = Alignment.Top,
             modifier = Modifier
                 .fillMaxWidth()
@@ -375,7 +377,8 @@ fun CachedMediaBrowserSection(
                             isRu = isRu,
                             onToggleSelectFile = onToggleSelectFile,
                             onShowInChat = onShowInChat,
-                            onPlayAudioEntry = onPlayAudioEntry
+                            onPlayAudioEntry = onPlayAudioEntry,
+                            onPreviewEntry = onPreviewEntry
                         )
                     }
                 }
@@ -641,14 +644,50 @@ private fun StorageFileList(
     isRu: Boolean,
     onToggleSelectFile: (String) -> Unit,
     onShowInChat: (String) -> Unit,
-    onPlayAudioEntry: (IndexedMediaEntry) -> Unit
+    onPlayAudioEntry: (IndexedMediaEntry) -> Unit,
+    onPreviewEntry: (IndexedMediaEntry) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val strings = DataStorageI18n.current
+    val scope = rememberCoroutineScope()
     val playerState by remember { ChatAudioController.getInstance(context).state }.collectAsState()
     val dateFmt = remember(isRu) {
         SimpleDateFormat("dd MMM, HH:mm", if (isRu) Locale("ru") else Locale.US)
+    }
+
+    fun openFileSystemOrViewer(entry: IndexedMediaEntry) {
+        val mime = entry.mimeType.lowercase()
+        if (mime.startsWith("image/") || mime.startsWith("video/")) {
+            onPreviewEntry(entry)
+            return
+        }
+        scope.launch {
+            val tmpFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = MediaVaultManager.decryptToBytes(entry.fileId, cacheInRam = false, maxBytes = 64 * 1024 * 1024)
+                        ?: return@runCatching null
+                    val ext = entry.mimeType.substringAfter("/", "bin").substringBefore(";").take(8).ifBlank { "bin" }
+                    val dir = java.io.File(context.cacheDir, "open_files").apply { mkdirs() }
+                    val out = java.io.File(dir, "${entry.fileId.take(16)}.$ext")
+                    out.writeBytes(bytes)
+                    out
+                }.getOrNull()
+            } ?: return@launch
+            runCatching {
+                val uri = androidx.core.content.FileProvider.getUriForFile(
+                    context,
+                    "${context.packageName}.provider",
+                    tmpFile
+                )
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, entry.mimeType.ifBlank { "*/*" })
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(android.content.Intent.createChooser(intent, null))
+            }
+        }
     }
 
     Column(
@@ -678,10 +717,10 @@ private fun StorageFileList(
                         .fillMaxWidth()
                         .combinedClickable(
                             onClick = {
-                                if (hasAnySelection || !isPlayable) {
-                                    onToggleSelectFile(entry.fileId)
-                                } else {
-                                    onPlayAudioEntry(entry)
+                                when {
+                                    hasAnySelection -> onToggleSelectFile(entry.fileId)
+                                    isPlayable -> onPlayAudioEntry(entry)
+                                    else -> openFileSystemOrViewer(entry)
                                 }
                             },
                             onLongClick = { menuOpen = true }
