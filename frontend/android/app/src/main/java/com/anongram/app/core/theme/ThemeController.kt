@@ -10,22 +10,46 @@ import java.util.UUID
  * Работает как с готовыми пресетами, так и с генератором по цветовому кругу (`ThemeSpec`)
  * и пользовательским списком «Мои темы».
  */
-class ThemeController(private val repository: ThemeRepository) {
+class ThemeController(
+    private val repository: ThemeRepository,
+    initialSystemDark: Boolean = true
+) {
+
+    private var currentThemeId: String = repository.loadThemeId()
+    private var lastSystemDark: Boolean = initialSystemDark
 
     private val _customThemes = MutableStateFlow(repository.loadCustomThemes())
     val customThemes: StateFlow<List<SavedCustomTheme>> = _customThemes.asStateFlow()
 
-    private val _scheme = MutableStateFlow(resolveScheme(repository.loadThemeId(), _customThemes.value))
+    private val _scheme = MutableStateFlow(
+        resolveScheme(currentThemeId, _customThemes.value, lastSystemDark)
+    )
     val scheme: StateFlow<AnonGramScheme> = _scheme.asStateFlow()
 
+    fun isFollowingSystem(): Boolean =
+        currentThemeId == AnonGramThemes.SYSTEM_VIOLET_THEME_ID
+
+    fun updateSystemDark(isDark: Boolean) {
+        val changed = lastSystemDark != isDark
+        lastSystemDark = isDark
+        if (changed && isFollowingSystem()) {
+            _scheme.value = resolveScheme(currentThemeId, _customThemes.value, isDark)
+        }
+    }
+
+    fun resolveEffectiveScheme(isSystemDark: Boolean): AnonGramScheme =
+        resolveScheme(currentThemeId, _customThemes.value, isSystemDark)
+
     fun selectTheme(id: String) {
+        currentThemeId = id
         repository.saveThemeId(id)
-        _scheme.value = resolveScheme(id, _customThemes.value)
+        _scheme.value = resolveScheme(id, _customThemes.value, lastSystemDark)
     }
 
     /** Применяет конфигурацию из цветового круга/конструктора в реальном времени. */
     fun applyCustomSpec(spec: ThemeSpec, name: String = "Custom") {
         val codeId = "custom:${spec.encode()}"
+        currentThemeId = codeId
         repository.saveThemeId(codeId)
         _scheme.value = ThemePaletteEngine.buildScheme(
             id = codeId,
@@ -53,8 +77,8 @@ class ThemeController(private val repository: ThemeRepository) {
         val updated = _customThemes.value.filterNot { it.id == id }
         _customThemes.value = updated
         repository.saveCustomThemes(updated)
-        if (_scheme.value.id == id) {
-            selectTheme(AnonGramThemes.CyberStealth.id)
+        if (_scheme.value.id == id || currentThemeId == id) {
+            selectTheme(AnonGramThemes.SYSTEM_VIOLET_THEME_ID)
         }
     }
 
@@ -68,7 +92,14 @@ class ThemeController(private val repository: ThemeRepository) {
         return true
     }
 
-    private fun resolveScheme(id: String, saved: List<SavedCustomTheme>): AnonGramScheme {
+    private fun resolveScheme(
+        id: String,
+        saved: List<SavedCustomTheme>,
+        isSystemDark: Boolean
+    ): AnonGramScheme {
+        if (id == AnonGramThemes.SYSTEM_VIOLET_THEME_ID) {
+            return AnonGramThemes.resolveSystemViolet(isSystemDark)
+        }
         if (id.startsWith("saved:")) {
             saved.firstOrNull { it.id == id }?.let { item ->
                 return ThemePaletteEngine.buildScheme(
@@ -78,6 +109,6 @@ class ThemeController(private val repository: ThemeRepository) {
                 )
             }
         }
-        return AnonGramThemes.byId(id)
+        return AnonGramThemes.byId(id, isSystemDark)
     }
 }

@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AnonGram Shield Orb</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+    }
+
+    body {
+      display: grid;
+      place-items: center;
+    }
+
+    canvas {
+      display: block;
+      width: min(650px, 74vmin);
+      height: min(650px, 74vmin);
+      background: #000;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="orb"></canvas>
+
+  <script>
+    const canvas = document.getElementById("orb");
+    const gl = canvas.getContext("webgl", {
+      alpha: false,
+      antialias: true,
+      preserveDrawingBuffer: false
+    });
+
+    const vertexSource = `
+      precision highp float;
+      attribute vec2 a_position;
+      void main() {
+        gl_Position = vec4(a_position, 0.0, 1.0);
+      }
+    `;
+
+    const fragmentSource = `
+      precision highp float;
+
+      uniform vec2 vScreenSize;
+      uniform float vTime;
+      uniform float vScale;
+
+      uniform vec3 vColorBackground;
+      uniform vec3 vColor[6];
+      uniform vec3 vRotation[3];
+
+      uniform float vAudio[3];
+      uniform float vReact[3];
+
+      #define CIRCLE_WIDTH_BASE 0.8
+      #define CIRCLE_WIDTH_STEP 0.2
+
+      #define SPARK_STRENGTH_BASE 1.0
+      #define SPARK_STRENGTH_STEP 0.3
+
+      #define CIRCLE_RADIUS_BASE 0.95
+      #define CIRCLE_RADIUS_STEP 0.15
+
+      #define CIRCLE_OFFSET_BASE 0.0
+      #define CIRCLE_OFFSET_STEP 1.57
+
+      vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
+      vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+
+      float snoise3(vec3 v) {
+        const vec2 C = vec2(0.1666667, 0.3333333);
+        const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+
+        vec3 i = floor(v + dot(v, C.yyy));
+        vec3 x0 = v - i + dot(i, C.xxx);
+
+        vec3 g = step(x0.yzx, x0.xyz);
+        vec3 l = 1.0 - g;
+        vec3 i1 = min(g.xyz, l.zxy);
+        vec3 i2 = max(g.xyz, l.zxy);
+
+        vec3 x1 = x0 - i1 + 1.0 * C.xxx;
+        vec3 x2 = x0 - i2 + 2.0 * C.xxx;
+        vec3 x3 = x0 - 1.0 + 3.0 * C.xxx;
+
+        i = mod(i, 289.0);
+        vec4 p = permute(permute(permute(
+                   i.z + vec4(0.0, i1.z, i2.z, 1.0))
+                 + i.y + vec4(0.0, i1.y, i2.y, 1.0))
+                 + i.x + vec4(0.0, i1.x, i2.x, 1.0));
+
+        float n_ = 0.142857142857;
+        vec3 ns = n_ * D.wyz - D.xzx;
+
+        vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
+
+        vec4 x_ = floor(j * ns.z);
+        vec4 y_ = floor(j - 7.0 * x_);
+
+        vec4 x = x_ * ns.x + ns.yyyy;
+        vec4 y = y_ * ns.x + ns.yyyy;
+        vec4 h = 1.0 - abs(x) - abs(y);
+
+        vec4 b0 = vec4(x.xy, y.xy);
+        vec4 b1 = vec4(x.zw, y.zw);
+
+        vec4 s0 = floor(b0) * 2.0 + 1.0;
+        vec4 s1 = floor(b1) * 2.0 + 1.0;
+        vec4 sh = -step(h, vec4(0.0));
+
+        vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
+        vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
+
+        vec3 p0 = vec3(a0.xy, h.x);
+        vec3 p1 = vec3(a0.zw, h.y);
+        vec3 p2 = vec3(a1.xy, h.z);
+        vec3 p3 = vec3(a1.zw, h.w);
+
+        vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
+        p0 *= norm.x;
+        p1 *= norm.y;
+        p2 *= norm.z;
+        p3 *= norm.w;
+
+        vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
+        m = m * m;
+        return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+      }
+
+      float tri(in float x) { return abs(fract(x) - 0.5); }
+      vec3 tri3(in vec3 p) {
+        return vec3(
+          tri(p.z + tri(p.y * 20.0)),
+          tri(p.z + tri(p.x * 1.0)),
+          tri(p.y + tri(p.x * 1.0))
+        );
+      }
+
+      float triNoise3D(in vec3 p, in float spd) {
+        float z = 0.4;
+        float rz = 0.1;
+        vec3 bp = p;
+        for (float i = 0.0; i <= 4.0; i++) {
+          vec3 dg = tri3(bp * 0.01);
+          p += (dg + vTime * 0.1 * spd);
+          bp *= 4.0;
+          z *= 0.9;
+          p *= 1.6;
+          rz += (tri(p.z + tri(0.6 * p.x + 0.1 * tri(p.y)))) / z;
+        }
+        return smoothstep(0.0, 8.0, rz + sin(rz + sin(z) * 2.8) * 2.2);
+      }
+
+      vec2 rotate(vec2 p, float a) {
+        float s = sin(a);
+        float c = cos(a);
+        return vec2(p.x * c - p.y * s, p.x * s + p.y * c);
+      }
+
+      float light(float intensity, float attenuation, float dist) {
+        return intensity / (1.0 + dist + dist * attenuation);
+      }
+
+      // Радиус классического плавного щита в направлении dir —
+      // заменяет круговой length(uv) на форму щита прямо внутри формулы Орба.
+      float shieldRadius(vec2 dir) {
+        float ax = sqrt(dir.x * dir.x + 0.0012);
+        float dy = dir.y;
+        float b = 0.44 * ax - 0.28 * dy;
+        float tArc = -b + sqrt(b * b + 1.2656);
+        float tTop = 0.84 / max(dy + 0.16 * ax, 0.04);
+        float k = 0.13;
+        float h = max(k - abs(tArc - tTop), 0.0) / k;
+        return min(tArc, tTop) - h * h * k * 0.25;
+      }
+
+      float shieldMetric(vec2 p) {
+        float r = length(p);
+        if (r < 1e-4) return 0.0;
+        return r / shieldRadius(p / r);
+      }
+
+      vec4 makeNoiseBlob2(vec2 uv, vec3 color1, vec3 color2, float strength, float offset, float len) {
+        float n0 = snoise3(vec3(uv * 1.2 + offset, vTime * 0.5 + offset)) * 0.5 + 0.5;
+        float r0 = mix(0.0, 1.0, n0);
+        float d0 = abs(len - r0);
+        float v0 = smoothstep(r0 + 0.1 + (sin(vTime + offset) + 1.0), r0, len);
+
+        float v1 = light(0.15 * (1.0 + 1.5 * (-sin(vTime * 2.0 + offset * 0.5) * 0.5)) + 0.3 * strength, 10.0, d0);
+
+        vec3 col = mix(color1, color2, uv.y * 2.0);
+        col = col + v1;
+        col.rgb = clamp(col.rgb, 0.0, 1.0);
+        return vec4(col, v0);
+      }
+
+      vec4 makeBlob(
+        vec2 uv,
+        float blob,
+        vec3 color1,
+        vec3 color2,
+        float width,
+        float baseReaction,
+        float likeReaction,
+        float audioStrength,
+        float offset,
+        vec2 noiseOffset
+      ) {
+        vec2 warpedUv = uv * (1.0 - likeReaction * 0.5) + noiseOffset * 0.18;
+        float len = shieldMetric(uv);
+
+        float outerRadius = blob + width * 0.5 + baseReaction * (1.0 + max(likeReaction, audioStrength * 0.6) * 50.0 * baseReaction);
+        float strength = max(likeReaction, audioStrength);
+
+        vec4 noise = makeNoiseBlob2(warpedUv, color1, color2, strength, offset, len);
+        noise.a = mix(0.0, noise.a, smoothstep(outerRadius, 0.48, len));
+        noise.rgb += 0.6 * likeReaction * (1.0 - smoothstep(0.2, outerRadius * 0.8, len));
+
+        return noise;
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / vScreenSize.xy;
+
+        uv = uv * 2.0 - 1.0;
+        uv.y *= vScreenSize.y / min(vScreenSize.x, vScreenSize.y) / vScale;
+        uv.x *= vScreenSize.x / min(vScreenSize.x, vScreenSize.y) / vScale;
+
+        vec2 ruv = uv * 2.0;
+        float pa = atan(ruv.y, ruv.x);
+        float idx = (pa / 3.1415) / 2.0;
+
+        vec2 ruv1 = rotate(uv * 2.0, 3.1415);
+        float pa1 = atan(ruv1.y, ruv1.x);
+        float idx1 = (pa1 / 3.1415) / 2.0;
+        float idx21 = (pa1 / 3.1415 + 1.0) / 2.0 * 3.1415;
+
+        float spark = triNoise3D(vec3(idx, 0.0, 0.0), 0.1);
+        spark = mix(spark, triNoise3D(vec3(idx1, 0.0, idx1), 0.1), smoothstep(0.9, 1.0, sin(idx21)));
+        spark = spark * 0.2 + pow(spark, 10.0);
+        spark = smoothstep(0.0, spark, 0.3) * spark;
+
+        vec3 color = vColorBackground;
+        vec4 blobColor;
+        float floatIndex;
+        float radius;
+
+        float n0 = snoise3(vec3(uv * 1.2, vTime * 0.5));
+
+        for (int i = 0; i < 3; i++) {
+          floatIndex = float(i);
+          radius = CIRCLE_RADIUS_BASE - CIRCLE_RADIUS_STEP * floatIndex;
+          blobColor = makeBlob(
+            uv,
+            mix(radius, radius + 0.3, n0),
+            vColor[i],
+            vColor[i + 3],
+            CIRCLE_WIDTH_BASE - CIRCLE_WIDTH_STEP * floatIndex,
+            (SPARK_STRENGTH_BASE - SPARK_STRENGTH_STEP * floatIndex) * spark,
+            vReact[i],
+            vAudio[i],
+            CIRCLE_OFFSET_BASE + CIRCLE_OFFSET_STEP * floatIndex,
+            rotate(vRotation[i].xy, vTime * vRotation[i].z)
+          );
+
+          color = mix(color, blobColor.rgb, blobColor.a);
+        }
+
+        gl_FragColor = vec4(color, 1.0);
+      }
+    `;
+
+    function hslToRgb(h, s, l) {
+      const f = n => {
+        const k = (n + h / 30) % 12;
+        const a = s * Math.min(l, 1 - l);
+        return l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+      };
+      return [f(0), f(8), f(4)];
+    }
+
+    function compileShader(type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(shader));
+      }
+      return shader;
+    }
+
+    function createProgram() {
+      const program = gl.createProgram();
+      gl.attachShader(program, compileShader(gl.VERTEX_SHADER, vertexSource));
+      gl.attachShader(program, compileShader(gl.FRAGMENT_SHADER, fragmentSource));
+      gl.linkProgram(program);
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        throw new Error(gl.getProgramInfoLog(program));
+      }
+      return program;
+    }
+
+    if (!gl) {
+      document.body.textContent = "WebGL is not available in this browser.";
+    } else {
+      const program = createProgram();
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -1, -1, 1, -1, -1, 1,
+        -1,  1, 1, -1,  1, 1
+      ]), gl.STATIC_DRAW);
+
+      const posLoc = gl.getAttribLocation(program, "a_position");
+      const sizeLoc = gl.getUniformLocation(program, "vScreenSize");
+      const timeLoc = gl.getUniformLocation(program, "vTime");
+      const scaleLoc = gl.getUniformLocation(program, "vScale");
+      const bgLoc = gl.getUniformLocation(program, "vColorBackground");
+      const colorLoc = gl.getUniformLocation(program, "vColor");
+      const rotLoc = gl.getUniformLocation(program, "vRotation");
+      const audioLoc = gl.getUniformLocation(program, "vAudio");
+      const reactLoc = gl.getUniformLocation(program, "vReact");
+
+      gl.useProgram(program);
+      gl.enableVertexAttribArray(posLoc);
+      gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+      function resize() {
+        const size = Math.round(Math.min(650, Math.min(innerWidth, innerHeight) * 0.74));
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        canvas.width = Math.round(size * dpr);
+        canvas.height = Math.round(size * dpr);
+        canvas.style.width = `${size}px`;
+        canvas.style.height = `${size}px`;
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.uniform2f(sizeLoc, canvas.width, canvas.height);
+        gl.uniform1f(scaleLoc, innerWidth <= 720 ? 0.56 : 0.52);
+      }
+
+      addEventListener("resize", resize);
+      resize();
+
+      const colors = new Float32Array([
+        ...hslToRgb(290, 1, 0.5),
+        ...hslToRgb(300, 1, 0.5),
+        ...hslToRgb(50, 1, 0.5),
+        ...hslToRgb(325, 1, 0.5),
+        ...hslToRgb(320, 1, 0.5),
+        ...hslToRgb(50, 1, 0.5)
+      ]);
+
+      const rotations = new Float32Array([
+        -0.3,  0.3,  0.2,
+        -0.3, -0.3, -0.2,
+        -0.3, -0.3,  0.2
+      ]);
+
+      let react = [0, 0, 0];
+      let lastLike = performance.now();
+      let orbTime = Math.floor(3600 * Math.random());
+      let prev = performance.now();
+
+      function frame(now) {
+        const dt = Math.min(now - prev, 50);
+        prev = now;
+        const t = now * 0.001;
+        orbTime = (orbTime + 0.72 * dt / 1000) % 86400;
+
+        if (now - lastLike > 4200) {
+          lastLike = now;
+        }
+        const sinceLike = (now - lastLike) / 1000;
+        const pulseLayer = d => (d >= 0 && d < 0.85 ? Math.sin((d / 0.85) * Math.PI) * 0.7 : 0);
+        react[0] = pulseLayer(sinceLike);
+        react[1] = pulseLayer(sinceLike - 0.1);
+        react[2] = pulseLayer(sinceLike - 0.15);
+
+        const low = 0.45 + 0.35 * Math.sin(t * 1.6) ** 2;
+        const mid = 0.25 + 0.25 * Math.sin(t * 2.1 + 1.4) ** 2;
+        const high = 0.15 + 0.22 * Math.sin(t * 3.4 + 2.1) ** 2;
+
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniform1f(timeLoc, orbTime);
+        gl.uniform3f(bgLoc, 0, 0, 0);
+        gl.uniform3fv(colorLoc, colors);
+        gl.uniform3fv(rotLoc, rotations);
+        gl.uniform1fv(audioLoc, new Float32Array([low, mid, high]));
+        gl.uniform1fv(reactLoc, new Float32Array(react));
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+        requestAnimationFrame(frame);
+      }
+
+      requestAnimationFrame(frame);
+    }
+  </script>
+</body>
+</html>

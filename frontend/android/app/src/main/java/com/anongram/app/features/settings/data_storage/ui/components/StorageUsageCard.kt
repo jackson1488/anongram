@@ -21,15 +21,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
+import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.settings.data_storage.data.StorageStats
 import com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+import com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n
 
 /**
  * Карточка реальной статистики кэша, локальных данных и их очистки.
@@ -44,6 +45,7 @@ fun StorageUsageCard(
     val scheme = LocalAnonGramScheme.current
     val lang by LanguageSettingsStore.language.collectAsState()
     val isRu = lang == AppLanguage.RU
+    val strings = DataStorageI18n.current
 
     val cacheFormatted = StorageUsageManager.formatSize(stats.cacheBytes, isRu)
     val dataFormatted = StorageUsageManager.formatSize(stats.dataBytes, isRu)
@@ -67,7 +69,7 @@ fun StorageUsageCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isRu) "Кэш медиа и файлов" else "Media & file cache",
+                text = strings.mediaCacheLabel,
                 color = scheme.textPrimary,
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold
@@ -88,7 +90,7 @@ fun StorageUsageCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isRu) "Локальная база и настройки" else "Local database & settings",
+                text = strings.localDbLabel,
                 color = scheme.textSecondary,
                 fontSize = 13.5.sp
             )
@@ -126,7 +128,7 @@ fun StorageUsageCard(
                 .height(46.dp)
         ) {
             Text(
-                text = if (isRu) "Очистить кэш ($cacheFormatted)" else "Clear cache ($cacheFormatted)",
+                text = strings.clearCacheAction(cacheFormatted),
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -136,16 +138,16 @@ fun StorageUsageCard(
             OutlinedButton(
                 onClick = onClearAllData,
                 colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = Color(0xFFEF4444)
+                    contentColor = CrimsonKillSwitch
                 ),
-                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x66EF4444)),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CrimsonKillSwitch.copy(alpha = 0.40f)),
                 shape = RoundedCornerShape(22.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(46.dp)
             ) {
                 Text(
-                    text = if (isRu) "Очистить все локальные данные" else "Clear all local data",
+                    text = strings.clearAllLocalDataAction,
                     fontWeight = FontWeight.SemiBold
                 )
             }

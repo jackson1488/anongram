@@ -38,11 +38,16 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.security.MessageDigest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,7 +100,21 @@ fun MyQrCodeScreen(
     val strings = remember(currentLanguage) { QrI18n.forLanguage(currentLanguage) }
 
     val cleanHandle = handle.removePrefix("@").uppercase()
-    val qrPayload = "anongram://user?handle=$cleanHandle"
+    var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(1_000L)
+            val next = System.currentTimeMillis() / 10_000L
+            if (next != rotSlot) rotSlot = next
+        }
+    }
+    val rotHash = remember(publicKeyHex, rotSlot) {
+        MessageDigest.getInstance("SHA-256")
+            .digest("$publicKeyHex:$rotSlot".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(10)
+    }
+    val qrPayload = "anongram://user?id=$publicKeyHex&handle=$cleanHandle&ts=${rotSlot * 10}&rot=$rotHash"
 
     // Загрузка сохранённого пользователем цвета из хранилища (не сбрасывается при перезаходе)
     var selectedTheme by remember { mutableStateOf<QrThemeItem>(QrThemePalette.getSavedTheme(context)) }

@@ -9,7 +9,10 @@ data class Contact(
     val name: String,
     val fingerprint: String,
     val isOnline: Boolean = false,
-    val isSasVerified: Boolean = false
+    val isSasVerified: Boolean = false,
+    val handle: String? = null,
+    val bio: String? = null,
+    val publicIdHex: String = ""
 ) {
     val monogram: String
         get() = name.split(" ")

@@ -54,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,9 +88,9 @@ import com.anongram.app.core.db.KeystoreDbKeyProvider
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.theme.rememberRainbowBorderBrush
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
-import com.anongram.app.features.auth.ui.welcome.WelcomeShieldAnimation
 import com.anongram.app.features.settings.security.data.PasscodeStore
 import com.anongram.app.features.settings.security.data.PasscodeType
 import kotlinx.coroutines.Dispatchers
@@ -119,7 +120,9 @@ fun PasscodeLockOverlay(
     hasWindowFocus: Boolean = true,
     onSuccess: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    skipActionText: String? = null,
+    onSkip: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -172,6 +175,7 @@ fun PasscodeLockOverlay(
     var firstStepPasscode by remember { mutableStateOf<String?>(null) }
     var input by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var errorPulseCount by remember { mutableIntStateOf(0) }
 
     val bruteForceEnabled = remember(mode) {
         mode == PasscodeScreenMode.UNLOCK && PasscodeStore.isBruteForceEnabled(context)
@@ -313,6 +317,7 @@ fun PasscodeLockOverlay(
                 }
                 input = ""
                 errorText = if (isRu) "Неверный код-пароль" else "Incorrect passcode"
+                errorPulseCount += 1
             }
         } else if (mode == PasscodeScreenMode.CREATE && firstStepPasscode != null) {
             val target = firstStepPasscode!!
@@ -329,6 +334,7 @@ fun PasscodeLockOverlay(
                 input = ""
                 firstStepPasscode = null
                 errorText = if (isRu) "Не совпадает, введите заново" else "Does not match, enter again"
+                errorPulseCount += 1
             }
         }
     }
@@ -363,6 +369,7 @@ fun PasscodeLockOverlay(
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     input = ""
                     errorText = if (isRu) "Неверный код-пароль" else "Incorrect passcode"
+                    errorPulseCount += 1
                 }
             }
             return
@@ -371,6 +378,7 @@ fun PasscodeLockOverlay(
         if (firstStepPasscode == null) {
             if (current.isEmpty()) {
                 errorText = if (isRu) "Введите хотя бы 1 символ" else "Enter at least 1 character"
+                errorPulseCount += 1
                 return
             }
             firstStepPasscode = current
@@ -390,6 +398,7 @@ fun PasscodeLockOverlay(
                 input = ""
                 firstStepPasscode = null
                 errorText = if (isRu) "Не совпадает, попробуйте снова" else "Does not match, try again"
+                errorPulseCount += 1
             }
         }
     }
@@ -422,9 +431,11 @@ fun PasscodeLockOverlay(
                     }
                 )
         ) {
+            val orbPalette = remember(scheme) { ShieldOrbPaletteResolver.resolve(scheme) }
+            val rainbowBorderBrush = rememberRainbowBorderBrush(scheme)
+
             AnimatedLockShaderBackground(
-                accent = scheme.accent,
-                accentSoft = scheme.accentSoft,
+                orbPalette = orbPalette,
                 background = scheme.background
             )
 
@@ -451,9 +462,28 @@ fun PasscodeLockOverlay(
                         )
                     }
                 }
+                Spacer(modifier = Modifier.weight(1f))
+                if (!skipActionText.isNullOrBlank() && onSkip != null) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 8.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.card)
+                            .border(1.dp, scheme.islandBorder, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onSkip)
+                    ) {
+                        Text(
+                            text = skipActionText,
+                            color = scheme.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
             }
 
-            Spacer(modifier = Modifier.weight(0.4f))
+            Spacer(modifier = Modifier.weight(0.28f))
 
             Column(
                 modifier = Modifier
@@ -461,9 +491,13 @@ fun PasscodeLockOverlay(
                     .padding(horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                WelcomeShieldAnimation(size = 76.dp)
+                ShieldOrbView(
+                    size = 132.dp,
+                    pulseCount = input.length,
+                    errorCount = errorPulseCount
+                )
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
                     text = title,
@@ -557,10 +591,14 @@ fun PasscodeLockOverlay(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(scheme.card.copy(alpha = 0.85f))
-                                .border(
-                                    width = 1.dp,
-                                    color = if (errorText != null) Color(0xFFEF4444) else scheme.islandBorder,
-                                    shape = RoundedCornerShape(22.dp)
+                                .then(
+                                    if (errorText != null) {
+                                        Modifier.border(1.dp, Color(0xFFEF4444), RoundedCornerShape(22.dp))
+                                    } else if (scheme.isRainbow) {
+                                        Modifier.border(1.2.dp, rainbowBorderBrush, RoundedCornerShape(22.dp))
+                                    } else {
+                                        Modifier.border(1.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                                    }
                                 )
                                 .padding(horizontal = 18.dp, vertical = 14.dp),
                             contentAlignment = Alignment.Center
@@ -611,7 +649,7 @@ fun PasscodeLockOverlay(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.45f))
+            Spacer(modifier = Modifier.weight(0.32f))
 
             if (selectedType == PasscodeType.PIN) {
                 CustomNumericKeypad(
@@ -755,8 +793,7 @@ private fun AnimatedBlueBiometricButton(
 
 @Composable
 private fun AnimatedLockShaderBackground(
-    accent: Color,
-    accentSoft: Color,
+    orbPalette: ShieldOrbPalette,
     background: Color
 ) {
     val transition = rememberInfiniteTransition(label = "lock_bg")
@@ -773,9 +810,33 @@ private fun AnimatedLockShaderBackground(
         drawRect(color = background)
         val c1 = Offset(size.width * (0.3f + 0.18f * cos(phase)), size.height * (0.25f + 0.12f * sin(phase)))
         val c2 = Offset(size.width * (0.72f - 0.16f * sin(phase)), size.height * (0.72f - 0.14f * cos(phase)))
+
+        val (glow1, glow2) = when {
+            orbPalette.isRainbow -> {
+                val spec = ShieldOrbPaletteResolver.rainbowSpectrum
+                val idx = ((phase / (Math.PI * 2.0)) * spec.size).toInt().mod(spec.size)
+                val nextIdx = (idx + 3) % spec.size
+                spec[idx].copy(alpha = if (orbPalette.isLight) 0.16f else 0.24f) to
+                    spec[nextIdx].copy(alpha = if (orbPalette.isLight) 0.14f else 0.22f)
+            }
+            orbPalette.isMonochromeYinYang -> {
+                if (orbPalette.isLight) {
+                    Color(0xFF0F172A).copy(alpha = 0.06f) to Color(0xFF94A3B8).copy(alpha = 0.10f)
+                } else {
+                    Color.White.copy(alpha = 0.08f) to Color.White.copy(alpha = 0.04f)
+                }
+            }
+            orbPalette.isLight -> {
+                orbPalette.pairPrimary.copy(alpha = 0.15f) to orbPalette.pairSecondary.copy(alpha = 0.14f)
+            }
+            else -> {
+                orbPalette.pairPrimary.copy(alpha = 0.22f) to orbPalette.pairSecondary.copy(alpha = 0.20f)
+            }
+        }
+
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = 0.22f), Color.Transparent),
+                colors = listOf(glow1, Color.Transparent),
                 center = c1,
                 radius = size.minDimension * 0.72f
             ),
@@ -784,7 +845,7 @@ private fun AnimatedLockShaderBackground(
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(accentSoft.copy(alpha = 0.55f), Color.Transparent),
+                colors = listOf(glow2, Color.Transparent),
                 center = c2,
                 radius = size.minDimension * 0.65f
             ),

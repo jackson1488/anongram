@@ -35,7 +35,7 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
  */
 @Composable
 internal fun AddContactCard(
-    onOpenQr: () -> Unit,
+    onOpenQr: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onAddNewContact: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -53,7 +53,7 @@ internal fun AddContactCard(
     ) {
         if (onAddNewContact != null) {
             AddContactRow(
-                icon = androidx.compose.material.icons.Icons.Outlined.PersonAdd,
+                icon = Icons.Outlined.PersonAdd,
                 title = "Добавить контакт",
                 subtitle = "Создать контакт вручную",
                 accent = scheme.accent,
@@ -61,17 +61,10 @@ internal fun AddContactCard(
             )
         }
         AddContactRow(
-            icon = Icons.Outlined.QrCode2,
-            title = "Добавить по QR-коду",
-            subtitle = "Наведите камеру на QR собеседника",
-            accent = scheme.accent,
-            onClick = onOpenQr
-        )
-        AddContactRow(
             icon = Icons.Outlined.Search,
-            title = "Найти по отпечатку",
-            subtitle = "Поиск среди известных ключей",
-            accent = scheme.accentDim,
+            title = "Поиск по серверу",
+            subtitle = "Найти по @handle или Public ID",
+            accent = scheme.accent,
             onClick = onOpenSearch
         )
     }

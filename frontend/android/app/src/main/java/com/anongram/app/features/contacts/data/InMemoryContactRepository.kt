@@ -1,36 +1,102 @@
 package com.anongram.app.features.contacts.data
 
+import android.content.Context
 import com.anongram.app.features.contacts.common.Contact
+import com.anongram.app.features.settings.dev.data.DevModeStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
-/** Демо-набор контактов pre-bridge этапа. */
+/**
+ * Локальное хранилище контактов пользователя (без предзаполненных фейковых персонажей).
+ * На старте список пуст; контакты добавляются вручную, через поиск на сервере или по QR-коду.
+ */
 class InMemoryContactRepository : ContactRepository {
 
-    private val contacts = listOf(
-        Contact(
-            id = "c1",
-            name = "Алиса",
-            fingerprint = "0x4D9F…88E1",
-            isOnline = true,
-            isSasVerified = true
-        ),
-        Contact(
-            id = "c2",
-            name = "Боб",
-            fingerprint = "0x1B77…D3A0",
-            isSasVerified = true
-        ),
-        Contact(
-            id = "c3",
-            name = "Вера Криптон",
-            fingerprint = "0xA50C…12F7",
-            isOnline = true
-        ),
-        Contact(
-            id = "c4",
-            name = "Дельта",
-            fingerprint = "0x77E0…B4A9"
-        )
-    )
+    companion object {
+        private const val PREFS = "anongram_contacts_store"
+        private const val KEY_JSON = "contacts_json"
+        private val sharedLock = Any()
+        private val sharedContacts = mutableListOf<Contact>()
+        private val _contactsFlow = MutableStateFlow<List<Contact>>(emptyList())
+        val contactsFlow: StateFlow<List<Contact>> = _contactsFlow.asStateFlow()
+        @Volatile
+        private var loadedFromPrefs = false
 
-    override suspend fun loadContacts(): List<Contact> = contacts
+        private fun ensureLoaded() {
+            if (loadedFromPrefs) return
+            val ctx = DevModeStore.getAppContextOrNull() ?: return
+            synchronized(sharedLock) {
+                if (loadedFromPrefs) return
+                val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getString(KEY_JSON, null)
+                if (!raw.isNullOrBlank()) {
+                    runCatching {
+                        val arr = JSONArray(raw)
+                        sharedContacts.clear()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            sharedContacts += Contact(
+                                id = obj.optString("id"),
+                                name = obj.optString("name"),
+                                fingerprint = obj.optString("fingerprint"),
+                                isOnline = obj.optBoolean("isOnline", false),
+                                isSasVerified = obj.optBoolean("isSasVerified", false),
+                                handle = obj.optString("handle").takeIf { it.isNotBlank() },
+                                bio = obj.optString("bio").takeIf { it.isNotBlank() },
+                                publicIdHex = obj.optString("publicIdHex", "")
+                            )
+                        }
+                    }
+                }
+                _contactsFlow.value = sharedContacts.toList()
+                loadedFromPrefs = true
+            }
+        }
+
+        fun upsertSavedContact(contact: Contact) {
+            ensureLoaded()
+            synchronized(sharedLock) {
+                val idx = sharedContacts.indexOfFirst {
+                    (contact.publicIdHex.isNotBlank() && it.publicIdHex.equals(contact.publicIdHex, ignoreCase = true)) ||
+                        it.fingerprint.equals(contact.fingerprint, ignoreCase = true) ||
+                        it.id == contact.id
+                }
+                if (idx >= 0) {
+                    sharedContacts[idx] = contact
+                } else {
+                    sharedContacts.add(0, contact)
+                }
+                persistLocked()
+                _contactsFlow.value = sharedContacts.toList()
+            }
+        }
+
+        private fun persistLocked() {
+            val ctx = DevModeStore.getAppContextOrNull() ?: return
+            val arr = JSONArray()
+            sharedContacts.forEach { c ->
+                arr.put(
+                    JSONObject()
+                        .put("id", c.id)
+                        .put("name", c.name)
+                        .put("fingerprint", c.fingerprint)
+                        .put("isOnline", c.isOnline)
+                        .put("isSasVerified", c.isSasVerified)
+                        .put("handle", c.handle.orEmpty())
+                        .put("bio", c.bio.orEmpty())
+                        .put("publicIdHex", c.publicIdHex)
+                )
+            }
+            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_JSON, arr.toString()).apply()
+        }
+    }
+
+    override suspend fun loadContacts(): List<Contact> {
+        ensureLoaded()
+        return synchronized(sharedLock) { sharedContacts.toList() }
+    }
 }

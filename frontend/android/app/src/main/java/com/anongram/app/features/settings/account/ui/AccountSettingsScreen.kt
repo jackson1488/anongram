@@ -34,10 +34,12 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Cake
 import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -88,18 +90,25 @@ fun AccountSettingsScreen(
     onBack: () -> Unit,
     onLogout: (() -> Unit)? = null,
     initialBio: String? = null,
-    onProfileMetaSaved: (() -> Unit)? = null
+    onProfileMetaSaved: (() -> Unit)? = null,
+    onBurnAccountForever: (((Result<Unit>) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val strings = ProfileI18n.current
     val appLanguage by LanguageSettingsStore.language.collectAsState()
     val isRu = appLanguage == AppLanguage.RU
+    val dangerStrings = remember(isRu) { AccountDangerI18n.forLanguage(isRu) }
 
     val prefs = remember {
         context.applicationContext.getSharedPreferences("anongram_profile_meta", Context.MODE_PRIVATE)
     }
-    val identity = remember { KeystoreVault(context).loadIdentity() }
+    val vault = remember { KeystoreVault(context) }
+    val identity = remember { vault.loadIdentity() }
+    val isMasterDevice = remember { vault.isMasterDevice() }
+    val vaultHandle = remember {
+        identity?.handle?.takeIf { it.isNotBlank() } ?: vault.loadHandle()?.takeIf { it.isNotBlank() }
+    }
     val rawPublicId = identity?.publicId ?: "0x4D9F88E1A7C2"
     val displayPublicId = if (rawPublicId.length >= 14) {
         "0x${rawPublicId.take(6)}…${rawPublicId.takeLast(6)}"
@@ -118,7 +127,7 @@ fun AccountSettingsScreen(
     var firstName by remember { mutableStateOf(prefs.getString("first_name", null) ?: initialParts.first) }
     var lastName by remember { mutableStateOf(prefs.getString("last_name", null) ?: initialParts.second) }
     var handle by remember {
-        mutableStateOf((prefs.getString("handle", null) ?: initialHandle).removePrefix("@"))
+        mutableStateOf((prefs.getString("handle", null) ?: vaultHandle ?: initialHandle).removePrefix("@"))
     }
     var bio by remember {
         mutableStateOf(prefs.getString("bio", null) ?: initialBio ?: "")
@@ -131,6 +140,8 @@ fun AccountSettingsScreen(
     var showUsernameEditor by remember { mutableStateOf(false) }
     var showBirthdaySheet by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
+    var burnConfirmStep by remember { mutableStateOf(0) }
+    var isBurningAccount by remember { mutableStateOf(false) }
     var bannerText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(bannerText) {
@@ -343,11 +354,16 @@ fun AccountSettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
 
+                        val idSubtitle = if (!vaultHandle.isNullOrBlank()) {
+                            "${strings.accountIdSubtitle} • @${vaultHandle.removePrefix("@")}"
+                        } else {
+                            strings.accountIdSubtitle
+                        }
                         AccountInfoRow(
                             icon = Icons.Outlined.Key,
                             iconBg = Color(0xFF34C759),
                             title = displayPublicId,
-                            subtitle = strings.accountIdSubtitle,
+                            subtitle = idSubtitle,
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("AnonGram ID", rawPublicId))
@@ -377,14 +393,14 @@ fun AccountSettingsScreen(
                         )
                     }
 
-                    // 4. Кнопка «Выход» внизу
+                    // 4. Кнопка «Выйти с устройства» внизу
                     if (onLogout != null) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(RoundedCornerShape(24.dp))
                                 .background(scheme.card)
-                                .border(0.8.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .border(0.8.dp, scheme.cardBorder, RoundedCornerShape(24.dp))
                                 .clickable { showLogoutDialog = true }
                                 .padding(horizontal = 16.dp, vertical = 15.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -397,11 +413,69 @@ fun AccountSettingsScreen(
                                 modifier = Modifier.size(22.dp)
                             )
                             Text(
-                                text = strings.logout,
+                                text = dangerStrings.logoutAction,
                                 color = CrimsonKillSwitch,
                                 fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Medium
                             )
+                        }
+                    }
+
+                    // 5. Капсула «Удалить аккаунт навсегда» (активна только на Мастер-устройстве)
+                    if (onBurnAccountForever != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(
+                                    if (isMasterDevice) CrimsonKillSwitch.copy(alpha = 0.12f)
+                                    else scheme.card
+                                )
+                                .border(
+                                    1.dp,
+                                    if (isMasterDevice) CrimsonKillSwitch.copy(alpha = 0.45f)
+                                    else scheme.cardBorder,
+                                    RoundedCornerShape(24.dp)
+                                )
+                                .clickable(enabled = !isBurningAccount) {
+                                    if (isMasterDevice) {
+                                        burnConfirmStep = 1
+                                    } else {
+                                        bannerText = dangerStrings.burnSubtitleLinked
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (isBurningAccount) {
+                                CircularProgressIndicator(
+                                    color = CrimsonKillSwitch,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteForever,
+                                    contentDescription = null,
+                                    tint = if (isMasterDevice) CrimsonKillSwitch else scheme.textMuted,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isBurningAccount) dangerStrings.burnInProgress else dangerStrings.burnTitle,
+                                    color = if (isMasterDevice) CrimsonKillSwitch else scheme.textMuted,
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (isMasterDevice) dangerStrings.burnSubtitleMaster else dangerStrings.burnSubtitleLinked,
+                                    color = if (isMasterDevice) scheme.textSecondary else scheme.textMuted,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -452,9 +526,10 @@ fun AccountSettingsScreen(
                 AlertDialog(
                     onDismissRequest = { showLogoutDialog = false },
                     containerColor = scheme.card,
+                    shape = RoundedCornerShape(24.dp),
                     title = {
                         Text(
-                            text = if (isRu) "Выйти из аккаунта?" else "Log out?",
+                            text = dangerStrings.logoutDialogTitle,
                             color = scheme.textPrimary,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.Bold
@@ -462,11 +537,7 @@ fun AccountSettingsScreen(
                     },
                     text = {
                         Text(
-                            text = if (isRu) {
-                                "Локальные криптографические ключи и сеанс на этом устройстве будут очищены."
-                            } else {
-                                "Local cryptographic keys and session on this device will be cleared."
-                            },
+                            text = dangerStrings.logoutDialogBody,
                             color = scheme.textSecondary,
                             fontSize = 14.5.sp
                         )
@@ -479,17 +550,114 @@ fun AccountSettingsScreen(
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = CrimsonKillSwitch,
-                                contentColor = Color.White
+                                contentColor = scheme.onAccent
                             ),
-                            shape = RoundedCornerShape(20.dp)
+                            shape = RoundedCornerShape(22.dp)
                         ) {
-                            Text(text = strings.logout, fontWeight = FontWeight.SemiBold)
+                            Text(text = dangerStrings.logoutAction, fontWeight = FontWeight.SemiBold)
                         }
                     },
                     dismissButton = {
                         TextButton(
                             onClick = { showLogoutDialog = false },
-                            shape = RoundedCornerShape(20.dp)
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Text(text = strings.cancel, color = scheme.textPrimary)
+                        }
+                    }
+                )
+            }
+
+            // Двойное подтверждение безвозвратного удаления аккаунта (только Мастер-устройство)
+            if (burnConfirmStep == 1 && onBurnAccountForever != null) {
+                AlertDialog(
+                    onDismissRequest = { burnConfirmStep = 0 },
+                    containerColor = scheme.card,
+                    shape = RoundedCornerShape(24.dp),
+                    title = {
+                        Text(
+                            text = dangerStrings.burnStep1Title,
+                            color = scheme.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = dangerStrings.burnStep1Body,
+                            color = scheme.textSecondary,
+                            fontSize = 14.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = { burnConfirmStep = 2 },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CrimsonKillSwitch,
+                                contentColor = scheme.onAccent
+                            ),
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Text(text = dangerStrings.burnContinue, fontWeight = FontWeight.SemiBold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { burnConfirmStep = 0 },
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Text(text = strings.cancel, color = scheme.textPrimary)
+                        }
+                    }
+                )
+            }
+
+            if (burnConfirmStep == 2 && onBurnAccountForever != null) {
+                AlertDialog(
+                    onDismissRequest = { if (!isBurningAccount) burnConfirmStep = 0 },
+                    containerColor = scheme.card,
+                    shape = RoundedCornerShape(24.dp),
+                    title = {
+                        Text(
+                            text = dangerStrings.burnStep2Title,
+                            color = CrimsonKillSwitch,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = dangerStrings.burnStep2Body,
+                            color = scheme.textSecondary,
+                            fontSize = 14.sp
+                        )
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                burnConfirmStep = 0
+                                isBurningAccount = true
+                                onBurnAccountForever { result ->
+                                    isBurningAccount = false
+                                    result.onFailure { err ->
+                                        val msg = err.message?.takeIf { it.isNotBlank() } ?: ""
+                                        bannerText = "${dangerStrings.burnFailedPrefix}$msg".trim()
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CrimsonKillSwitch,
+                                contentColor = scheme.onAccent
+                            ),
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Text(text = dangerStrings.burnConfirmAction, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { burnConfirmStep = 0 },
+                            shape = RoundedCornerShape(22.dp)
                         ) {
                             Text(text = strings.cancel, color = scheme.textPrimary)
                         }
@@ -610,4 +778,59 @@ private fun AccountInfoRow(
             )
         }
     }
+}
+
+private data class AccountDangerStrings(
+    val logoutAction: String,
+    val logoutDialogTitle: String,
+    val logoutDialogBody: String,
+    val burnTitle: String,
+    val burnSubtitleMaster: String,
+    val burnSubtitleLinked: String,
+    val burnStep1Title: String,
+    val burnStep1Body: String,
+    val burnContinue: String,
+    val burnStep2Title: String,
+    val burnStep2Body: String,
+    val burnConfirmAction: String,
+    val burnInProgress: String,
+    val burnFailedPrefix: String
+)
+
+private object AccountDangerI18n {
+    private val ru = AccountDangerStrings(
+        logoutAction = "Выйти с устройства",
+        logoutDialogTitle = "Выйти с устройства?",
+        logoutDialogBody = "Локальные криптографические ключи и сеанс на этом устройстве будут очищены. Аккаунт останется на сервере.",
+        burnTitle = "Удалить аккаунт навсегда",
+        burnSubtitleMaster = "Безвозвратно уничтожить аккаунт и данные на сервере",
+        burnSubtitleLinked = "Удаление аккаунта доступно только на Мастер-устройстве",
+        burnStep1Title = "Удалить аккаунт навсегда?",
+        burnStep1Body = "Ваш профиль, контакты и зашифрованный Passport Blob будут безвозвратно удалены с сервера. Восстановить аккаунт даже по seed-фразе из 24 слов будет невозможно.",
+        burnContinue = "Продолжить",
+        burnStep2Title = "Окончательное подтверждение",
+        burnStep2Body = "Это действие нельзя отменить. Нажмите «Уничтожить навсегда», чтобы полностью стереть аккаунт.",
+        burnConfirmAction = "Уничтожить навсегда",
+        burnInProgress = "Удаление аккаунта...",
+        burnFailedPrefix = "Ошибка удаления: "
+    )
+
+    private val en = AccountDangerStrings(
+        logoutAction = "Log out from this device",
+        logoutDialogTitle = "Log out from this device?",
+        logoutDialogBody = "Local cryptographic keys and session on this device will be cleared. Your account remains on the server.",
+        burnTitle = "Delete account forever",
+        burnSubtitleMaster = "Permanently destroy account and server data",
+        burnSubtitleLinked = "Only available on the Master Device",
+        burnStep1Title = "Delete account forever?",
+        burnStep1Body = "Your profile, contacts, and encrypted Passport Blob will be permanently erased from the server. Recovery via your 24-word seed phrase will no longer be possible.",
+        burnContinue = "Continue",
+        burnStep2Title = "Final confirmation",
+        burnStep2Body = "This action is irreversible. Tap \"Destroy forever\" to erase your account completely.",
+        burnConfirmAction = "Destroy forever",
+        burnInProgress = "Deleting account...",
+        burnFailedPrefix = "Deletion failed: "
+    )
+
+    fun forLanguage(isRu: Boolean): AccountDangerStrings = if (isRu) ru else en
 }

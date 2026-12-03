@@ -1,6 +1,9 @@
 package com.anongram.app.features.settings.data_storage.data
 
 import android.content.Context
+import com.anongram.app.core.theme.AnonGramThemes
+import com.anongram.app.core.theme.SharedPrefsThemeRepository
+import com.anongram.app.features.auth.data.wipe.AccountWipeManager
 import java.io.File
 
 data class StorageStats(
@@ -44,6 +47,9 @@ object StorageUsageManager {
 
     fun clearAllLocalData(context: Context): StorageStats {
         val appContext = context.applicationContext
+        // Полная локальная очистка (БД, ключи AndroidKeyStore, PasscodeStore, медиа, prefs)
+        // без удаления аккаунта на сервере (/api/v1/account/burn не вызывается).
+        AccountWipeManager.wipeDeviceLocally(appContext)
         clearCache(appContext)
         appContext.filesDir?.let { deleteChildren(it) }
         appContext.getExternalFilesDir(null)?.let { deleteChildren(it) }
@@ -61,6 +67,7 @@ object StorageUsageManager {
             }
             deleteChildren(prefsDir)
         }
+        SharedPrefsThemeRepository(appContext).saveThemeId(AnonGramThemes.SYSTEM_VIOLET_THEME_ID)
         return calculateUsage(appContext)
     }
 

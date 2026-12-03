@@ -1,0 +1,506 @@
+package com.anongram.app.features.auth.data.remote
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+/**
+ * Исключение HTTP API с кодом статуса и очищенным кодом ошибки сервера.
+ */
+class HttpApiException(
+    val statusCode: Int,
+    override val message: String
+) : Exception(message)
+
+/**
+ * Результат проверки существования аккаунта по логину (`@handle`) или `Public Key`.
+ */
+data class AccountLookupResult(
+    val exists: Boolean,
+    val burned: Boolean = false,
+    val publicId: String? = null,
+    val handle: String? = null
+)
+
+/**
+ * Клиент REST API авторизации, регистрации, поиска, QR device-link и управления устройствами.
+ * Все пути, параметры и JSON-поля строго синхронизированы с `backend-rust`.
+ */
+object AuthRemoteApi {
+
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 15_000
+
+    fun isNetworkFailure(throwable: Throwable?): Boolean {
+        var cur = throwable
+        while (cur != null) {
+            if (cur is IOException) return true
+            if (cur is HttpApiException && cur.statusCode >= 500) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
+    suspend fun fetchChallenge(
+        context: Context,
+        publicId: String,
+        action: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val path = "/api/v1/auth/challenge?publicId=${urlEncode(publicId)}&action=${urlEncode(action)}"
+        getJson(context, path).mapCatching { json ->
+            json.optString("nonce", "").ifBlank {
+                throw IllegalStateException("missing_nonce")
+            }
+        }
+    }
+
+    suspend fun checkHandle(
+        context: Context,
+        normalizedHandle: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        getJson(context, "/api/v1/handle/check?handle=${urlEncode(normalizedHandle)}")
+    }
+
+    suspend fun searchDirectory(
+        context: Context,
+        query: String
+    ): Result<JSONArray> = withContext(Dispatchers.IO) {
+        getJson(context, "/api/v1/search?q=${urlEncode(query)}").map { json ->
+            json.optJSONArray("results") ?: JSONArray()
+        }
+    }
+
+    suspend fun resolveKey(
+        context: Context,
+        keyOrId: String
+    ): Result<AccountLookupResult> = withContext(Dispatchers.IO) {
+        val res = getJson(context, "/api/v1/account/resolve-key?key=${urlEncode(keyOrId)}")
+        res.fold(
+            onSuccess = { json ->
+                Result.success(
+                    AccountLookupResult(
+                        exists = json.optBoolean("exists", true),
+                        burned = false,
+                        publicId = json.optString("publicId", "").ifBlank { null }
+                    )
+                )
+            },
+            onFailure = { err ->
+                when {
+                    err is HttpApiException && err.statusCode == 404 ->
+                        Result.success(AccountLookupResult(exists = false))
+                    err is HttpApiException && err.statusCode == 410 ->
+                        Result.success(AccountLookupResult(exists = false, burned = true))
+                    else -> Result.failure(err)
+                }
+            }
+        )
+    }
+
+    suspend fun lookupAccountByLogin(
+        context: Context,
+        loginInput: String
+    ): Result<AccountLookupResult> = withContext(Dispatchers.IO) {
+        val clean = loginInput.trim()
+        if (clean.isEmpty()) return@withContext Result.success(AccountLookupResult(exists = false))
+
+        val strippedHex = clean.removePrefix("0x").removePrefix("0X")
+        val looksLikeHex = strippedHex.length >= 16 && strippedHex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+        if (looksLikeHex && !clean.startsWith("@")) {
+            val resolved = resolveKey(context, strippedHex.lowercase())
+            if (resolved.isSuccess && (resolved.getOrNull()?.exists == true || resolved.getOrNull()?.burned == true)) {
+                return@withContext resolved
+            }
+            val hits = searchDirectory(context, strippedHex.lowercase()).getOrElse {
+                return@withContext resolved
+            }
+            for (i in 0 until hits.length()) {
+                val obj = hits.optJSONObject(i) ?: continue
+                val pid = obj.optString("publicId", "")
+                val mvk = obj.optString("masterEd25519Hex", "")
+                if (pid.equals(strippedHex, ignoreCase = true) || mvk.equals(strippedHex, ignoreCase = true)) {
+                    return@withContext Result.success(
+                        AccountLookupResult(
+                            exists = true,
+                            publicId = pid,
+                            handle = obj.optString("handle", "").ifBlank { null }
+                        )
+                    )
+                }
+            }
+            return@withContext Result.success(AccountLookupResult(exists = false))
+        }
+
+        // Поиск по никнейму (@handle)
+        val rawHandle = clean.removePrefix("@")
+        val hits = searchDirectory(context, rawHandle).getOrElse { err ->
+            return@withContext Result.failure(err)
+        }
+        val targetNorm = rawHandle.lowercase()
+        for (i in 0 until hits.length()) {
+            val obj = hits.optJSONObject(i) ?: continue
+            val h = obj.optString("handle", "").trim()
+            if (h.removePrefix("@").equals(targetNorm, ignoreCase = true)) {
+                return@withContext Result.success(
+                    AccountLookupResult(
+                        exists = true,
+                        publicId = obj.optString("publicId", "").ifBlank { null },
+                        handle = h.ifBlank { null }
+                    )
+                )
+            }
+        }
+        Result.success(AccountLookupResult(exists = false))
+    }
+
+    suspend fun registerAccount(
+        context: Context,
+        publicId: String,
+        passportBlobBase64: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        handle: String?,
+        liteAuthTokenHex: String?,
+        deviceIdHex: String,
+        deviceName: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("passportBlobBase64", passportBlobBase64)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+            if (!handle.isNullOrBlank()) put("handle", handle)
+            if (!liteAuthTokenHex.isNullOrBlank()) put("liteAuthTokenHex", liteAuthTokenHex)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            if (deviceName.isNotBlank()) put("deviceName", deviceName)
+        }
+        postJson(context, "/api/v1/account/register", body)
+    }
+
+    suspend fun recoverLite(
+        context: Context,
+        publicId: String?,
+        handle: String?,
+        liteAuthTokenHex: String,
+        newDeviceIdHex: String,
+        newDevicePkHex: String,
+        newDeviceName: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (!publicId.isNullOrBlank()) put("publicId", publicId)
+            if (!handle.isNullOrBlank()) put("handle", handle)
+            put("liteAuthTokenHex", liteAuthTokenHex)
+            put("newDeviceIdHex", newDeviceIdHex)
+            put("newDevicePkHex", newDevicePkHex)
+            if (newDeviceName.isNotBlank()) put("newDeviceName", newDeviceName)
+        }
+        postJson(context, "/api/v1/account/recover-lite", body)
+    }
+
+    suspend fun fetchPassport(
+        context: Context,
+        publicId: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        getJson(context, "/api/v1/passport/${urlEncode(publicId)}")
+    }
+
+    suspend fun postPassport(
+        context: Context,
+        publicId: String,
+        passportBlobBase64: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("passportBlobBase64", passportBlobBase64)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+        }
+        postJson(context, "/api/v1/passport", body).map { Unit }
+    }
+
+    suspend fun burnAccount(
+        context: Context,
+        publicId: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+        }
+        postJson(context, "/api/v1/account/burn", body).map { Unit }
+    }
+
+    suspend fun initDeviceLink(
+        context: Context,
+        ephemeralKemPkB64: String,
+        deviceName: String,
+        platform: String = "android",
+        appVersion: String = ""
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("ephemeralKemPkB64", ephemeralKemPkB64)
+            put("deviceName", deviceName)
+            if (platform.isNotBlank()) put("platform", platform)
+            if (appVersion.isNotBlank()) put("appVersion", appVersion)
+        }
+        postJson(context, "/api/v1/device-link/init", body)
+    }
+
+    suspend fun fetchLinkSession(
+        context: Context,
+        sessionId: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        getJson(context, "/api/v1/device-link/session/${urlEncode(sessionId)}")
+    }
+
+    suspend fun rejectDeviceLink(
+        context: Context,
+        sessionId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("sessionId", sessionId)
+        }
+        postJson(context, "/api/v1/device-link/reject", body).map { Unit }
+    }
+
+    suspend fun approveDeviceLink(
+        context: Context,
+        sessionId: String,
+        publicId: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        passportBlobBase64: String,
+        newDeviceIdHex: String,
+        newDevicePkHex: String,
+        newDeviceName: String,
+        encryptedArchiveB64: String,
+        platform: String = "",
+        appVersion: String = "",
+        acceptSecretChats: Boolean = true,
+        acceptCalls: Boolean = true
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("sessionId", sessionId)
+            put("publicId", publicId)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+            put("passportBlobBase64", passportBlobBase64)
+            put("newDeviceIdHex", newDeviceIdHex)
+            put("newDevicePkHex", newDevicePkHex)
+            if (newDeviceName.isNotBlank()) put("newDeviceName", newDeviceName)
+            if (platform.isNotBlank()) put("platform", platform)
+            if (appVersion.isNotBlank()) put("appVersion", appVersion)
+            put("acceptSecretChats", acceptSecretChats)
+            put("acceptCalls", acceptCalls)
+            put("encryptedArchiveB64", encryptedArchiveB64)
+        }
+        postJson(context, "/api/v1/device-link/approve", body).map { Unit }
+    }
+
+    suspend fun fetchAccountDevices(
+        context: Context,
+        publicId: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        getJson(context, "/api/v1/account/${urlEncode(publicId)}/devices")
+    }
+
+    suspend fun updateDeviceCapabilities(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        acceptSecretChats: Boolean,
+        acceptCalls: Boolean,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("deviceIdHex", deviceIdHex)
+            put("acceptSecretChats", acceptSecretChats)
+            put("acceptCalls", acceptCalls)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+        }
+        postJson(context, "/api/v1/device/capabilities", body).map { Unit }
+    }
+
+    suspend fun revokeOtherDevices(
+        context: Context,
+        publicId: String,
+        keepDeviceIdHex: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        passportBlobBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("keepDeviceIdHex", keepDeviceIdHex)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+            put("passportBlobBase64", passportBlobBase64)
+        }
+        postJson(context, "/api/v1/device/revoke-others", body).map { Unit }
+    }
+
+    suspend fun updateSessionAutoTerminateTtl(
+        context: Context,
+        publicId: String,
+        ttlSecs: Long,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("ttlSecs", ttlSecs)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+        }
+        postJson(context, "/api/v1/account/session-ttl", body).map { Unit }
+    }
+
+    suspend fun pollDeviceLink(
+        context: Context,
+        sessionId: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        getJson(context, "/api/v1/device-link/poll/${urlEncode(sessionId)}")
+    }
+
+    suspend fun ackDeviceLink(
+        context: Context,
+        sessionId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("sessionId", sessionId)
+        }
+        postJson(context, "/api/v1/device-link/ack", body).map { Unit }
+    }
+
+    suspend fun revokeDevice(
+        context: Context,
+        publicId: String,
+        revokedDeviceIdHex: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        passportBlobBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("revokedDeviceIdHex", revokedDeviceIdHex)
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+            put("passportBlobBase64", passportBlobBase64)
+        }
+        postJson(context, "/api/v1/device/revoke", body).map { Unit }
+    }
+
+    private fun getJson(context: Context, path: String): Result<JSONObject> = runCatching {
+        val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val code = conn.responseCode
+            val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+            if (code !in 200..299) {
+                throw HttpApiException(code, parseErrorMessage(raw, code))
+            }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun postJson(context: Context, path: String, body: JSONObject): Result<JSONObject> = runCatching {
+        val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+        val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            val payloadBytes = body.toString().toByteArray(StandardCharsets.UTF_8)
+            conn.setFixedLengthStreamingMode(payloadBytes.size)
+            conn.outputStream.use { os ->
+                os.write(payloadBytes)
+                os.flush()
+            }
+            val code = conn.responseCode
+            val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+            if (code !in 200..299) {
+                throw HttpApiException(code, parseErrorMessage(raw, code))
+            }
+            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun readStream(stream: java.io.InputStream?): String {
+        if (stream == null) return ""
+        return stream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+    }
+
+    private fun parseErrorMessage(raw: String, code: Int): String {
+        val trimmed = raw.trim()
+        if (trimmed.isNotEmpty()) {
+            val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+            val msg = obj?.optString("error", "")?.takeIf { it.isNotBlank() }
+                ?: obj?.optString("message", "")?.takeIf { it.isNotBlank() }
+            if (msg != null) return msg
+            return trimmed.take(160)
+        }
+        return "HTTP $code"
+    }
+
+    private fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
+}

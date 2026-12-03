@@ -4,20 +4,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.anongram.app.features.auth.ui.welcome.WelcomeScreen as WelcomeScreenImpl
 
-/**
- * Главный экран приветствия AnonGram.
- *
- * Делегирует рендеринг в [WelcomeScreenImpl] в подпапке welcome.
- */
 @Composable
 fun WelcomeScreen(
-    onCreateIdentity: () -> Unit,
-    onRestoreAccount: () -> Unit,
+    onStartRegistration: () -> Unit,
+    onOpenLogin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     WelcomeScreenImpl(
-        onCreateIdentity = onCreateIdentity,
-        onRestoreAccount = onRestoreAccount,
+        onStartRegistration = onStartRegistration,
+        onOpenLogin = onOpenLogin,
         modifier = modifier
     )
 }

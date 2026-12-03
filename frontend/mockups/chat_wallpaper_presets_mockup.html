@@ -1,0 +1,1244 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram — Макет обоев чата (Gradient Presets &amp; AI Modes)</title>
+  <style>
+    :root {
+      --bg-page: #07090f;
+      --bg-panel: #0e131f;
+      --bg-card: #141b2d;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-active: rgba(93, 224, 230, 0.55);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #5de0e6;
+      --accent-purple: #8f5bff;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: radial-gradient(circle at 15% 0%, rgba(124, 92, 255, 0.12), transparent 45%),
+                  radial-gradient(circle at 85% 15%, rgba(93, 224, 230, 0.10), transparent 40%),
+                  var(--bg-page);
+      color: var(--text-primary);
+      min-height: 100vh;
+      line-height: 1.5;
+      padding: 28px 20px 64px;
+    }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .header {
+      text-align: center;
+      margin-bottom: 32px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(93, 224, 230, 0.1);
+      border: 1px solid rgba(93, 224, 230, 0.3);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22c55e;
+      box-shadow: 0 0 8px #22c55e;
+    }
+
+    .header h1 {
+      font-size: clamp(26px, 3.6vw, 40px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, #5de0e6 0%, #8f5bff 55%, #ff8a5b 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 8px;
+    }
+
+    .header p {
+      color: var(--text-secondary);
+      font-size: 15px;
+      max-width: 700px;
+      margin: 0 auto;
+    }
+
+    /* Main Workspace Layout */
+    .workspace {
+      display: grid;
+      grid-template-columns: 1fr 390px;
+      gap: 28px;
+      align-items: start;
+      margin-bottom: 48px;
+    }
+
+    @media (max-width: 1024px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      .phone-column {
+        order: -1;
+        display: flex;
+        justify-content: center;
+      }
+    }
+
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 24px;
+      padding: 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+
+    .section-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Preset Grid */
+    .preset-group {
+      margin-bottom: 22px;
+    }
+
+    .presets-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+      gap: 12px;
+    }
+
+    .preset-card {
+      background: var(--bg-card);
+      border: 1.5px solid var(--border-subtle);
+      border-radius: 18px;
+      padding: 10px;
+      cursor: pointer;
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      text-align: left;
+      color: inherit;
+      font-family: inherit;
+    }
+
+    .preset-card:hover {
+      transform: translateY(-2px);
+      border-color: rgba(255, 255, 255, 0.22);
+    }
+
+    .preset-card.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(93, 224, 230, 0.16);
+    }
+
+    .preset-swatch {
+      height: 62px;
+      border-radius: 12px;
+      margin-bottom: 9px;
+      position: relative;
+      overflow: hidden;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .preset-swatch-overlay {
+      position: absolute;
+      inset: 0;
+    }
+
+    .preset-name {
+      font-size: 14px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .preset-id {
+      font-size: 11px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .ai-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(143, 91, 255, 0.2);
+      color: #c4b5fd;
+      border: 1px solid rgba(143, 91, 255, 0.35);
+    }
+
+    /* Controls Bar */
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+      padding: 14px;
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-subtle);
+      border-radius: 18px;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+      font-family: inherit;
+    }
+
+    .pill-btn:hover {
+      border-color: rgba(255, 255, 255, 0.24);
+      color: var(--text-primary);
+    }
+
+    .pill-btn.active {
+      background: rgba(93, 224, 230, 0.14);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* Color Stops Inspector */
+    .stops-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    @media (max-width: 640px) {
+      .stops-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .stop-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 16px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .stop-dot {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+    }
+
+    .stop-meta {
+      min-width: 0;
+    }
+
+    .stop-label {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .stop-hex {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    .stop-argb {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      color: var(--accent);
+    }
+
+    /* Code Export Tabs */
+    .code-box {
+      background: #090d16;
+      border: 1px solid var(--border-subtle);
+      border-radius: 18px;
+      overflow: hidden;
+    }
+
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid var(--border-subtle);
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .code-tabs {
+      display: flex;
+      gap: 6px;
+    }
+
+    .code-tab {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .code-tab.active {
+      background: rgba(143, 91, 255, 0.18);
+      border-color: rgba(143, 91, 255, 0.45);
+      color: #ddd6fe;
+    }
+
+    .copy-btn {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(93, 224, 230, 0.35);
+      background: rgba(93, 224, 230, 0.1);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: rgba(93, 224, 230, 0.2);
+    }
+
+    pre {
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.55;
+      color: #cbd5e1;
+      max-height: 280px;
+    }
+
+    /* Phone Frame */
+    .phone-frame {
+      width: 376px;
+      height: 750px;
+      border-radius: 46px;
+      background: #0a0c12;
+      padding: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.75),
+                  0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 36px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #06090e;
+    }
+
+    /* Wallpaper Layers inside Phone */
+    .wallpaper-gradient {
+      position: absolute;
+      inset: 0;
+      transition: background 0.35s ease;
+      z-index: 0;
+    }
+
+    .wallpaper-overlay {
+      position: absolute;
+      inset: 0;
+      transition: background-color 0.25s ease;
+      z-index: 1;
+      pointer-events: none;
+    }
+
+    /* Chat UI inside Phone */
+    .phone-content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    .status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 22px 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .notch {
+      width: 96px;
+      height: 22px;
+      background: #05070b;
+      border-radius: 999px;
+      margin: 0 auto;
+    }
+
+    .chat-topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .phone-screen.theme-dark .chat-topbar {
+      background: rgba(10, 14, 22, 0.62);
+      color: #f8fafc;
+    }
+
+    .phone-screen.theme-light .chat-topbar {
+      background: rgba(255, 255, 255, 0.72);
+      color: #0f172a;
+      border-bottom-color: rgba(15, 23, 42, 0.08);
+    }
+
+    .back-arrow {
+      font-size: 18px;
+      opacity: 0.85;
+      padding: 2px 4px;
+    }
+
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+      color: #fff;
+      background: linear-gradient(135deg, #5de0e6, #8f5bff);
+      flex-shrink: 0;
+    }
+
+    .chat-peer {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .chat-peer-name {
+      font-size: 15px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chat-peer-sub {
+      font-size: 11px;
+      opacity: 0.75;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .e2ee-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #22c55e;
+    }
+
+    .chat-messages {
+      flex: 1;
+      padding: 14px 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .date-pill {
+      align-self: center;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 12px;
+      border-radius: 999px;
+      backdrop-filter: blur(10px);
+      margin-bottom: 4px;
+    }
+
+    .phone-screen.theme-dark .date-pill {
+      background: rgba(6, 9, 14, 0.45);
+      color: rgba(255, 255, 255, 0.82);
+    }
+
+    .phone-screen.theme-light .date-pill {
+      background: rgba(255, 255, 255, 0.65);
+      color: #1e293b;
+    }
+
+    .bubble {
+      max-width: 82%;
+      padding: 10px 13px;
+      border-radius: 18px;
+      font-size: 13.5px;
+      line-height: 1.42;
+      position: relative;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+    }
+
+    .bubble.incoming {
+      align-self: flex-start;
+      border-bottom-left-radius: 6px;
+    }
+
+    .bubble.outgoing {
+      align-self: flex-end;
+      border-bottom-right-radius: 6px;
+    }
+
+    .phone-screen.theme-dark .bubble.incoming {
+      background: rgba(16, 22, 36, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      color: #f1f5f9;
+    }
+
+    .phone-screen.theme-dark .bubble.outgoing {
+      background: rgba(124, 92, 255, 0.42);
+      border: 1px solid rgba(167, 139, 250, 0.35);
+      color: #ffffff;
+    }
+
+    .phone-screen.theme-light .bubble.incoming {
+      background: rgba(255, 255, 255, 0.86);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      color: #0f172a;
+    }
+
+    .phone-screen.theme-light .bubble.outgoing {
+      background: rgba(15, 23, 42, 0.84);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: #f8fafc;
+    }
+
+    .bubble-time {
+      display: block;
+      text-align: right;
+      font-size: 10px;
+      opacity: 0.65;
+      margin-top: 4px;
+    }
+
+    .bubble code {
+      display: block;
+      margin-top: 6px;
+      padding: 7px 9px;
+      border-radius: 10px;
+      background: rgba(0, 0, 0, 0.35);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      color: #5de0e6;
+      white-space: pre-wrap;
+    }
+
+    /* Input Bar */
+    .chat-input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .phone-screen.theme-dark .chat-input-bar {
+      background: rgba(10, 14, 22, 0.62);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .phone-screen.theme-light .chat-input-bar {
+      background: rgba(255, 255, 255, 0.72);
+      border-top: 1px solid rgba(15, 23, 42, 0.08);
+    }
+
+    .input-capsule {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 0 14px;
+      font-size: 13px;
+      outline: none;
+      font-family: inherit;
+    }
+
+    .phone-screen.theme-dark .input-capsule {
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+    }
+
+    .phone-screen.theme-light .input-capsule {
+      background: rgba(15, 23, 42, 0.06);
+      border-color: rgba(15, 23, 42, 0.12);
+      color: #0f172a;
+    }
+
+    .send-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: linear-gradient(135deg, #5de0e6, #8f5bff);
+      color: #06090e;
+      font-weight: 800;
+      font-size: 16px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    /* Comparison Gallery */
+    .gallery-section {
+      margin-top: 16px;
+    }
+
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 18px;
+    }
+
+    .gallery-card {
+      border-radius: 22px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-panel);
+      cursor: pointer;
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+
+    .gallery-card:hover {
+      transform: translateY(-3px);
+      border-color: rgba(93, 224, 230, 0.45);
+    }
+
+    .gallery-preview {
+      height: 170px;
+      position: relative;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+
+    .mini-bubble {
+      position: relative;
+      z-index: 2;
+      font-size: 11.5px;
+      padding: 7px 11px;
+      border-radius: 13px;
+      max-width: 82%;
+      backdrop-filter: blur(8px);
+    }
+
+    .mini-bubble.in {
+      align-self: flex-start;
+      background: rgba(16, 22, 36, 0.78);
+      color: #f1f5f9;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .mini-bubble.out {
+      align-self: flex-end;
+      background: rgba(124, 92, 255, 0.44);
+      color: #fff;
+      border: 1px solid rgba(167, 139, 250, 0.35);
+    }
+
+    .gallery-info {
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .gallery-title {
+      font-weight: 700;
+      font-size: 15px;
+    }
+
+    .gallery-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="badge">
+        <span class="badge-dot"></span>
+        <span>AnonGram UI • ChatWallpaperPreset</span>
+      </div>
+      <h1>Интерактивный макет обоев чата</h1>
+      <p>
+        Все 8 градиентных пресетов (5 основных + 3 AI-режима) с точными значениями альфа-канала,
+        диагональным направлением <code>TopLeft → BottomRight</code> и 22% сглаживающим оверлеем.
+      </p>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Column: Presets + Inspector + Code -->
+      <div class="panel">
+        <div class="controls-row">
+          <button class="pill-btn active" id="btnDarkTheme" onclick="setTheme(true)">
+            🌙 Тёмная тема (оверлей 0x3806090E)
+          </button>
+          <button class="pill-btn" id="btnLightTheme" onclick="setTheme(false)">
+            ☀️ Светлая тема (оверлей 0x38FFFFFF)
+          </button>
+          <button class="pill-btn active" id="btnToggleOverlay" onclick="toggleOverlay()">
+            🛡️ 22% оверлей: ВКЛ
+          </button>
+        </div>
+
+        <div class="preset-group">
+          <div class="section-title">
+            <span>Основные пресеты (ChatWallpaperPreset)</span>
+            <span>5 вариантов</span>
+          </div>
+          <div class="presets-grid" id="mainPresetsGrid"></div>
+        </div>
+
+        <div class="preset-group">
+          <div class="section-title">
+            <span>Дополнительные AI-пресеты режимов</span>
+            <span>3 варианта</span>
+          </div>
+          <div class="presets-grid" id="aiPresetsGrid"></div>
+        </div>
+
+        <div class="section-title">
+          <span>Цветовые точки градиента</span>
+          <span id="activePresetBadge">aurora</span>
+        </div>
+        <div class="stops-grid" id="stopsGrid"></div>
+
+        <div class="code-box">
+          <div class="code-header">
+            <div class="code-tabs">
+              <button class="code-tab active" onclick="setCodeTab('compose', this)">Jetpack Compose</button>
+              <button class="code-tab" onclick="setCodeTab('xml', this)">XML Drawable</button>
+              <button class="code-tab" onclick="setCodeTab('css', this)">CSS</button>
+            </div>
+            <button class="copy-btn" id="copyBtn" onclick="copyCode()">Копировать код</button>
+          </div>
+          <pre id="codeOutput"></pre>
+        </div>
+      </div>
+
+      <!-- Right Column: Live Phone Preview -->
+      <div class="phone-column">
+        <div class="phone-frame">
+          <div class="phone-screen theme-dark" id="phoneScreen">
+            <div class="wallpaper-gradient" id="wallpaperGradient"></div>
+            <div class="wallpaper-overlay" id="wallpaperOverlay"></div>
+
+            <div class="phone-content">
+              <div class="status-bar">
+                <span>22:35</span>
+                <div class="notch"></div>
+                <span>5G • 94%</span>
+              </div>
+
+              <div class="chat-topbar">
+                <span class="back-arrow">‹</span>
+                <div class="avatar" id="chatAvatar">A</div>
+                <div class="chat-peer">
+                  <div class="chat-peer-name" id="chatPeerName">AnonGram Secure</div>
+                  <div class="chat-peer-sub">
+                    <span class="e2ee-dot"></span>
+                    <span id="chatPeerSub">E2EE • Пресет: Aurora</span>
+                  </div>
+                </div>
+                <span style="opacity:0.8; font-size:16px;">⋮</span>
+              </div>
+
+              <div class="chat-messages" id="chatMessages"></div>
+
+              <form class="chat-input-bar" onsubmit="sendPreviewMessage(event)">
+                <input
+                  type="text"
+                  class="input-capsule"
+                  id="previewInput"
+                  placeholder="Написать сообщение..."
+                  autocomplete="off"
+                />
+                <button type="submit" class="send-btn" title="Отправить">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Gallery: All 8 Presets Side by Side -->
+    <section class="gallery-section">
+      <div class="section-title">
+        <span>Сравнение всех 8 обоев в одном взгляде</span>
+        <span>Нажмите на карточку, чтобы открыть в симуляторе</span>
+      </div>
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </section>
+  </div>
+
+  <script>
+    const PRESETS = [
+      {
+        id: "aurora",
+        enumName: "AURORA",
+        group: "main",
+        name: "Aurora",
+        desc: "Яркий северный неоновый градиент (бирюзово-сине-фиолетовый)",
+        avatar: "✨",
+        peer: "AnonGram Aurora",
+        stops: [
+          { label: "Color 1", hex: "#5DE0E6", alpha: 0.95, argb: "0xF25DE0E6", rgba: "rgba(93, 224, 230, 0.95)" },
+          { label: "Color 2", hex: "#004AAD", alpha: 0.90, argb: "0xE6004AAD", rgba: "rgba(0, 74, 173, 0.90)" },
+          { label: "Color 3", hex: "#8F5BFF", alpha: 0.86, argb: "0xDB8F5BFF", rgba: "rgba(143, 91, 255, 0.86)" }
+        ],
+        messages: [
+          { type: "in", text: "Привет! Как читается текст поверх градиента Aurora?", time: "22:31" },
+          { type: "out", text: "Отлично! Оверлей 22% мягко выравнивает контраст под пузырями.", time: "22:32" },
+          { type: "in", text: "Бирюзово-фиолетовый переход выглядит максимально сочно.", time: "22:33" }
+        ]
+      },
+      {
+        id: "sunset",
+        enumName: "SUNSET",
+        group: "main",
+        name: "Sunset",
+        desc: "Тёплый неоновый закат (оранжево-розово-фиолетовый)",
+        avatar: "🌅",
+        peer: "Sunset Chat",
+        stops: [
+          { label: "Color 1", hex: "#FF8A5B", alpha: 0.92, argb: "0xEBFF8A5B", rgba: "rgba(255, 138, 91, 0.92)" },
+          { label: "Color 2", hex: "#FF4D6D", alpha: 0.90, argb: "0xE6FF4D6D", rgba: "rgba(255, 77, 109, 0.90)" },
+          { label: "Color 3", hex: "#7A4DFF", alpha: 0.88, argb: "0xE07A4DFF", rgba: "rgba(122, 77, 255, 0.88)" }
+        ],
+        messages: [
+          { type: "in", text: "Тёплый неоновый закат — идеально для вечерних переписок.", time: "22:31" },
+          { type: "out", text: "Да, плавный переход от #FF8A5B к #7A4DFF смотрится очень уютно.", time: "22:32" }
+        ]
+      },
+      {
+        id: "forest",
+        enumName: "FOREST",
+        group: "main",
+        name: "Forest",
+        desc: "Глубокий ночной лес (сине-бирюзовый)",
+        avatar: "🌲",
+        peer: "Forest Channel",
+        stops: [
+          { label: "Color 1", hex: "#1E3C72", alpha: 0.92, argb: "0xEB1E3C72", rgba: "rgba(30, 60, 114, 0.92)" },
+          { label: "Color 2", hex: "#2A5298", alpha: 0.86, argb: "0xDB2A5298", rgba: "rgba(42, 82, 152, 0.86)" },
+          { label: "Color 3", hex: "#1F9D8B", alpha: 0.90, argb: "0xE61F9D8B", rgba: "rgba(31, 157, 139, 0.90)" }
+        ],
+        messages: [
+          { type: "in", text: "Спокойная сине-бирюзовая палитра ночного леса.", time: "22:30" },
+          { type: "out", text: "Глаза совсем не устают, контрастность высокая.", time: "22:31" }
+        ]
+      },
+      {
+        id: "graphite",
+        enumName: "GRAPHITE",
+        group: "main",
+        name: "Graphite",
+        desc: "Строгий тёмно-серый графит",
+        avatar: "🪨",
+        peer: "Private Vault",
+        stops: [
+          { label: "Color 1", hex: "#0E111A", alpha: 0.96, argb: "0xF50E111A", rgba: "rgba(14, 17, 26, 0.96)" },
+          { label: "Color 2", hex: "#151C2E", alpha: 0.94, argb: "0xF0151C2E", rgba: "rgba(21, 28, 46, 0.94)" },
+          { label: "Color 3", hex: "#1A2438", alpha: 0.90, argb: "0xE61A2438", rgba: "rgba(26, 36, 56, 0.90)" }
+        ],
+        messages: [
+          { type: "in", text: "Строгий графитовый фон без лишнего шума.", time: "22:28" },
+          { type: "out", text: "Максимальный минимализм и фокус только на сообщениях.", time: "22:29" }
+        ]
+      },
+      {
+        id: "default",
+        enumName: "DEFAULT",
+        group: "main",
+        name: "Default",
+        desc: "Кибер-тёмная тема (accent + primary + #0E1322)",
+        avatar: "⚡",
+        peer: "Cyber Default",
+        stops: [
+          { label: "Accent (50%)", hex: "#7C5CFF", alpha: 0.50, argb: "0x807C5CFF", rgba: "rgba(124, 92, 255, 0.50)" },
+          { label: "Primary (43%)", hex: "#2FF2FF", alpha: 0.43, argb: "0x6E2FF2FF", rgba: "rgba(47, 242, 255, 0.43)" },
+          { label: "Base (72%)", hex: "#0E1322", alpha: 0.72, argb: "0xB80E1322", rgba: "rgba(14, 19, 34, 0.72)" }
+        ],
+        messages: [
+          { type: "in", text: "Динамический пресет, привязанный к акцентам активной темы.", time: "22:30" },
+          { type: "out", text: "Полупрозрачный кибер-перелив фиолетового и циана.", time: "22:31" }
+        ]
+      },
+      {
+        id: "ai_study",
+        enumName: "AI_STUDY",
+        group: "ai",
+        name: "Учёба",
+        desc: "AI-режим: спокойный глубокий сине-сланцевый тон",
+        avatar: "🎓",
+        peer: "AI Репетитор",
+        stops: [
+          { label: "Color 1", hex: "#1B2333", alpha: 0.94, argb: "0xF01B2333", rgba: "rgba(27, 35, 51, 0.94)" },
+          { label: "Color 2", hex: "#263246", alpha: 0.90, argb: "0xE6263246", rgba: "rgba(38, 50, 70, 0.90)" },
+          { label: "Color 3", hex: "#303A4F", alpha: 0.86, argb: "0xDB303A4F", rgba: "rgba(48, 58, 79, 0.86)" }
+        ],
+        messages: [
+          { type: "out", text: "Объясни простыми словами, как работает протокол Diffie-Hellman.", time: "22:32" },
+          { type: "in", text: "Представь обмен цветами краски: вы смешиваете общий цвет и свои секретные оттенки — итоговый ключ совпадает без передачи секрета.", time: "22:32" }
+        ]
+      },
+      {
+        id: "ai_psych",
+        enumName: "AI_PSYCH",
+        group: "ai",
+        name: "Психолог",
+        desc: "AI-режим: мягкий тёмно-изумрудный и индиго",
+        avatar: "🫧",
+        peer: "AI Психолог",
+        stops: [
+          { label: "Color 1", hex: "#132532", alpha: 0.94, argb: "0xF0132532", rgba: "rgba(19, 37, 50, 0.94)" },
+          { label: "Color 2", hex: "#1D2B45", alpha: 0.90, argb: "0xE61D2B45", rgba: "rgba(29, 43, 69, 0.90)" },
+          { label: "Color 3", hex: "#2D2550", alpha: 0.86, argb: "0xDB2D2550", rgba: "rgba(45, 37, 80, 0.86)" }
+        ],
+        messages: [
+          { type: "in", text: "Я здесь, чтобы выслушать тебя без осуждения. Что сейчас больше всего занимает твои мысли?", time: "22:30" },
+          { type: "out", text: "Хочется немного замедлиться после долгого рабочего дня.", time: "22:31" }
+        ]
+      },
+      {
+        id: "ai_coding",
+        enumName: "AI_CODING",
+        group: "ai",
+        name: "Кодинг",
+        desc: "AI-режим: глубокий тёмно-матричный изумруд",
+        avatar: "⌨️",
+        peer: "AI Code Assistant",
+        stops: [
+          { label: "Color 1", hex: "#07110F", alpha: 0.96, argb: "0xF507110F", rgba: "rgba(7, 17, 15, 0.96)" },
+          { label: "Color 2", hex: "#0B1A17", alpha: 0.93, argb: "0xED0B1A17", rgba: "rgba(11, 26, 23, 0.93)" },
+          { label: "Color 3", hex: "#0D1E1B", alpha: 0.90, argb: "0xE60D1E1B", rgba: "rgba(13, 30, 27, 0.90)" }
+        ],
+        messages: [
+          { type: "out", text: "Покажи linearGradient для Jetpack Compose.", time: "22:34" },
+          { type: "in", text: "Используй Brush.linearGradient с направлением TopLeft → BottomRight:<code>Brush.linearGradient(\n  colors = colors,\n  start = Offset(0f, 0f),\n  end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)\n)</code>", time: "22:34" }
+        ]
+      }
+    ];
+
+    let activePresetId = "aurora";
+    let isDarkTheme = true;
+    let overlayEnabled = true;
+    let activeCodeTab = "compose";
+
+    function buildGradientCss(preset) {
+      return `linear-gradient(135deg, ${preset.stops[0].rgba} 0%, ${preset.stops[1].rgba} 50%, ${preset.stops[2].rgba} 100%)`;
+    }
+
+    function getOverlayRgba() {
+      if (!overlayEnabled) return "transparent";
+      return isDarkTheme ? "rgba(6, 9, 14, 0.22)" : "rgba(255, 255, 255, 0.22)";
+    }
+
+    function renderPresetCards() {
+      const mainGrid = document.getElementById("mainPresetsGrid");
+      const aiGrid = document.getElementById("aiPresetsGrid");
+      mainGrid.innerHTML = "";
+      aiGrid.innerHTML = "";
+
+      PRESETS.forEach((p) => {
+        const card = document.createElement("button");
+        card.className = `preset-card ${p.id === activePresetId ? "active" : ""}`;
+        card.onclick = () => selectPreset(p.id);
+
+        const gradientCss = buildGradientCss(p);
+        const overlayCss = getOverlayRgba();
+
+        card.innerHTML = `
+          <div class="preset-swatch" style="background: ${gradientCss};">
+            <div class="preset-swatch-overlay" style="background-color: ${overlayCss};"></div>
+          </div>
+          <div class="preset-name">
+            <span>${p.name}</span>
+            ${p.group === "ai" ? '<span class="ai-tag">AI</span>' : ""}
+          </div>
+          <div class="preset-id">${p.id}</div>
+        `;
+
+        if (p.group === "main") mainGrid.appendChild(card);
+        else aiGrid.appendChild(card);
+      });
+    }
+
+    function renderGallery() {
+      const gallery = document.getElementById("galleryGrid");
+      gallery.innerHTML = "";
+      const overlayCss = getOverlayRgba();
+
+      PRESETS.forEach((p) => {
+        const card = document.createElement("div");
+        card.className = "gallery-card";
+        card.onclick = () => {
+          selectPreset(p.id);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        };
+
+        card.innerHTML = `
+          <div class="gallery-preview" style="background: ${buildGradientCss(p)};">
+            <div class="wallpaper-overlay" style="background-color: ${overlayCss};"></div>
+            <div class="mini-bubble in">AnonGram E2EE • ${p.name}</div>
+            <div class="mini-bubble out">Читаемость текста отличная!</div>
+          </div>
+          <div class="gallery-info">
+            <div>
+              <div class="gallery-title">${p.avatar} ${p.name}</div>
+              <div class="gallery-desc">${p.id}</div>
+            </div>
+            ${p.group === "ai" ? '<span class="ai-tag">AI режим</span>' : '<span style="font-size:11px; color:#64748b;">Пресет</span>'}
+          </div>
+        `;
+        gallery.appendChild(card);
+      });
+    }
+
+    function renderStops(preset) {
+      const grid = document.getElementById("stopsGrid");
+      document.getElementById("activePresetBadge").textContent = preset.id;
+      grid.innerHTML = preset.stops
+        .map(
+          (s) => `
+          <div class="stop-card">
+            <div class="stop-dot" style="background: ${s.rgba};"></div>
+            <div class="stop-meta">
+              <div class="stop-label">${s.label} • ${Math.round(s.alpha * 100)}%</div>
+              <div class="stop-hex">${s.hex}</div>
+              <div class="stop-argb">${s.argb}</div>
+            </div>
+          </div>
+        `
+        )
+        .join("");
+    }
+
+    function renderPhone(preset) {
+      const screen = document.getElementById("phoneScreen");
+      screen.className = `phone-screen ${isDarkTheme ? "theme-dark" : "theme-light"}`;
+
+      document.getElementById("wallpaperGradient").style.background = buildGradientCss(preset);
+      document.getElementById("wallpaperOverlay").style.backgroundColor = getOverlayRgba();
+
+      document.getElementById("chatAvatar").textContent = preset.avatar;
+      document.getElementById("chatPeerName").textContent = preset.peer;
+      document.getElementById("chatPeerSub").textContent = `E2EE • Пресет: ${preset.name}`;
+
+      const msgContainer = document.getElementById("chatMessages");
+      msgContainer.innerHTML = `
+        <div class="date-pill">Сегодня</div>
+        ${preset.messages
+          .map(
+            (m) => `
+            <div class="bubble ${m.type === "in" ? "incoming" : "outgoing"}">
+              ${m.text}
+              <span class="bubble-time">${m.time}</span>
+            </div>
+          `
+          )
+          .join("")}
+      `;
+    }
+
+    function renderCode(preset) {
+      const out = document.getElementById("codeOutput");
+      const [c1, c2, c3] = preset.stops;
+      const overlayHex = isDarkTheme ? "0x3806090E" : "0x38FFFFFF";
+      const overlayXml = isDarkTheme ? "#3806090E" : "#38FFFFFF";
+
+      if (activeCodeTab === "compose") {
+        out.textContent = `// ChatWallpaperPreset.${preset.enumName}
+val colors = listOf(
+    Color(${c1.argb}), // ${c1.hex}, ${Math.round(c1.alpha * 100)}%
+    Color(${c2.argb}), // ${c2.hex}, ${Math.round(c2.alpha * 100)}%
+    Color(${c3.argb})  // ${c3.hex}, ${Math.round(c3.alpha * 100)}%
+)
+val overlayColor = Color(${overlayHex})
+
+Box(
+    modifier = Modifier
+        .fillMaxSize()
+        .background(
+            brush = Brush.linearGradient(
+                colors = colors,
+                start = Offset(0f, 0f),
+                end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+            )
+        )
+) {
+    Box(modifier = Modifier.fillMaxSize().background(overlayColor))
+}`;
+      } else if (activeCodeTab === "xml") {
+        out.textContent = `<!-- res/drawable/bg_chat_${preset.id}.xml -->
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="315"
+                android:startColor="#${c1.argb.slice(2)}"
+                android:centerColor="#${c2.argb.slice(2)}"
+                android:endColor="#${c3.argb.slice(2)}"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item>
+        <color android:color="${overlayXml}" />
+    </item>
+</layer-list>`;
+      } else {
+        out.textContent = `/* CSS (${preset.id}) */
+.chat-wallpaper-${preset.id} {
+  background:
+    linear-gradient(${getOverlayRgba()}, ${getOverlayRgba()}),
+    linear-gradient(135deg, ${c1.rgba} 0%, ${c2.rgba} 50%, ${c3.rgba} 100%);
+}`;
+      }
+    }
+
+    function updateAll() {
+      const preset = PRESETS.find((p) => p.id === activePresetId) || PRESETS[0];
+      renderPresetCards();
+      renderStops(preset);
+      renderPhone(preset);
+      renderCode(preset);
+      renderGallery();
+    }
+
+    function selectPreset(id) {
+      activePresetId = id;
+      updateAll();
+    }
+
+    function setTheme(dark) {
+      isDarkTheme = dark;
+      document.getElementById("btnDarkTheme").classList.toggle("active", dark);
+      document.getElementById("btnLightTheme").classList.toggle("active", !dark);
+      updateAll();
+    }
+
+    function toggleOverlay() {
+      overlayEnabled = !overlayEnabled;
+      const btn = document.getElementById("btnToggleOverlay");
+      btn.classList.toggle("active", overlayEnabled);
+      btn.textContent = overlayEnabled ? "🛡️ 22% оверлей: ВКЛ" : "🛡️ 22% оверлей: ВЫКЛ";
+      updateAll();
+    }
+
+    function setCodeTab(tab, el) {
+      activeCodeTab = tab;
+      document.querySelectorAll(".code-tab").forEach((b) => b.classList.remove("active"));
+      el.classList.add("active");
+      const preset = PRESETS.find((p) => p.id === activePresetId) || PRESETS[0];
+      renderCode(preset);
+    }
+
+    function copyCode() {
+      const code = document.getElementById("codeOutput").textContent;
+      navigator.clipboard.writeText(code).then(() => {
+        const btn = document.getElementById("copyBtn");
+        btn.textContent = "Скопировано ✓";
+        setTimeout(() => {
+          btn.textContent = "Копировать код";
+        }, 1500);
+      });
+    }
+
+    function sendPreviewMessage(e) {
+      e.preventDefault();
+      const input = document.getElementById("previewInput");
+      const val = input.value.trim();
+      if (!val) return;
+      const preset = PRESETS.find((p) => p.id === activePresetId) || PRESETS[0];
+      const now = new Date();
+      const hh = String(now.getHours()).padStart(2, "0");
+      const mm = String(now.getMinutes()).padStart(2, "0");
+      preset.messages.push({ type: "out", text: val, time: `${hh}:${mm}` });
+      input.value = "";
+      renderPhone(preset);
+      const box = document.getElementById("chatMessages");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    updateAll();
+  </script>
+</body>
+</html>

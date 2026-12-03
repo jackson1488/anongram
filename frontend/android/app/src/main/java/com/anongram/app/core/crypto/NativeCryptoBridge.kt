@@ -2,6 +2,8 @@ package com.anongram.app.core.crypto
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
@@ -94,6 +96,87 @@ object NativeCryptoBridge : ICryptoBridge {
         }
     }
 
+    fun generateSeed24(langCode: String): String? {
+        if (!loaded) return null
+        return runCatching { nativeGenerateSeed24(langCode) }.getOrNull()
+    }
+
+    fun validateSeed24(phrase: String): Boolean? {
+        if (!loaded) return null
+        return runCatching { nativeValidateSeed24(phrase) }.getOrNull()
+    }
+
+    fun deriveIdentity24Json(phrase: String, passphrase: String): String? {
+        if (!loaded) return null
+        return runCatching { nativeDeriveIdentity24Json(phrase, passphrase) }.getOrNull()
+    }
+
+    fun buildSignedPassport(
+        phrase: String,
+        passphrase: String,
+        version: Long,
+        devicesJson: String,
+        profilePlain: ByteArray
+    ): ByteArray? {
+        if (!loaded) return null
+        return runCatching {
+            nativeBuildSignedPassport(phrase, passphrase, version, devicesJson, profilePlain)
+        }.getOrNull()
+    }
+
+    fun signChallengeJson(phrase: String, passphrase: String, message: ByteArray): String? {
+        if (!loaded) return null
+        return runCatching { nativeSignChallengeJson(phrase, passphrase, message) }.getOrNull()
+    }
+
+    fun signWithDeviceSeedHex(deviceSeedHex: String, message: ByteArray): String? {
+        if (!loaded) return null
+        return runCatching { nativeSignWithDeviceSeedHex(deviceSeedHex, message) }.getOrNull()
+    }
+
+    fun generateLinkKemKeypairJson(): String? {
+        if (!loaded) return null
+        return runCatching { nativeGenerateLinkKemKeypairJson() }.getOrNull()
+    }
+
+    fun sealTransferArchive(ephemeralPkB64: String, plainArchive: ByteArray): ByteArray? {
+        if (!loaded) return null
+        return runCatching { nativeSealTransferArchive(ephemeralPkB64, plainArchive) }.getOrNull()
+    }
+
+    fun openTransferArchive(secretKeyB64: String, sealedArchive: ByteArray): ByteArray? {
+        if (!loaded) return null
+        return runCatching { nativeOpenTransferArchive(secretKeyB64, sealedArchive) }.getOrNull()
+    }
+
+    fun shredFile(path: String): Boolean {
+        if (loaded) {
+            val nativeResult = runCatching { nativeShredFile(path) }.getOrNull()
+            if (nativeResult != null) return nativeResult
+        }
+        return fallbackShredFile(path)
+    }
+
+    private fun fallbackShredFile(path: String): Boolean = runCatching {
+        val file = File(path)
+        if (!file.exists() || !file.isFile) return false
+        val len = file.length()
+        if (len > 0L) {
+            RandomAccessFile(file, "rw").use { raf ->
+                val zeros = ByteArray(8192)
+                var remaining = len
+                raf.seek(0)
+                while (remaining > 0L) {
+                    val chunk = minOf(remaining, zeros.size.toLong()).toInt()
+                    raf.write(zeros, 0, chunk)
+                    remaining -= chunk
+                }
+                raf.fd.sync()
+            }
+        }
+        file.delete()
+    }.getOrDefault(false)
+
     private fun fallbackFingerprint(publicKey: ByteArray): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(publicKey)
         return String.format(
@@ -112,4 +195,33 @@ object NativeCryptoBridge : ICryptoBridge {
     private external fun nativeStripImageMetadata(data: ByteArray): ByteArray?
     private external fun nativeSealMedia(key: ByteArray, mediaType: Int, data: ByteArray): ByteArray?
     private external fun nativeOpenMedia(key: ByteArray, sealed: ByteArray): ByteArray?
+    private external fun nativeGenerateSeed24(langCode: String): String?
+    private external fun nativeValidateSeed24(phrase: String): Boolean
+    private external fun nativeDeriveIdentity24Json(phrase: String, passphrase: String): String?
+    private external fun nativeBuildSignedPassport(
+        phrase: String,
+        passphrase: String,
+        version: Long,
+        devicesJson: String,
+        profilePlain: ByteArray
+    ): ByteArray?
+    private external fun nativeSignChallengeJson(
+        phrase: String,
+        passphrase: String,
+        message: ByteArray
+    ): String?
+    private external fun nativeSignWithDeviceSeedHex(
+        deviceSeedHex: String,
+        message: ByteArray
+    ): String?
+    private external fun nativeGenerateLinkKemKeypairJson(): String?
+    private external fun nativeSealTransferArchive(
+        ephemeralPkB64: String,
+        plainArchive: ByteArray
+    ): ByteArray?
+    private external fun nativeOpenTransferArchive(
+        secretKeyB64: String,
+        sealedArchive: ByteArray
+    ): ByteArray?
+    private external fun nativeShredFile(path: String): Boolean
 }

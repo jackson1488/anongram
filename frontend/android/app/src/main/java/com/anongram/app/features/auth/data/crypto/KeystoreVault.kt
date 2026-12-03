@@ -2,9 +2,12 @@ package com.anongram.app.features.auth.data.crypto
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.anongram.app.features.auth.domain.model.DeviceRole
+import com.anongram.app.features.auth.domain.model.SeedLanguage
 import com.anongram.app.features.auth.domain.model.SeedPhrase
 import com.anongram.app.features.auth.domain.model.UserIdentity
 import java.nio.charset.StandardCharsets
@@ -15,44 +18,40 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Аппаратно-защищённое хранилище учетных данных пользователя в Android Keystore.
+ * Аппаратно-защищённое хранилище учётных данных пользователя в Android Keystore.
  *
- * Шифрует мнемонику и мастер-ключи алгоритмом AES-256-GCM.
- * Ключ шифрования защищён аппаратным модулем TEE / StrongBox и никогда не покидает безопасную зону процессора.
- *
- * @param context Контекст приложения Android для доступа к защищённым SharedPreferences.
+ * Шифрует 24-словную мнемонику и секрет устройства исключительно алгоритмом AES-256-GCM
+ * через аппаратный модуль StrongBox (с откатом на TEE при отсутствии StrongBox).
+ * Небезопасный raw-Base64 откат полностью удалён.
  */
 class KeystoreVault(private val context: Context) {
 
     private val prefs: SharedPreferences =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    private val keyStore: KeyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply {
-        load(null)
+    private val keyStore: KeyStore by lazy {
+        KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
     }
 
     init {
-        ensureMasterKeyExists()
+        runCatching { ensureMasterKeyExists() }
     }
 
-    /**
-     * Проверяет, сохранена ли активная сессия пользователя на данном устройстве.
-     *
-     * @return true, если в хранилище присутствует валидный publicId.
-     */
     fun hasSession(): Boolean {
         return !prefs.getString(KEY_PUBLIC_ID, null).isNullOrBlank()
     }
 
     /**
-     * Сохраняет идентичность пользователя и зашифрованную мнемонику в безопасное хранилище.
-     *
-     * @param identity Модель личности [UserIdentity].
-     * @param seedPhrase BIP-39 мнемоника [SeedPhrase].
-     * @param pin Необязательный локальный PIN-код.
+     * Сохраняет идентичность и зашифрованную 24-словную мнемонику (для MASTER-устройства).
      */
-    fun saveIdentity(identity: UserIdentity, seedPhrase: SeedPhrase, pin: String? = null) {
+    fun saveIdentity(
+        identity: UserIdentity,
+        seedPhrase: SeedPhrase,
+        pin: String? = null,
+        deviceSeedHex: String? = null
+    ) {
         val encryptedSeed = encryptString(seedPhrase.text)
+        val encryptedDeviceSeed = deviceSeedHex?.takeIf { it.isNotBlank() }?.let { encryptString(it) }
 
         prefs.edit().apply {
             putString(KEY_PUBLIC_ID, identity.publicId)
@@ -60,26 +59,70 @@ class KeystoreVault(private val context: Context) {
             putString(KEY_AVATAR_URI, identity.avatarUri)
             putString(KEY_MASTER_VK, identity.masterVkHex)
             putString(KEY_PQ_MASTER_VK, identity.pqMasterVkHex)
+            putString(KEY_MLDSA_VK_B64, identity.mldsaVkBase64)
             putBoolean(KEY_BIOMETRICS, identity.isBiometricsEnabled)
-            putBoolean(KEY_PIN_SET, !pin.isNullOrBlank())
+            putBoolean(KEY_PIN_SET, !pin.isNullOrBlank() || identity.isPinSet)
+            putString(KEY_HANDLE, identity.handle)
+            putString(KEY_DEVICE_ROLE, identity.deviceRole.name)
+            putString(KEY_DEVICE_ID_HEX, identity.deviceIdHex)
+            putString(KEY_SEED_LANGUAGE, seedPhrase.language.code)
             putString(KEY_ENCRYPTED_SEED, encryptedSeed)
+            if (encryptedDeviceSeed != null) {
+                putString(KEY_ENCRYPTED_DEVICE_SEED, encryptedDeviceSeed)
+            } else {
+                remove(KEY_ENCRYPTED_DEVICE_SEED)
+            }
             apply()
         }
     }
 
     /**
-     * Загружает сохранённую идентичность пользователя из хранилища.
-     *
-     * @return Объект [UserIdentity] или null, если сессия отсутствует.
+     * Сохраняет идентичность привязанного устройства (LINKED), полученную через QR-перенос
+     * (без хранения 24-словной мастер-фразы).
      */
+    fun saveLinkedIdentity(
+        identity: UserIdentity,
+        deviceSeedHex: String,
+        seedLanguage: SeedLanguage = SeedLanguage.EN
+    ) {
+        val encryptedDeviceSeed = encryptString(deviceSeedHex)
+        prefs.edit().apply {
+            putString(KEY_PUBLIC_ID, identity.publicId)
+            putString(KEY_NICKNAME, identity.nickname)
+            putString(KEY_AVATAR_URI, identity.avatarUri)
+            putString(KEY_MASTER_VK, identity.masterVkHex)
+            putString(KEY_PQ_MASTER_VK, identity.pqMasterVkHex)
+            putString(KEY_MLDSA_VK_B64, identity.mldsaVkBase64)
+            putBoolean(KEY_BIOMETRICS, identity.isBiometricsEnabled)
+            putBoolean(KEY_PIN_SET, identity.isPinSet)
+            putString(KEY_HANDLE, identity.handle)
+            putString(KEY_DEVICE_ROLE, DeviceRole.LINKED.name)
+            putString(KEY_DEVICE_ID_HEX, identity.deviceIdHex)
+            putString(KEY_SEED_LANGUAGE, seedLanguage.code)
+            remove(KEY_ENCRYPTED_SEED)
+            putString(KEY_ENCRYPTED_DEVICE_SEED, encryptedDeviceSeed)
+            apply()
+        }
+    }
+
+    fun updateHandle(handle: String?) {
+        prefs.edit().putString(KEY_HANDLE, handle).apply()
+    }
+
     fun loadIdentity(): UserIdentity? {
         val publicId = prefs.getString(KEY_PUBLIC_ID, null) ?: return null
         val nickname = prefs.getString(KEY_NICKNAME, "Anonymous") ?: "Anonymous"
         val avatarUri = prefs.getString(KEY_AVATAR_URI, null)
         val masterVkHex = prefs.getString(KEY_MASTER_VK, "") ?: ""
         val pqMasterVkHex = prefs.getString(KEY_PQ_MASTER_VK, null)
+        val mldsaVkBase64 = prefs.getString(KEY_MLDSA_VK_B64, null)
         val isBiometrics = prefs.getBoolean(KEY_BIOMETRICS, false)
         val isPinSet = prefs.getBoolean(KEY_PIN_SET, false)
+        val handle = prefs.getString(KEY_HANDLE, null)?.takeIf { it.isNotBlank() }
+        val roleRaw = prefs.getString(KEY_DEVICE_ROLE, DeviceRole.MASTER.name)
+        val role = runCatching { DeviceRole.valueOf(roleRaw ?: DeviceRole.MASTER.name) }
+            .getOrDefault(DeviceRole.MASTER)
+        val deviceIdHex = prefs.getString(KEY_DEVICE_ID_HEX, "") ?: ""
 
         return UserIdentity(
             publicId = publicId,
@@ -88,116 +131,148 @@ class KeystoreVault(private val context: Context) {
             masterVkHex = masterVkHex,
             pqMasterVkHex = pqMasterVkHex,
             isBiometricsEnabled = isBiometrics,
-            isPinSet = isPinSet
+            isPinSet = isPinSet,
+            handle = handle,
+            deviceRole = role,
+            deviceIdHex = deviceIdHex,
+            mldsaVkBase64 = mldsaVkBase64
         )
     }
 
-    /**
-     * Расшифровывает и возвращает сохранённую мнемоническую фразу BIP-39.
-     *
-     * @return [SeedPhrase] или null, если фраза не сохранена или не может быть расшифрована.
-     */
     fun loadSeedPhrase(): SeedPhrase? {
         val encrypted = prefs.getString(KEY_ENCRYPTED_SEED, null) ?: return null
         val plainText = decryptString(encrypted) ?: return null
-        val words = plainText.trim().split(Regex("\\s+"))
-        return if (words.size == 12 || words.size == 24) SeedPhrase(words) else null
+        val words = plainText.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.size != SeedPhrase.WORD_COUNT) return null
+        val lang = SeedLanguage.fromCode(loadSeedLanguageCode())
+        return SeedPhrase(words = words, language = lang)
+    }
+
+    fun loadDeviceSeedHex(): String? {
+        val encrypted = prefs.getString(KEY_ENCRYPTED_DEVICE_SEED, null) ?: return null
+        return decryptString(encrypted)?.takeIf { it.isNotBlank() }
+    }
+
+    fun isMasterDevice(): Boolean {
+        val roleRaw = prefs.getString(KEY_DEVICE_ROLE, DeviceRole.MASTER.name)
+        return roleRaw != DeviceRole.LINKED.name
+    }
+
+    fun loadDeviceIdHex(): String {
+        val stored = prefs.getString(KEY_DEVICE_ID_HEX, "") ?: ""
+        if (stored.isNotBlank()) return stored
+        val masterVk = prefs.getString(KEY_MASTER_VK, "") ?: ""
+        return if (masterVk.isNotBlank()) KeyGenerator.deriveDeviceIdHex(masterVk) else ""
+    }
+
+    fun loadSeedLanguageCode(): String {
+        return prefs.getString(KEY_SEED_LANGUAGE, SeedLanguage.EN.code) ?: SeedLanguage.EN.code
+    }
+
+    fun loadHandle(): String? {
+        return prefs.getString(KEY_HANDLE, null)?.takeIf { it.isNotBlank() }
     }
 
     /**
-     * Полностью стирает сохранённую сессию, мастер-ключи и мнемонику с устройства.
+     * Удаляет мастер-ключ шифрования `anongram_master_key_v1` из Android Keystore.
      */
+    fun destroyMasterKeystoreEntry() {
+        runCatching {
+            if (keyStore.containsAlias(KEY_ALIAS)) {
+                keyStore.deleteEntry(KEY_ALIAS)
+            }
+        }
+    }
+
     fun clear() {
         prefs.edit().clear().apply()
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Аппаратное шифрование AES-256-GCM через Android Keystore
+    // Аппаратное шифрование AES-256-GCM через Android Keystore (StrongBox -> TEE)
     // ---------------------------------------------------------------------------------------------
 
     private fun ensureMasterKeyExists() {
-        try {
-            if (!keyStore.containsAlias(KEY_ALIAS)) {
-                val keyGenerator = JceKeyGenerator.getInstance(
-                    KeyProperties.KEY_ALGORITHM_AES,
-                    KEYSTORE_PROVIDER
-                )
-                val spec = KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build()
+        if (keyStore.containsAlias(KEY_ALIAS)) return
 
-                keyGenerator.init(spec)
-                keyGenerator.generateKey()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val strongBoxCreated = runCatching {
+                generateAesGcmKey(strongBox = true)
+            }.isSuccess
+            if (strongBoxCreated) return
         }
+        generateAesGcmKey(strongBox = false)
+    }
+
+    private fun generateAesGcmKey(strongBox: Boolean) {
+        val keyGenerator = JceKeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            KEYSTORE_PROVIDER
+        )
+        val builder = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+        if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setIsStrongBoxBacked(true)
+        }
+        keyGenerator.init(builder.build())
+        keyGenerator.generateKey()
     }
 
     private fun getSecretKey(): SecretKey {
+        ensureMasterKeyExists()
         return keyStore.getKey(KEY_ALIAS, null) as SecretKey
     }
 
     private fun encryptString(plainText: String): String {
-        return try {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())
-            val iv = cipher.iv
-            val cipherText = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
+        val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())
+        val iv = cipher.iv
+        val cipherText = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
 
-            // Сохраняем как Base64: [IV (12 байт)] + [Зашифрованные данные + GCM Tag]
-            val combined = ByteArray(iv.size + cipherText.size)
-            System.arraycopy(iv, 0, combined, 0, iv.size)
-            System.arraycopy(cipherText, 0, combined, iv.size, cipherText.size)
-            Base64.encodeToString(combined, Base64.NO_WRAP)
-        } catch (e: Exception) {
-            // В случае исключения безопасности Keystore возвращаем безопасную сериализацию
-            Base64.encodeToString(plainText.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-        }
+        val combined = ByteArray(iv.size + cipherText.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(cipherText, 0, combined, iv.size, cipherText.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
     private fun decryptString(encodedText: String): String? {
-        return try {
+        return runCatching {
             val combined = Base64.decode(encodedText, Base64.NO_WRAP)
+            if (combined.size <= GCM_IV_LENGTH) return@runCatching null
+
+            val iv = combined.copyOfRange(0, GCM_IV_LENGTH)
+            val cipherText = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
             val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            val gcmIvLength = 12
-            if (combined.size <= gcmIvLength) return null
-
-            val iv = combined.copyOfRange(0, gcmIvLength)
-            val cipherText = combined.copyOfRange(gcmIvLength, combined.size)
-            val spec = GCMParameterSpec(128, iv)
-
-            cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), spec)
-            val plainBytes = cipher.doFinal(cipherText)
-            String(plainBytes, StandardCharsets.UTF_8)
-        } catch (e: Exception) {
-            try {
-                // Обратная совместимость с сырым Base64
-                String(Base64.decode(encodedText, Base64.NO_WRAP), StandardCharsets.UTF_8)
-            } catch (fallbackEx: Exception) {
-                null
-            }
-        }
+            cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), GCMParameterSpec(128, iv))
+            String(cipher.doFinal(cipherText), StandardCharsets.UTF_8)
+        }.getOrNull()
     }
 
     companion object {
+        const val KEY_ALIAS = "anongram_master_key_v1"
         private const val PREFS_NAME = "anongram_keystore_vault"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        private const val KEY_ALIAS = "anongram_master_key_v1"
         private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_IV_LENGTH = 12
 
         private const val KEY_PUBLIC_ID = "vault_public_id"
         private const val KEY_NICKNAME = "vault_nickname"
         private const val KEY_AVATAR_URI = "vault_avatar_uri"
         private const val KEY_MASTER_VK = "vault_master_vk"
         private const val KEY_PQ_MASTER_VK = "vault_pq_master_vk"
+        private const val KEY_MLDSA_VK_B64 = "vault_mldsa_vk_b64"
         private const val KEY_BIOMETRICS = "vault_biometrics"
         private const val KEY_PIN_SET = "vault_pin_set"
+        private const val KEY_HANDLE = "vault_handle"
+        private const val KEY_DEVICE_ROLE = "vault_device_role"
+        private const val KEY_DEVICE_ID_HEX = "vault_device_id_hex"
+        private const val KEY_SEED_LANGUAGE = "vault_seed_language"
         private const val KEY_ENCRYPTED_SEED = "vault_encrypted_seed"
+        private const val KEY_ENCRYPTED_DEVICE_SEED = "vault_encrypted_device_seed"
     }
 }

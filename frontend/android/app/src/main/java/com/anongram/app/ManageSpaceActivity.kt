@@ -1,8 +1,11 @@
 package com.anongram.app
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.SideEffect
 import androidx.fragment.app.FragmentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,17 +36,26 @@ class ManageSpaceActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         setContent {
+            val isSystemDark = isSystemInDarkTheme()
             val themeController = remember {
-                ThemeController(SharedPrefsThemeRepository(applicationContext))
+                ThemeController(SharedPrefsThemeRepository(applicationContext), initialSystemDark = isSystemDark)
             }
-            val scheme by themeController.scheme.collectAsState()
+            SideEffect {
+                themeController.updateSystemDark(isSystemDark)
+            }
+            val collectedScheme by themeController.scheme.collectAsState()
+            val scheme = if (themeController.isFollowingSystem()) {
+                themeController.resolveEffectiveScheme(isSystemDark)
+            } else {
+                collectedScheme
+            }
             val lang by LanguageSettingsStore.language.collectAsState()
             val isRu = lang == AppLanguage.RU
 
             val requiresPasscode = remember { PasscodeStore.isPasscodeEnabled(applicationContext) }
             var isUnlocked by remember { mutableStateOf(!requiresPasscode) }
 
-            AnonGramTheme(scheme = scheme) {
+            AnonGramTheme(scheme = scheme, controller = themeController) {
                 if (!isUnlocked) {
                     PasscodeLockOverlay(
                         mode = PasscodeScreenMode.UNLOCK,
@@ -59,7 +71,13 @@ class ManageSpaceActivity : FragmentActivity() {
                     DataStorageSettingsScreen(
                         onBack = { finish() },
                         allowClearAllLocalData = true,
-                        onAllLocalDataCleared = { finish() }
+                        onAllLocalDataCleared = {
+                            val restartIntent = Intent(this@ManageSpaceActivity, MainActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                            }
+                            startActivity(restartIntent)
+                            finish()
+                        }
                     )
                 }
             }

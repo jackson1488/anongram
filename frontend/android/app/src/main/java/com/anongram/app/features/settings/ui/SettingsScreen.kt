@@ -22,6 +22,7 @@ fun SettingsScreen(
     onThemeSelect: (String) -> Unit,
     onOpenLanguage: () -> Unit = {},
     onLogout: () -> Unit = {},
+    onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
     onSubScreenVisibilityChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -35,6 +36,7 @@ fun SettingsScreen(
         currentThemeId = currentThemeId,
         onThemeSelect = onThemeSelect,
         onLogout = onLogout,
+        onBurnAccountForever = onBurnAccountForever,
         onSubScreenVisibilityChange = onSubScreenVisibilityChange,
         modifier = modifier
     )

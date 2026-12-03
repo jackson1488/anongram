@@ -2,50 +2,49 @@ package com.anongram.app.features.auth.ui.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import com.anongram.app.features.auth.domain.model.SeedPhrase
-import com.anongram.app.features.auth.domain.model.UserIdentity
-import com.anongram.app.features.auth.ui.login.RestoreAccountScreen
-import com.anongram.app.features.auth.ui.registration.BackupSeedScreen
-import com.anongram.app.features.auth.ui.registration.CreateIdentityScreen
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
+import com.anongram.app.features.auth.registration.OrbCeremonyStatus
+import com.anongram.app.features.auth.registration.RegistrationFlowScreen
+import com.anongram.app.features.auth.ui.components.LiquidDropletReveal
+import com.anongram.app.features.auth.ui.login.LoginScreen
+import com.anongram.app.features.auth.ui.login.LoginSeedRecoveryScreen
+import com.anongram.app.features.auth.ui.login.QrLoginScreen
+import com.anongram.app.features.auth.ui.registration.RegAppLockPinStepScreen
+import com.anongram.app.features.auth.ui.registration.RegOrbCreationScreen
 import com.anongram.app.features.auth.ui.state.AuthViewModel
 import com.anongram.app.features.auth.ui.welcome.WelcomeScreen
 
-/**
- * Внутренние состояния экранов навигационного графа модуля авторизации.
- */
-sealed interface AuthScreen {
-    data object Welcome : AuthScreen
-    data object CreateIdentity : AuthScreen
-    data class BackupSeed(val seedPhrase: SeedPhrase, val identity: UserIdentity) : AuthScreen
-    data object RestoreAccount : AuthScreen
+private sealed interface AuthRoute {
+    data object Welcome : AuthRoute
+    data object RegistrationPager : AuthRoute
+    data object RegAppLockPin : AuthRoute
+    data object RegOrbCreation : AuthRoute
+    data object Login : AuthRoute
+    data object LoginSeedRecovery : AuthRoute
 }
 
 /**
- * Навигационный граф модуля Регистрации и Входа AnonGram.
- *
- * Управляет маршрутизацией между экранами:
- * - [WelcomeScreen]: начальный экран приветствия;
- * - [CreateIdentityScreen]: создание профиля и деривация ключей;
- * - [BackupSeedScreen]: сохранение мнемоники и проверочный тест;
- * - [RestoreAccountScreen]: восстановление аккаунта по 12 словам.
- *
- * При успешном входе или регистрации вызывает [onAuthSuccess] для открытия основного экрана [MainAppShell].
- *
- * @param viewModel Экземпляр [AuthViewModel] для сохранения сессии.
- * @param onAuthSuccess Колбэк успешного завершения авторизации.
- * @param modifier Модификатор макета.
+ * Модульный координатор навигации авторизации:
+ * - Приветствие -> Шаги 1..4 Регистрации -> Унаследованный экран ПИН-кода приложения -> Финальный Шейдерный Орб;
+ * - Приветствие / Регистрация -> Вход (снизу вверх) -> Восстановление по фразе / QR-вход («через каплю»).
  */
 @Composable
 fun AuthNavGraph(
@@ -53,67 +52,178 @@ fun AuthNavGraph(
     onAuthSuccess: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var currentScreen by remember { mutableStateOf<AuthScreen>(AuthScreen.Welcome) }
+    val context = LocalContext.current
+    val regState by viewModel.registration.state.collectAsState()
 
-    BackHandler(enabled = currentScreen != AuthScreen.Welcome) {
-        currentScreen = when (currentScreen) {
-            is AuthScreen.BackupSeed -> AuthScreen.CreateIdentity
-            is AuthScreen.CreateIdentity -> AuthScreen.Welcome
-            is AuthScreen.RestoreAccount -> AuthScreen.Welcome
-            AuthScreen.Welcome -> AuthScreen.Welcome
+    var route by remember { mutableStateOf<AuthRoute>(AuthRoute.Welcome) }
+    var isQrMounted by remember { mutableStateOf(false) }
+    var isQrVisible by remember { mutableStateOf(false) }
+    var qrAnchorOffset by remember { mutableStateOf(Offset.Zero) }
+
+    fun openQrViaDroplet() {
+        isQrMounted = true
+        isQrVisible = true
+    }
+
+    fun closeQrViaDroplet() {
+        isQrVisible = false
+    }
+
+    BackHandler(enabled = isQrMounted || route != AuthRoute.Welcome) {
+        when {
+            isQrMounted -> closeQrViaDroplet()
+            route == AuthRoute.LoginSeedRecovery -> route = AuthRoute.Login
+            route == AuthRoute.RegOrbCreation -> {
+                if (regState.orbStatus !is OrbCeremonyStatus.Running) {
+                    viewModel.registration.dismissOrbSheetToEdit()
+                    route = AuthRoute.RegAppLockPin
+                }
+            }
+            route == AuthRoute.RegAppLockPin -> route = AuthRoute.RegistrationPager
+            route == AuthRoute.Login -> {
+                viewModel.login.reset()
+                route = AuthRoute.Welcome
+            }
+            route == AuthRoute.RegistrationPager -> {
+                viewModel.registration.reset()
+                route = AuthRoute.Welcome
+            }
         }
     }
 
-    AnimatedContent(
-        targetState = currentScreen,
-        transitionSpec = {
-            if (targetState is AuthScreen.Welcome) {
-                (slideInHorizontally { -it } + fadeIn()) togetherWith (slideOutHorizontally { it } + fadeOut())
-            } else {
-                (slideInHorizontally { it } + fadeIn()) togetherWith (slideOutHorizontally { -it } + fadeOut())
-            }
-        },
-        label = "auth_nav_transition",
-        modifier = modifier.fillMaxSize()
-    ) { screen ->
-        when (screen) {
-            AuthScreen.Welcome -> {
-                WelcomeScreen(
-                    onCreateIdentity = { currentScreen = AuthScreen.CreateIdentity },
-                    onRestoreAccount = { currentScreen = AuthScreen.RestoreAccount }
-                )
-            }
-
-            AuthScreen.CreateIdentity -> {
-                CreateIdentityScreen(
-                    onNextToBackup = { _, seedPhrase, identity ->
-                        currentScreen = AuthScreen.BackupSeed(seedPhrase, identity)
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = {
+                when {
+                    targetState == AuthRoute.Login && initialState != AuthRoute.LoginSeedRecovery -> {
+                        (slideInVertically(tween(380)) { it } + fadeIn(tween(280))) togetherWith
+                            fadeOut(tween(200))
+                    }
+                    initialState == AuthRoute.Login && targetState == AuthRoute.Welcome -> {
+                        fadeIn(tween(240)) togetherWith
+                            (slideOutVertically(tween(340)) { it } + fadeOut(tween(240)))
+                    }
+                    else -> {
+                        (slideInHorizontally(tween(300)) { it / 3 } + fadeIn(tween(240))) togetherWith
+                            (slideOutHorizontally(tween(240)) { -it / 4 } + fadeOut(tween(200)))
+                    }
+                }
+            },
+            label = "auth_module_nav",
+            modifier = Modifier.fillMaxSize()
+        ) { current ->
+            when (current) {
+                AuthRoute.Welcome -> WelcomeScreen(
+                    onStartRegistration = {
+                        viewModel.registration.reset()
+                        route = AuthRoute.RegistrationPager
                     },
-                    onBack = { currentScreen = AuthScreen.Welcome }
+                    onOpenLogin = {
+                        viewModel.login.reset()
+                        route = AuthRoute.Login
+                    }
+                )
+
+                AuthRoute.RegistrationPager -> RegistrationFlowScreen(
+                    viewModel = viewModel.registration,
+                    onExitToWelcome = {
+                        viewModel.registration.reset()
+                        route = AuthRoute.Welcome
+                    },
+                    onGoToLogin = {
+                        viewModel.login.reset()
+                        route = AuthRoute.Login
+                    },
+                    onProceedToAppPin = {
+                        route = AuthRoute.RegAppLockPin
+                    }
+                )
+
+                AuthRoute.RegAppLockPin -> RegAppLockPinStepScreen(
+                    onPinCreated = {
+                        route = AuthRoute.RegOrbCreation
+                    },
+                    onSkip = {
+                        viewModel.registration.skipAppLockPin()
+                        route = AuthRoute.RegOrbCreation
+                    },
+                    onBack = {
+                        route = AuthRoute.RegistrationPager
+                    }
+                )
+
+                AuthRoute.RegOrbCreation -> RegOrbCreationScreen(
+                    progress = regState.orbProgress,
+                    status = regState.orbStatus,
+                    onStartOrRetry = {
+                        viewModel.registration.startOrbCeremonyAndRegister(
+                            context = context,
+                            onActivated = {
+                                viewModel.markRegistrationActivated()
+                                onAuthSuccess()
+                            }
+                        )
+                    },
+                    onContinueOffline = {
+                        viewModel.registration.continueLocallyAfterOffline(
+                            context = context,
+                            onActivated = {
+                                viewModel.markRegistrationActivated()
+                                onAuthSuccess()
+                            }
+                        )
+                    },
+                    onBackToEditHandle = {
+                        viewModel.registration.dismissOrbSheetToEdit()
+                        route = AuthRoute.RegistrationPager
+                    },
+                    onBack = {
+                        if (regState.orbStatus !is OrbCeremonyStatus.Running) {
+                            viewModel.registration.dismissOrbSheetToEdit()
+                            route = AuthRoute.RegAppLockPin
+                        }
+                    }
+                )
+
+                AuthRoute.Login -> LoginScreen(
+                    loginViewModel = viewModel.login,
+                    onOpenQrLogin = ::openQrViaDroplet,
+                    onQrAnchorPositioned = { qrAnchorOffset = it },
+                    onOpenSeedRecovery = { route = AuthRoute.LoginSeedRecovery },
+                    onSuccess = onAuthSuccess,
+                    onBack = {
+                        viewModel.login.reset()
+                        route = AuthRoute.Welcome
+                    }
+                )
+
+                AuthRoute.LoginSeedRecovery -> LoginSeedRecoveryScreen(
+                    loginViewModel = viewModel.login,
+                    onOpenQrLogin = ::openQrViaDroplet,
+                    onQrAnchorPositioned = { qrAnchorOffset = it },
+                    onSuccess = onAuthSuccess,
+                    onBack = { route = AuthRoute.Login }
                 )
             }
+        }
 
-            is AuthScreen.BackupSeed -> {
-                BackupSeedScreen(
-                    seedPhrase = screen.seedPhrase,
-                    identity = screen.identity,
-                    onConfirmed = {
-                        viewModel.saveRegistration(screen.identity, screen.seedPhrase)
+        if (isQrMounted) {
+            LiquidDropletReveal(
+                visible = isQrVisible,
+                originInRoot = qrAnchorOffset,
+                onExitComplete = {
+                    if (!isQrVisible) isQrMounted = false
+                }
+            ) {
+                QrLoginScreen(
+                    onLoginWithBundle = { bundle -> viewModel.loginWithLinkedBundle(bundle) },
+                    onSuccess = {
+                        isQrMounted = false
+                        isQrVisible = false
                         onAuthSuccess()
                     },
-                    onBack = { currentScreen = AuthScreen.CreateIdentity }
-                )
-            }
-
-            AuthScreen.RestoreAccount -> {
-                RestoreAccountScreen(
-                    onRestoreAccount = { seedPhrase ->
-                        viewModel.restoreAccount(seedPhrase)
-                    },
-                    onRestoreSuccess = {
-                        onAuthSuccess()
-                    },
-                    onBack = { currentScreen = AuthScreen.Welcome }
+                    onBack = ::closeQrViaDroplet
                 )
             }
         }

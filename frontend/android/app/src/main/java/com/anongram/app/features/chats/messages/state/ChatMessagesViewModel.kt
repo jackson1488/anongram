@@ -18,6 +18,8 @@ import com.anongram.app.features.drafts.ChatDraftsRepository
 import android.content.Context
 import com.anongram.app.features.chats.media.common.MediaTrimmer
 import com.anongram.app.features.chats.media.voice.VoiceRecorder
+import com.anongram.app.features.devai.DevAiChatEngine
+import com.anongram.app.features.settings.dev.data.DevModeStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -266,40 +268,32 @@ class ChatMessagesViewModel(
     private fun buildLinkPreview(text: String): LinkPreview? = null
 
     private suspend fun runDeliveryLifecycle(messageId: String) {
-        delay(600)
-        // FakeRepository имитирует сбой сети: красный «!», тап = повторить.
-        if (Random.nextInt(100) < 12) {
-            setStatus(messageId, MessageStatus.FAILED)
-            return
-        }
+        delay(220)
         setStatus(messageId, MessageStatus.SENT)
-        delay(1_100)
-        setStatus(messageId, MessageStatus.READ)
-        val voiceReply = Random.nextInt(100) < 25
-        _uiState.update {
-            it.copy(
-                isPeerTyping = !voiceReply,
-                peerActivity = if (voiceReply) "записывает голосовое…" else null
-            )
-        }
-        delay(if (voiceReply) 2_200 else 1_800)
-        val reply = repository.generateAutoReply(sessionId)
-        if (reply != null) {
-            repository.addMessage(sessionId, reply)
-            chatsRepository.updateLastMessage(
-                sessionId = sessionId,
-                preview = reply.text,
-                epochMs = reply.epochMs,
-                attachment = reply.attachment
-            )
-        }
-        _uiState.update { s ->
-            s.copy(
-                isPeerTyping = false,
-                peerActivity = null,
-                messages = reply?.let { s.messages + it } ?: s.messages,
-                unreadBadge = s.unreadBadge + (if (reply != null) 1 else 0)
-            )
+
+        // В Dev Mode живой AI-ассистент и генератор медиатестов отвечают только в чате `dev_ai`
+        if (sessionId == DevAiChatEngine.DEV_AI_SESSION_ID && DevModeStore.isEnabled()) {
+            val appCtx = DevModeStore.getAppContextOrNull() ?: return
+            setStatus(messageId, MessageStatus.READ)
+            _uiState.update { it.copy(isPeerTyping = true, peerActivity = "думает…") }
+            val aiReplies = DevAiChatEngine.respondToMessages(appCtx, _uiState.value.messages)
+            for (reply in aiReplies) {
+                repository.addMessage(sessionId, reply)
+                chatsRepository.updateLastMessage(
+                    sessionId = sessionId,
+                    preview = reply.text,
+                    epochMs = reply.epochMs,
+                    attachment = reply.attachment
+                )
+            }
+            _uiState.update { s ->
+                s.copy(
+                    isPeerTyping = false,
+                    peerActivity = null,
+                    messages = s.messages + aiReplies,
+                    unreadBadge = s.unreadBadge + aiReplies.size
+                )
+            }
         }
     }
 

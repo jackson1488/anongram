@@ -74,20 +74,7 @@ internal data class GlobalServerForwardItem(
     val kind: String // "user", "group", "bot"
 )
 
-private val DEFAULT_GLOBAL_SERVER_DIRECTORY = listOf(
-    GlobalServerForwardItem("srv_1", "Алиса Ветрова", "@alisa_vetrova", "В сети • P2P Kyber-1024", "user"),
-    GlobalServerForwardItem("srv_2", "Кайрат Нурланов", "@kairat_n", "Был(а) недавно • Глобальный узел", "user"),
-    GlobalServerForwardItem("srv_3", "Арман Сейткали", "@arman_sec", "В сети • Разработчик ядра", "user"),
-    GlobalServerForwardItem("srv_4", "Дамир Касымов", "@damir_kasymov", "В сети • Алматы", "user"),
-    GlobalServerForwardItem("srv_5", "Елена Соколова", "@elena_sokolova", "Была 15 мин назад", "user"),
-    GlobalServerForwardItem("srv_6", "Тимур Бектуров", "@timur_bekturov", "В сети • Астана", "user"),
-    GlobalServerForwardItem("srv_7", "AnonGram Dev Hub", "@anongram_devs", "Публичная группа • 14 820 участников", "group"),
-    GlobalServerForwardItem("srv_8", "Cypherpunk KZ & RU", "@cypherpunk_node", "Крипто-сообщество • 8 410 участников", "group"),
-    GlobalServerForwardItem("srv_9", "Quantum Relay Bot", "@quantum_relay_bot", "Бот маршрутизации и проверки ключей", "bot"),
-    GlobalServerForwardItem("srv_10", "Мадина Оспанова", "@madina_osp", "В сети • Дизайн-система", "user"),
-    GlobalServerForwardItem("srv_11", "Руслан Ким", "@ruslan_kim", "Был(а) вчера • Токио", "user"),
-    GlobalServerForwardItem("srv_12", "Сабина Алиева", "@sabina_ali", "В сети • Криптография", "user")
-)
+private val DEFAULT_GLOBAL_SERVER_DIRECTORY = emptyList<GlobalServerForwardItem>()
 
 /**
  * Полноэкранный выбор чата «Переслать...» (по референсу Telegram / AnonGram):

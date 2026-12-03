@@ -27,6 +27,9 @@ sealed interface SettingsRoute {
     data object ModulesTranslation : SettingsRoute
     data object ModulesLocalAi : SettingsRoute
     data object ModulesFonts : SettingsRoute
+    data object DevMode : SettingsRoute
+    data object DevPreviewSeed : SettingsRoute
+    data object DevPreviewOrb : SettingsRoute
     data object ProfileAvatar : SettingsRoute
     data class ProfileAvatarEditor(
         val uriString: String,

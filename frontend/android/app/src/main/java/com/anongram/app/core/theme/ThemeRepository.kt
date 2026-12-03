@@ -8,6 +8,7 @@ import org.json.JSONObject
 interface ThemeRepository {
     fun loadThemeId(): String
     fun saveThemeId(id: String)
+    fun isUsingSystemTheme(): Boolean = loadThemeId() == AnonGramThemes.SYSTEM_VIOLET_THEME_ID
     fun loadCustomThemes(): List<SavedCustomTheme> = emptyList()
     fun saveCustomThemes(themes: List<SavedCustomTheme>) {}
 }
@@ -18,11 +19,14 @@ class SharedPrefsThemeRepository(context: Context) : ThemeRepository {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     override fun loadThemeId(): String =
-        prefs.getString(KEY_THEME, null) ?: AnonGramThemes.CyberStealth.id
+        prefs.getString(KEY_THEME, null) ?: AnonGramThemes.SYSTEM_VIOLET_THEME_ID
 
     override fun saveThemeId(id: String) {
         prefs.edit().putString(KEY_THEME, id).apply()
     }
+
+    override fun isUsingSystemTheme(): Boolean =
+        loadThemeId() == AnonGramThemes.SYSTEM_VIOLET_THEME_ID
 
     override fun loadCustomThemes(): List<SavedCustomTheme> {
         val raw = prefs.getString(KEY_CUSTOM_THEMES, null) ?: return emptyList()

@@ -62,17 +62,12 @@ class CacheAndRepositoryCleanupTest {
     }
 
     @Test
-    fun repositoryAutoReplyAndLoadOlderIdsDoNotCollideAcrossRestarts() = runBlocking {
+    fun repositoryAutoReplyDisabledInProductionAndLoadOlderIdsUnique() = runBlocking {
         val repoBeforeRestart = InMemoryChatMessagesRepository()
         val repoAfterRestart = InMemoryChatMessagesRepository()
 
-        val firstReply = repoBeforeRestart.generateAutoReply("2")!!
-        Thread.sleep(2)
-        val secondReply = repoAfterRestart.generateAutoReply("2")!!
-
-        assertNotEquals(firstReply.id, secondReply.id)
-        assertTrue(firstReply.id.startsWith("reply_2_"))
-        assertTrue(secondReply.id.startsWith("reply_2_"))
+        assertNull(repoBeforeRestart.generateAutoReply("2"))
+        assertNull(repoAfterRestart.generateAutoReply("2"))
 
         val olderBatchA = repoBeforeRestart.loadOlder("2", System.currentTimeMillis())
         Thread.sleep(2)

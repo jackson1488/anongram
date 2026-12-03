@@ -1,26 +1,26 @@
 package com.anongram.app.features.settings.data_storage.ui
 
 import android.widget.Toast
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import com.anongram.app.core.i18n.AppLanguage
-import com.anongram.app.core.i18n.LanguageSettingsStore
+import androidx.compose.ui.unit.dp
+import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.settings.data_storage.data.StorageStats
 import com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+import com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n
 import com.anongram.app.features.settings.data_storage.ui.components.StorageUsageCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -38,8 +38,7 @@ fun DataStorageSettingsScreen(
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val scope = rememberCoroutineScope()
-    val lang by LanguageSettingsStore.language.collectAsState()
-    val isRu = lang == AppLanguage.RU
+    val strings = DataStorageI18n.current
 
     var stats by remember { mutableStateOf(StorageStats(cacheBytes = 0L, dataBytes = 0L)) }
     var isConfirmClearAllOpen by remember { mutableStateOf(false) }
@@ -51,7 +50,7 @@ fun DataStorageSettingsScreen(
     }
 
     com.anongram.app.features.settings.common.ui.SettingsGlassScaffold(
-        title = if (isRu) "Данные и память" else "Data and Storage",
+        title = strings.title,
         onBack = onBack
     ) {
         StorageUsageCard(
@@ -63,7 +62,7 @@ fun DataStorageSettingsScreen(
                     }
                     Toast.makeText(
                         context,
-                        if (isRu) "Кэш медиафайлов очищен" else "Media cache cleared",
+                        strings.cacheClearedToast,
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -80,20 +79,15 @@ fun DataStorageSettingsScreen(
             containerColor = scheme.card,
             titleContentColor = scheme.textPrimary,
             textContentColor = scheme.textSecondary,
+            shape = RoundedCornerShape(24.dp),
             title = {
                 Text(
-                    text = if (isRu) "Очистить все локальные данные?" else "Clear all local data?",
+                    text = strings.confirmClearTitle,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
-                Text(
-                    text = if (isRu) {
-                        "Кэш, локальная база, чаты и настройки на этом устройстве будут удалены."
-                    } else {
-                        "Cache, local database, chats and settings on this device will be deleted."
-                    }
-                )
+                Text(text = strings.confirmClearBody)
             },
             confirmButton = {
                 TextButton(
@@ -105,23 +99,25 @@ fun DataStorageSettingsScreen(
                             }
                             Toast.makeText(
                                 context,
-                                if (isRu) "Локальные данные очищены" else "Local data cleared",
+                                strings.localDataClearedToast,
                                 Toast.LENGTH_SHORT
                             ).show()
                             onAllLocalDataCleared()
                         }
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFEF4444))
+                    shape = RoundedCornerShape(20.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = CrimsonKillSwitch)
                 ) {
-                    Text(if (isRu) "Очистить" else "Clear", fontWeight = FontWeight.SemiBold)
+                    Text(strings.confirmClearButton, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(
                     onClick = { isConfirmClearAllOpen = false },
+                    shape = RoundedCornerShape(20.dp),
                     colors = ButtonDefaults.textButtonColors(contentColor = scheme.textPrimary)
                 ) {
-                    Text(if (isRu) "Отмена" else "Cancel")
+                    Text(strings.cancelButton)
                 }
             }
         )

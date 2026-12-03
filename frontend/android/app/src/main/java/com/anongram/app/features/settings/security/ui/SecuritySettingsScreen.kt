@@ -170,6 +170,7 @@ fun SecuritySettingsScreen(
         }
 
         var bruteForceEnabled by remember { mutableStateOf(PasscodeStore.isBruteForceEnabled(context)) }
+        var qrPinCheckEnabled by remember { mutableStateOf(PasscodeStore.isQrPinCheckEnabled(context)) }
         var bruteForceMaxAttempts by remember { mutableIntStateOf(PasscodeStore.getBruteForceMaxAttempts(context)) }
         var bruteForceBaseSec by remember { mutableIntStateOf(PasscodeStore.getBruteForceBaseSec(context)) }
         var isAttemptsDialogOpen by remember { mutableStateOf(false) }
@@ -348,6 +349,42 @@ fun SecuritySettingsScreen(
                         color = scheme.accent,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+
+                val qrStrings = com.anongram.app.features.qr.i18n.QrCenterI18n.current
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val next = !qrPinCheckEnabled
+                            qrPinCheckEnabled = next
+                            PasscodeStore.setQrPinCheckEnabled(context, next)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = qrStrings.securityRequireQrPinTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = qrStrings.securityRequireQrPinDesc,
+                            color = scheme.textSecondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = qrPinCheckEnabled,
+                        onCheckedChange = { enabled ->
+                            qrPinCheckEnabled = enabled
+                            PasscodeStore.setQrPinCheckEnabled(context, enabled)
+                        },
+                        colors = switchColors
                     )
                 }
             }

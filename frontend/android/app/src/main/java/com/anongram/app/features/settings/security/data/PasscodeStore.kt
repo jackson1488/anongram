@@ -32,6 +32,21 @@ object PasscodeStore {
     private const val KEY_BRUTEFORCE_BASE_SEC = "key_bruteforce_base_sec"
     private const val KEY_FAILED_ATTEMPTS = "key_failed_attempts"
     private const val KEY_LOCKOUT_UNTIL_MS = "key_lockout_until_ms"
+    private const val KEY_QR_PIN_CHECK_ENABLED = "key_qr_pin_check_enabled"
+
+    fun isQrPinCheckEnabled(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_QR_PIN_CHECK_ENABLED, true)
+    }
+
+    fun setQrPinCheckEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_QR_PIN_CHECK_ENABLED, enabled)
+            .apply()
+    }
 
     private const val VERIFY_ITERATIONS = 15_000
     private const val DB_KEY_ITERATIONS = 100_000

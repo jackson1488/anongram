@@ -1,34 +1,31 @@
 package com.anongram.app.features.auth.ui.state
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.anongram.app.features.auth.domain.model.AuthState
-import com.anongram.app.features.auth.domain.model.SeedPhrase
-import com.anongram.app.features.auth.domain.model.UserIdentity
 import com.anongram.app.features.auth.domain.repository.IAuthRepository
+import com.anongram.app.features.auth.domain.repository.LinkedDeviceBundle
+import com.anongram.app.features.auth.login.LoginViewModel
+import com.anongram.app.features.auth.registration.RegistrationViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Единая ViewModel для управления состоянием модуля Регистрации и Аутентификации AnonGram.
- *
- * Связывает слои UI с доменным репозиторием [IAuthRepository]:
- * - Предоставляет реактивный поток [authState];
- * - Выполняет создание новой анонимной идентичности;
- * - Выполняет восстановление по мнемонике BIP-39;
- * - Фиксирует аккаунт в защищённом хранилище Android Keystore.
- *
- * @param authRepository Реализация репозитория аутентификации.
+ * Координатор auth-модуля, объединяющий независимые подмодули:
+ * - [registration] ([RegistrationViewModel]) — 6-шаговая регистрация, пароль, 24 EN слова, ПИН приложения, Стелс-Орб;
+ * - [login] ([LoginViewModel]) — вход по `@нику`/ключу + паролю, восстановление по 24 словам и QR.
  */
 class AuthViewModel(
-    private val authRepository: IAuthRepository
+    private val authRepository: IAuthRepository,
+    appContext: Context
 ) : ViewModel() {
 
-    /**
-     * Текущий статус аутентификации пользователя (Loading, Unauthenticated, Authenticated).
-     */
+    val registration = RegistrationViewModel(authRepository, viewModelScope)
+    val login = LoginViewModel(authRepository, viewModelScope, appContext.applicationContext)
+
     val authState: StateFlow<AuthState> = authRepository.authState
         .stateIn(
             scope = viewModelScope,
@@ -36,39 +33,36 @@ class AuthViewModel(
             initialValue = AuthState.Loading
         )
 
-    /**
-     * Создать новую анонимную личность с указанным никнеймом.
-     */
-    suspend fun createIdentity(nickname: String): Pair<UserIdentity, SeedPhrase> {
-        return authRepository.createIdentity(nickname)
+    private var justCompletedRegistration: Boolean = false
+
+    fun markRegistrationActivated() {
+        justCompletedRegistration = true
     }
 
-    /**
-     * Восстановить личность по мнемонической фразе.
-     */
-    suspend fun restoreAccount(seedPhrase: SeedPhrase): Result<UserIdentity> {
-        val result = authRepository.restoreIdentity(seedPhrase)
-        result.onSuccess { identity ->
-            authRepository.saveIdentityToKeystore(identity, seedPhrase)
-        }
-        return result
+    fun consumeRegistrationActivated(): Boolean {
+        val flag = justCompletedRegistration
+        justCompletedRegistration = false
+        return flag
     }
 
-    /**
-     * Зафиксировать созданную при регистрации личность в защищённом Keystore.
-     */
-    fun saveRegistration(identity: UserIdentity, seedPhrase: SeedPhrase) {
-        viewModelScope.launch {
-            authRepository.saveIdentityToKeystore(identity, seedPhrase)
-        }
+    fun resetAllDrafts() {
+        registration.reset()
+        login.reset()
     }
 
-    /**
-     * Выход из аккаунта со стиранием всех локальных криптографических ключей.
-     */
+    suspend fun loginWithLinkedBundle(bundle: LinkedDeviceBundle) =
+        login.loginWithLinkedBundle(bundle)
+
     fun logout() {
         viewModelScope.launch {
             authRepository.logout()
+        }
+    }
+
+    fun burnAccountForever(onComplete: (Result<Unit>) -> Unit = {}) {
+        viewModelScope.launch {
+            val result = authRepository.burnAccountForever()
+            onComplete(result)
         }
     }
 }

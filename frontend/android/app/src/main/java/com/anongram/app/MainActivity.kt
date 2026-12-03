@@ -23,6 +23,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -74,11 +76,11 @@ import com.anongram.app.features.auth.data.repository.AuthRepositoryImpl
 import com.anongram.app.features.auth.domain.model.AuthState
 import com.anongram.app.features.auth.ui.navigation.AuthNavGraph
 import com.anongram.app.features.auth.ui.state.AuthViewModel
-import com.anongram.app.features.auth.ui.welcome.WelcomeShieldAnimation
 import com.anongram.app.features.navigation.MainAppShell
 import com.anongram.app.features.settings.security.data.PasscodeStore
 import com.anongram.app.features.settings.security.ui.components.PasscodeLockOverlay
 import com.anongram.app.features.settings.security.ui.components.PasscodeScreenMode
+import com.anongram.app.features.settings.security.ui.components.ShieldOrbView
 
 /**
  * Главная точка входа в приложение AnonGram.
@@ -124,13 +126,22 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
+            val isSystemDark = isSystemInDarkTheme()
             val themeController = remember {
-                ThemeController(SharedPrefsThemeRepository(applicationContext))
+                ThemeController(SharedPrefsThemeRepository(applicationContext), initialSystemDark = isSystemDark)
             }
-            val scheme by themeController.scheme.collectAsState()
+            SideEffect {
+                themeController.updateSystemDark(isSystemDark)
+            }
+            val collectedScheme by themeController.scheme.collectAsState()
+            val scheme = if (themeController.isFollowingSystem()) {
+                themeController.resolveEffectiveScheme(isSystemDark)
+            } else {
+                collectedScheme
+            }
 
             val authRepository = remember { AuthRepositoryImpl(applicationContext) }
-            val authViewModel = remember { AuthViewModel(authRepository) }
+            val authViewModel = remember { AuthViewModel(authRepository, applicationContext) }
             val authState by authViewModel.authState.collectAsState()
 
             AnonGramTheme(scheme = scheme, controller = themeController) {
@@ -148,7 +159,7 @@ class MainActivity : FragmentActivity() {
                                     .background(scheme.background),
                                 contentAlignment = Alignment.Center
                             ) {
-                                WelcomeShieldAnimation(size = 120.dp)
+                                ShieldOrbView(size = 96.dp)
                             }
                         }
 
@@ -170,7 +181,8 @@ class MainActivity : FragmentActivity() {
                             var passcodeEnabled by remember {
                                 mutableStateOf(PasscodeStore.isPasscodeEnabled(applicationContext))
                             }
-                            var isUnlocked by remember { mutableStateOf(!passcodeEnabled) }
+                            val freshlyRegistered = remember { authViewModel.consumeRegistrationActivated() }
+                            var isUnlocked by remember { mutableStateOf(!passcodeEnabled || freshlyRegistered) }
                             var showEnablePrompt by remember { mutableStateOf(!passcodeEnabled) }
                             var isCreatingPasscode by remember { mutableStateOf(false) }
                             var blurInRecents by remember {
@@ -298,7 +310,10 @@ class MainActivity : FragmentActivity() {
                                     MainAppShell(
                                         themeController = themeController,
                                         widthSizeClass = windowSizeClass.widthSizeClass,
-                                        onLogout = { authViewModel.logout() }
+                                        onLogout = { authViewModel.logout() },
+                                        onBurnAccountForever = { onComplete ->
+                                            authViewModel.burnAccountForever(onComplete)
+                                        }
                                     )
                                 }
 

@@ -1,5 +1,13 @@
 package com.anongram.app.features.qr.ui
 
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,160 +26,255 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.outlined.People
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.security.MessageDigest
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anongram.app.R
+import androidx.compose.ui.zIndex
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.contacts.common.Contact
+import com.anongram.app.features.qr.domain.ResolvedQrTarget
+import com.anongram.app.features.qr.domain.UniversalQrRouter
+import com.anongram.app.features.qr.domain.VerifiedContactProfile
+import com.anongram.app.features.qr.i18n.QrCenterI18n
+import com.anongram.app.features.settings.qr.i18n.QrI18n
+import com.anongram.app.features.settings.qr.ui.QrCameraScannerScreen
+import com.anongram.app.features.settings.qr.ui.components.QrCodeCard
+import com.anongram.app.features.settings.qr.ui.components.QrThemePalette
+import kotlinx.coroutines.launch
 
 /**
- * QR-хаб (секция 3 из 5): личный QR ID + вход в раздел «Контакты».
- * Открывается центральной кнопкой-щитом острова. Сканер QR (камера + AGQR)
- * подключается следующим слайсом features/qr.
+ * Центральный минималистичный QR-хаб Главного меню (`features/qr/`):
+ * - Открывается плавно снизу вверх и закрывается сверху вниз;
+ * - Показывает чистый безупречный QR профиля пользователя без лишнего визуального шума;
+ * - Кнопка «Сканировать QR» открывает единый универсальный сканер [QrCameraScannerScreen] + [UniversalQrRouter].
  */
 @Composable
 fun QrHubOverlay(
     onClose: () -> Unit,
     onOpenContacts: () -> Unit,
+    onAddContact: (Contact) -> Unit = {},
+    onOpenChatWithContact: (VerifiedContactProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
+    val centerStrings = QrCenterI18n.current
+    val qrStrings = QrI18n.current
+    val scope = rememberCoroutineScope()
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(scheme.overlayScrim)
-            .clickable(onClick = onClose),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
-            modifier = Modifier
-                .padding(24.dp)
-                .clip(RoundedCornerShape(32.dp))
-                .background(scheme.card)
-                .border(1.dp, scheme.accent.copy(alpha = 0.5f), RoundedCornerShape(32.dp))
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "AnonGram QR ID",
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.textPrimary,
-                    fontSize = 16.sp
-                )
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Закрыть",
-                    tint = scheme.textSecondary,
-                    modifier = Modifier.clickable(onClick = onClose)
-                )
-            }
+    val vault = remember { KeystoreVault(context) }
+    val identity = remember { vault.loadIdentity() }
+    val handle = remember(identity) {
+        (identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
+            ?: vault.loadHandle()?.removePrefix("@")?.takeIf { it.isNotBlank() }
+            ?: identity?.nickname?.replace(" ", "")?.uppercase()?.take(10)
+            ?: "ANONGRAM")
+    }
+    val publicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val qrTheme = remember { QrThemePalette.getSavedTheme(context) }
 
-            Spacer(modifier = Modifier.height(20.dp))
+    var showScanner by remember { mutableStateOf(false) }
+    var isResolving by remember { mutableStateOf(false) }
+    var resolvedTarget by remember { mutableStateOf<ResolvedQrTarget?>(null) }
 
-            Box(
-                modifier = Modifier
-                    .size(200.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Color.White),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.QrCode,
-                    contentDescription = null,
-                    tint = Color.Black,
-                    modifier = Modifier.size(180.dp)
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.surface)
-                        .border(1.5.dp, scheme.accent, RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_stat_anongram),
-                        contentDescription = null,
-                        tint = scheme.textPrimary,
-                        modifier = Modifier.size(24.dp)
-                    )
+    fun handleQrRaw(rawQr: String) {
+        if (isResolving) return
+        showScanner = false
+        isResolving = true
+        scope.launch {
+            val res = UniversalQrRouter.verifyAndResolve(context, rawQr)
+            isResolving = false
+            when (res) {
+                is ResolvedQrTarget.Error -> {
+                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
                 }
+                else -> resolvedTarget = res
             }
+        }
+    }
 
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "0x4D9F…88E1 (Ed25519)",
-                fontFamily = FontFamily.Monospace,
-                color = scheme.accent,
-                fontSize = 12.sp
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Покажите код для добавления контакта",
-                color = scheme.textSecondary,
-                fontSize = 11.sp
-            )
+    BackHandler {
+        when {
+            resolvedTarget != null -> resolvedTarget = null
+            showScanner -> showScanner = false
+            else -> onClose()
+        }
+    }
 
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Вход в раздел контактов из QR-хаба (стелс-вариант по центру).
-            Row(
+    Box(modifier = modifier.fillMaxSize()) {
+        // Чистая главная карточка QR
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(scheme.overlayScrim)
+                .clickable(onClick = onClose),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Surface(
+                shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+                color = scheme.surface,
+                border = BorderStroke(1.dp, scheme.islandBorder),
+                shadowElevation = 22.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(scheme.surface)
-                    .border(1.dp, scheme.cardBorder, RoundedCornerShape(16.dp))
-                    .clickable(onClick = onOpenContacts)
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable(enabled = false, onClick = {})
             ) {
-                Box(
+                Column(
                     modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(scheme.accent.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .safeNavigationBarPadding()
+                        .padding(horizontal = 22.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.People,
-                        contentDescription = null,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(18.dp)
+                    Box(
+                        modifier = Modifier
+                            .width(44.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(scheme.divider)
                     )
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "Мои контакты",
-                        color = scheme.textPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = qrStrings.myQrCode,
+                            fontWeight = FontWeight.Bold,
+                            color = scheme.textPrimary,
+                            fontSize = 18.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(scheme.card)
+                                .clickable(onClick = onClose),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = qrStrings.close,
+                                tint = scheme.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    val pid = identity?.publicId ?: publicKeyHex
+                    var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
+                    LaunchedEffect(Unit) {
+                        while (isActive) {
+                            delay(1_000L)
+                            val next = System.currentTimeMillis() / 10_000L
+                            if (next != rotSlot) rotSlot = next
+                        }
+                    }
+                    val rotHash = remember(pid, rotSlot) {
+                        MessageDigest.getInstance("SHA-256")
+                            .digest("$pid:$rotSlot".toByteArray(Charsets.UTF_8))
+                            .joinToString("") { "%02x".format(it) }
+                            .take(10)
+                    }
+                    QrCodeCard(
+                        handleText = "@$handle",
+                        qrPayload = "anongram://user?id=$pid&handle=$handle&fp=$publicKeyHex&ts=${rotSlot * 10}&rot=$rotHash",
+                        qrColor = qrTheme.color
                     )
-                    Text(
-                        text = "Список и SAS-верификация",
-                        color = scheme.textSecondary,
-                        fontSize = 11.sp
-                    )
+
+                    Spacer(modifier = Modifier.height(20.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { showScanner = true },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.accent,
+                                contentColor = scheme.onAccent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(centerStrings.scanQrButton, fontWeight = FontWeight.Bold)
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenContacts,
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, scheme.islandBorder),
+                            modifier = Modifier.height(48.dp)
+                        ) {
+                            Icon(Icons.Outlined.People, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(centerStrings.openContactsButton, color = scheme.textPrimary, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
             }
         }
+
+        // Единый сканер камеры (снизу вверх)
+        AnimatedVisibility(
+            visible = showScanner,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.zIndex(20f)
+        ) {
+            QrCameraScannerScreen(
+                onBack = { showScanner = false },
+                onQrDetected = ::handleQrRaw
+            )
+        }
+
+        // Единый хост обработки результата (Контакты / Привязка устройств)
+        UniversalQrResultHost(
+            isResolving = isResolving,
+            resolvedTarget = resolvedTarget,
+            onDismissTarget = { resolvedTarget = null },
+            onAddContact = onAddContact,
+            onOpenChatWithContact = { profile ->
+                onClose()
+                onOpenChatWithContact(profile)
+            },
+            onShowContactQr = {
+                resolvedTarget = null
+            }
+        )
     }
 }

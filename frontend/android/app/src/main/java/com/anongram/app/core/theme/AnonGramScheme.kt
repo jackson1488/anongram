@@ -60,6 +60,8 @@ data class AnonGramScheme(
  */
 object AnonGramThemes {
 
+    const val SYSTEM_VIOLET_THEME_ID = "system_violet"
+
     private fun preset(
         id: String,
         name: String,
@@ -79,6 +81,90 @@ object AnonGramThemes {
             saturation = sat
         )
     )
+
+    // --- Фирменные системные темы AnonGram (адаптируются к светлой/тёмной теме ОС) ---
+    val AnonVioletDark = preset(
+        "anon_violet_dark",
+        "Anon Violet (Dark)",
+        ThemePolarity.DARK,
+        ThemeTintMode.AMOLED_ACCENT,
+        BubbleColorStyle.GRADIENT,
+        hue = 264f,
+        sat = 0.88f
+    ).copy(
+        background = Color(0xFF08070E),
+        surface = Color(0xFF0F0D1A),
+        card = Color(0xFF151224),
+        cardBorder = Color(0x288B5CF6),
+        islandBg = Color(0xFF171428),
+        islandBorder = Color(0x33A78BFA),
+        bannerBg = Color(0xF519162B),
+        inputBg = Color(0xFF141122),
+        inputBorder = Color(0x2E8B5CF6),
+        editorBg = Color(0xFF08070E),
+        editorSurface = Color(0xFF19152B),
+        emojiPanelBg = Color(0xFF100E1B),
+        accent = Color(0xFF8B5CF6),
+        accentDim = Color(0xFF7C3AED),
+        accentSoft = Color(0xFF8B5CF6).copy(alpha = 0.18f),
+        onAccent = Color(0xFFFFFFFF),
+        textPrimary = Color(0xFFF8F7FF),
+        textSecondary = Color(0xFFB8B2D8),
+        textMuted = Color(0xFF7C74A3),
+        divider = Color(0x1E8B5CF6),
+        outgoingBubbleStart = Color(0xFF8B5CF6),
+        outgoingBubbleEnd = Color(0xFF7C3AED),
+        outgoingBubbleBorder = Color(0x4DC084FC),
+        outgoingText = Color(0xFFFFFFFF),
+        incomingBubbleBg = Color(0xFF171428),
+        incomingBubbleBorder = Color(0x248B5CF6),
+        incomingText = Color(0xFFF8F7FF),
+        selectedBubbleBg = Color(0xFF3B246D),
+        selectedGlow = Color(0xFFC084FC)
+    )
+
+    val AnonVioletLight = preset(
+        "anon_violet_light",
+        "Anon Violet (Light)",
+        ThemePolarity.LIGHT,
+        ThemeTintMode.AMOLED_ACCENT,
+        BubbleColorStyle.GRADIENT,
+        hue = 264f,
+        sat = 0.88f
+    ).copy(
+        background = Color(0xFFFFFFFF),
+        surface = Color(0xFFF8F7FF),
+        card = Color(0xFFF3F0FF),
+        cardBorder = Color(0x227C3AED),
+        islandBg = Color(0xFFFFFFFF),
+        islandBorder = Color(0x297C3AED),
+        bannerBg = Color(0xF5F6F3FF),
+        inputBg = Color(0xFFF6F4FF),
+        inputBorder = Color(0x267C3AED),
+        editorBg = Color(0xFFFFFFFF),
+        editorSurface = Color(0xFFF5F2FF),
+        emojiPanelBg = Color(0xFFF8F6FF),
+        accent = Color(0xFF7C3AED),
+        accentDim = Color(0xFF8B5CF6),
+        accentSoft = Color(0xFF7C3AED).copy(alpha = 0.12f),
+        onAccent = Color(0xFFFFFFFF),
+        textPrimary = Color(0xFF120F21),
+        textSecondary = Color(0xFF564D7A),
+        textMuted = Color(0xFF847CA6),
+        divider = Color(0x187C3AED),
+        outgoingBubbleStart = Color(0xFF7C3AED),
+        outgoingBubbleEnd = Color(0xFF8B5CF6),
+        outgoingBubbleBorder = Color(0x337C3AED),
+        outgoingText = Color(0xFFFFFFFF),
+        incomingBubbleBg = Color(0xFFF4F1FF),
+        incomingBubbleBorder = Color(0x207C3AED),
+        incomingText = Color(0xFF120F21),
+        selectedBubbleBg = Color(0xFFE4D9FF),
+        selectedGlow = Color(0xFF7C3AED)
+    )
+
+    fun resolveSystemViolet(isSystemDark: Boolean): AnonGramScheme =
+        if (isSystemDark) AnonVioletDark else AnonVioletLight
 
     // --- Базовые строгие Ч/Б и Б/Ч ---
     val MonochromeNoir = preset(
@@ -244,6 +330,8 @@ object AnonGramThemes {
     )
 
     val all: List<AnonGramScheme> = listOf(
+        AnonVioletDark,
+        AnonVioletLight,
         CyberStealth,
         RainbowLiveDark,
         RainbowStaticDark,
@@ -276,7 +364,12 @@ object AnonGramThemes {
         DeepAmethyst
     )
 
-    fun byId(id: String): AnonGramScheme {
+    fun byId(id: String): AnonGramScheme = byId(id, isSystemDark = true)
+
+    fun byId(id: String, isSystemDark: Boolean): AnonGramScheme {
+        if (id == SYSTEM_VIOLET_THEME_ID) {
+            return resolveSystemViolet(isSystemDark)
+        }
         if (id.startsWith("custom:")) {
             val code = id.removePrefix("custom:")
             ThemeSpec.decodeOrNull(code)?.let { spec ->

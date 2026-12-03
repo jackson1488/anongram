@@ -33,3 +33,5 @@ dist/
 # Local backup of offloaded native modules (stored remotely in jackson1488/anongram-assets)
 modules/
 
+# Server access & SSH keys
+server_access/

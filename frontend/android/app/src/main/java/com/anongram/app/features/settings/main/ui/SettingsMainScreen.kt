@@ -40,10 +40,12 @@ import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.features.settings.dev.i18n.DevModeI18n
 import com.anongram.app.features.settings.modules.i18n.ModulesI18n
 import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
@@ -303,6 +305,16 @@ fun SettingsMainScreen(
                     title = "AnonGram Quantum Core",
                     subtitle = "Пост-квантовое шифрование ML-DSA-87",
                     onClick = { onNavigate(SettingsRoute.Privacy) }
+                )
+
+                val devStrings = DevModeI18n.current
+                SettingsItemRow(
+                    icon = Icons.Default.Terminal,
+                    iconBackgroundColor = scheme.surface,
+                    iconTint = scheme.accent,
+                    title = devStrings.menuTitle,
+                    subtitle = devStrings.menuSubtitle,
+                    onClick = { onNavigate(SettingsRoute.DevMode) }
                 )
             }
         }

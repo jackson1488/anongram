@@ -4,27 +4,40 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.StreamConfigurationMap
 import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
+import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +48,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.outlined.CameraAlt
@@ -51,6 +64,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
@@ -69,6 +84,20 @@ import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.settings.qr.i18n.QrI18n
 import com.anongram.app.features.settings.qr.ui.components.QrPermissionNotice
 import com.anongram.app.features.settings.qr.ui.components.QrScannerViewfinder
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Экран сканирования QR-кода с реальной камерой Camera2 и системным Google Photo Picker (Скриншот 4).
@@ -83,11 +112,14 @@ import com.anongram.app.features.settings.qr.ui.components.QrScannerViewfinder
 @Composable
 fun QrCameraScannerScreen(
     onBack: () -> Unit,
+    isScanningPaused: Boolean = false,
     onQrDetected: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val strings = remember(currentLanguage) { QrI18n.forLanguage(currentLanguage) }
+    val isRu = currentLanguage == AppLanguage.RU
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -98,6 +130,13 @@ fun QrCameraScannerScreen(
         )
     }
     var isFlashlightOn by remember { mutableStateOf(false) }
+    val hasDeliveredResult = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(isScanningPaused) {
+        if (!isScanningPaused) {
+            hasDeliveredResult.set(false)
+        }
+    }
 
     // Camera2 ссылки для живого превью и управления вспышкой
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
@@ -132,13 +171,27 @@ fun QrCameraScannerScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
-            Toast.makeText(
-                context,
-                strings.photoQrProcessed,
-                Toast.LENGTH_SHORT
-            ).show()
-            onQrDetected(uri.toString())
-            onBack()
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    decodeQrFromUri(context, uri)
+                }
+                if (!decoded.isNullOrBlank()) {
+                    if (hasDeliveredResult.compareAndSet(false, true)) {
+                        Toast.makeText(
+                            context,
+                            strings.photoQrProcessed,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        onQrDetected(decoded)
+                    }
+                } else {
+                    Toast.makeText(
+                        context,
+                        if (isRu) "QR-код на выбранном фото не найден" else "No QR code found in selected photo",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 
@@ -146,6 +199,33 @@ fun QrCameraScannerScreen(
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    // Непрерывное фоновое декодирование живых кадров с TextureView через ZXing (~250 мс)
+    LaunchedEffect(hasCameraPermission, isScanningPaused) {
+        if (!hasCameraPermission || isScanningPaused) return@LaunchedEffect
+        while (isActive && !hasDeliveredResult.get()) {
+            delay(250L)
+            val tv = textureViewRef
+            if (tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                val targetW = min(tv.width, 720)
+                val targetH = (targetW.toFloat() * tv.height / tv.width).toInt().coerceAtLeast(1)
+                val frameBitmap = tv.getBitmap(targetW, targetH)
+                if (frameBitmap != null) {
+                    val decoded = withContext(Dispatchers.IO) {
+                        try {
+                            decodeQrFromBitmap(frameBitmap)
+                        } finally {
+                            frameBitmap.recycle()
+                        }
+                    }
+                    if (!decoded.isNullOrBlank() && hasDeliveredResult.compareAndSet(false, true)) {
+                        onQrDetected(decoded)
+                        break
+                    }
+                }
+            }
         }
     }
 
@@ -171,6 +251,30 @@ fun QrCameraScannerScreen(
         } catch (_: Exception) {}
     }
 
+    var previewBufferSize by remember { mutableStateOf(Size(1920, 1080)) }
+
+    fun configureCenterCropTransform(tv: TextureView, viewW: Int, viewH: Int, bufW: Int, bufH: Int) {
+        if (viewW <= 0 || viewH <= 0 || bufW <= 0 || bufH <= 0) return
+        // На портретном экране буфер камеры часто landscape (bufW > bufH)
+        val previewW = min(bufW, bufH).toFloat()
+        val previewH = max(bufW, bufH).toFloat()
+        val viewAspect = viewW.toFloat() / viewH.toFloat()
+        val previewAspect = previewW / previewH
+        val scaleX: Float
+        val scaleY: Float
+        if (previewAspect > viewAspect) {
+            scaleX = previewAspect / viewAspect
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewAspect / previewAspect
+        }
+        val matrix = Matrix().apply {
+            setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        }
+        tv.setTransform(matrix)
+    }
+
     fun startQrCameraPreview(textureView: TextureView) {
         val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
         try {
@@ -178,6 +282,24 @@ fun QrCameraScannerScreen(
                 val chars = cameraManager.getCameraCharacteristics(id)
                 chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
             } ?: cameraManager.cameraIdList.firstOrNull() ?: return
+
+            val chars = cameraManager.getCameraCharacteristics(cameraId)
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val viewAspect = if (textureView.width > 0 && textureView.height > 0) {
+                max(textureView.width, textureView.height).toFloat() / min(textureView.width, textureView.height).toFloat()
+            } else {
+                16f / 9f
+            }
+            val candidates = map?.getOutputSizes(SurfaceTexture::class.java)
+                ?.filter { it.width in 640..1920 && it.height in 480..1080 }
+                .orEmpty()
+            val chosenSize = candidates
+                .minByOrNull { sz ->
+                    val a = max(sz.width, sz.height).toFloat() / min(sz.width, sz.height).toFloat()
+                    kotlin.math.abs(a - viewAspect) - (sz.width * sz.height) / 10_000_000f
+                }
+                ?: Size(1920, 1080)
+            previewBufferSize = chosenSize
 
             captureSessionRef?.close()
             captureSessionRef = null
@@ -188,7 +310,16 @@ fun QrCameraScannerScreen(
                 override fun onOpened(camera: CameraDevice) {
                     cameraDeviceRef = camera
                     val surfaceTexture = textureView.surfaceTexture ?: return
-                    surfaceTexture.setDefaultBufferSize(1920, 1080)
+                    surfaceTexture.setDefaultBufferSize(chosenSize.width, chosenSize.height)
+                    textureView.post {
+                        configureCenterCropTransform(
+                            textureView,
+                            textureView.width,
+                            textureView.height,
+                            chosenSize.width,
+                            chosenSize.height
+                        )
+                    }
                     val previewSurface = Surface(surfaceTexture)
                     previewSurfaceRef = previewSurface
 
@@ -257,8 +388,8 @@ fun QrCameraScannerScreen(
                     ) {
                         IconButton(onClick = onBack) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = strings.back,
+                                imageVector = Icons.Default.Close,
+                                contentDescription = strings.close,
                                 tint = scheme.textPrimary
                             )
                         }
@@ -276,22 +407,39 @@ fun QrCameraScannerScreen(
             }
         }
     } else {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(scheme.background)
         ) {
-            // 1. Живое видео с камеры на весь экран
+            val viewfinderSize = minOf(maxWidth * 0.78f, 304.dp)
+            // 1. Живое видео с камеры с корректным centerCrop-масштабом без растягивания
             AndroidView(
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                 textureViewRef = this@apply
+                                configureCenterCropTransform(
+                                    this@apply,
+                                    w,
+                                    h,
+                                    previewBufferSize.width,
+                                    previewBufferSize.height
+                                )
                                 startQrCameraPreview(this@apply)
                             }
 
-                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+                            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                                configureCenterCropTransform(
+                                    this@apply,
+                                    w,
+                                    h,
+                                    previewBufferSize.width,
+                                    previewBufferSize.height
+                                )
+                            }
+
                             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean = true
                             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
                         }
@@ -300,120 +448,197 @@ fun QrCameraScannerScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // 2. Полупрозрачная вуаль вокруг видоискателя
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.38f))
+            // 2. Затемнённая вуаль строго ВОКРУГ центрального квадрата (без BlendMode.Clear)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val boxPx = viewfinderSize.toPx()
+                val left = (size.width - boxPx) / 2f
+                val top = (size.height - boxPx) / 2f
+                val right = left + boxPx
+                val bottom = top + boxPx
+                val scrim = scheme.overlayScrim
+
+                drawRect(color = scrim, topLeft = Offset.Zero, size = androidx.compose.ui.geometry.Size(size.width, top.coerceAtLeast(0f)))
+                drawRect(color = scrim, topLeft = Offset(0f, bottom), size = androidx.compose.ui.geometry.Size(size.width, (size.height - bottom).coerceAtLeast(0f)))
+                drawRect(color = scrim, topLeft = Offset(0f, top), size = androidx.compose.ui.geometry.Size(left.coerceAtLeast(0f), boxPx))
+                drawRect(color = scrim, topLeft = Offset(right, top), size = androidx.compose.ui.geometry.Size((size.width - right).coerceAtLeast(0f), boxPx))
+            }
+
+            // 3. Строго по геометрическому центру экрана — увеличенная рамка видоискателя
+            QrScannerViewfinder(
+                frameSize = viewfinderSize,
+                modifier = Modifier.align(Alignment.Center)
             )
 
-            // 3. Кнопка Назад в левом верхнем углу с отступом под системный статус-бар (iPhone Glass)
+            // 4. Верхняя панель: кнопка X + заголовок сканера
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopStart)
+                    .align(Alignment.TopCenter)
                     .safeStatusBarPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Box(
                     modifier = Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.2.dp, Color.White.copy(alpha = 0.24f), CircleShape)
+                        .background(scheme.islandBg.copy(alpha = 0.78f))
+                        .border(1.dp, scheme.islandBorder, CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = strings.back,
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Default.Close,
+                        contentDescription = strings.close,
+                        tint = scheme.textPrimary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                Text(
+                    text = strings.scanQrCode,
+                    color = scheme.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+
+                Spacer(modifier = Modifier.size(44.dp))
+            }
+
+            // 5. Нижние кнопки управления: Фонарик строго по центру снизу, справа — выбор фото из галереи
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomCenter)
+                    .safeNavigationBarPadding()
+                    .padding(bottom = 38.dp, start = 24.dp, end = 24.dp)
+            ) {
+                // Фонарик строго по центру (светится цветом активной темы при включении)
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(62.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isFlashlightOn) scheme.accent
+                            else scheme.islandBg.copy(alpha = 0.85f)
+                        )
+                        .border(
+                            1.2.dp,
+                            if (isFlashlightOn) scheme.accent else scheme.islandBorder,
+                            CircleShape
+                        )
+                        .clickable {
+                            isFlashlightOn = !isFlashlightOn
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isFlashlightOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
+                        contentDescription = strings.flashlightDescription,
+                        tint = if (isFlashlightOn) scheme.onAccent else scheme.textPrimary,
+                        modifier = Modifier.size(27.dp)
+                    )
+                }
+
+                // Справа — выбор изображения с QR из галереи
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 18.dp)
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(scheme.islandBg.copy(alpha = 0.85f))
+                        .border(1.dp, scheme.islandBorder, CircleShape)
+                        .clickable {
+                            googlePhotoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhotoLibrary,
+                        contentDescription = strings.pickPhotoDescription,
+                        tint = scheme.textPrimary,
+                        modifier = Modifier.size(25.dp)
                     )
                 }
             }
+        }
+    }
+}
 
-            // 4. Центральный блок: Заголовок «Сканировать QR-код», рамка видоискателя и кнопки внизу
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeStatusBarPadding()
-                    .safeNavigationBarPadding()
-                    .padding(horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = strings.scanQrCode,
-                    color = Color.White,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
-                )
+private fun decodeQrFromUri(context: Context, uri: Uri): String? {
+    return runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, boundsOpts)
+        }
+        val maxDim = max(boundsOpts.outWidth, boundsOpts.outHeight)
+        var sampleSize = 1
+        while (maxDim / sampleSize > 1600) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+        try {
+            decodeQrFromBitmap(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }.getOrNull()
+}
 
-                Spacer(modifier = Modifier.height(36.dp))
-
-                QrScannerViewfinder(
-                    modifier = Modifier.size(260.dp)
-                )
-
-                Spacer(modifier = Modifier.height(48.dp))
-
-                // Нижние кнопки управления (iPhone Glass): Системная шторка Фото слева, Фонарик справа
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(56.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    // Кнопка вызова системной нижней панели выбора фото от Google
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .border(1.2.dp, Color.White.copy(alpha = 0.24f), CircleShape)
-                            .clickable {
-                                googlePhotoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PhotoLibrary,
-                            contentDescription = strings.pickPhotoDescription,
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    // Кнопка включения/выключения реального фонарика камеры
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isFlashlightOn) scheme.accent.copy(alpha = 0.90f)
-                                else Color.White.copy(alpha = 0.16f)
-                            )
-                            .border(
-                                1.2.dp,
-                                if (isFlashlightOn) scheme.accent else Color.White.copy(alpha = 0.24f),
-                                CircleShape
-                            )
-                            .clickable {
-                                isFlashlightOn = !isFlashlightOn
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isFlashlightOn) Icons.Default.FlashOn else Icons.Default.FlashOff,
-                            contentDescription = strings.flashlightDescription,
-                            tint = if (isFlashlightOn) scheme.onAccent else Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-            }
+private fun decodeQrFromBitmap(source: Bitmap): String? {
+    val maxDim = max(source.width, source.height)
+    val working = if (maxDim > 1024) {
+        val scale = 1024f / maxDim
+        Bitmap.createScaledBitmap(
+            source,
+            (source.width * scale).toInt().coerceAtLeast(1),
+            (source.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+    } else {
+        source
+    }
+    return try {
+        val w = working.width
+        val h = working.height
+        if (w <= 0 || h <= 0) return null
+        val pixels = IntArray(w * h)
+        working.getPixels(pixels, 0, w, 0, 0, w, h)
+        val lumSource = RGBLuminanceSource(w, h, pixels)
+        val hints = mapOf(
+            DecodeHintType.TRY_HARDER to true,
+            DecodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        val reader = QRCodeReader()
+        runCatching {
+            reader.decode(BinaryBitmap(HybridBinarizer(lumSource)), hints)?.text
+        }.getOrNull() ?: run {
+            reader.reset()
+            runCatching {
+                reader.decode(BinaryBitmap(GlobalHistogramBinarizer(lumSource)), hints)?.text
+            }.getOrNull()
+        } ?: run {
+            reader.reset()
+            runCatching {
+                reader.decode(BinaryBitmap(HybridBinarizer(lumSource.invert())), hints)?.text
+            }.getOrNull()
+        }
+    } finally {
+        if (working !== source) {
+            working.recycle()
         }
     }
 }

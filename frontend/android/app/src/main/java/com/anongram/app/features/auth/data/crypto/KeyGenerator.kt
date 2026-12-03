@@ -1,26 +1,42 @@
 package com.anongram.app.features.auth.data.crypto
 
+import com.anongram.app.features.auth.domain.model.DeviceRole
 import com.anongram.app.features.auth.domain.model.SeedPhrase
 import com.anongram.app.features.auth.domain.model.UserIdentity
+import org.json.JSONObject
 import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.text.Normalizer
+import java.util.Base64
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Криптографический генератор ключей и децентрализованной идентичности AnonGram.
+ * Криптографический генератор ключей и децентрализованной идентичности AnonGram (строго 24 слова BIP-39).
  *
- * Выполняет:
- * 1. Преобразование мнемоники BIP-39 в 512-битный Master Seed с использованием PBKDF2-HMAC-SHA512 (2048 итераций);
- * 2. Деривацию пары ключей Ed25519 (RFC 8032) на эллиптической кривой Curve25519;
- * 3. Вычисление публичного сетевого идентификатора [UserIdentity.publicId] = SHA-256(MasterVK);
- * 4. Формирование квантово-устойчивого бандла ML-DSA-87.
+ * При наличии нативного ядра `NativeCryptoBridge` делегирует деривацию и подпись Rust-ядру;
+ * в противном случае (и в JVM unit-тестах) использует эталонную чистую реализацию:
+ * - `PBKDF2-HMAC-SHA512` (2048 итераций) -> 512-битный Master Seed;
+ * - RFC 8032 Ed25519 (`deriveEd25519PublicKey`, `signEd25519`, `verifyEd25519Signature`);
+ * - `Public ID` = первые 32 hex-символа от `SHA-256(MasterVK)`;
+ * - `PBKDF2-HMAC-SHA256` (60 000 итераций) для `liteRecoveryTokenHex`.
  */
 object KeyGenerator {
 
     /** Простое число поля Curve25519: 2^255 - 19 */
     private val P: BigInteger = BigInteger.valueOf(2).pow(255).subtract(BigInteger.valueOf(19))
+
+    /** Порядок подгруппы Ed25519: 2^252 + 27742317777372353535851937790883648493 */
+    private val L: BigInteger = BigInteger.valueOf(2).pow(252)
+        .add(BigInteger("27742317777372353535851937790883648493"))
+
+    /** Константа sqrt(-1) mod P: 2^((P-1)/4) mod P */
+    private val SQRT_M1: BigInteger by lazy {
+        BigInteger.valueOf(2).modPow(P.subtract(BigInteger.ONE).divide(BigInteger.valueOf(4)), P)
+    }
 
     /** Коэффициент d для кривой Эдвардса Ed25519: -121665 / 121666 mod P */
     private val D: BigInteger by lazy {
@@ -34,31 +50,73 @@ object KeyGenerator {
         BigInteger.valueOf(4).multiply(BigInteger.valueOf(5).modInverse(P)).mod(P)
     }
 
-    /** Координата X базовой точки B: корень из (y^2 - 1) / (d*y^2 + 1) mod P (чётный) */
+    /** Координата X базовой точки B */
     private val BX: BigInteger by lazy {
         recoverX(BY, false)
     }
 
+    private val secureRandom = SecureRandom()
+
     /**
-     * Создаёт [UserIdentity] на основе указанного никнейма и мнемоники [SeedPhrase].
-     *
-     * @param nickname Пользовательский псевдоним.
-     * @param seedPhrase BIP-39 мнемоника (12 слов).
-     * @return Полная модель [UserIdentity] с publicId и masterVkHex.
+     * Создаёт [UserIdentity] на основе никнейма и 24-словной мнемоники [SeedPhrase].
      */
-    fun deriveIdentity(nickname: String, seedPhrase: SeedPhrase): UserIdentity {
+    fun deriveIdentity(
+        nickname: String,
+        seedPhrase: SeedPhrase,
+        handle: String? = null,
+        deviceRole: DeviceRole = DeviceRole.MASTER,
+        deviceIdHex: String = ""
+    ): UserIdentity {
+        val nativeJson = NativeAuthBridgeAdapter.deriveIdentity24Json(
+            phraseText = seedPhrase.text,
+            passphrase = ""
+        )
+        if (nativeJson != null) {
+            val parsed = runCatching { JSONObject(nativeJson) }.getOrNull()
+            if (parsed != null) {
+                val publicId = parsed.optString("publicId", parsed.optString("public_id", ""))
+                val masterVk = parsed.optString("masterVkHex", parsed.optString("ed25519VkHex", ""))
+                if (publicId.isNotBlank() && masterVk.isNotBlank()) {
+                    val pqVk = parsed.optString("pqMasterVkHex", "").ifBlank { null }
+                    val mldsaB64 = parsed.optString("mldsaVkBase64", "").ifBlank { null }
+                    val nativeDeviceId = parsed.optString("masterDeviceIdHex", "")
+                    val resolvedDeviceId = deviceIdHex.ifBlank {
+                        nativeDeviceId.ifBlank {
+                            sha256Hex("device|$masterVk".toByteArray(StandardCharsets.UTF_8)).take(32)
+                        }
+                    }
+                    return UserIdentity(
+                        publicId = publicId,
+                        nickname = nickname.trim(),
+                        avatarUri = null,
+                        masterVkHex = masterVk,
+                        pqMasterVkHex = pqVk,
+                        isBiometricsEnabled = false,
+                        isPinSet = false,
+                        handle = handle,
+                        deviceRole = deviceRole,
+                        deviceIdHex = resolvedDeviceId,
+                        mldsaVkBase64 = mldsaB64
+                    )
+                }
+            }
+        }
+
         val masterSeed = deriveMasterSeed(seedPhrase)
-        // Первые 32 байта мастер-сида используются как приватный ключ Ed25519
         val ed25519PrivKey = masterSeed.copyOfRange(0, 32)
         val ed25519PubKey = deriveEd25519PublicKey(ed25519PrivKey)
         val masterVkHex = ed25519PubKey.toHex()
 
-        // Public ID = первые 32 hex-символа от SHA-256(masterVkHex)
         val publicId = sha256Hex(masterVkHex.toByteArray(StandardCharsets.UTF_8)).take(32)
-
-        // Пост-квантовый публичный ключ ML-DSA (детерминированная деривация от второй половины сида)
         val pqSeed = masterSeed.copyOfRange(32, 64)
         val pqMasterVkHex = sha256Hex(pqSeed)
+        val mldsaVkBase64 = Base64.getEncoder().encodeToString(pqSeed)
+        val resolvedDeviceId = deviceIdHex.ifBlank {
+            sha256Hex("device|$masterVkHex".toByteArray(StandardCharsets.UTF_8)).take(32)
+        }
+
+        masterSeed.fill(0)
+        ed25519PrivKey.fill(0)
 
         return UserIdentity(
             publicId = publicId,
@@ -67,77 +125,255 @@ object KeyGenerator {
             masterVkHex = masterVkHex,
             pqMasterVkHex = pqMasterVkHex,
             isBiometricsEnabled = false,
-            isPinSet = false
+            isPinSet = false,
+            handle = handle,
+            deviceRole = deviceRole,
+            deviceIdHex = resolvedDeviceId,
+            mldsaVkBase64 = mldsaVkBase64
         )
     }
 
     /**
-     * Деривирует 512-битный (64 байта) Master Seed из мнемоники BIP-39 по алгоритму PBKDF2-HMAC-SHA512.
-     *
-     * @param seedPhrase Мнемоника из 12 слов.
-     * @param passphrase Опциональный пароль (соль BIP-39), по умолчанию пустая строка.
-     * @return 64 байта мастер-сида.
+     * Деривирует 512-битный (64 байта) Master Seed из 24-словной мнемоники BIP-39 (PBKDF2-HMAC-SHA512, 2048 итераций).
      */
     fun deriveMasterSeed(seedPhrase: SeedPhrase, passphrase: String = ""): ByteArray {
-        val password = seedPhrase.text.toByteArray(StandardCharsets.UTF_8)
-        val salt = ("mnemonic$passphrase").toByteArray(StandardCharsets.UTF_8)
-        return pbkdf2HmacSha512(password, salt, iterations = 2048, keyLengthBytes = 64)
+        val normPhrase = Normalizer.normalize(seedPhrase.text, Normalizer.Form.NFKD)
+        val normPass = Normalizer.normalize(passphrase, Normalizer.Form.NFKD)
+        val password = normPhrase.toByteArray(StandardCharsets.UTF_8)
+        val salt = ("mnemonic$normPass").toByteArray(StandardCharsets.UTF_8)
+        return pbkdf2Hmac(
+            algorithm = "HmacSHA512",
+            hashLen = 64,
+            password = password,
+            salt = salt,
+            iterations = 2048,
+            keyLengthBytes = 64
+        )
+    }
+
+    /**
+     * Деривирует 32-байтный приватный seed Ed25519 из мнемоники.
+     */
+    fun deriveEd25519Seed(seedPhrase: SeedPhrase): ByteArray {
+        val masterSeed = deriveMasterSeed(seedPhrase)
+        return masterSeed.copyOfRange(0, 32).also { masterSeed.fill(0) }
+    }
+
+    data class HybridSignatureData(
+        val ed25519Hex: String,
+        val mldsaBase64: String
+    )
+
+    /**
+     * Формирует каноническую строку авторизации сервера:
+     * `"ANONGRAM_AUTH_V1|<action>|<publicId>|<nonce>|<extra>"`
+     */
+    fun buildAuthSigningMessage(
+        action: String,
+        publicId: String,
+        nonce: String,
+        extra: String
+    ): ByteArray = "ANONGRAM_AUTH_V1|$action|$publicId|$nonce|$extra"
+        .toByteArray(StandardCharsets.UTF_8)
+
+    /**
+     * Подписывает произвольное сообщение гибридным мастер-ключом (`Ed25519` + `ML-DSA-87`),
+     * используя нативное Rust-ядро при доступности и JVM-фолбэк в unit-тестах.
+     */
+    fun signHybridWithSeedPhrase(seedPhrase: SeedPhrase, message: ByteArray): HybridSignatureData {
+        val nativeSig = NativeAuthBridgeAdapter.signChallengeJson(
+            phraseText = seedPhrase.text,
+            message = message
+        )
+        if (nativeSig != null) {
+            val parsed = runCatching { JSONObject(nativeSig) }.getOrNull()
+            val edHex = parsed?.optString("ed25519Hex", parsed.optString("ed25519_hex", ""))
+            val mlB64 = parsed?.optString("mldsaBase64", parsed.optString("mldsa_base64", ""))
+            if (!edHex.isNullOrBlank() && edHex.length == 128 && !mlB64.isNullOrBlank()) {
+                return HybridSignatureData(ed25519Hex = edHex, mldsaBase64 = mlB64)
+            }
+        }
+        val privSeed = deriveEd25519Seed(seedPhrase)
+        return try {
+            val sigHex = signEd25519(privSeed, message).toHex()
+            HybridSignatureData(ed25519Hex = sigHex, mldsaBase64 = "")
+        } finally {
+            privSeed.fill(0)
+        }
+    }
+
+    /**
+     * Подписывает произвольное сообщение приватным мастер-ключом, полученным из 24-словной мнемоники.
+     */
+    fun signWithSeedPhrase(seedPhrase: SeedPhrase, message: ByteArray): ByteArray {
+        val nativeSig = NativeAuthBridgeAdapter.signChallengeJson(
+            phraseText = seedPhrase.text,
+            message = message
+        )
+        if (nativeSig != null) {
+            val parsed = runCatching { JSONObject(nativeSig) }.getOrNull()
+            val sigHex = parsed?.optString("ed25519Hex", parsed.optString("signatureHex", ""))
+            if (!sigHex.isNullOrBlank() && sigHex.length == 128) {
+                return hexToBytes(sigHex)
+            }
+        }
+        val privSeed = deriveEd25519Seed(seedPhrase)
+        return try {
+            signEd25519(privSeed, message)
+        } finally {
+            privSeed.fill(0)
+        }
+    }
+
+    /**
+     * Деривирует токен облегчённого восстановления:
+     * `PBKDF2-HMAC-SHA256(passwordUtf8, "anongram/lite-recovery/v1|" + publicId.lowercase(), 60_000, 32).toHex()`
+     */
+    fun deriveLiteRecoveryTokenHex(password: String, publicId: String): String {
+        val passwordUtf8 = password.toByteArray(StandardCharsets.UTF_8)
+        val salt = ("anongram/lite-recovery/v1|" + publicId.trim().lowercase(Locale.ROOT))
+            .toByteArray(StandardCharsets.UTF_8)
+        val derived = pbkdf2Hmac(
+            algorithm = "HmacSHA256",
+            hashLen = 32,
+            password = passwordUtf8,
+            salt = salt,
+            iterations = 60_000,
+            keyLengthBytes = 32
+        )
+        return derived.toHex().also { derived.fill(0) }
+    }
+
+    /**
+     * Генерирует случайный 32-байтный seed нового привязанного устройства (в hex, 64 символа).
+     */
+    fun generateLocalLinkedDeviceSeedHex(): String {
+        val bytes = ByteArray(32)
+        secureRandom.nextBytes(bytes)
+        return bytes.toHex().also { bytes.fill(0) }
+    }
+
+    /**
+     * Деривирует публичный ключ Ed25519 (hex) из 32-байтного hex seed.
+     */
+    fun deriveEd25519PublicKeyFromSeedHex(seedHex: String): String {
+        val seedBytes = hexToBytes(seedHex)
+        return deriveEd25519PublicKey(seedBytes).toHex()
+    }
+
+    /**
+     * Вычисляет 16-байтный (32 hex) идентификатор устройства из публичного ключа.
+     */
+    fun deriveDeviceIdHex(publicKeyHex: String): String {
+        return sha256Hex("device|$publicKeyHex".toByteArray(StandardCharsets.UTF_8)).take(32)
     }
 
     /**
      * Деривирует публичный ключ Ed25519 (32 байта) из 32-байтного приватного семени (RFC 8032).
-     *
-     * @param privateKeySeed 32 байта приватного ключа.
-     * @return 32 байта сжатого публичного ключа (Montgomery/Edwards compressed point).
      */
     fun deriveEd25519PublicKey(privateKeySeed: ByteArray): ByteArray {
         require(privateKeySeed.size == 32) { "Приватный ключ Ed25519 должен быть ровно 32 байта" }
-
-        // Шаг 1: h = SHA-512(privateKeySeed)
-        val md = MessageDigest.getInstance("SHA-512")
-        val h = md.digest(privateKeySeed)
-
-        // Шаг 2: Клампинг (clamping) первых 32 байт:
+        val h = MessageDigest.getInstance("SHA-512").digest(privateKeySeed)
         val aBytes = h.copyOfRange(0, 32)
-        aBytes[0] = (aBytes[0].toInt() and 248).toByte()
-        aBytes[31] = (aBytes[31].toInt() and 127).toByte()
-        aBytes[31] = (aBytes[31].toInt() or 64).toByte()
-
-        // Интерпретируем как целое число в little-endian формате
+        clampScalarBytes(aBytes)
         val scalar = littleEndianToBigInteger(aBytes)
-
-        // Шаг 3: Скалярное умножение точки: A = scalar * B
         val point = scalarMultiply(scalar, BX, BY)
-
-        // Шаг 4: Сжатие точки в 32 байта (координата Y little-endian + старший бит для X.sign)
         return encodePoint(point.first, point.second)
     }
 
     /**
-     * Вычисляет SHA-256 хеш от массива байтов и возвращает строковое hex-представление.
+     * Подписывает [message] приватным seed Ed25519 (32 байта) по RFC 8032 -> 64 байта подписи `(R || S)`.
      */
-    fun sha256Hex(data: ByteArray): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        return md.digest(data).toHex()
+    fun signEd25519(privateKeySeed: ByteArray, message: ByteArray): ByteArray {
+        require(privateKeySeed.size == 32) { "Приватный ключ Ed25519 должен быть ровно 32 байта" }
+        val sha512 = MessageDigest.getInstance("SHA-512")
+        val h = sha512.digest(privateKeySeed)
+        val aBytes = h.copyOfRange(0, 32)
+        clampScalarBytes(aBytes)
+        val a = littleEndianToBigInteger(aBytes)
+        val prefix = h.copyOfRange(32, 64)
+
+        val pubPoint = scalarMultiply(a, BX, BY)
+        val aEncoded = encodePoint(pubPoint.first, pubPoint.second)
+
+        sha512.reset()
+        sha512.update(prefix)
+        sha512.update(message)
+        val r = littleEndianToBigInteger(sha512.digest()).mod(L)
+        val rPoint = scalarMultiply(r, BX, BY)
+        val rEncoded = encodePoint(rPoint.first, rPoint.second)
+
+        sha512.reset()
+        sha512.update(rEncoded)
+        sha512.update(aEncoded)
+        sha512.update(message)
+        val k = littleEndianToBigInteger(sha512.digest()).mod(L)
+
+        val s = r.add(k.multiply(a)).mod(L)
+        val sEncoded = bigIntegerToLittleEndian32(s)
+
+        val sig = ByteArray(64)
+        System.arraycopy(rEncoded, 0, sig, 0, 32)
+        System.arraycopy(sEncoded, 0, sig, 32, 32)
+        return sig
     }
+
+    /**
+     * Проверяет подпись Ed25519 (64 байта) для сообщения [message] и публичного ключа [publicKey] (32 байта).
+     */
+    fun verifyEd25519Signature(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
+        if (publicKey.size != 32 || signature.size != 64) return false
+        val aPoint = decodePoint(publicKey) ?: return false
+        val rBytes = signature.copyOfRange(0, 32)
+        val rPoint = decodePoint(rBytes) ?: return false
+        val sBytes = signature.copyOfRange(32, 64)
+        val s = littleEndianToBigInteger(sBytes)
+        if (s >= L) return false
+
+        val sha512 = MessageDigest.getInstance("SHA-512")
+        sha512.update(rBytes)
+        sha512.update(publicKey)
+        sha512.update(message)
+        val k = littleEndianToBigInteger(sha512.digest()).mod(L)
+
+        val lhs = scalarMultiply(s, BX, BY)
+        val kA = scalarMultiply(k, aPoint.first, aPoint.second)
+        val rhs = addPoints(rPoint.first, rPoint.second, kA.first, kA.second)
+        return lhs.first == rhs.first && lhs.second == rhs.second
+    }
+
+    fun sha256Hex(data: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256").digest(data).toHex()
+    }
+
+    fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim().removePrefix("0x").removePrefix("0X")
+        require(clean.length % 2 == 0) { "Нечётная длина hex-строки" }
+        return ByteArray(clean.length / 2) { i ->
+            clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
+
+    fun bytesToHex(bytes: ByteArray): String = bytes.toHex()
 
     // ---------------------------------------------------------------------------------------------
     // Математика кривой Ed25519 (RFC 8032)
     // ---------------------------------------------------------------------------------------------
 
-    private data class Point(val x: BigInteger, val y: BigInteger)
+    private fun clampScalarBytes(aBytes: ByteArray) {
+        aBytes[0] = (aBytes[0].toInt() and 248).toByte()
+        aBytes[31] = (aBytes[31].toInt() and 127).toByte()
+        aBytes[31] = (aBytes[31].toInt() or 64).toByte()
+    }
 
-    /**
-     * Восстановление координаты X по координате Y: x^2 = (y^2 - 1) / (d*y^2 + 1) mod P.
-     */
     private fun recoverX(y: BigInteger, sign: Boolean): BigInteger {
         val y2 = y.multiply(y).mod(P)
         val u = y2.subtract(BigInteger.ONE).mod(P)
         val v = D.multiply(y2).add(BigInteger.ONE).mod(P)
-        var x = u.multiply(v.modInverse(P)).modPow(P.add(BigInteger.valueOf(3)).divide(BigInteger.valueOf(8)), P)
+        var x = u.multiply(v.modInverse(P))
+            .modPow(P.add(BigInteger.valueOf(3)).divide(BigInteger.valueOf(8)), P)
         if (x.multiply(x).subtract(u.multiply(v.modInverse(P))).mod(P) != BigInteger.ZERO) {
-            val i = BigInteger.valueOf(2).modPow(P.subtract(BigInteger.ONE).divide(BigInteger.valueOf(4)), P)
-            x = x.multiply(i).mod(P)
+            x = x.multiply(SQRT_M1).mod(P)
         }
         if (x.testBit(0) != sign) {
             x = P.subtract(x)
@@ -145,9 +381,44 @@ object KeyGenerator {
         return x
     }
 
-    /**
-     * Сложение двух точек на скрученной кривой Эдвардса (Ed25519).
-     */
+    private fun decodePoint(encoded: ByteArray): Pair<BigInteger, BigInteger>? {
+        if (encoded.size != 32) return null
+        val sign = (encoded[31].toInt() and 0x80) != 0
+        val yCopy = encoded.copyOf()
+        yCopy[31] = (yCopy[31].toInt() and 0x7F).toByte()
+        val y = littleEndianToBigInteger(yCopy)
+        if (y >= P) return null
+
+        val y2 = y.multiply(y).mod(P)
+        val u = y2.subtract(BigInteger.ONE).mod(P)
+        val v = D.multiply(y2).add(BigInteger.ONE).mod(P)
+        if (v == BigInteger.ZERO) return null
+
+        val v3 = v.pow(3).mod(P)
+        val v7 = v3.multiply(v3).multiply(v).mod(P)
+        val exp = P.subtract(BigInteger.valueOf(5)).divide(BigInteger.valueOf(8))
+        var x = u.multiply(v3).multiply(u.multiply(v7).modPow(exp, P)).mod(P)
+
+        val check = v.multiply(x).multiply(x).mod(P)
+        if (check != u) {
+            if (check == u.negate().mod(P)) {
+                x = x.multiply(SQRT_M1).mod(P)
+            } else {
+                return null
+            }
+        }
+        if (x == BigInteger.ZERO && sign) return null
+        if (x.testBit(0) != sign) {
+            x = P.subtract(x)
+        }
+        // Проверка принадлежности кривой: -x^2 + y^2 == 1 + d*x^2*y^2 mod P
+        val x2 = x.multiply(x).mod(P)
+        val lhs = y2.subtract(x2).mod(P)
+        val rhs = BigInteger.ONE.add(D.multiply(x2).multiply(y2)).mod(P)
+        if (lhs != rhs) return null
+        return Pair(x, y)
+    }
+
     private fun addPoints(x1: BigInteger, y1: BigInteger, x2: BigInteger, y2: BigInteger): Pair<BigInteger, BigInteger> {
         val x1x2 = x1.multiply(x2).mod(P)
         val y1y2 = y1.multiply(y2).mod(P)
@@ -164,9 +435,6 @@ object KeyGenerator {
         return Pair(x3, y3)
     }
 
-    /**
-     * Скалярное умножение точки на число методом удвоения-сложения (Double-and-Add).
-     */
     private fun scalarMultiply(scalar: BigInteger, bx: BigInteger, by: BigInteger): Pair<BigInteger, BigInteger> {
         var rx = BigInteger.ZERO
         var ry = BigInteger.ONE
@@ -188,20 +456,15 @@ object KeyGenerator {
         return Pair(rx, ry)
     }
 
-    /**
-     * Сжатие точки кривой Эдвардса в 32 байта в соответствии с RFC 8032.
-     */
     private fun encodePoint(x: BigInteger, y: BigInteger): ByteArray {
         val bytes = ByteArray(32)
         val yBytes = y.toByteArray()
-        // Скопировать y в little-endian формате
         var i = 0
         while (i < 32) {
             val srcIndex = yBytes.size - 1 - i
             bytes[i] = if (srcIndex >= 0) yBytes[srcIndex] else 0
             i++
         }
-        // Записать знак координаты X в самый старший бит последнего байта
         if (x.testBit(0)) {
             bytes[31] = (bytes[31].toInt() or 0x80).toByte()
         }
@@ -216,20 +479,29 @@ object KeyGenerator {
         return BigInteger(reversed)
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // Реализация PBKDF2-HMAC-SHA512
-    // ---------------------------------------------------------------------------------------------
+    private fun bigIntegerToLittleEndian32(value: BigInteger): ByteArray {
+        val out = ByteArray(32)
+        val be = value.toByteArray()
+        for (i in 0 until 32) {
+            val src = be.size - 1 - i
+            out[i] = if (src >= 0) be[src] else 0
+        }
+        return out
+    }
 
-    /**
-     * Надежная реализация PBKDF2 с HMAC-SHA512.
-     */
-    private fun pbkdf2HmacSha512(password: ByteArray, salt: ByteArray, iterations: Int, keyLengthBytes: Int): ByteArray {
-        val mac = Mac.getInstance("HmacSHA512")
-        mac.init(SecretKeySpec(password, "HmacSHA512"))
+    private fun pbkdf2Hmac(
+        algorithm: String,
+        hashLen: Int,
+        password: ByteArray,
+        salt: ByteArray,
+        iterations: Int,
+        keyLengthBytes: Int
+    ): ByteArray {
+        val mac = Mac.getInstance(algorithm)
+        mac.init(SecretKeySpec(password, algorithm))
 
         val result = ByteArray(keyLengthBytes)
-        val hLen = 64 // Выход HMAC-SHA512 равен 64 байтам
-        val l = (keyLengthBytes + hLen - 1) / hLen
+        val l = (keyLengthBytes + hashLen - 1) / hashLen
 
         var destPos = 0
         for (i in 1..l) {
@@ -245,12 +517,12 @@ object KeyGenerator {
 
             for (c in 2..iterations) {
                 u = mac.doFinal(u)
-                for (k in 0 until hLen) {
+                for (k in 0 until hashLen) {
                     t[k] = (t[k].toInt() xor u[k].toInt()).toByte()
                 }
             }
 
-            val copyLen = minOf(hLen, keyLengthBytes - destPos)
+            val copyLen = minOf(hashLen, keyLengthBytes - destPos)
             System.arraycopy(t, 0, result, destPos, copyLen)
             destPos += copyLen
         }

@@ -105,6 +105,7 @@ fun ChatsMainMenuScreen(
     onOpenSearch: () -> Unit,
     onOpenArchive: () -> Unit,
     onOpenContacts: () -> Unit,
+    onOpenQr: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -572,6 +573,7 @@ fun ChatsMainMenuScreen(
             } else {
                 ChatsTopBar(
                     onOpenSearch = onOpenSearch,
+                    onOpenQr = onOpenQr,
                     hazeState = hazeState,
                     glassBlurEnabled = animState.glassBlurEnabled
                 )

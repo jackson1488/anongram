@@ -1,217 +1,146 @@
 package com.anongram.app.features.auth.ui.welcome
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
+import com.anongram.app.features.auth.i18n.AuthI18n
+import com.anongram.app.features.auth.ui.components.CleanCapsuleButton
+import com.anongram.app.features.auth.ui.components.KineticAnimatedText
+import com.anongram.app.features.auth.ui.components.WelcomeBrandLogo
+import kotlinx.coroutines.delay
 
 /**
- * Главный экран приветствия AnonGram при первом запуске приложения.
- *
- * Предлагает пользователю два основных пути:
- * 1. Создать новую децентрализованную идентичность (генерация 12 слов);
- * 2. Восстановить существующий аккаунт по сохранённой мнемонике BIP-39.
- *
- * @param onCreateIdentity Колбэк перехода к экрану создания личности.
- * @param onRestoreAccount Колбэк перехода к экрану восстановления по seed-фразе.
- * @param modifier Модификатор макета.
+ * Начальный экран приветствия AnonGram:
+ * - Фирменный щит;
+ * - Кинетическая типографика «AnonGram» + «Мессенджер нового уровня»;
+ * - Капсульная кнопка «Начать» и чистая кнопка «Войти» внизу.
  */
 @Composable
 fun WelcomeScreen(
-    onCreateIdentity: () -> Unit,
-    onRestoreAccount: () -> Unit,
+    onStartRegistration: () -> Unit,
+    onOpenLogin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
+    val strings = AuthI18n.current
+
+    val logoAlpha = remember { Animatable(0f) }
+    val logoScale = remember { Animatable(0.88f) }
+    val actionsAlpha = remember { Animatable(0f) }
+
+    LaunchedEffect(Unit) {
+        logoAlpha.animateTo(1f, tween(450, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(Unit) {
+        logoScale.animateTo(1f, tween(550, easing = FastOutSlowInEasing))
+    }
+    LaunchedEffect(Unit) {
+        delay(320L)
+        actionsAlpha.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
+    }
 
     AnonGramScreenSurface(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState()),
+                .padding(horizontal = 28.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Верхний блок: Щит, логотип и философия
+            Spacer(modifier = Modifier.height(24.dp))
+
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(top = 28.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                WelcomeShieldAnimation(size = 130.dp)
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                Text(
-                    text = "AnonGram",
-                    fontSize = 32.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.textPrimary,
-                    letterSpacing = 1.sp
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Text(
-                    text = "Zero-Knowledge Blind Relay Messenger",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = scheme.accent,
-                    textAlign = TextAlign.Center
+                WelcomeBrandLogo(
+                    size = 132.dp,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = logoAlpha.value
+                        scaleX = logoScale.value
+                        scaleY = logoScale.value
+                    }
                 )
 
                 Spacer(modifier = Modifier.height(28.dp))
 
-                // Карточки преимуществ протокола
-                PrivacyFeatureItem(
-                    icon = "🛡️",
-                    title = "100% анонимность",
-                    subtitle = "Без привязки к SIM-картам, email или паспортам"
+                KineticAnimatedText(
+                    text = strings.welcomeHeadline,
+                    style = TextStyle(
+                        fontSize = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.4.sp
+                    ),
+                    color = scheme.textPrimary,
+                    textAlign = TextAlign.Center,
+                    wordStaggerMs = 90L
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                PrivacyFeatureItem(
-                    icon = "⚡",
-                    title = "Слепой релей",
-                    subtitle = "Сервер видит только зашифрованные конверты"
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                PrivacyFeatureItem(
-                    icon = "🔐",
-                    title = "Квантовая защита",
-                    subtitle = "12 слов BIP-39 + криптография Ed25519 & ML-DSA"
+                KineticAnimatedText(
+                    text = strings.welcomeSubtitle,
+                    style = TextStyle(
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 22.sp
+                    ),
+                    color = scheme.textSecondary,
+                    textAlign = TextAlign.Center,
+                    wordStaggerMs = 65L
                 )
             }
 
-            // Нижний блок: Кнопки действий
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 24.dp),
+                    .graphicsLayer { alpha = actionsAlpha.value },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Главная кнопка: Создать анонимную личность
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .shadow(16.dp, RoundedCornerShape(28.dp), ambientColor = scheme.accent, spotColor = scheme.accent)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(scheme.accent, scheme.accentDim)
-                            )
-                        )
-                        .clickable { onCreateIdentity() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Создать анонимную личность",
-                        color = scheme.onAccent,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                CleanCapsuleButton(
+                    text = strings.welcomeStartButton,
+                    onClick = onStartRegistration
+                )
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Второстепенная кнопка: Войти по мнемонике
-                Box(
+                Text(
+                    text = strings.welcomeLoginButton,
+                    color = scheme.accent,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(scheme.card)
-                        .border(1.dp, scheme.cardBorder, RoundedCornerShape(28.dp))
-                        .clickable { onRestoreAccount() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "Войти по Seed-фразе (12 слов)",
-                        color = scheme.accent,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                        .clip(RoundedCornerShape(20.dp))
+                        .clickable(onClick = onOpenLogin)
+                        .padding(horizontal = 28.dp, vertical = 12.dp)
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
             }
-        }
-    }
-}
-
-@Composable
-private fun PrivacyFeatureItem(
-    icon: String,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier
-) {
-    val scheme = LocalAnonGramScheme.current
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(scheme.card)
-            .border(1.dp, scheme.cardBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(scheme.accentSoft),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(text = icon, fontSize = 18.sp)
-        }
-
-        Spacer(modifier = Modifier.width(14.dp))
-
-        Column {
-            Text(
-                text = title,
-                color = scheme.textPrimary,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = subtitle,
-                color = scheme.textSecondary,
-                fontSize = 12.sp,
-                lineHeight = 16.sp
-            )
         }
     }
 }

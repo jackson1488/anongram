@@ -6,24 +6,28 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.anongram.app.core.theme.LocalAnonGramScheme
 
 /**
- * Рамка видоискателя сканера QR-кодов (Макет 4):
- * отрисовывает квадратную область сканирования с четырьмя белыми закруглёнными уголками
- * и полупрозрачным внутренним свечением.
+ * Рамка видоискателя сканера QR-кодов строго в цветах активной темы AnonGram
+ * со скруглёнными уголками и мягкой внутренней подсветкой.
  */
 @Composable
 fun QrScannerViewfinder(
     frameSize: Dp = 260.dp,
     modifier: Modifier = Modifier
 ) {
+    val scheme = LocalAnonGramScheme.current
+
     Box(
         modifier = modifier.size(frameSize),
         contentAlignment = Alignment.Center
@@ -32,12 +36,14 @@ fun QrScannerViewfinder(
             val w = size.width
             val h = size.height
             val cornerLen = 36.dp.toPx()
-            val radius = 16.dp.toPx()
+            val radius = 22.dp.toPx()
             val strokeW = 4.dp.toPx()
 
-            // Слегка осветлённый прямоугольник внутри видоискателя
-            drawRect(
-                color = Color.White.copy(alpha = 0.08f)
+            drawRoundRect(
+                color = scheme.accent.copy(alpha = 0.06f),
+                topLeft = Offset.Zero,
+                size = Size(w, h),
+                cornerRadius = CornerRadius(radius, radius)
             )
 
             val cornersPath = Path().apply {
@@ -68,7 +74,7 @@ fun QrScannerViewfinder(
 
             drawPath(
                 path = cornersPath,
-                color = Color.White,
+                color = scheme.accent,
                 style = Stroke(
                     width = strokeW,
                     cap = StrokeCap.Round,

@@ -1,0 +1,348 @@
+package com.anongram.app.features.qr.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GppMaybe
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anongram.app.core.theme.CrimsonKillSwitch
+import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.features.contacts.common.Contact
+import com.anongram.app.features.contacts.data.InMemoryContactRepository
+import com.anongram.app.features.qr.domain.MitmStatus
+import com.anongram.app.features.qr.domain.VerifiedContactProfile
+import com.anongram.app.features.qr.i18n.QrCenterI18n
+
+/**
+ * Непрозрачная шторка контакта, открываемая после сканирования QR-кода / выбора из поиска:
+ * - Шапка с аватаром, именем, `@handle` и статусом локальной анти-MITM сверки ключа;
+ * - Блок Bio / Инфо и Public ID;
+ * - Кнопка «Добавить в контакты»;
+ * - Внизу панель действий: «Написать» + кнопка QR.
+ */
+@Composable
+fun QrContactPreviewSheet(
+    profile: VerifiedContactProfile,
+    initiallyInContacts: Boolean = false,
+    onAddToContacts: (Contact) -> Unit,
+    onWriteMessage: (VerifiedContactProfile) -> Unit,
+    onShowQrCode: (VerifiedContactProfile) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = LocalAnonGramScheme.current
+    val strings = QrCenterI18n.current
+    var added by remember(profile.publicIdHex) { mutableStateOf(initiallyInContacts) }
+
+    val monogram = remember(profile.displayName) {
+        profile.displayName
+            .split(" ")
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifBlank { "A" }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(scheme.overlayScrim)
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = scheme.surface,
+            border = BorderStroke(1.dp, scheme.islandBorder),
+            shadowElevation = 20.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 580.dp)
+                .clickable(enabled = false, onClick = {})
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .safeNavigationBarPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Ручка + кнопка закрыть
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(44.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(scheme.divider)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(scheme.card)
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = null,
+                            tint = scheme.textSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                // Шапка с аватаром, именем и @handle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(scheme.accent.copy(alpha = 0.16f))
+                            .border(1.5.dp, scheme.accent, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = monogram,
+                            color = scheme.accent,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = profile.displayName,
+                            color = scheme.textPrimary,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!profile.handle.isNullOrBlank()) {
+                            Text(
+                                text = profile.handle,
+                                color = scheme.accent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
+                // Анти-MITM статус локальной проверки ключа
+                val mitmColor = when (profile.mitmStatus) {
+                    MitmStatus.VERIFIED -> scheme.accent
+                    MitmStatus.MISMATCH -> CrimsonKillSwitch
+                    MitmStatus.UNVERIFIED_OFFLINE -> scheme.textSecondary
+                }
+                val mitmText = when (profile.mitmStatus) {
+                    MitmStatus.VERIFIED -> strings.mitmVerifiedBadge
+                    MitmStatus.MISMATCH -> strings.mitmMismatchWarning
+                    MitmStatus.UNVERIFIED_OFFLINE -> strings.mitmOfflineUnverified
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(mitmColor.copy(alpha = 0.12f))
+                        .border(1.dp, mitmColor.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (profile.mitmStatus == MitmStatus.MISMATCH) Icons.Rounded.GppMaybe else Icons.Rounded.VerifiedUser,
+                        contentDescription = null,
+                        tint = mitmColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = mitmText,
+                        color = mitmColor,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Карточка Bio + Public ID / Fingerprint
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(scheme.card)
+                        .border(1.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column {
+                        Text(strings.bioLabel, color = scheme.textMuted, fontSize = 11.5.sp)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = profile.bio?.takeIf { it.isNotBlank() } ?: strings.noBioPlaceholder,
+                            color = scheme.textPrimary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 18.sp
+                        )
+                    }
+                    if (profile.publicIdHex.isNotBlank()) {
+                        Column {
+                            Text(strings.publicIdLabel, color = scheme.textMuted, fontSize = 11.5.sp)
+                            Text(
+                                text = profile.publicIdHex,
+                                color = scheme.textSecondary,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Column {
+                        Text(strings.fingerprintLabel, color = scheme.textMuted, fontSize = 11.5.sp)
+                        Text(
+                            text = profile.fingerprintHex.ifBlank { "—" },
+                            color = scheme.accent,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // Кнопка Добавить в контакты
+                OutlinedButton(
+                    onClick = {
+                        if (!added) {
+                            val contact = profile.toContact()
+                            InMemoryContactRepository.upsertSavedContact(contact)
+                            onAddToContacts(contact)
+                            added = true
+                        }
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, if (added) scheme.accent else scheme.islandBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                ) {
+                    Icon(
+                        imageVector = if (added) Icons.Rounded.CheckCircle else Icons.Outlined.PersonAdd,
+                        contentDescription = null,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (added) strings.inContactsBadge else strings.addToContactsButton,
+                        color = scheme.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                // Нижняя строка действий: «Написать» + кнопка QR
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = {
+                            val contact = profile.toContact()
+                            if (!added) {
+                                InMemoryContactRepository.upsertSavedContact(contact)
+                                onAddToContacts(contact)
+                            }
+                            onWriteMessage(profile)
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.accent,
+                            contentColor = scheme.onAccent
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.writeMessageButton, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = scheme.card,
+                        border = BorderStroke(1.dp, scheme.islandBorder),
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .clickable { onShowQrCode(profile) }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCode2,
+                                contentDescription = strings.myQrButton,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

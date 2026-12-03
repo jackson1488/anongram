@@ -83,6 +83,7 @@ fun MainAppShell(
     themeController: ThemeController,
     widthSizeClass: WindowWidthSizeClass,
     onLogout: () -> Unit = {},
+    onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var currentTab by remember { mutableIntStateOf(0) }
@@ -105,6 +106,7 @@ fun MainAppShell(
     val animState by AnimationsSettingsStore.state.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) {
         AnimationsSettingsStore.ensureInitialized(context)
+        com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(context)
     }
 
     var predictiveSwipeEdge by remember { mutableStateOf(0) }
@@ -352,7 +354,8 @@ fun MainAppShell(
                         onChatOpen = { session -> openSession(session) },
                         onOpenSearch = { openSearch() },
                         onOpenArchive = { openArchive() },
-                        onOpenContacts = { openContacts() }
+                        onOpenContacts = { openContacts() },
+                        onOpenQr = { isQrOpen = true }
                     )
 
                     1 -> {
@@ -366,6 +369,7 @@ fun MainAppShell(
                             onThemeSelect = themeController::selectTheme,
                             onOpenLanguage = { openLanguage() },
                             onLogout = onLogout,
+                            onBurnAccountForever = onBurnAccountForever,
                             onSubScreenVisibilityChange = { isSettingsSubScreenOpen = it }
                         )
                     }
@@ -505,14 +509,8 @@ fun MainAppShell(
                     viewModel = contactsViewModel,
                     onBack = { closeContacts() },
                     onContactClick = { contact -> openContact(contact) },
-                    onOpenQr = {
-                        closeContacts()
-                        isQrOpen = true
-                    },
-                    onOpenSearch = {
-                        closeContacts()
-                        openSearch()
-                    }
+                    onOpenQr = { isQrOpen = true },
+                    onOpenScannerFromQr = { isQrOpen = true }
                 )
             }
         }
@@ -610,12 +608,27 @@ fun MainAppShell(
             }
         }
 
-        if (isQrOpen) {
+        androidx.compose.animation.AnimatedVisibility(
+            visible = isQrOpen,
+            enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut()
+        ) {
             QrHubOverlay(
                 onClose = { isQrOpen = false },
                 onOpenContacts = {
                     isQrOpen = false
                     openContacts()
+                },
+                onAddContact = { contact -> contactsViewModel.saveContact(contact) },
+                onOpenChatWithContact = { profile ->
+                    scope.launch {
+                        val session = chatsViewModel.findOrCreateDirectChat(
+                            profile.displayName,
+                            profile.fingerprintHex.ifBlank { profile.publicIdHex }
+                        )
+                        isQrOpen = false
+                        openSession(session)
+                    }
                 }
             )
         }
