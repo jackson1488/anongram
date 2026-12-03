@@ -63,9 +63,15 @@ object MediaVaultManager {
     private fun sanitizeSegment(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifEmpty { "default" }
 
+    private fun accountMediaRoot(context: Context): File {
+        val base = File(context.applicationContext.filesDir, ROOT_DIR)
+        val scope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+        return if (scope == "default") base else File(base, "acct_$scope")
+    }
+
     fun targetDir(context: Context, category: MediaVaultCategory, chatId: String): File {
         val dir = File(
-            File(File(context.applicationContext.filesDir, ROOT_DIR), category.folderName),
+            File(accountMediaRoot(context), category.folderName),
             sanitizeSegment(chatId)
         )
         if (!dir.exists()) dir.mkdirs()
@@ -257,7 +263,7 @@ object MediaVaultManager {
     }
 
     fun clearCategory(context: Context, category: MediaVaultCategory) {
-        val dir = File(File(context.applicationContext.filesDir, ROOT_DIR), category.folderName)
+        val dir = File(accountMediaRoot(context), category.folderName)
         if (dir.exists()) dir.deleteRecursively()
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
@@ -336,7 +342,7 @@ object MediaVaultManager {
         }
         val safeChat = sanitizeSegment(chatId)
         MediaVaultCategory.entries.forEach { cat ->
-            val chatDir = File(File(File(context.applicationContext.filesDir, ROOT_DIR), cat.folderName), safeChat)
+            val chatDir = File(File(accountMediaRoot(context), cat.folderName), safeChat)
             if (chatDir.exists()) chatDir.deleteRecursively()
         }
     }

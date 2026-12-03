@@ -147,12 +147,13 @@ fun QrContactPreviewSheet(
                 ) {
                     when {
                         !effectiveAvatarUri.isNullOrBlank() -> {
+                            val parsedAvatar = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+                                .parseContactAvatarSpec(effectiveAvatarUri)
                             com.anongram.app.features.profile.avatar.ProfileAvatarView(
-                                avatar = com.anongram.app.features.profile.avatar.ProfileAvatar.Photo(
-                                    uriString = effectiveAvatarUri
-                                ),
+                                avatar = parsedAvatar,
                                 displayName = profile.displayName,
                                 monogramFontSize = 24.sp,
+                                emojiFontSize = 30.sp,
                                 playVideo = false,
                                 modifier = Modifier.fillMaxSize()
                             )

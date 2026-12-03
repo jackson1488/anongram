@@ -252,7 +252,10 @@ fun MainAppShell(
 
     fun openContact(contact: Contact) {
         scope.launch {
-            val session = chatsViewModel.findOrCreateDirectChat(contact.name, contact.fingerprint)
+            val session = chatsViewModel.findOrCreateDirectChat(
+                contact.name,
+                contact.publicIdHex.ifBlank { contact.fingerprint }
+            )
             isSearchOpen = false
             isContactsOpen = false
             openSession(session)
@@ -956,7 +959,7 @@ fun MainAppShell(
                 scope.launch {
                     val session = chatsViewModel.findOrCreateDirectChat(
                         contact.name,
-                        contact.fingerprint
+                        contact.publicIdHex.ifBlank { contact.fingerprint }
                     )
                     openSession(session)
                 }

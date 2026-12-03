@@ -67,12 +67,19 @@ class AuthRepositoryImpl(
         scope.launch {
             checkExistingSession()
         }
+        scope.launch {
+            com.anongram.app.features.auth.data.MultiAccountStore.sessionChangedFlow.collect {
+                checkExistingSession()
+            }
+        }
     }
 
     override suspend fun checkExistingSession(): AuthState = withContext(Dispatchers.IO) {
+        com.anongram.app.features.auth.data.MultiAccountStore.ensureInitialized(appContext)
         if (vault.hasSession()) {
             val identity = vault.loadIdentity()
             if (identity != null) {
+                AnonGramEncryptedDb.setActiveAccountScope(appContext, identity.publicId, lockCurrent = false)
                 val state = AuthState.Authenticated(identity)
                 _authState.value = state
                 scope.launch {
@@ -298,7 +305,7 @@ class AuthRepositoryImpl(
                 mldsaVkBase64 = resp.optString("mldsaVkBase64", "").takeIf { !resp.isNull("mldsaVkBase64") && it.isNotBlank() && !it.equals("null", true) }
             )
 
-            AnonGramEncryptedDb.ensureOpenWithoutPasscode(appContext)
+            com.anongram.app.features.auth.data.MultiAccountStore.prepareForNewAccount(appContext, identity)
             vault.saveLinkedIdentity(identity, localSeedHex, SeedLanguage.EN)
             ProfileMetaStore.saveFields(
                 context = appContext,
@@ -306,6 +313,7 @@ class AuthRepositoryImpl(
                 username = handle.orEmpty(),
                 bio = bio.orEmpty()
             )
+            com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(appContext)
             _authState.value = AuthState.Authenticated(identity)
 
             Result.success(
@@ -322,7 +330,6 @@ class AuthRepositoryImpl(
     override suspend fun loginWithLinkedBundle(bundle: LinkedDeviceBundle): Result<UserIdentity> =
         withContext(Dispatchers.IO) {
             runCatching {
-                AnonGramEncryptedDb.ensureOpenWithoutPasscode(appContext)
                 val identity = UserIdentity(
                     publicId = bundle.publicId,
                     nickname = bundle.nickname.ifBlank { bundle.handle ?: "AnonUser" },
@@ -334,12 +341,14 @@ class AuthRepositoryImpl(
                     deviceIdHex = bundle.deviceIdHex,
                     mldsaVkBase64 = bundle.mldsaVkBase64
                 )
+                com.anongram.app.features.auth.data.MultiAccountStore.prepareForNewAccount(appContext, identity)
                 vault.saveLinkedIdentity(identity, bundle.deviceSeedHex, SeedLanguage.EN)
                 ProfileMetaStore.saveFields(
                     context = appContext,
                     displayName = identity.nickname,
                     username = identity.handle.orEmpty()
                 )
+                com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(appContext)
                 _authState.value = AuthState.Authenticated(identity)
                 identity
             }
@@ -350,13 +359,14 @@ class AuthRepositoryImpl(
         seedPhrase: SeedPhrase,
         pin: String?
     ): Unit = withContext(Dispatchers.IO) {
-        AnonGramEncryptedDb.ensureOpenWithoutPasscode(appContext)
+        com.anongram.app.features.auth.data.MultiAccountStore.prepareForNewAccount(appContext, identity)
         vault.saveIdentity(identity, seedPhrase, pin)
         ProfileMetaStore.saveFields(
             context = appContext,
             displayName = identity.nickname,
             username = identity.handle.orEmpty()
         )
+        com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(appContext)
         _authState.value = AuthState.Authenticated(identity)
     }
 
@@ -401,9 +411,17 @@ class AuthRepositoryImpl(
     override suspend fun logout(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             PendingRegistrationSyncManager.clearPending(appContext)
-            AccountWipeManager.lockAndClearVolatileState(appContext)
-            _authState.value = AuthState.Unauthenticated
-            AccountWipeManager.launchBackgroundShred(appContext)
+            val currentScope = AnonGramEncryptedDb.activeAccountScope
+            val nextId = com.anongram.app.features.auth.data.MultiAccountStore
+                .removeAccountAndGetNext(appContext, currentScope)
+            if (nextId != null && com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(appContext, nextId)) {
+                AccountWipeManager.shredSingleAccountArtifacts(appContext, currentScope)
+            } else {
+                com.anongram.app.features.auth.data.MultiAccountStore.clearAll(appContext)
+                AccountWipeManager.lockAndClearVolatileState(appContext)
+                _authState.value = AuthState.Unauthenticated
+                AccountWipeManager.launchBackgroundShred(appContext)
+            }
         }
     }
 

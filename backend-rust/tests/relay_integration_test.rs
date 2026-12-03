@@ -1142,3 +1142,194 @@ async fn test_streamed_transfer_chunks_upload_fetch_and_ack() {
     assert!(!srv.transfers_dir.join(format!("{sid}_2.chk")).exists());
     assert!(!srv.transfers_dir.join(format!("{sid}.bin")).exists());
 }
+
+#[tokio::test]
+async fn test_session_auto_terminate_6_months_and_1_year_enforced() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (seed, master_dev_sk, master_dev_id, public_id, _passport, _b64) =
+        register_identity(&client, &srv.base_url, None, "ttl_token").await;
+    let master_sk = seed.master_signing_key();
+
+    let linked_dev_id_bytes = [0xdd; 16];
+    let linked_dev_id = hex::encode(linked_dev_id_bytes);
+    let linked_sk = HybridSigningKey::generate();
+    let linked_pk = hex::encode(linked_sk.verifying_key().ed25519);
+
+    // Link via QR & approve so linked device exists in devices table
+    let init_res: Value = client
+        .post(format!("{}/api/v1/device-link/init", srv.base_url))
+        .json(&json!({
+            "ephemeralKemPkB64": BASE64.encode(&generate_keypair().public_key().mlkem),
+            "deviceName": "Test Tablet"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = init_res["sessionId"].as_str().unwrap().to_string();
+
+    let (_, updated_b64) = make_signed_passport(
+        &seed,
+        2,
+        vec![
+            DeviceEntry {
+                device_id: master_dev_id,
+                added_at: 1_700_000_000,
+                key: master_dev_sk.verifying_key().clone(),
+                revoked: false,
+            },
+            DeviceEntry {
+                device_id: linked_dev_id_bytes,
+                added_at: 1_700_000_010,
+                key: linked_sk.verifying_key().clone(),
+                revoked: false,
+            },
+        ],
+    );
+
+    let approve_nonce =
+        fetch_challenge(&client, &srv.base_url, &public_id, "update_passport").await;
+    let approve_sig = sign_auth(&master_sk, "update_passport", &public_id, &approve_nonce, "2");
+    let approve_resp = client
+        .post(format!("{}/api/v1/device-link/approve", srv.base_url))
+        .json(&json!({
+            "sessionId": sid,
+            "publicId": public_id,
+            "nonce": approve_nonce,
+            "signature": approve_sig,
+            "passportBlobBase64": updated_b64,
+            "newDeviceIdHex": linked_dev_id,
+            "newDevicePkHex": linked_pk,
+            "newDeviceName": "Test Tablet",
+            "encryptedArchiveB64": BASE64.encode(b"archive")
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approve_resp.status().as_u16(), 200);
+
+    // Set 6 months (180 days) via /api/v1/account/session-ttl and verify
+    let six_months_secs = 180 * 86_400i64;
+    let ttl_nonce_6m = fetch_challenge(&client, &srv.base_url, &public_id, "session_ttl").await;
+    let ttl_sig_6m = sign_auth(
+        &master_sk,
+        "session_ttl",
+        &public_id,
+        &ttl_nonce_6m,
+        &six_months_secs.to_string(),
+    );
+    let set_6m = client
+        .post(format!("{}/api/v1/account/session-ttl", srv.base_url))
+        .json(&json!({
+            "publicId": public_id,
+            "ttlSecs": six_months_secs,
+            "nonce": ttl_nonce_6m,
+            "signature": ttl_sig_6m
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_6m.status().as_u16(), 200);
+
+    let snap_6m: Value = client
+        .get(format!("{}/api/v1/account/{public_id}/devices", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap_6m["sessionAutoTerminateSecs"], six_months_secs);
+
+    // Update to 1 year exact (365 days) and verify server stores 31_536_000 secs
+    let one_year_secs = 365 * 86_400i64;
+    let ttl_nonce_1y = fetch_challenge(&client, &srv.base_url, &public_id, "session_ttl").await;
+    let ttl_sig_1y = sign_auth(
+        &master_sk,
+        "session_ttl",
+        &public_id,
+        &ttl_nonce_1y,
+        &one_year_secs.to_string(),
+    );
+    let set_1y = client
+        .post(format!("{}/api/v1/account/session-ttl", srv.base_url))
+        .json(&json!({
+            "publicId": public_id,
+            "ttlSecs": one_year_secs,
+            "nonce": ttl_nonce_1y,
+            "signature": ttl_sig_1y
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_1y.status().as_u16(), 200);
+
+    let snap_1y: Value = client
+        .get(format!("{}/api/v1/account/{public_id}/devices", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap_1y["sessionAutoTerminateSecs"], one_year_secs);
+    assert_eq!(snap_1y["devices"].as_array().unwrap().len(), 2);
+
+    // Direct Db::cleanup_expired enforcement for 6 months (180d) vs 1 year (365d)
+    let db = Db::open_in_memory().unwrap();
+    let now = 2_000_000_000i64;
+    db.with_conn(|c| {
+        c.execute(
+            "INSERT INTO accounts(public_id, master_ed25519_hex, master_mldsa_b64, passport_version, passport_blob_b64, lite_recovery_verifier, status, session_auto_terminate_secs, created_at, updated_at)
+             VALUES('acct6m', 'ed', 'ml', 1, 'blob', 'verif1', 'active', ?1, ?2, ?2)",
+            [six_months_secs, now],
+        )?;
+        c.execute(
+            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at)
+             VALUES('acct6m', 'master_dev', 'pk1', 'Master', 'master', ?1, ?2)",
+            [now - 400 * 86_400, now - 400 * 86_400],
+        )?;
+        c.execute(
+            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at)
+             VALUES('acct6m', 'stale_linked', 'pk2', 'Linked Old', 'linked', ?1, ?2)",
+            [now - 200 * 86_400, now - 181 * 86_400],
+        )?;
+        c.execute(
+            "INSERT INTO accounts(public_id, master_ed25519_hex, master_mldsa_b64, passport_version, passport_blob_b64, lite_recovery_verifier, status, session_auto_terminate_secs, created_at, updated_at)
+             VALUES('acct1y', 'ed', 'ml', 1, 'blob', 'verif2', 'active', ?1, ?2, ?2)",
+            [one_year_secs, now],
+        )?;
+        c.execute(
+            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at)
+             VALUES('acct1y', 'still_ok_linked', 'pk3', 'Linked 200d', 'linked', ?1, ?2)",
+            [now - 200 * 86_400, now - 200 * 86_400],
+        )?;
+        c.execute(
+            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at)
+             VALUES('acct1y', 'expired_1y_linked', 'pk4', 'Linked 366d', 'linked', ?1, ?2)",
+            [now - 366 * 86_400, now - 366 * 86_400],
+        )?;
+        Ok(())
+    }).unwrap();
+
+    db.cleanup_expired(now).unwrap();
+
+    let (rev_master, rev_stale_6m, rev_ok_1y, rev_exp_1y): (i64, i64, i64, i64) = db
+        .with_conn(|c| {
+            let m: i64 = c.query_row("SELECT revoked FROM devices WHERE device_id = 'master_dev'", [], |r| r.get(0))?;
+            let s6: i64 = c.query_row("SELECT revoked FROM devices WHERE device_id = 'stale_linked'", [], |r| r.get(0))?;
+            let ok1: i64 = c.query_row("SELECT revoked FROM devices WHERE device_id = 'still_ok_linked'", [], |r| r.get(0))?;
+            let e1: i64 = c.query_row("SELECT revoked FROM devices WHERE device_id = 'expired_1y_linked'", [], |r| r.get(0))?;
+            Ok((m, s6, ok1, e1))
+        })
+        .unwrap();
+
+    assert_eq!(rev_master, 0, "Master device must never auto-terminate");
+    assert_eq!(rev_stale_6m, 1, "181d inactive linked device must revoke under 6-month TTL");
+    assert_eq!(rev_ok_1y, 0, "200d inactive linked device must stay active under 1-year TTL");
+    assert_eq!(rev_exp_1y, 1, "366d inactive linked device must revoke under 1-year TTL");
+}

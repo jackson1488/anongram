@@ -12,19 +12,24 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Поставщик 256-битного ключа шифрования `anongram.db` через Android Keystore (AES-256-GCM).
- *
- * Используется по умолчанию, когда пользователь ещё не включил код-пароль,
- * чтобы база данных всегда оставалась зашифрованной на диске из коробки.
+ * Поставщик 256-битного ключа шифрования SQLCipher БД через Android Keystore (AES-256-GCM).
+ * Поддерживает изоляцию ключей по `scope` аккаунта для безопасного мульти-аккаунта.
  */
 object KeystoreDbKeyProvider {
 
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "anongram_db_master_key"
-    private const val PREFS_NAME = "anongram_security_settings"
+    private const val LEGACY_PREFS = "anongram_security_settings"
     private const val PREF_WRAPPED_KEY = "key_db_wrapped_key"
     private const val PREF_WRAPPED_IV = "key_db_wrapped_iv"
+    private const val PREF_BIO_WRAPPED_KEY = "key_bio_db_wrapped_key"
+    private const val PREF_BIO_WRAPPED_IV = "key_bio_db_wrapped_iv"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+    private fun prefsNameForScope(scope: String): String {
+        val clean = scope.trim().lowercase()
+        return if (clean.isBlank() || clean == "default") LEGACY_PREFS else "anongram_db_keys_$clean"
+    }
 
     private fun getOrCreateKeystoreKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -45,8 +50,12 @@ object KeystoreDbKeyProvider {
     }
 
     @Synchronized
-    fun getOrCreateKeyBytes(context: Context): ByteArray {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun getOrCreateKeyBytes(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): ByteArray {
+        val appCtx = context.applicationContext
+        val prefs = appCtx.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
         val encB64 = prefs.getString(PREF_WRAPPED_KEY, null)
         val ivB64 = prefs.getString(PREF_WRAPPED_IV, null)
         val secretKey = getOrCreateKeystoreKey()
@@ -76,33 +85,62 @@ object KeystoreDbKeyProvider {
     }
 
     @Synchronized
-    fun hasWrappedKey(context: Context): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun copyLegacyKeyToScopeIfMissing(context: Context, targetScope: String) {
+        val appCtx = context.applicationContext
+        val legacy = appCtx.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        val target = appCtx.getSharedPreferences(prefsNameForScope(targetScope), Context.MODE_PRIVATE)
+        if (!target.getString(PREF_WRAPPED_KEY, null).isNullOrBlank()) return
+        val w = legacy.getString(PREF_WRAPPED_KEY, null)
+        val iv = legacy.getString(PREF_WRAPPED_IV, null)
+        val bw = legacy.getString(PREF_BIO_WRAPPED_KEY, null)
+        val biv = legacy.getString(PREF_BIO_WRAPPED_IV, null)
+        target.edit().apply {
+            if (!w.isNullOrBlank() && !iv.isNullOrBlank()) {
+                putString(PREF_WRAPPED_KEY, w)
+                putString(PREF_WRAPPED_IV, iv)
+            }
+            if (!bw.isNullOrBlank() && !biv.isNullOrBlank()) {
+                putString(PREF_BIO_WRAPPED_KEY, bw)
+                putString(PREF_BIO_WRAPPED_IV, biv)
+            }
+        }.apply()
+    }
+
+    @Synchronized
+    fun hasWrappedKey(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
         return !prefs.getString(PREF_WRAPPED_KEY, null).isNullOrEmpty() &&
             !prefs.getString(PREF_WRAPPED_IV, null).isNullOrEmpty()
     }
 
     @Synchronized
-    fun clearKey(context: Context) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun clearKey(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ) {
+        val prefs = context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
         prefs.edit()
             .remove(PREF_WRAPPED_KEY)
             .remove(PREF_WRAPPED_IV)
             .apply()
     }
 
-    private const val PREF_BIO_WRAPPED_KEY = "key_bio_db_wrapped_key"
-    private const val PREF_BIO_WRAPPED_IV = "key_bio_db_wrapped_iv"
-
     @Synchronized
-    fun saveBioDbKey(context: Context, rawDbKey: ByteArray) {
+    fun saveBioDbKey(
+        context: Context,
+        rawDbKey: ByteArray,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ) {
         if (rawDbKey.isEmpty()) return
         runCatching {
             val secretKey = getOrCreateKeystoreKey()
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey)
             val wrapped = cipher.doFinal(rawDbKey)
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
                 .edit()
                 .putString(PREF_BIO_WRAPPED_KEY, Base64.encodeToString(wrapped, Base64.NO_WRAP))
                 .putString(PREF_BIO_WRAPPED_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
@@ -111,8 +149,11 @@ object KeystoreDbKeyProvider {
     }
 
     @Synchronized
-    fun getBioDbKeyBytes(context: Context): ByteArray? {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun getBioDbKeyBytes(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): ByteArray? {
+        val prefs = context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
         val encB64 = prefs.getString(PREF_BIO_WRAPPED_KEY, null) ?: return null
         val ivB64 = prefs.getString(PREF_BIO_WRAPPED_IV, null) ?: return null
         return runCatching {
@@ -125,15 +166,21 @@ object KeystoreDbKeyProvider {
     }
 
     @Synchronized
-    fun hasBioDbKey(context: Context): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun hasBioDbKey(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
         return !prefs.getString(PREF_BIO_WRAPPED_KEY, null).isNullOrEmpty() &&
             !prefs.getString(PREF_BIO_WRAPPED_IV, null).isNullOrEmpty()
     }
 
     @Synchronized
-    fun clearBioDbKey(context: Context) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun clearBioDbKey(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ) {
+        context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
             .edit()
             .remove(PREF_BIO_WRAPPED_KEY)
             .remove(PREF_BIO_WRAPPED_IV)

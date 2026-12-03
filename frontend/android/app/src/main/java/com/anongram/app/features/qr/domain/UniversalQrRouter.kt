@@ -27,7 +27,8 @@ sealed interface QrScanPayload {
         val handle: String? = null,
         val displayName: String? = null,
         val bio: String? = null,
-        val fingerprintHex: String = ""
+        val fingerprintHex: String = "",
+        val avatarSpec: String? = null
     ) : QrScanPayload
 
     data class Unsupported(val rawText: String) : QrScanPayload
@@ -109,12 +110,14 @@ object UniversalQrRouter {
                     ?.trim()?.takeIf { it.isNotBlank() }
                 val fp = (params["fp"] ?: params["key"] ?: params["vk"] ?: pid)
                     .orEmpty()
+                val av = params["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 return QrScanPayload.ContactUser(
                     publicIdHex = pid,
                     handle = handle,
                     displayName = name,
                     bio = bio,
-                    fingerprintHex = fp
+                    fingerprintHex = fp,
+                    avatarSpec = av
                 )
             }
         }
@@ -199,13 +202,15 @@ object UniversalQrRouter {
     fun buildUserQrPayload(
         publicKeyHex: String,
         handle: String? = null,
-        slot10s: Long = System.currentTimeMillis() / 10_000L
+        slot10s: Long = System.currentTimeMillis() / 10_000L,
+        avatarSpec: String? = null
     ): String {
         val cleanPk = publicKeyHex.removePrefix("0x").removePrefix("0X").trim().lowercase()
         val rotHash = sha256Hex("$cleanPk:$slot10s").take(10)
         val cleanHandle = handle?.removePrefix("@")?.trim()
             ?.takeIf {
                 it.isNotBlank() &&
+                    !it.equals("null", ignoreCase = true) &&
                     !it.equals("ANONGRAM", ignoreCase = true) &&
                     !it.equals("ANON", ignoreCase = true) &&
                     !it.equals("ПОЛЬЗОВАТЕЛЬ", ignoreCase = true)
@@ -218,6 +223,10 @@ object UniversalQrRouter {
             .append(rotHash)
         if (!cleanHandle.isNullOrBlank()) {
             sb.append("&handle=").append(java.net.URLEncoder.encode(cleanHandle, "UTF-8"))
+        }
+        val cleanAv = avatarSpec?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        if (!cleanAv.isNullOrBlank()) {
+            sb.append("&av=").append(java.net.URLEncoder.encode(cleanAv, "UTF-8"))
         }
         return sb.toString()
     }
@@ -295,7 +304,8 @@ object UniversalQrRouter {
                 handle = cleanHandle?.let { if (it.startsWith("@")) it else "@$it" },
                 bio = payload.bio?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                 fingerprintHex = computedFp,
-                mitmStatus = mitm
+                mitmStatus = mitm,
+                avatarUri = payload.avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) }
             )
         )
     }

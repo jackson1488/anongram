@@ -188,6 +188,56 @@ class KeystoreVault(private val context: Context) {
         prefs.edit().clear().apply()
     }
 
+    fun exportSnapshot(): org.json.JSONObject? {
+        if (!hasSession()) return null
+        return org.json.JSONObject().apply {
+            put(KEY_PUBLIC_ID, prefs.getString(KEY_PUBLIC_ID, ""))
+            put(KEY_NICKNAME, prefs.getString(KEY_NICKNAME, "Anon"))
+            put(KEY_AVATAR_URI, prefs.getString(KEY_AVATAR_URI, ""))
+            put(KEY_MASTER_VK, prefs.getString(KEY_MASTER_VK, ""))
+            put(KEY_PQ_MASTER_VK, prefs.getString(KEY_PQ_MASTER_VK, ""))
+            put(KEY_MLDSA_VK_B64, prefs.getString(KEY_MLDSA_VK_B64, ""))
+            put(KEY_BIOMETRICS, prefs.getBoolean(KEY_BIOMETRICS, false))
+            put(KEY_PIN_SET, prefs.getBoolean(KEY_PIN_SET, false))
+            put(KEY_HANDLE, prefs.getString(KEY_HANDLE, ""))
+            put(KEY_DEVICE_ROLE, prefs.getString(KEY_DEVICE_ROLE, DeviceRole.MASTER.name))
+            put(KEY_DEVICE_ID_HEX, prefs.getString(KEY_DEVICE_ID_HEX, ""))
+            put(KEY_SEED_LANGUAGE, prefs.getString(KEY_SEED_LANGUAGE, SeedLanguage.EN.code))
+            prefs.getString(KEY_ENCRYPTED_SEED, null)?.let { put(KEY_ENCRYPTED_SEED, it) }
+            prefs.getString(KEY_ENCRYPTED_DEVICE_SEED, null)?.let { put(KEY_ENCRYPTED_DEVICE_SEED, it) }
+        }
+    }
+
+    fun restoreSnapshot(snap: org.json.JSONObject): Boolean {
+        val pid = snap.optString(KEY_PUBLIC_ID, "").trim()
+        if (pid.isBlank() || pid.equals("null", true)) return false
+        prefs.edit().apply {
+            clear()
+            putString(KEY_PUBLIC_ID, pid)
+            putString(KEY_NICKNAME, snap.optString(KEY_NICKNAME, "Anon"))
+            snap.optString(KEY_AVATAR_URI, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_AVATAR_URI, it) }
+            putString(KEY_MASTER_VK, snap.optString(KEY_MASTER_VK, ""))
+            snap.optString(KEY_PQ_MASTER_VK, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_PQ_MASTER_VK, it) }
+            snap.optString(KEY_MLDSA_VK_B64, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_MLDSA_VK_B64, it) }
+            putBoolean(KEY_BIOMETRICS, snap.optBoolean(KEY_BIOMETRICS, false))
+            putBoolean(KEY_PIN_SET, snap.optBoolean(KEY_PIN_SET, false))
+            snap.optString(KEY_HANDLE, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_HANDLE, it) }
+            putString(KEY_DEVICE_ROLE, snap.optString(KEY_DEVICE_ROLE, DeviceRole.MASTER.name))
+            putString(KEY_DEVICE_ID_HEX, snap.optString(KEY_DEVICE_ID_HEX, ""))
+            putString(KEY_SEED_LANGUAGE, snap.optString(KEY_SEED_LANGUAGE, SeedLanguage.EN.code))
+            snap.optString(KEY_ENCRYPTED_SEED, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_ENCRYPTED_SEED, it) }
+            snap.optString(KEY_ENCRYPTED_DEVICE_SEED, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_ENCRYPTED_DEVICE_SEED, it) }
+            commit()
+        }
+        return true
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Аппаратное шифрование AES-256-GCM через Android Keystore (StrongBox -> TEE)
     // ---------------------------------------------------------------------------------------------

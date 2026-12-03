@@ -52,6 +52,25 @@ class UniversalQrAndDevicesUnitTest {
         assertEquals("1 год ровно", AUTO_TERMINATE_OPTIONS.last().labelRu)
         assertEquals("6 месяцев", closestTtlOption(15_552_000L).labelRu)
         assertEquals("1 год ровно", closestTtlOption(365L * 86400L).labelRu)
+        assertEquals("6 months", closestTtlOption(180L * 86400L).labelEn)
+        assertEquals("1 year exact", closestTtlOption(31_536_000L).labelEn)
+        // Ближайшее округление между 6 мес (180д) и 8 мес (240д) и 1 год (365д)
+        assertEquals(180L * 86400L, closestTtlOption(185L * 86400L).seconds)
+        assertEquals(365L * 86400L, closestTtlOption(350L * 86400L).seconds)
+    }
+
+    @Test
+    fun userQrPayloadPreservesAndParsesAvatarSpec() {
+        val uri = UniversalQrRouter.buildUserQrPayload(
+            publicKeyHex = "aabbccddeeff00112233445566778899",
+            handle = "kairat",
+            slot10s = 42L,
+            avatarSpec = "emoji|🦊|4284664058|4281036761"
+        )
+        val parsed = UniversalQrRouter.parse(uri) as QrScanPayload.ContactUser
+        assertEquals("aabbccddeeff00112233445566778899", parsed.publicIdHex)
+        assertEquals("kairat", parsed.handle)
+        assertEquals("emoji|🦊|4284664058|4281036761", parsed.avatarSpec)
     }
 
     @Test

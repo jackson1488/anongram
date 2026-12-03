@@ -160,6 +160,7 @@ fun SecuritySettingsScreen(
         return
     }
 
+    var qrPinCheckEnabled by remember { mutableStateOf(PasscodeStore.isQrPinCheckEnabled(context)) }
     val onText = if (isRu) "Вкл." else "On"
     val offText = if (isRu) "Выкл." else "Off"
 
@@ -170,7 +171,6 @@ fun SecuritySettingsScreen(
         }
 
         var bruteForceEnabled by remember { mutableStateOf(PasscodeStore.isBruteForceEnabled(context)) }
-        var qrPinCheckEnabled by remember { mutableStateOf(PasscodeStore.isQrPinCheckEnabled(context)) }
         var bruteForceMaxAttempts by remember { mutableIntStateOf(PasscodeStore.getBruteForceMaxAttempts(context)) }
         var bruteForceBaseSec by remember { mutableIntStateOf(PasscodeStore.getBruteForceBaseSec(context)) }
         var isAttemptsDialogOpen by remember { mutableStateOf(false) }
@@ -713,6 +713,50 @@ fun SecuritySettingsScreen(
                     }
                 }
             )
+            androidx.compose.animation.AnimatedVisibility(visible = passcodeEnabled) {
+                val qrStrings = com.anongram.app.features.qr.i18n.QrCenterI18n.current
+                val qrSwitchColors = SwitchDefaults.colors(
+                    checkedThumbColor = scheme.onAccent,
+                    checkedTrackColor = scheme.accent,
+                    uncheckedThumbColor = scheme.textSecondary,
+                    uncheckedTrackColor = scheme.surface,
+                    uncheckedBorderColor = scheme.cardBorder
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val next = !qrPinCheckEnabled
+                            qrPinCheckEnabled = next
+                            PasscodeStore.setQrPinCheckEnabled(context, next)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = qrStrings.securityRequireQrPinTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = qrStrings.securityRequireQrPinDesc,
+                            color = scheme.textSecondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = qrPinCheckEnabled,
+                        onCheckedChange = { enabled ->
+                            qrPinCheckEnabled = enabled
+                            PasscodeStore.setQrPinCheckEnabled(context, enabled)
+                        },
+                        colors = qrSwitchColors
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(24.dp))

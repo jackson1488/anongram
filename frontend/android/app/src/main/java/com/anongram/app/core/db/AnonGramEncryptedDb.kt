@@ -29,6 +29,54 @@ object AnonGramEncryptedDb {
     private const val DB_VERSION = 2
 
     @Volatile
+    var activeAccountScope: String = "default"
+        private set
+
+    fun normalizeScope(rawId: String?): String =
+        rawId?.trim()?.lowercase()?.replace(Regex("[^a-z0-9_-]"), "")?.take(16)?.ifBlank { null } ?: "default"
+
+    fun dbNameForScope(scope: String = activeAccountScope): String {
+        val clean = normalizeScope(scope)
+        return if (clean == "default") DB_NAME else "anongram_${clean}.db"
+    }
+
+    @Synchronized
+    fun setActiveAccountScope(context: Context, rawAccountId: String?, lockCurrent: Boolean = true) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val target = normalizeScope(rawAccountId)
+        if (target == activeAccountScope) return
+        if (lockCurrent) {
+            lock()
+        }
+        migrateLegacyDbToScopeIfNeeded(appCtx, target)
+        activeAccountScope = target
+    }
+
+    private fun migrateLegacyDbToScopeIfNeeded(context: Context, targetScope: String) {
+        if (targetScope == "default") return
+        val acctPrefs = context.getSharedPreferences("anongram_multi_accounts", Context.MODE_PRIVATE)
+        val owner = acctPrefs.getString("legacy_db_owner", null)
+        if (!owner.isNullOrBlank()) return
+        val legacyFile = context.getDatabasePath(DB_NAME)
+        val targetName = dbNameForScope(targetScope)
+        val targetFile = context.getDatabasePath(targetName)
+        if (legacyFile.exists() && !targetFile.exists()) {
+            targetFile.parentFile?.mkdirs()
+            runCatching { legacyFile.renameTo(targetFile) }
+            listOf("-wal", "-shm", "-journal").forEach { suffix ->
+                val lAux = File(legacyFile.parentFile, DB_NAME + suffix)
+                val tAux = File(targetFile.parentFile, targetName + suffix)
+                if (lAux.exists() && !tAux.exists()) {
+                    runCatching { lAux.renameTo(tAux) }
+                }
+            }
+            KeystoreDbKeyProvider.copyLegacyKeyToScopeIfMissing(context, targetScope)
+        }
+        acctPrefs.edit().putString("legacy_db_owner", targetScope).apply()
+    }
+
+    @Volatile
     private var libraryLoaded = false
 
     @Volatile
@@ -80,8 +128,8 @@ object AnonGramEncryptedDb {
     @Synchronized
     fun ensureOpenWithoutPasscode(context: Context): SupportSQLiteDatabase? {
         activeHelper?.let { return it.writableDatabase }
-        if (PasscodeStore.isPasscodeEnabled(context)) return null
-        val key = KeystoreDbKeyProvider.getOrCreateKeyBytes(context)
+        if (PasscodeStore.isPasscodeEnabled(context, activeAccountScope)) return null
+        val key = KeystoreDbKeyProvider.getOrCreateKeyBytes(context, activeAccountScope)
         return try {
             openWithKey(context, key)
         } finally {
@@ -95,10 +143,11 @@ object AnonGramEncryptedDb {
 
     private fun deleteDbFiles(context: Context) {
         val appCtx = context.applicationContext
-        val dbFile = appCtx.getDatabasePath(DB_NAME)
+        val currentDbName = dbNameForScope(activeAccountScope)
+        val dbFile = appCtx.getDatabasePath(currentDbName)
         runCatching { dbFile.delete() }
         listOf("-wal", "-shm", "-journal").forEach { suffix ->
-            runCatching { File(dbFile.parentFile, DB_NAME + suffix).delete() }
+            runCatching { File(dbFile.parentFile, currentDbName + suffix).delete() }
         }
     }
 
@@ -116,11 +165,12 @@ object AnonGramEncryptedDb {
         val keyCopy = keyBytes.copyOf()
         activeKeyBytes = keyCopy
 
+        val currentDbName = dbNameForScope(activeAccountScope)
         val modulesSnapshot = schemaModules.toList()
         fun buildHelper(key: ByteArray): SupportSQLiteOpenHelper {
             val factory = SupportOpenHelperFactory(key)
             val config = SupportSQLiteOpenHelper.Configuration.builder(context.applicationContext)
-                .name(DB_NAME)
+                .name(currentDbName)
                 .callback(object : SupportSQLiteOpenHelper.Callback(DB_VERSION) {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         modulesSnapshot.forEach { it.onCreate(db) }

@@ -309,7 +309,8 @@ fun SettingsNavHost(
             SettingsRoute.Main -> {
                 SettingsMainScreen(
                     onNavigate = navigateTo,
-                    onLogout = onLogout
+                    onLogout = onLogout,
+                    onAddAccount = onAddAccount
                 )
             }
 

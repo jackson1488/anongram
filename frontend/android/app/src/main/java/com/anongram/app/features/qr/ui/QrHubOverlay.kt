@@ -195,6 +195,10 @@ fun QrHubOverlay(
                     Spacer(modifier = Modifier.height(18.dp))
 
                     val pid = identity?.publicId ?: publicKeyHex
+                    val activeAvatarSpec = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+                        .encodeContactAvatarSpec(
+                            com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
+                        )
                     var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
                     LaunchedEffect(Unit) {
                         while (isActive) {
@@ -203,11 +207,12 @@ fun QrHubOverlay(
                             if (next != rotSlot) rotSlot = next
                         }
                     }
-                    val currentPayload = remember(pid, handle, rotSlot) {
+                    val currentPayload = remember(pid, handle, rotSlot, activeAvatarSpec) {
                         UniversalQrRouter.buildUserQrPayload(
                             publicKeyHex = pid,
                             handle = handle.takeIf { it.isNotBlank() },
-                            slot10s = rotSlot
+                            slot10s = rotSlot,
+                            avatarSpec = activeAvatarSpec
                         )
                     }
                     QrCodeCard(

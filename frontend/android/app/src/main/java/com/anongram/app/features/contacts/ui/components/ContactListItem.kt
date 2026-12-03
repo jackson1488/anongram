@@ -64,12 +64,13 @@ internal fun ContactListItem(
             contentAlignment = Alignment.Center
         ) {
             if (!contact.avatarUri.isNullOrBlank()) {
+                val parsedAvatar = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+                    .parseContactAvatarSpec(contact.avatarUri)
                 com.anongram.app.features.profile.avatar.ProfileAvatarView(
-                    avatar = com.anongram.app.features.profile.avatar.ProfileAvatar.Photo(
-                        uriString = contact.avatarUri
-                    ),
+                    avatar = parsedAvatar,
                     displayName = contact.name,
                     monogramFontSize = 15.sp,
+                    emojiFontSize = 20.sp,
                     playVideo = false,
                     modifier = Modifier.fillMaxSize()
                 )

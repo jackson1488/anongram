@@ -187,6 +187,26 @@ object ProfileAvatarStore {
         deleteRemovedVaultFiles(current, updated)
     }
 
+    fun encodeContactAvatarSpec(avatar: ProfileAvatar): String? = when (avatar) {
+        is ProfileAvatar.Emoji ->
+            "emoji|${avatar.emoji}|${avatar.bgStartArgb}|${avatar.bgEndArgb}"
+        else -> null
+    }
+
+    fun parseContactAvatarSpec(spec: String): ProfileAvatar {
+        val clean = spec.trim()
+        if (clean.startsWith("emoji|")) {
+            val parts = clean.split("|")
+            if (parts.size >= 4) {
+                val emoji = parts[1].ifBlank { "🦆" }
+                val s = parts[2].toLongOrNull() ?: 0xFF62C8FA
+                val e = parts[3].toLongOrNull() ?: 0xFF2B6FD9
+                return ProfileAvatar.Emoji(emoji = emoji, bgStartArgb = s, bgEndArgb = e)
+            }
+        }
+        return ProfileAvatar.Photo(uriString = clean)
+    }
+
     fun exportRawJson(context: Context): String {
         ensureLoaded(context)
         return encodeList(_avatars.value)

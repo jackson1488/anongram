@@ -113,11 +113,16 @@ fun MyQrCodeScreen(
             if (next != rotSlot) rotSlot = next
         }
     }
-    val qrPayload = remember(publicKeyHex, cleanHandle, rotSlot) {
+    val activeAvatarSpec = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+        .encodeContactAvatarSpec(
+            com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
+        )
+    val qrPayload = remember(publicKeyHex, cleanHandle, rotSlot, activeAvatarSpec) {
         UniversalQrRouter.buildUserQrPayload(
             publicKeyHex = publicKeyHex,
             handle = cleanHandle.takeIf { it.isNotBlank() },
-            slot10s = rotSlot
+            slot10s = rotSlot,
+            avatarSpec = activeAvatarSpec
         )
     }
     var isFullscreenQr by remember { mutableStateOf(false) }

@@ -1,29 +1,40 @@
 package com.anongram.app.features.auth.data
 
 import android.content.Context
+import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.auth.domain.model.UserIdentity
+import com.anongram.app.features.profile.avatar.ProfileAvatarStore
 import com.anongram.app.features.profile.data.ProfileMetaStore
+import com.anongram.app.features.settings.security.data.PasscodeStore
+import com.anongram.app.features.transfer.MultiDeviceChatSyncManager
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Краткое описание добавленного аккаунта для быстрого переключателя по зажатию вкладки «Профиль».
+ * Краткое описание добавленного аккаунта для быстрого переключателя в Главном меню Настроек и Профиле.
  */
 data class StoredAccountSummary(
     val id: String,
     val displayName: String,
     val nickname: String,
+    val handle: String? = null,
     val avatarSpec: String? = null
 )
 
 /**
- * Хранилище списка добавленных аккаунтов и активного профиля.
+ * Хранилище списка добавленных аккаунтов, изолированных слотов [KeystoreVault]
+ * и переключения между независимыми зашифрованными БД (`anongram_<accountId>.db`).
  */
 object MultiAccountStore {
     private const val PREFS_NAME = "anongram_multi_accounts"
+    private const val VAULT_SLOTS_PREFS = "anongram_vault_slots"
     private const val KEY_ACCOUNTS = "accounts_json"
     private const val KEY_ACTIVE_ID = "active_account_id"
 
@@ -32,6 +43,9 @@ object MultiAccountStore {
 
     private val _activeAccountId = MutableStateFlow<String?>(null)
     val activeAccountId: StateFlow<String?> = _activeAccountId.asStateFlow()
+
+    private val _sessionChangedFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val sessionChangedFlow: SharedFlow<Unit> = _sessionChangedFlow.asSharedFlow()
 
     @Volatile
     private var initialized = false
@@ -46,28 +60,76 @@ object MultiAccountStore {
             val savedActive = prefs.getString(KEY_ACTIVE_ID, null)
             _accounts.value = loaded
             _activeAccountId.value = savedActive
+            if (!savedActive.isNullOrBlank()) {
+                AnonGramEncryptedDb.setActiveAccountScope(appCtx, savedActive, lockCurrent = false)
+            }
             initialized = true
             syncCurrentIdentity(appCtx)
         }
     }
 
+    /**
+     * Сохраняет текущий активный слот в [VAULT_SLOTS_PREFS] и обновляет карточку аккаунта.
+     */
+    fun captureCurrentAccountSnapshot(context: Context) {
+        val appCtx = context.applicationContext
+        val vault = KeystoreVault(appCtx)
+        val snap = vault.exportSnapshot() ?: return
+        val identity = vault.loadIdentity() ?: return
+        val id = AnonGramEncryptedDb.normalizeScope(identity.publicId)
+        appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("slot_$id", snap.toString())
+            .commit()
+    }
+
+    /**
+     * Вызывается перед созданием или входом в новый/дочерний аккаунт: сохраняет старый слот,
+     * переключает DB-scope на [newIdentity] и изолирует новую БД.
+     */
+    fun prepareForNewAccount(context: Context, newIdentity: UserIdentity) {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        captureCurrentAccountSnapshot(appCtx)
+        val targetId = AnonGramEncryptedDb.normalizeScope(newIdentity.publicId)
+        MultiDeviceChatSyncManager.stop()
+        AnonGramEncryptedDb.setActiveAccountScope(appCtx, targetId, lockCurrent = true)
+        AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
+        _activeAccountId.value = targetId
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACTIVE_ID, targetId).commit()
+    }
+
     fun syncCurrentIdentity(context: Context) {
         val appCtx = context.applicationContext
         ProfileMetaStore.ensureLoaded(appCtx)
-        val identity = runCatching { KeystoreVault(appCtx).loadIdentity() }.getOrNull()
+        val vault = KeystoreVault(appCtx)
+        val identity = runCatching { vault.loadIdentity() }.getOrNull() ?: return
+        val id = AnonGramEncryptedDb.normalizeScope(identity.publicId)
+        if (id == "default") return
+
+        AnonGramEncryptedDb.setActiveAccountScope(appCtx, id, lockCurrent = false)
+        captureCurrentAccountSnapshot(appCtx)
+
         val meta = ProfileMetaStore.profileFlow.value
-        val id = identity?.publicId?.take(16)?.ifBlank { null } ?: "local_primary"
-        val displayName = meta?.displayName?.takeIf { it.isNotBlank() }
-            ?: identity?.nickname?.takeIf { it.isNotBlank() }
+        val displayName = meta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: identity.nickname.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: identity.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
             ?: "Anon"
-        val nickname = identity?.nickname?.takeIf { it.isNotBlank() } ?: displayName
+        val cleanHandle = (identity.handle ?: meta?.username)
+            ?.removePrefix("@")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val nickname = cleanHandle?.let { "@$it" } ?: displayName
+        val avSpec = ProfileAvatarStore.encodeContactAvatarSpec(ProfileAvatarStore.avatar.value)
 
         val current = _accounts.value.toMutableList()
         val existingIdx = current.indexOfFirst { it.id == id }
         val entry = StoredAccountSummary(
             id = id,
             displayName = displayName,
-            nickname = nickname
+            nickname = nickname,
+            handle = cleanHandle?.let { "@$it" },
+            avatarSpec = avSpec ?: current.getOrNull(existingIdx)?.avatarSpec
         )
         if (existingIdx >= 0) {
             current[existingIdx] = entry
@@ -75,16 +137,82 @@ object MultiAccountStore {
             current.add(0, entry)
         }
         _accounts.value = current
-        if (_activeAccountId.value == null) {
-            _activeAccountId.value = id
-        }
+        _activeAccountId.value = id
         persist(appCtx)
     }
 
-    fun switchAccount(context: Context, accountId: String) {
-        val target = _accounts.value.firstOrNull { it.id == accountId } ?: return
-        _activeAccountId.value = target.id
-        persist(context.applicationContext)
+    /**
+     * Переключает активный аккаунт на [accountId] (с закрытием текущей БД, загрузкой слота и открытием целевой БД).
+     * При переданном [rawPasscode] сразу расшифровывает целевую БД этим ПИН-кодом.
+     */
+    fun switchAccount(
+        context: Context,
+        accountId: String,
+        rawPasscode: String? = null
+    ): Boolean {
+        val appCtx = context.applicationContext
+        ensureInitialized(appCtx)
+        val cleanId = AnonGramEncryptedDb.normalizeScope(accountId)
+        if (cleanId == _activeAccountId.value && KeystoreVault(appCtx).hasSession()) {
+            if (rawPasscode != null && !AnonGramEncryptedDb.isUnlocked()) {
+                val key = PasscodeStore.deriveDbKeyBytes(appCtx, rawPasscode, cleanId)
+                try {
+                    AnonGramEncryptedDb.openWithKey(appCtx, key)
+                } finally {
+                    key.fill(0)
+                }
+            }
+            return true
+        }
+
+        val slotRaw = appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE)
+            .getString("slot_$cleanId", null) ?: return false
+        val snap = runCatching { JSONObject(slotRaw) }.getOrNull() ?: return false
+
+        captureCurrentAccountSnapshot(appCtx)
+        MultiDeviceChatSyncManager.stop()
+        AnonGramEncryptedDb.lock()
+
+        val vault = KeystoreVault(appCtx)
+        if (!vault.restoreSnapshot(snap)) return false
+
+        AnonGramEncryptedDb.setActiveAccountScope(appCtx, cleanId, lockCurrent = false)
+        if (rawPasscode != null) {
+            val dbKey = PasscodeStore.deriveDbKeyBytes(appCtx, rawPasscode, cleanId)
+            try {
+                AnonGramEncryptedDb.openWithKey(appCtx, dbKey)
+            } finally {
+                dbKey.fill(0)
+            }
+        } else if (!PasscodeStore.isPasscodeEnabled(appCtx, cleanId)) {
+            AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
+        }
+
+        _activeAccountId.value = cleanId
+        persist(appCtx)
+        _sessionChangedFlow.tryEmit(Unit)
+        return true
+    }
+
+    fun removeAccountAndGetNext(context: Context, accountId: String): String? {
+        val appCtx = context.applicationContext
+        val cleanId = AnonGramEncryptedDb.normalizeScope(accountId)
+        appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE)
+            .edit().remove("slot_$cleanId").commit()
+        val updated = _accounts.value.filterNot { it.id == cleanId }
+        _accounts.value = updated
+        val nextId = updated.firstOrNull()?.id
+        _activeAccountId.value = nextId
+        persist(appCtx)
+        return nextId
+    }
+
+    fun clearAll(context: Context) {
+        val appCtx = context.applicationContext
+        _accounts.value = emptyList()
+        _activeAccountId.value = null
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     private fun persist(context: Context) {
@@ -95,7 +223,8 @@ object MultiAccountStore {
                     put("id", acc.id)
                     put("displayName", acc.displayName)
                     put("nickname", acc.nickname)
-                    if (acc.avatarSpec != null) put("avatarSpec", acc.avatarSpec)
+                    if (!acc.handle.isNullOrBlank()) put("handle", acc.handle)
+                    if (!acc.avatarSpec.isNullOrBlank()) put("avatarSpec", acc.avatarSpec)
                 }
             )
         }
@@ -103,7 +232,7 @@ object MultiAccountStore {
             .edit()
             .putString(KEY_ACCOUNTS, arr.toString())
             .putString(KEY_ACTIVE_ID, _activeAccountId.value)
-            .apply()
+            .commit()
     }
 
     private fun parseJson(raw: String?): List<StoredAccountSummary> {
@@ -116,6 +245,7 @@ object MultiAccountStore {
                     val id = if (obj.isNull("id")) "" else obj.optString("id", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                     val name = if (obj.isNull("displayName")) "" else obj.optString("displayName", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                     val nick = if (obj.isNull("nickname")) "" else obj.optString("nickname", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
+                    val h = if (obj.isNull("handle")) null else obj.optString("handle", "").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
                     val avatarSpecVal = if (obj.isNull("avatarSpec")) null else obj.optString("avatarSpec", "").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
                     if (id.isNotBlank()) {
                         add(
@@ -123,6 +253,7 @@ object MultiAccountStore {
                                 id = id,
                                 displayName = name.ifBlank { nick.ifBlank { "Anon" } },
                                 nickname = nick.ifBlank { name.ifBlank { "anon" } },
+                                handle = h,
                                 avatarSpec = avatarSpecVal
                             )
                         )

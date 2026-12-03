@@ -122,7 +122,8 @@ fun PasscodeLockOverlay(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     skipActionText: String? = null,
-    onSkip: (() -> Unit)? = null
+    onSkip: (() -> Unit)? = null,
+    onAccountSwitchWithPasscode: ((targetAccountId: String, rawPasscode: String) -> Boolean)? = null
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -308,7 +309,25 @@ fun PasscodeLockOverlay(
                 errorText = null
                 openDbInBackground(candidate)
                 onSuccess()
-            } else if (!ok && input == candidate && bruteForceEnabled && expectedLength > 0 && candidate.length >= expectedLength) {
+            } else if (!ok && input == candidate && onAccountSwitchWithPasscode != null) {
+                val matchedAccount = withContext(Dispatchers.Default) {
+                    val ids = com.anongram.app.features.auth.data.MultiAccountStore.accounts.value.map { it.id }
+                    PasscodeStore.findMatchingOtherAccount(context, candidate, ids)
+                }
+                if (matchedAccount != null && input == candidate) {
+                    val switched = withContext(Dispatchers.IO) {
+                        onAccountSwitchWithPasscode.invoke(matchedAccount, candidate)
+                    }
+                    if (switched) {
+                        PasscodeStore.resetFailedAttempts(context)
+                        input = ""
+                        errorText = null
+                        onSuccess()
+                        return@LaunchedEffect
+                    }
+                }
+            }
+            if (!ok && input == candidate && bruteForceEnabled && expectedLength > 0 && candidate.length >= expectedLength) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 PasscodeStore.recordFailedAttempt(context)
                 val rem = PasscodeStore.getLockoutRemainingSeconds(context)
@@ -366,10 +385,28 @@ fun PasscodeLockOverlay(
                     openDbInBackground(current)
                     onSuccess()
                 } else {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    input = ""
-                    errorText = if (isRu) "Неверный код-пароль" else "Incorrect passcode"
-                    errorPulseCount += 1
+                    val matchedAccount = if (onAccountSwitchWithPasscode != null) {
+                        withContext(Dispatchers.Default) {
+                            val ids = com.anongram.app.features.auth.data.MultiAccountStore.accounts.value.map { it.id }
+                            PasscodeStore.findMatchingOtherAccount(context, current, ids)
+                        }
+                    } else null
+                    val switched = if (matchedAccount != null && onAccountSwitchWithPasscode != null) {
+                        withContext(Dispatchers.IO) {
+                            onAccountSwitchWithPasscode.invoke(matchedAccount, current)
+                        }
+                    } else false
+
+                    if (switched) {
+                        input = ""
+                        errorText = null
+                        onSuccess()
+                    } else {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        input = ""
+                        errorText = if (isRu) "Неверный код-пароль" else "Incorrect passcode"
+                        errorPulseCount += 1
+                    }
                 }
             }
             return

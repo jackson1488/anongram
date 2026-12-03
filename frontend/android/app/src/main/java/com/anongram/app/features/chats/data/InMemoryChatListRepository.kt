@@ -373,14 +373,22 @@ class InMemoryChatListRepository(
     }
 
     override suspend fun findOrCreateDirectChat(name: String, fingerprint: String): IChatSession {
+        val cleanFp = fingerprint.removePrefix("0x").removePrefix("0X").trim().lowercase()
+        val isRealPeerId = cleanFp.length in 32..64 && cleanFp.all { it in '0'..'9' || it in 'a'..'f' }
+        val deterministicId = if (isRealPeerId) "dm_$cleanFp" else null
         synchronized(sessions) {
-            sessions.firstOrNull { it is DirectChatSession && it.fingerprint == fingerprint }
-                ?.let { return it }
+            sessions.firstOrNull {
+                it is DirectChatSession && (
+                    (deterministicId != null && it.id.equals(deterministicId, ignoreCase = true)) ||
+                        it.fingerprint.equals(fingerprint, ignoreCase = true) ||
+                        (isRealPeerId && it.fingerprint.equals(cleanFp, ignoreCase = true))
+                    )
+            }?.let { return it }
 
             val created = DirectChatSession(
-                id = "d${nextId.incrementAndGet()}",
+                id = deterministicId ?: "d${nextId.incrementAndGet()}",
                 title = name,
-                fingerprint = fingerprint,
+                fingerprint = if (isRealPeerId) cleanFp else fingerprint,
                 lastMessagePreview = "",
                 lastMessageEpochMs = System.currentTimeMillis()
             )

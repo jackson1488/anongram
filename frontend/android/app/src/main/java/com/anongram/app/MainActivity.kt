@@ -176,14 +176,18 @@ class MainActivity : FragmentActivity() {
                         is AuthState.Authenticated -> {
                             val lang by LanguageSettingsStore.language.collectAsState()
                             val isRu = lang == AppLanguage.RU
+                            val activeAccountScopeId by com.anongram.app.features.auth.data.MultiAccountStore
+                                .activeAccountId.collectAsState()
                             val secPrefs = remember {
                                 applicationContext.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
                             }
-                            var passcodeEnabled by remember {
+                            var passcodeEnabled by remember(state.identity.publicId, activeAccountScopeId) {
                                 mutableStateOf(PasscodeStore.isPasscodeEnabled(applicationContext))
                             }
                             val freshlyRegistered = remember { authViewModel.consumeRegistrationActivated() }
-                            var isUnlocked by remember { mutableStateOf(!passcodeEnabled || freshlyRegistered) }
+                            var isUnlocked by remember(state.identity.publicId, activeAccountScopeId) {
+                                mutableStateOf(!passcodeEnabled || freshlyRegistered || AnonGramEncryptedDb.isUnlocked())
+                            }
                             var showEnablePrompt by remember { mutableStateOf(!passcodeEnabled) }
                             var isCreatingPasscode by remember { mutableStateOf(false) }
                             var isAddingAccount by remember { mutableStateOf(false) }
@@ -439,6 +443,10 @@ class MainActivity : FragmentActivity() {
                                             isUnlocked = true
                                         },
                                         onBack = {},
+                                        onAccountSwitchWithPasscode = { targetId, rawPasscode ->
+                                            com.anongram.app.features.auth.data.MultiAccountStore
+                                                .switchAccount(applicationContext, targetId, rawPasscode = rawPasscode)
+                                        },
                                         modifier = Modifier.zIndex(80f)
                                     )
                                 }

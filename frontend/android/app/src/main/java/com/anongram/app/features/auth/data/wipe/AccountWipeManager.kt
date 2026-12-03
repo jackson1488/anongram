@@ -102,6 +102,37 @@ object AccountWipeManager {
     }
 
     /**
+     * Удаляет и затирает дисковые артефакты ТОЛЬКО одного аккаунта [rawScope],
+     * не затрагивая остальные добавленные аккаунты и аппаратный ключ `AndroidKeyStore`.
+     */
+    fun shredSingleAccountArtifacts(context: Context, rawScope: String) {
+        val appCtx = context.applicationContext
+        val scope = AnonGramEncryptedDb.normalizeScope(rawScope)
+        if (scope == "default") {
+            shredDiskArtifacts(appCtx)
+            return
+        }
+        shredScope.launch {
+            val dbName = AnonGramEncryptedDb.dbNameForScope(scope)
+            val dbFile = appCtx.getDatabasePath(dbName)
+            shredFile(dbFile)
+            listOf("-wal", "-shm", "-journal").forEach { suffix ->
+                shredFile(File(dbFile.parentFile, dbName + suffix))
+            }
+            shredDirectoryContents(File(File(appCtx.filesDir, "media_enc"), "acct_$scope"), removeDirItself = true)
+            val dataDir = appCtx.filesDir?.parentFile
+            val prefsDir = dataDir?.let { File(it, "shared_prefs") }
+            listOf("anongram_pin_$scope", "anongram_db_keys_$scope").forEach { prefName ->
+                runCatching { appCtx.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit() }
+                if (prefsDir != null) {
+                    shredFile(File(prefsDir, "$prefName.xml"))
+                    shredFile(File(prefsDir, "$prefName.xml.bak"))
+                }
+            }
+        }
+    }
+
+    /**
      * Запускает фоновое затирание дисковых артефактов после быстрого выхода ([lockAndClearVolatileState]).
      */
     fun launchBackgroundShred(context: Context) {
@@ -120,14 +151,14 @@ object AccountWipeManager {
             val appCtx = context.applicationContext
             runCatching { AnonGramEncryptedDb.lock() }
 
-            // 1. База SQLCipher и журналы WAL/SHM
+            // 1. База SQLCipher и журналы WAL/SHM (включая мульти-аккаунтные базы)
             val dbFile = appCtx.getDatabasePath(DB_NAME)
             shredFile(dbFile)
             listOf("-wal", "-shm", "-journal").forEach { suffix ->
                 shredFile(File(dbFile.parentFile, DB_NAME + suffix))
             }
             dbFile.parentFile?.listFiles()?.forEach { f ->
-                if (f.name.startsWith(DB_NAME)) shredFile(f)
+                if (f.name.startsWith("anongram")) shredFile(f)
             }
 
             // 2. Шифрованное медиахранилище и Dev AI медиафайлы
@@ -144,6 +175,14 @@ object AccountWipeManager {
                 if (prefsDir != null) {
                     shredFile(File(prefsDir, "$prefName.xml"))
                     shredFile(File(prefsDir, "$prefName.xml.bak"))
+                }
+            }
+            prefsDir?.listFiles()?.forEach { f ->
+                if (f.name.startsWith("anongram_pin_") ||
+                    f.name.startsWith("anongram_db_keys_") ||
+                    f.name.startsWith("anongram_vault_slots")
+                ) {
+                    shredFile(f)
                 }
             }
             runCatching {

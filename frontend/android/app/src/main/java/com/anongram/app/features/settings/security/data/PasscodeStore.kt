@@ -1,7 +1,9 @@
 package com.anongram.app.features.settings.security.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Base64
+import com.anongram.app.core.db.AnonGramEncryptedDb
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.SecretKeyFactory
@@ -13,12 +15,12 @@ enum class PasscodeType {
 }
 
 /**
- * Безопасное хранилище код-пароля, его типа и персистентной защиты от перебора (brute-force).
- * Сам пароль в открытом виде не сохраняется: хранится только PBKDF2-HMAC-SHA256 хэш и случайная соль.
+ * Безопасное хранилище код-пароля с поддержкой изолированных ПИН-кодов на каждый аккаунт (`scope`).
+ * Ввод код-пароля аккаунта `B` на экране блокировки позволяет сразу переключиться в `B` и расшифровать его БД.
  */
 object PasscodeStore {
 
-    private const val PREFS_NAME = "anongram_security_settings"
+    private const val GLOBAL_PREFS = "anongram_security_settings"
     private const val KEY_PASSCODE_ENABLED = "key_passcode_enabled"
     private const val KEY_PASSCODE_HASH = "key_passcode_hash"
     private const val KEY_PASSCODE_SALT = "key_passcode_salt"
@@ -34,52 +36,90 @@ object PasscodeStore {
     private const val KEY_LOCKOUT_UNTIL_MS = "key_lockout_until_ms"
     private const val KEY_QR_PIN_CHECK_ENABLED = "key_qr_pin_check_enabled"
 
+    private const val VERIFY_ITERATIONS = 15_000
+    private const val DB_KEY_ITERATIONS = 100_000
+    private const val KEY_LENGTH_BITS = 256
+
+    private fun pinPrefsName(scope: String): String {
+        val clean = AnonGramEncryptedDb.normalizeScope(scope)
+        return if (clean == "default") GLOBAL_PREFS else "anongram_pin_$clean"
+    }
+
+    private fun pinPrefs(context: Context, scope: String = AnonGramEncryptedDb.activeAccountScope): SharedPreferences {
+        val appCtx = context.applicationContext
+        val clean = AnonGramEncryptedDb.normalizeScope(scope)
+        val p = appCtx.getSharedPreferences(pinPrefsName(clean), Context.MODE_PRIVATE)
+        // Мягкая однократная миграция legacy-пина на первый аккаунт-владелец
+        if (clean != "default" && !p.contains(KEY_PASSCODE_ENABLED)) {
+            val owner = appCtx.getSharedPreferences("anongram_multi_accounts", Context.MODE_PRIVATE)
+                .getString("legacy_db_owner", null)
+            if (owner == null || owner.equals(clean, ignoreCase = true)) {
+                val legacy = appCtx.getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
+                if (legacy.getBoolean(KEY_PASSCODE_ENABLED, false)) {
+                    p.edit().apply {
+                        putBoolean(KEY_PASSCODE_ENABLED, true)
+                        legacy.getString(KEY_PASSCODE_HASH, null)?.let { putString(KEY_PASSCODE_HASH, it) }
+                        legacy.getString(KEY_PASSCODE_SALT, null)?.let { putString(KEY_PASSCODE_SALT, it) }
+                        legacy.getString(KEY_PASSCODE_TYPE, null)?.let { putString(KEY_PASSCODE_TYPE, it) }
+                        putInt(KEY_PASSCODE_LENGTH, legacy.getInt(KEY_PASSCODE_LENGTH, 0))
+                        putInt(KEY_PASSCODE_ITERATIONS, legacy.getInt(KEY_PASSCODE_ITERATIONS, VERIFY_ITERATIONS))
+                        legacy.getString(KEY_DB_SALT, null)?.let { putString(KEY_DB_SALT, it) }
+                    }.apply()
+                }
+            }
+        }
+        return p
+    }
+
     fun isQrPinCheckEnabled(context: Context): Boolean {
         return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_QR_PIN_CHECK_ENABLED, true)
     }
 
     fun setQrPinCheckEnabled(context: Context, enabled: Boolean) {
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_QR_PIN_CHECK_ENABLED, enabled)
             .apply()
     }
 
-    private const val VERIFY_ITERATIONS = 15_000
-    private const val DB_KEY_ITERATIONS = 100_000
-    private const val KEY_LENGTH_BITS = 256
-
-    fun isPasscodeEnabled(context: Context): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun isPasscodeEnabled(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): Boolean {
+        val prefs = pinPrefs(context, scope)
         return prefs.getBoolean(KEY_PASSCODE_ENABLED, false) &&
             !prefs.getString(KEY_PASSCODE_HASH, null).isNullOrBlank() &&
             !prefs.getString(KEY_PASSCODE_SALT, null).isNullOrBlank()
     }
 
-    fun getPasscodeType(context: Context): PasscodeType {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(KEY_PASSCODE_TYPE, PasscodeType.PIN.name)
+    fun getPasscodeType(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): PasscodeType {
+        val raw = pinPrefs(context, scope).getString(KEY_PASSCODE_TYPE, PasscodeType.PIN.name)
         return runCatching { PasscodeType.valueOf(raw ?: PasscodeType.PIN.name) }
             .getOrDefault(PasscodeType.PIN)
     }
 
-    fun getPasscodeLength(context: Context): Int {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getInt(KEY_PASSCODE_LENGTH, 0)
+    fun getPasscodeLength(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): Int {
+        return pinPrefs(context, scope).getInt(KEY_PASSCODE_LENGTH, 0)
     }
 
     fun isBruteForceEnabled(context: Context): Boolean {
         return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .getBoolean(KEY_BRUTEFORCE_ENABLED, false)
     }
 
     fun setBruteForceEnabled(context: Context, enabled: Boolean) {
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_BRUTEFORCE_ENABLED, enabled)
             .apply()
@@ -90,14 +130,14 @@ object PasscodeStore {
 
     fun getBruteForceMaxAttempts(context: Context): Int {
         return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .getInt(KEY_BRUTEFORCE_MAX_ATTEMPTS, 5)
             .coerceIn(1, 10)
     }
 
     fun setBruteForceMaxAttempts(context: Context, attempts: Int) {
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_BRUTEFORCE_MAX_ATTEMPTS, attempts.coerceIn(1, 10))
             .apply()
@@ -105,28 +145,28 @@ object PasscodeStore {
 
     fun getBruteForceBaseSec(context: Context): Int {
         return context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .getInt(KEY_BRUTEFORCE_BASE_SEC, 30)
             .coerceIn(5, 86_400)
     }
 
     fun setBruteForceBaseSec(context: Context, sec: Int) {
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_BRUTEFORCE_BASE_SEC, sec.coerceIn(5, 86_400))
             .apply()
     }
 
     fun getLockoutRemainingSeconds(context: Context): Long {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
         val until = prefs.getLong(KEY_LOCKOUT_UNTIL_MS, 0L)
         val diff = until - System.currentTimeMillis()
         return if (diff > 0L) (diff + 999L) / 1000L else 0L
     }
 
     fun recordFailedAttempt(context: Context): Long {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
         val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
         val maxAttempts = getBruteForceMaxAttempts(context)
         val editor = prefs.edit().putInt(KEY_FAILED_ATTEMPTS, attempts)
@@ -144,7 +184,7 @@ object PasscodeStore {
 
     fun resetFailedAttempts(context: Context) {
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_FAILED_ATTEMPTS)
             .remove(KEY_LOCKOUT_UNTIL_MS)
@@ -154,12 +194,13 @@ object PasscodeStore {
     fun setPasscode(
         context: Context,
         rawPasscode: String,
-        type: PasscodeType = PasscodeType.PIN
+        type: PasscodeType = PasscodeType.PIN,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
     ) {
         val salt = ByteArray(32)
         SecureRandom().nextBytes(salt)
         val hash = deriveHash(rawPasscode.toCharArray(), salt, VERIFY_ITERATIONS)
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        pinPrefs(context, scope)
             .edit()
             .putBoolean(KEY_PASSCODE_ENABLED, true)
             .putString(KEY_PASSCODE_TYPE, type.name)
@@ -167,15 +208,18 @@ object PasscodeStore {
             .putInt(KEY_PASSCODE_ITERATIONS, VERIFY_ITERATIONS)
             .putString(KEY_PASSCODE_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString(KEY_PASSCODE_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
-            .remove(KEY_FAILED_ATTEMPTS)
-            .remove(KEY_LOCKOUT_UNTIL_MS)
             .apply()
+        resetFailedAttempts(context)
         hash.fill(0)
         salt.fill(0)
     }
 
-    fun verifyPasscode(context: Context, rawPasscode: String): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun verifyPasscode(
+        context: Context,
+        rawPasscode: String,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): Boolean {
+        val prefs = pinPrefs(context, scope)
         val saltB64 = prefs.getString(KEY_PASSCODE_SALT, null) ?: return false
         val expectedHashB64 = prefs.getString(KEY_PASSCODE_HASH, null) ?: return false
         val salt = Base64.decode(saltB64, Base64.NO_WRAP)
@@ -199,8 +243,31 @@ object PasscodeStore {
         }
     }
 
-    fun deriveDbKeyBytes(context: Context, rawPasscode: String): ByteArray {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    /**
+     * Ищет другой аккаунт (не активный), чей ПИН совпадает с [rawPasscode] — для прямого входа в аккаунт с экрана блокировки.
+     */
+    fun findMatchingOtherAccount(
+        context: Context,
+        rawPasscode: String,
+        candidateIds: List<String>
+    ): String? {
+        val current = AnonGramEncryptedDb.activeAccountScope
+        for (rawId in candidateIds) {
+            val scope = AnonGramEncryptedDb.normalizeScope(rawId)
+            if (scope == current || scope == "default") continue
+            if (isPasscodeEnabled(context, scope) && verifyPasscode(context, rawPasscode, scope)) {
+                return scope
+            }
+        }
+        return null
+    }
+
+    fun deriveDbKeyBytes(
+        context: Context,
+        rawPasscode: String,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ): ByteArray {
+        val prefs = pinPrefs(context, scope)
         val existingSaltB64 = prefs.getString(KEY_DB_SALT, null)
         val dbSalt = if (existingSaltB64.isNullOrBlank()) {
             ByteArray(32).also {
@@ -215,8 +282,11 @@ object PasscodeStore {
         return key
     }
 
-    fun clearPasscode(context: Context) {
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun clearPasscode(
+        context: Context,
+        scope: String = AnonGramEncryptedDb.activeAccountScope
+    ) {
+        pinPrefs(context, scope)
             .edit()
             .putBoolean(KEY_PASSCODE_ENABLED, false)
             .remove(KEY_PASSCODE_HASH)
@@ -224,9 +294,16 @@ object PasscodeStore {
             .remove(KEY_PASSCODE_TYPE)
             .remove(KEY_PASSCODE_LENGTH)
             .remove(KEY_PASSCODE_ITERATIONS)
-            .remove(KEY_FAILED_ATTEMPTS)
-            .remove(KEY_LOCKOUT_UNTIL_MS)
             .apply()
+        if (scope == AnonGramEncryptedDb.activeAccountScope) {
+            context.applicationContext.getSharedPreferences(GLOBAL_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_PASSCODE_ENABLED, false)
+                .remove(KEY_PASSCODE_HASH)
+                .remove(KEY_PASSCODE_SALT)
+                .apply()
+        }
+        resetFailedAttempts(context)
     }
 
     private fun deriveHash(password: CharArray, salt: ByteArray, iterations: Int): ByteArray {

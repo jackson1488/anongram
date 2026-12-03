@@ -99,19 +99,32 @@ import com.anongram.app.features.settings.qr.i18n.QrI18n
 fun SettingsMainScreen(
     onNavigate: (SettingsRoute) -> Unit,
     onLogout: () -> Unit = {},
+    onAddAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val vault = remember { KeystoreVault(context) }
-    val identity = remember { vault.loadIdentity() }
+    val activeAccountId by com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.collectAsState()
+    val storedAccounts by com.anongram.app.features.auth.data.MultiAccountStore.accounts.collectAsState()
+    val profileMeta by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
+    val identity = remember(activeAccountId) { vault.loadIdentity() }
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val animState by AnimationsSettingsStore.state.collectAsState()
     val hazeState = remember { HazeState() }
 
-    val displayName = identity?.nickname?.takeIf { it.isNotBlank() } ?: "Пользователь"
-    val handleTag = "@${displayName.replace(" ", "").uppercase().take(8)}"
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        com.anongram.app.features.auth.data.MultiAccountStore.ensureInitialized(context)
+        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+    }
+
+    val displayName = profileMeta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        ?: "Anon"
+    val cleanHandle = (identity?.handle ?: profileMeta?.username)
+        ?.removePrefix("@")?.trim()
+        ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
     val publicShort = identity?.publicId?.take(8)?.let { "0x$it" } ?: "Anon"
-    val subtitleInfo = "$publicShort • $handleTag"
+    val subtitleInfo = if (cleanHandle != null) "$publicShort • @$cleanHandle" else publicShort
 
     var overflowExpanded by remember { mutableStateOf(false) }
     val scrollState = rememberScrollState()
@@ -130,18 +143,35 @@ fun SettingsMainScreen(
 
     val scheme = LocalAnonGramScheme.current
 
-    // Только текущий активный аккаунт пользователя (без фейковых заглушек)
-    val connectedAccounts = remember(displayName, identity?.publicId, scheme.accent) {
-        listOf(
-            ConnectedAccountItem(
-                id = identity?.publicId ?: "current",
-                name = displayName,
-                avatarColorStart = scheme.accent,
-                avatarColorEnd = scheme.accentDim,
-                unreadCount = 0,
-                isCurrent = true
+    val connectedAccounts = remember(storedAccounts, activeAccountId, displayName, identity?.publicId, cleanHandle, scheme.accent) {
+        val currentId = activeAccountId ?: identity?.publicId?.take(16)?.lowercase()
+        if (storedAccounts.isNotEmpty()) {
+            storedAccounts.map { acc ->
+                val isCurrent = acc.id == currentId
+                ConnectedAccountItem(
+                    id = acc.id,
+                    name = if (isCurrent) displayName else acc.displayName,
+                    subtitle = acc.handle ?: if (isCurrent && cleanHandle != null) "@$cleanHandle" else "0x${acc.id.take(8)}",
+                    avatarColorStart = scheme.accent,
+                    avatarColorEnd = scheme.accentDim,
+                    avatarSpec = acc.avatarSpec,
+                    unreadCount = 0,
+                    isCurrent = isCurrent
+                )
+            }
+        } else {
+            listOf(
+                ConnectedAccountItem(
+                    id = identity?.publicId ?: "current",
+                    name = displayName,
+                    subtitle = cleanHandle?.let { "@$it" } ?: publicShort,
+                    avatarColorStart = scheme.accent,
+                    avatarColorEnd = scheme.accentDim,
+                    unreadCount = 0,
+                    isCurrent = true
+                )
             )
-        )
+        }
     }
 
     Box(
@@ -180,10 +210,17 @@ fun SettingsMainScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Карточка «Аккаунты»
+            // Карточка «Аккаунты» (выдвижной переключатель между A и B + «Добавить аккаунт»)
             AccountsSectionCard(
                 accounts = connectedAccounts,
-                onAccountClick = { onNavigate(SettingsRoute.Account) }
+                onAccountClick = { item ->
+                    if (!item.isCurrent) {
+                        com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(context, item.id)
+                    } else {
+                        onNavigate(SettingsRoute.Account)
+                    }
+                },
+                onAddAccount = onAddAccount
             )
 
             Spacer(modifier = Modifier.height(10.dp))
