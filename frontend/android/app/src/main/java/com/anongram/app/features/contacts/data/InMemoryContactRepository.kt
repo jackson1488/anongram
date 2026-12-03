@@ -18,24 +18,32 @@ class InMemoryContactRepository : ContactRepository {
     companion object {
         private const val PREFS = "anongram_contacts_store"
         private const val KEY_JSON = "contacts_json"
+        private const val DB_KEY_CONTACTS = "contacts.saved_json"
         private val sharedLock = Any()
         private val sharedContacts = mutableListOf<Contact>()
         private val _contactsFlow = MutableStateFlow<List<Contact>>(emptyList())
         val contactsFlow: StateFlow<List<Contact>> = _contactsFlow.asStateFlow()
         @Volatile
         private var loadedFromPrefs = false
+        @Volatile
+        private var loadedAccountScope: String = ""
 
         private fun ensureLoaded() {
-            if (loadedFromPrefs) return
-            val ctx = DevModeStore.getAppContextOrNull() ?: return
+            val dbUnlocked = com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()
+            val curScope = if (dbUnlocked) (com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.value ?: "default") else ""
+            if (loadedFromPrefs && (!dbUnlocked || loadedAccountScope == curScope)) return
+            val ctx = DevModeStore.getAppContextOrNull()
+                ?: com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                ?: return
             synchronized(sharedLock) {
-                if (loadedFromPrefs) return
-                val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    .getString(KEY_JSON, null)
+                if (loadedFromPrefs && (!dbUnlocked || loadedAccountScope == curScope)) return
+                val dbRaw = if (dbUnlocked) com.anongram.app.core.db.schema.core.SecureKvDao.get(DB_KEY_CONTACTS) else null
+                val raw = dbRaw?.takeIf { it.isNotBlank() }
+                    ?: ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_JSON, null)
+                sharedContacts.clear()
                 if (!raw.isNullOrBlank()) {
                     runCatching {
                         val arr = JSONArray(raw)
-                        sharedContacts.clear()
                         for (i in 0 until arr.length()) {
                             val obj = arr.getJSONObject(i)
                             fun cleanStr(key: String): String =
@@ -58,24 +66,61 @@ class InMemoryContactRepository : ContactRepository {
                 }
                 _contactsFlow.value = sharedContacts.toList()
                 loadedFromPrefs = true
+                if (dbUnlocked) {
+                    loadedAccountScope = curScope
+                    if (dbRaw.isNullOrBlank() && sharedContacts.isNotEmpty()) {
+                        persistLocked()
+                    }
+                }
             }
         }
 
         fun upsertSavedContact(contact: Contact) {
             ensureLoaded()
             synchronized(sharedLock) {
+                val cleanPid = contact.publicIdHex.ifBlank { contact.fingerprint.removePrefix("0x") }.trim().lowercase()
                 val idx = sharedContacts.indexOfFirst {
-                    (contact.publicIdHex.isNotBlank() && it.publicIdHex.equals(contact.publicIdHex, ignoreCase = true)) ||
-                        it.fingerprint.equals(contact.fingerprint, ignoreCase = true) ||
+                    (cleanPid.isNotBlank() && (it.publicIdHex.equals(cleanPid, ignoreCase = true) ||
+                        it.fingerprint.removePrefix("0x").equals(cleanPid, ignoreCase = true))) ||
                         it.id == contact.id
                 }
-                if (idx >= 0) {
-                    sharedContacts[idx] = contact
+                val merged = if (idx >= 0) {
+                    val prev = sharedContacts[idx]
+                    contact.copy(
+                        avatarUri = contact.avatarUri?.takeIf { it.isNotBlank() } ?: prev.avatarUri,
+                        publicIdHex = contact.publicIdHex.ifBlank { prev.publicIdHex },
+                        handle = contact.handle?.takeIf { it.isNotBlank() } ?: prev.handle
+                    )
                 } else {
-                    sharedContacts.add(0, contact)
+                    contact
+                }
+                if (idx >= 0) {
+                    sharedContacts[idx] = merged
+                } else {
+                    sharedContacts.add(0, merged)
                 }
                 persistLocked()
                 _contactsFlow.value = sharedContacts.toList()
+
+                // Синхронизируем заданное имя контакта и аватар в зашифрованной таблице чатов (`ChatsDbDao`)!
+                if (com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked() && merged.name.isNotBlank()) {
+                    val allChats = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadAllChatMeta()
+                    val matchedChat = allChats.values.firstOrNull { m ->
+                        m.chatId == merged.id ||
+                            (cleanPid.isNotBlank() && (
+                                m.chatId.equals("dm_$cleanPid", ignoreCase = true) ||
+                                    m.fingerprint.removePrefix("0x").equals(cleanPid, ignoreCase = true)
+                                ))
+                    }
+                    if (matchedChat != null) {
+                        val updatedMeta = matchedChat.copy(
+                            title = merged.name,
+                            avatarUri = merged.avatarUri ?: matchedChat.avatarUri
+                        )
+                        com.anongram.app.core.db.schema.chats.ChatsDbDao.upsertChatMeta(updatedMeta)
+                        com.anongram.app.core.db.schema.chats.ChatsDbDao.notifyChatUpdated(matchedChat.chatId)
+                    }
+                }
             }
         }
 
@@ -164,8 +209,12 @@ class InMemoryContactRepository : ContactRepository {
                         .put("avatarResId", c.avatarResId ?: 0)
                 )
             }
+            val encoded = arr.toString()
+            if (com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) {
+                com.anongram.app.core.db.schema.core.SecureKvDao.put(DB_KEY_CONTACTS, encoded)
+            }
             ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(KEY_JSON, arr.toString()).apply()
+                .edit().putString(KEY_JSON, encoded).apply()
         }
     }
 

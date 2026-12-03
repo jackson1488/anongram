@@ -74,10 +74,15 @@ object StorageUsageManager {
                 val b = bucketForEntry(e)
                 perBucket[b] = (perBucket[b] ?: 0L) + e.sizeBytes
             }
+            val peerPid = chatId.removePrefix("dm_").lowercase()
+            val contactAv = com.anongram.app.features.contacts.data.InMemoryContactRepository
+                .findByKeyOrId(peerPid)?.avatarUri
+                ?: com.anongram.app.features.contacts.data.InMemoryContactRepository
+                    .findByKeyOrId(chatId)?.avatarUri
             ChatStorageSummary(
                 chatId = chatId,
                 title = title,
-                avatarUri = meta?.avatarUri,
+                avatarUri = meta?.avatarUri?.takeIf { it.isNotBlank() && !it.equals("null", true) } ?: contactAv,
                 totalBytes = list.sumOf { it.sizeBytes },
                 bytesByBucket = perBucket,
                 entries = list

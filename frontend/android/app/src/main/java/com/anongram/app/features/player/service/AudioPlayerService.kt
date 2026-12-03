@@ -234,7 +234,12 @@ class AudioPlayerService : Service() {
         }
         if (chatId.isNotBlank()) {
             val meta = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadAllChatMeta()[chatId]
-            val avUri = meta?.avatarUri?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            val peerPid = chatId.removePrefix("dm_").lowercase()
+            val contactAv = com.anongram.app.features.contacts.data.InMemoryContactRepository
+                .findByKeyOrId(peerPid)?.avatarUri
+                ?: com.anongram.app.features.contacts.data.InMemoryContactRepository
+                    .findByKeyOrId(chatId)?.avatarUri
+            val avUri = (meta?.avatarUri ?: contactAv)?.takeIf { it.isNotBlank() && !it.equals("null", true) }
             if (avUri != null) {
                 return@runCatching com.anongram.app.features.profile.avatar.decodeAvatarBitmap(this, avUri)
             }

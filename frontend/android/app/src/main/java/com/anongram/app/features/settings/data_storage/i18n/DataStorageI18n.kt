@@ -201,6 +201,7 @@ object DataStorageI18n {
         trafficCatLabel = { c ->
             when (c) {
                 TrafficCategory.VIDEO -> "Видео"
+                TrafficCategory.MODULES -> "Модули"
                 TrafficCategory.FILES -> "Файлы"
                 TrafficCategory.MUSIC -> "Музыка"
                 TrafficCategory.MESSAGES -> "Сообщения"
@@ -305,6 +306,7 @@ object DataStorageI18n {
         trafficCatLabel = { c ->
             when (c) {
                 TrafficCategory.VIDEO -> "Videos"
+                TrafficCategory.MODULES -> "Modules"
                 TrafficCategory.FILES -> "Files"
                 TrafficCategory.MUSIC -> "Music"
                 TrafficCategory.MESSAGES -> "Messages"

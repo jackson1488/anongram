@@ -236,7 +236,7 @@ object ProfileAvatarStore {
         ensureLoaded(context)
         val arr = JSONArray()
         for (item in _avatars.value.take(6)) {
-            val spec = encodeContactAvatarSpec(item, context)?.takeIf { it.isNotBlank() && it.length <= 280_000 }
+            val spec = encodeContactAvatarSpec(item, context)?.takeIf { it.isNotBlank() }
             if (spec != null) arr.put(spec)
         }
         return arr.toString()

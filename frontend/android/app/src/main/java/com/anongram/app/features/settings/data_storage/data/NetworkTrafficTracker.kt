@@ -10,6 +10,7 @@ enum class TrafficNetworkScope { ALL, MOBILE, WIFI }
 
 enum class TrafficCategory(val key: String) {
     VIDEO("video"),
+    MODULES("modules"),
     FILES("files"),
     MUSIC("music"),
     MESSAGES("messages"),

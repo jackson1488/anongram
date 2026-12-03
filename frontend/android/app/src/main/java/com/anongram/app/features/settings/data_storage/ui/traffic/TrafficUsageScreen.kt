@@ -22,6 +22,7 @@ import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
@@ -97,6 +98,7 @@ fun TrafficUsageScreen(
     val catColors = remember {
         mapOf(
             TrafficCategory.VIDEO to Color(0xFF4BA3FA),
+            TrafficCategory.MODULES to Color(0xFF00ACC1),
             TrafficCategory.FILES to Color(0xFF42C767),
             TrafficCategory.MUSIC to Color(0xFFE95866),
             TrafficCategory.MESSAGES to Color(0xFFF5A623),
@@ -188,6 +190,7 @@ fun TrafficUsageScreen(
                 val isExp = expandedCat == cat
                 val icon = when (cat) {
                     TrafficCategory.VIDEO -> Icons.Outlined.Videocam
+                    TrafficCategory.MODULES -> Icons.Outlined.Extension
                     TrafficCategory.FILES -> Icons.Outlined.Description
                     TrafficCategory.MUSIC -> Icons.Outlined.MusicNote
                     TrafficCategory.MESSAGES -> Icons.Outlined.ChatBubbleOutline

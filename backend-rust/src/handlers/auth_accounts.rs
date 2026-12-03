@@ -1273,7 +1273,7 @@ pub async fn set_account_avatar(
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
     let spec = req.avatar_spec.trim();
-    if spec.len() > 262_144 {
+    if spec.len() > 1_048_576 {
         return Err(AppError::PayloadTooLarge("avatar_too_large".to_string()));
     }
 
@@ -1357,7 +1357,7 @@ pub async fn set_account_avatar(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(if spec.is_empty() { "[]" } else { "" });
-    if avatars_json.len() > 1_048_576 {
+    if avatars_json.len() > 4_194_304 {
         return Err(AppError::PayloadTooLarge("avatars_json_too_large".to_string()));
     }
 

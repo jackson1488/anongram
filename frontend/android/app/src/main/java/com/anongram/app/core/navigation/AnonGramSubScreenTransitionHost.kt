@@ -12,6 +12,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
@@ -42,6 +44,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     canGoBack: Boolean,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    previousState: T? = null,
     contentKey: (T) -> Any = { it },
     content: @Composable (T) -> Unit
 ) {
@@ -73,23 +76,42 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     }
 
     val cornerDp = (predictiveProgress * 28f).dp
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .then(
-                if (predictiveProgress > 0.005f) {
-                    Modifier
-                        .graphicsLayer {
-                            val s = 1f - predictiveProgress * 0.08f
-                            scaleX = s
-                            scaleY = s
-                            translationX = predictiveEdgeSign * predictiveProgress * size.width * 0.14f
-                        }
-                        .clip(RoundedCornerShape(cornerDp))
-                } else Modifier
-            )
-    ) {
-        AnimatedContent(
+    Box(modifier = modifier.fillMaxSize()) {
+        // Во время Predictive Back жеста рендерим реальный предыдущий экран снизу (без чёрного фона!)
+        if (predictiveProgress > 0.005f && previousState != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        translationX = -predictiveEdgeSign * (1f - predictiveProgress) * size.width * 0.12f
+                    }
+            ) {
+                content(previousState)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = ((1f - predictiveProgress) * 0.28f).coerceIn(0f, 0.35f)))
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (predictiveProgress > 0.005f) {
+                        Modifier
+                            .graphicsLayer {
+                                val s = 1f - predictiveProgress * 0.08f
+                                scaleX = s
+                                scaleY = s
+                                translationX = predictiveEdgeSign * predictiveProgress * size.width * 0.14f
+                            }
+                            .clip(RoundedCornerShape(cornerDp))
+                    } else Modifier
+                )
+        ) {
+            AnimatedContent(
             targetState = targetState,
             contentKey = contentKey,
             transitionSpec = {
@@ -128,6 +150,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
             label = "anongramSubScreenTransition"
         ) { state ->
             content(state)
+        }
         }
     }
 }

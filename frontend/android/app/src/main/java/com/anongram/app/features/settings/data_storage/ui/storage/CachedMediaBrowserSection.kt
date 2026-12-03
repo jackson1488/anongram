@@ -188,14 +188,13 @@ fun CachedMediaBrowserSection(
             .sortedByDescending { it.createdAt }
     }
 
-    val visibleTabKeys = remember(showChatsTab, mediaItems.size, fileItems.size, musicItems.size, voiceItems.size, installedModules.size) {
+    val visibleTabKeys = remember(showChatsTab, mediaItems.size, fileItems.size, musicItems.size, voiceItems.size) {
         if (showChatsTab) {
             listOf(
                 STORAGE_TAB_CHATS,
                 STORAGE_TAB_MEDIA,
                 STORAGE_TAB_FILES,
-                STORAGE_TAB_MUSIC,
-                STORAGE_TAB_MODULES
+                STORAGE_TAB_MUSIC
             )
         } else {
             buildList {
@@ -253,7 +252,7 @@ fun CachedMediaBrowserSection(
             verticalAlignment = Alignment.Top,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (showChatsTab) 420.dp else 220.dp)
+                .heightIn(min = if (showChatsTab) 580.dp else 260.dp)
         ) { pageIdx ->
             when (visibleTabKeys.getOrNull(pageIdx)) {
                 STORAGE_TAB_CHATS -> {
@@ -433,7 +432,7 @@ fun CachedMediaBrowserSection(
 private enum class StorageListMode { FILES, MUSIC, VOICE }
 
 @Composable
-private fun StorageModulesList(
+internal fun StorageModulesList(
     modules: List<InstalledModuleStorageItem>,
     selectedModuleIds: Set<String>,
     isRu: Boolean,

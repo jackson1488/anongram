@@ -59,6 +59,11 @@ object NativeModuleManager {
                     part.delete()
                     return@withContext false
                 }
+                com.anongram.app.features.settings.data_storage.data.NetworkTrafficTracker.recordReceived(
+                    context,
+                    com.anongram.app.features.settings.data_storage.data.TrafficCategory.MODULES,
+                    part.length()
+                )
                 if (target.exists()) target.delete()
                 part.renameTo(target)
             } finally {

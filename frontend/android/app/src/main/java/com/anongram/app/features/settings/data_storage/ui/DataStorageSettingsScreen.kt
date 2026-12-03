@@ -161,8 +161,12 @@ fun DataStorageSettingsScreen(
         }
     }
 
+    val activeChatRoute = route as? DataStorageSubRoute.ChatStorage
     BackHandler(enabled = previewEntry != null) {
         previewEntry = null
+    }
+    BackHandler(enabled = previewEntry == null && activeChatRoute != null) {
+        route = DataStorageSubRoute.StorageUsage
     }
 
     val isNestedRoute = route != DataStorageSubRoute.Main &&
@@ -171,6 +175,7 @@ fun DataStorageSettingsScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost(
             targetState = route,
+            previousState = if (isNestedRoute && activeChatRoute == null) DataStorageSubRoute.Main else null,
             depthOf = { r ->
                 when (r) {
                     DataStorageSubRoute.Main -> 0
@@ -186,7 +191,7 @@ fun DataStorageSettingsScreen(
                     else -> r
                 }
             },
-            canGoBack = previewEntry == null && isNestedRoute,
+            canGoBack = previewEntry == null && activeChatRoute == null && isNestedRoute,
             onBack = {
                 when {
                     route is DataStorageSubRoute.ChatStorage -> route = DataStorageSubRoute.StorageUsage
@@ -252,7 +257,6 @@ fun DataStorageSettingsScreen(
         }
 
         // Полуоткрытая шторка конкретного чата поверх «Использование памяти» (не пересоздаёт StorageUsageScreen!)
-        val activeChatRoute = route as? DataStorageSubRoute.ChatStorage
         if (activeChatRoute != null) {
             val chatSummary = report.chatSummaries.firstOrNull { it.chatId == activeChatRoute.chatId }
             if (chatSummary == null) {

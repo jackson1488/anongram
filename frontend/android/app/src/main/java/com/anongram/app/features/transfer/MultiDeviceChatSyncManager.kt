@@ -88,6 +88,7 @@ object MultiDeviceChatSyncManager {
                 restoreOwnProfileFromServerIfEmpty(appCtx)
                 publishOwnAvatarUpdate(appCtx, onlyIfChanged = true)
                 publishOwnAppearanceUpdate(appCtx, onlyIfChanged = true)
+                syncPeerProfilesFromServer(appCtx)
             }
         }
     }
@@ -113,6 +114,39 @@ object MultiDeviceChatSyncManager {
             context = context,
             rawJson = meta.profileAppearanceJson
         )
+    }
+
+    private suspend fun syncPeerProfilesFromServer(context: Context) {
+        if (!AnonGramEncryptedDb.isUnlocked()) return
+        val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+        val peerPids = linkedSetOf<String>()
+        ChatsDbDao.loadAllChatMeta().values.forEach { m ->
+            val candidate = when {
+                m.chatId.startsWith("dm_") -> m.chatId.removePrefix("dm_")
+                else -> m.fingerprint.removePrefix("0x")
+            }.trim().lowercase()
+            if (candidate.length in 32..64 && candidate.all { it in '0'..'9' || it in 'a'..'f' } && candidate != myPid) {
+                peerPids += candidate
+            }
+        }
+        InMemoryContactRepository.contactsFlow.value.forEach { c ->
+            val candidate = c.publicIdHex.ifBlank { c.fingerprint.removePrefix("0x") }.trim().lowercase()
+            if (candidate.length in 32..64 && candidate.all { it in '0'..'9' || it in 'a'..'f' } && candidate != myPid) {
+                peerPids += candidate
+            }
+        }
+        for (pid in peerPids) {
+            val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, pid).getOrNull() ?: continue
+            val spec = remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+            if (spec != null) {
+                InMemoryContactRepository.updateAvatarByPublicId(pid, spec)
+                ChatsDbDao.updatePeerAvatar(pid, spec)
+            }
+            if (remoteMeta.profileAppearanceJson.isNotBlank()) {
+                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(pid, remoteMeta.profileAppearanceJson)
+                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$pid", remoteMeta.profileAppearanceJson)
+            }
+        }
     }
 
     fun publishOwnAvatarUpdate(context: Context, onlyIfChanged: Boolean = false) {
@@ -339,7 +373,7 @@ object MultiDeviceChatSyncManager {
             val senderHandle = senderIdentity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?: senderProfile?.username?.takeIf { it.isNotBlank() && !it.equals("null", true) }
             val senderAvatarSpec = ProfileAvatarStore.encodeContactAvatarSpec(ProfileAvatarStore.avatar.value, ctx)
-                ?.takeIf { it.isNotBlank() && it.length <= 98_304 }
+                ?.takeIf { it.isNotBlank() }
 
             val baseBody = JSONObject().apply {
                 put("kind", "chat_msg_upsert")

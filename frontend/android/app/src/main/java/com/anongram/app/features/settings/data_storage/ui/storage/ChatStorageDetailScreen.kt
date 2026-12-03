@@ -160,15 +160,30 @@ fun ChatStorageDetailScreen(
 
         fun releaseSheet(velocityY: Float) {
             animJob?.cancel()
-            // В диапазоне от 50% до 100% высоты (offsetPx <= halfOffset) шторка фиксируется в ЛЮБОЙ точке!
-            if (offsetPx <= halfOffset) {
-                offsetPx = offsetPx.coerceIn(0f, halfOffset)
+            // Быстрый свайп вниз -> сразу плавно закрываем шторку
+            if (velocityY > 1200f) {
+                if (offsetPx > halfOffset * 0.45f || velocityY > 2000f) {
+                    dismissSheet()
+                } else {
+                    animateOffsetTo(halfOffset, ms = 200, isFling = true)
+                }
                 return
             }
-            if (velocityY > 1800f || offsetPx > halfOffset + 80f) {
+            // Быстрый свайп вверх -> плавно раскрываем на 100%
+            if (velocityY < -1400f) {
+                animateOffsetTo(0f, ms = 210, isFling = true)
+                return
+            }
+            // Отпустили ниже 50% -> плавно закрываемся вниз сами
+            if (offsetPx > halfOffset + 32f) {
                 dismissSheet()
+                return
+            }
+            // Медленное перетягивание между 50% и 100% -> фиксируем в любой точке!
+            if (offsetPx <= halfOffset) {
+                offsetPx = offsetPx.coerceIn(0f, halfOffset)
             } else {
-                animateOffsetTo(halfOffset, ms = 200, isFling = false)
+                animateOffsetTo(halfOffset, ms = 190, isFling = false)
             }
         }
 
