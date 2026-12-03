@@ -91,7 +91,8 @@ fun AccountSettingsScreen(
     onLogout: (() -> Unit)? = null,
     initialBio: String? = null,
     onProfileMetaSaved: (() -> Unit)? = null,
-    onBurnAccountForever: (((Result<Unit>) -> Unit) -> Unit)? = null
+    onBurnAccountForever: (((Result<Unit>) -> Unit) -> Unit)? = null,
+    onAddAccount: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -393,7 +394,36 @@ fun AccountSettingsScreen(
                         )
                     }
 
-                    // 4. Кнопка «Выйти с устройства» внизу
+                    // 4. Кнопка «Добавить аккаунт»
+                    if (onAddAccount != null) {
+                        val menuStrings = com.anongram.app.features.chats.mainmenu.i18n.ChatsMenuI18n.current
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(scheme.card)
+                                .border(0.8.dp, scheme.cardBorder, RoundedCornerShape(24.dp))
+                                .clickable(onClick = onAddAccount)
+                                .padding(horizontal = 16.dp, vertical = 15.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Outlined.AddCircleOutline,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = menuStrings.addAccount,
+                                color = scheme.textPrimary,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    // 5. Кнопка «Выйти с устройства» внизу
                     if (onLogout != null) {
                         Row(
                             modifier = Modifier

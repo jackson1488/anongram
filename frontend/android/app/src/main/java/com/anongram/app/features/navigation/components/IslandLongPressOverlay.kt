@@ -27,8 +27,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PersonAdd
+import com.anongram.app.core.ui.icons.FluentIcons
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -373,6 +375,109 @@ fun IslandLongPressOverlay(
                         IslandLongPressMenu.NONE -> Unit
                     }
                 }
+            }
+
+            // Подсвеченная копия зажатой вкладки/кнопки поверх блюра (остальной остров заблюрен)
+            when (activeMenu) {
+                IslandLongPressMenu.PROFILE -> {
+                    val activeAcc = accounts.firstOrNull { it.id == activeAccountId }
+                    val displayName = activeAcc?.displayName ?: "Anon"
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .safeNavigationBarPadding()
+                            .padding(end = 22.dp, bottom = 18.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(scheme.card)
+                            .border(1.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(27.dp)
+                                .clip(CircleShape)
+                                .border(1.5.dp, scheme.accent, CircleShape)
+                                .background(scheme.accentSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (currentProfileAvatar !is ProfileAvatar.None) {
+                                ProfileAvatarView(
+                                    avatar = currentProfileAvatar,
+                                    displayName = displayName,
+                                    monogramFontSize = 11.sp,
+                                    emojiFontSize = 14.sp,
+                                    playVideo = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = displayName.take(1).uppercase(),
+                                    color = scheme.accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.size(2.dp))
+                        Text(
+                            text = "Профиль",
+                            color = scheme.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                IslandLongPressMenu.CHATS -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .safeNavigationBarPadding()
+                            .padding(start = 22.dp, bottom = 18.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(scheme.card)
+                            .border(1.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            imageVector = FluentIcons.ChatMultiple,
+                            contentDescription = null,
+                            tint = scheme.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.size(3.dp))
+                        Text(
+                            text = "Чаты",
+                            color = scheme.accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                IslandLongPressMenu.CONTACTS -> {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 20.dp, bottom = 116.dp)
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(scheme.card)
+                            .border(1.5.dp, scheme.accent, RoundedCornerShape(18.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+
+                IslandLongPressMenu.NONE -> Unit
             }
         }
     }

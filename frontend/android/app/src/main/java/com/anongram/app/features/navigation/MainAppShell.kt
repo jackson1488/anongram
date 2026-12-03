@@ -360,7 +360,12 @@ fun MainAppShell(
                 .fillMaxSize()
                 .background(rootBgBrush)
         ) {
-        Row(modifier = Modifier.fillMaxSize().hazeSource(state = rootMenuHaze)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = rootMenuHaze)
+        ) {
+        Row(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .then(
@@ -390,6 +395,7 @@ fun MainAppShell(
                             onThemeSelect = themeController::selectTheme,
                             onOpenLanguage = { openLanguage() },
                             onLogout = onLogout,
+                            onAddAccount = onAddAccount,
                             onBurnAccountForever = onBurnAccountForever,
                             onSubScreenVisibilityChange = { isSettingsSubScreenOpen = it },
                             onAddContact = { contact -> contactsViewModel.saveContact(contact) },
@@ -409,7 +415,8 @@ fun MainAppShell(
                         ProfileScreen(
                             onOpenSettings = { currentTab = 2 },
                             onSubScreenVisibilityChange = { isProfileSubScreenOpen = it },
-                            onLogout = onLogout
+                            onLogout = onLogout,
+                            onAddAccount = onAddAccount
                         )
                     }
                 }
@@ -850,6 +857,23 @@ fun MainAppShell(
         val contactsList by contactsViewModel.contacts.collectAsState()
         val mainChatsState by chatsViewModel.uiState.collectAsState()
 
+        AnimatedVisibility(
+            visible = isRootScreen,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            MainFloatingIsland(
+                currentTab = currentTab,
+                onTabSelected = { currentTab = it },
+                onQrClick = { isDirectScannerOpen = true },
+                onChatsLongClick = { activeLongPressMenu = IslandLongPressMenu.CHATS },
+                onProfileLongClick = { activeLongPressMenu = IslandLongPressMenu.PROFILE },
+                modifier = Modifier.safeNavigationBarPadding()
+            )
+        }
+        } // end hazeSource(rootMenuHaze)
+
         IslandLongPressOverlay(
             activeMenu = activeLongPressMenu,
             hazeState = rootMenuHaze,
@@ -876,22 +900,6 @@ fun MainAppShell(
                 }
             }
         )
-
-        AnimatedVisibility(
-            visible = isRootScreen,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            MainFloatingIsland(
-                currentTab = currentTab,
-                onTabSelected = { currentTab = it },
-                onQrClick = { isDirectScannerOpen = true },
-                onChatsLongClick = { activeLongPressMenu = IslandLongPressMenu.CHATS },
-                onProfileLongClick = { activeLongPressMenu = IslandLongPressMenu.PROFILE },
-                modifier = Modifier.safeNavigationBarPadding()
-            )
-        }
 
         if (isQuickNewContactOpen) {
             NewContactScreen(

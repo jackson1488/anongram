@@ -183,6 +183,7 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit = {},
     onSubScreenVisibilityChange: (Boolean) -> Unit = {},
     onLogout: (() -> Unit)? = null,
+    onAddAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -1085,6 +1086,12 @@ fun ProfileScreen(
                                     subOverlay = ProfileSubOverlay.None
                                     vault.clear()
                                     onLogout?.invoke()
+                                },
+                                onAddAccount = onAddAccount?.let { cb ->
+                                    {
+                                        subOverlay = ProfileSubOverlay.None
+                                        cb()
+                                    }
                                 }
                             )
                         }

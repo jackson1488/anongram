@@ -92,6 +92,7 @@ fun SettingsNavHost(
     currentThemeId: String,
     onThemeSelect: (String) -> Unit,
     onLogout: () -> Unit = {},
+    onAddAccount: () -> Unit = {},
     onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
     onSubScreenVisibilityChange: (Boolean) -> Unit = {},
     onAddContact: (com.anongram.app.features.contacts.common.Contact) -> Unit = {},
@@ -356,7 +357,8 @@ fun SettingsNavHost(
                     },
                     onBack = popBack,
                     onLogout = onLogout,
-                    onBurnAccountForever = onBurnAccountForever
+                    onBurnAccountForever = onBurnAccountForever,
+                    onAddAccount = onAddAccount
                 )
             }
 
