@@ -104,7 +104,7 @@ fun RegOrbCreationScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Орб сверху — растягивается максимально на всю ширину и высоту экрана
+            // 1. Орб сверху — максимально огромный по всей ширине/высоте окна
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -112,11 +112,11 @@ fun RegOrbCreationScreen(
                 contentAlignment = Alignment.Center
             ) {
                 val orbSize = minOf(maxWidth, maxHeight)
-                    .coerceAtLeast(if (hasBottomCard) 210.dp else 300.dp)
+                    .coerceAtLeast(if (hasBottomCard) 220.dp else 320.dp)
                 ShieldOrbView(
                     size = orbSize,
                     pulseCount = (percent / 8),
-                    shaderScale = 0.88f
+                    shaderScale = 1.32f
                 )
             }
 

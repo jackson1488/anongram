@@ -21,14 +21,14 @@ import com.anongram.app.features.chats.input.i18n.InputI18n
 import com.anongram.app.features.chats.input.i18n.LocalInputStrings
 
 /** Активная цветовая схема; компоненты читают её вместо хардкода цветов и акцентов. */
-val LocalAnonGramScheme = staticCompositionLocalOf { AnonGramThemes.CyberStealth }
+val LocalAnonGramScheme = staticCompositionLocalOf { AnonGramThemes.AnonVioletDark }
 
 /** Контроллер тем для прямого вызова конструктора/сохранения с любого экрана. */
 val LocalThemeController = staticCompositionLocalOf<ThemeController?> { null }
 
 @Composable
 fun AnonGramTheme(
-    scheme: AnonGramScheme = AnonGramThemes.CyberStealth,
+    scheme: AnonGramScheme = AnonGramThemes.AnonVioletDark,
     controller: ThemeController? = null,
     content: @Composable () -> Unit
 ) {

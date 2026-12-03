@@ -18,11 +18,26 @@ class SharedPrefsThemeRepository(context: Context) : ThemeRepository {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    init {
+        val ver = prefs.getInt(KEY_THEME_SCHEMA_VERSION, 1)
+        if (ver < CURRENT_THEME_SCHEMA_VERSION) {
+            val saved = prefs.getString(KEY_THEME, null)
+            val editor = prefs.edit().putInt(KEY_THEME_SCHEMA_VERSION, CURRENT_THEME_SCHEMA_VERSION)
+            if (saved == null || saved == AnonGramThemes.CyberStealth.id) {
+                editor.putString(KEY_THEME, AnonGramThemes.SYSTEM_VIOLET_THEME_ID)
+            }
+            editor.apply()
+        }
+    }
+
     override fun loadThemeId(): String =
         prefs.getString(KEY_THEME, null) ?: AnonGramThemes.SYSTEM_VIOLET_THEME_ID
 
     override fun saveThemeId(id: String) {
-        prefs.edit().putString(KEY_THEME, id).apply()
+        prefs.edit()
+            .putInt(KEY_THEME_SCHEMA_VERSION, CURRENT_THEME_SCHEMA_VERSION)
+            .putString(KEY_THEME, id)
+            .apply()
     }
 
     override fun isUsingSystemTheme(): Boolean =
@@ -61,6 +76,8 @@ class SharedPrefsThemeRepository(context: Context) : ThemeRepository {
     private companion object {
         const val PREFS_NAME = "anongram_theme"
         const val KEY_THEME = "scheme_id"
+        const val KEY_THEME_SCHEMA_VERSION = "theme_schema_version"
+        const val CURRENT_THEME_SCHEMA_VERSION = 2
         const val KEY_CUSTOM_THEMES = "custom_themes_json"
     }
 }

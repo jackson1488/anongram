@@ -258,7 +258,7 @@ fun ProfileScreen(
     val themeController = LocalThemeController.current
     val revealThemeLauncher = rememberThemeRevealLauncher()
     var lastDarkThemeId by remember {
-        mutableStateOf(if (scheme.isDark) scheme.id else AnonGramThemes.CyberStealth.id)
+        mutableStateOf(if (scheme.isDark) scheme.id else AnonGramThemes.AnonVioletDark.id)
     }
     LaunchedEffect(scheme.id, scheme.isDark) {
         if (scheme.isDark) lastDarkThemeId = scheme.id

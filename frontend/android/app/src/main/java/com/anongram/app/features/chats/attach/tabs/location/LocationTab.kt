@@ -101,15 +101,7 @@ fun LocationTab(
     var hasPermission by remember {
         mutableStateOf(PermissionUtils.hasLocationPermission(context))
     }
-    var skippedOptionalLocationPrompt by remember { mutableStateOf(false) }
-    val lang by LanguageSettingsStore.language.collectAsState()
-    val isRu = lang == AppLanguage.RU
-
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) {
-        hasPermission = PermissionUtils.hasLocationPermission(context)
-    }
+    val attachPermCoordinator = com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
 
     var pinLat by remember { mutableDoubleStateOf(OsmMapHelper.rememberedPinLat) }
     var pinLon by remember { mutableDoubleStateOf(OsmMapHelper.rememberedPinLon) }
@@ -341,34 +333,45 @@ fun LocationTab(
                     .background(scheme.islandBg.copy(alpha = 0.95f))
                     .border(1.dp, scheme.islandBorder, CircleShape)
                     .clickable {
-                        if (!hasPermission) {
-                            launcher.launch(PermissionUtils.getLocationPermissions())
-                            return@clickable
+                        fun snapToUserLocation() {
+                            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                            try {
+                                val loc = lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                                    ?: lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                                if (loc != null) {
+                                    userLat = loc.latitude
+                                    userLon = loc.longitude
+                                    pinLat = loc.latitude
+                                    pinLon = loc.longitude
+                                    OsmMapHelper.rememberedUserLat = loc.latitude
+                                    OsmMapHelper.rememberedUserLon = loc.longitude
+                                    OsmMapHelper.rememberedPinLat = loc.latitude
+                                    OsmMapHelper.rememberedPinLon = loc.longitude
+                                    OsmMapHelper.hasUserMovedPin = true
+                                    recenterNonce++
+                                } else if (userLat != null && userLon != null) {
+                                    pinLat = userLat!!
+                                    pinLon = userLon!!
+                                    OsmMapHelper.rememberedPinLat = userLat!!
+                                    OsmMapHelper.rememberedPinLon = userLon!!
+                                    OsmMapHelper.hasUserMovedPin = true
+                                    recenterNonce++
+                                }
+                            } catch (_: Exception) {}
                         }
-                        val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-                        try {
-                            val loc = lm?.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-                                ?: lm?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                            if (loc != null) {
-                                userLat = loc.latitude
-                                userLon = loc.longitude
-                                pinLat = loc.latitude
-                                pinLon = loc.longitude
-                                OsmMapHelper.rememberedUserLat = loc.latitude
-                                OsmMapHelper.rememberedUserLon = loc.longitude
-                                OsmMapHelper.rememberedPinLat = loc.latitude
-                                OsmMapHelper.rememberedPinLon = loc.longitude
-                                OsmMapHelper.hasUserMovedPin = true
-                                recenterNonce++
-                            } else if (userLat != null && userLon != null) {
-                                pinLat = userLat!!
-                                pinLon = userLon!!
-                                OsmMapHelper.rememberedPinLat = userLat!!
-                                OsmMapHelper.rememberedPinLon = userLon!!
-                                OsmMapHelper.hasUserMovedPin = true
-                                recenterNonce++
+                        if (!PermissionUtils.hasLocationPermission(context)) {
+                            attachPermCoordinator.requestSingle(
+                                com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.LOCATION
+                            ) {
+                                hasPermission = PermissionUtils.hasLocationPermission(context)
+                                if (hasPermission) {
+                                    snapToUserLocation()
+                                }
                             }
-                        } catch (_: Exception) {}
+                        } else {
+                            hasPermission = true
+                            snapToUserLocation()
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
@@ -436,102 +439,6 @@ fun LocationTab(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-            }
-        }
-
-        // Опциональная карточка запроса GPS: показывается только если нет разрешения и пользователь не пропустил
-        if (!hasPermission && !skippedOptionalLocationPrompt) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(scheme.overlayScrim)
-                    .clickable(enabled = false, onClick = {}),
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = scheme.surface,
-                    border = BorderStroke(1.dp, scheme.islandBorder),
-                    shadowElevation = 18.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(scheme.accent.copy(alpha = 0.16f))
-                                .border(1.2.dp, scheme.accent, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.LocationOn,
-                                contentDescription = null,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        Text(
-                            text = if (isRu) "Доступ к геолокации" else "Location access",
-                            color = scheme.textPrimary,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Text(
-                            text = if (isRu) {
-                                "Разрешите доступ к геолокации при использовании приложения — это опционально, точку можно выбрать на карте и вручную."
-                            } else {
-                                "Allow location access while using the app — optional, you can still pick any point on the map manually."
-                            },
-                            color = scheme.textSecondary,
-                            fontSize = 13.sp,
-                            lineHeight = 18.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Button(
-                            onClick = { launcher.launch(PermissionUtils.getLocationPermissions()) },
-                            shape = RoundedCornerShape(24.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.accent,
-                                contentColor = scheme.onAccent
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                        ) {
-                            Text(
-                                text = if (isRu) "Разрешить при использовании" else "Allow while using app",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.5.sp
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { skippedOptionalLocationPrompt = true },
-                            shape = RoundedCornerShape(24.dp),
-                            border = BorderStroke(1.dp, scheme.islandBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(42.dp)
-                        ) {
-                            Text(
-                                text = if (isRu) "Выбрать на карте вручную" else "Pick on map manually",
-                                color = scheme.textSecondary,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 13.5.sp
-                            )
-                        }
-                    }
                 }
             }
         }

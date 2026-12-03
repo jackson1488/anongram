@@ -211,7 +211,7 @@ internal fun BoxScope.ChatInputDock(
 ) {
     val density = LocalDensity.current
     val context = LocalContext.current
-    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+    val attachPermissionCoordinator = com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -371,7 +371,7 @@ internal fun BoxScope.ChatInputDock(
                                 }
                             },
                             onOpenAttach = {
-                                permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.GALLERY_FULL) {
+                                attachPermissionCoordinator.openAttachFlow {
                                     if (imeMetrics.isKeyboardVisible) {
                                         imeMetrics.imeState.wasKeyboardOpenWhenAttached = true
                                         imeMetrics.imeState.frozenKeyboardHeightPx = imeMetrics.imeState.lastKeyboardHeightPx

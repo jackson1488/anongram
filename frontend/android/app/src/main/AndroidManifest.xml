@@ -54,6 +54,8 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:theme="@style/Theme.AnonGram"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
         android:manageSpaceActivity="com.anongram.app.ManageSpaceActivity"
         android:hardwareAccelerated="true"
         android:enableOnBackInvokedCallback="true">

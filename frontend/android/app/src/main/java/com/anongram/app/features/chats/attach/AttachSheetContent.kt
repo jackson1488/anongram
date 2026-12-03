@@ -99,7 +99,7 @@ fun AttachSheetContent(
     val appLanguage by LanguageSettingsStore.language.collectAsState()
     val attachStrings = remember(appLanguage) { AttachI18n.forLanguage(appLanguage) }
     val context = LocalContext.current
-    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+    val attachPermCoordinator = com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
     val keyboardController = LocalSoftwareKeyboardController.current
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -339,7 +339,9 @@ fun AttachSheetContent(
                             AttachTab.GALLERY -> {
                                 GalleryTab(
                                     onLaunchCamera = {
-                                        permissionGate.require(com.anongram.app.core.permissions.AppPermissionDomain.CAMERA) {
+                                        attachPermCoordinator.requestSingle(
+                                            com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.CAMERA
+                                        ) {
                                             sheetState.isCameraOpen = true
                                         }
                                     },
@@ -608,11 +610,15 @@ fun AttachSheetContent(
                                     dragState.animateTo(dragState.halfOffset, 260)
                                 }
                             }
-                            val domain = com.anongram.app.core.permissions.permissionDomainForAttachTab(newTab.name)
-                            if (domain == null) {
-                                switchAction()
-                            } else {
-                                permissionGate.require(domain) { switchAction() }
+                            when (newTab) {
+                                AttachTab.GALLERY, AttachTab.FILE -> attachPermCoordinator.requestSingle(
+                                    com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.GALLERY
+                                ) { switchAction() }
+                                AttachTab.MUSIC -> attachPermCoordinator.requestSingle(
+                                    com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.MUSIC
+                                ) { switchAction() }
+                                // Контакты и Геопозиция открываются сразу (контакты локальны; GPS опционален на кнопке локации)
+                                AttachTab.CONTACT, AttachTab.LOCATION -> switchAction()
                             }
                         },
                         visible = !isSingleReplaceMode,

@@ -703,7 +703,9 @@ private class ShieldOrbGlThread(
                 }
 
                 // Плавное исчезновение краёв к фону без квадратной рамки вокруг щита
-                float outerFade = 1.0 - smoothstep(0.90, 1.24, len);
+                float edgeEnd = mix(1.24, 1.06, clamp((vScale - 0.85) * 1.4, 0.0, 1.0));
+                float edgeStart = mix(0.90, 0.82, clamp((vScale - 0.85) * 1.4, 0.0, 1.0));
+                float outerFade = 1.0 - smoothstep(edgeStart, edgeEnd, len);
                 float finalAlpha = clamp(accumAlpha * 1.15, 0.0, 1.0) * outerFade;
                 if (uMonoMode > 0.5 && uLightMode < 0.5) {
                     float innerMask = 1.0 - smoothstep(0.92, 1.06, len);

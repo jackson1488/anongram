@@ -378,6 +378,6 @@ object AnonGramThemes {
                 return ThemePaletteEngine.buildScheme(id = id, displayName = "Custom", spec = spec)
             }
         }
-        return all.firstOrNull { it.id == id } ?: CyberStealth
+        return all.firstOrNull { it.id == id } ?: resolveSystemViolet(isSystemDark)
     }
 }

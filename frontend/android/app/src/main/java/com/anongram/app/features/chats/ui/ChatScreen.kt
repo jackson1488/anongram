@@ -143,7 +143,7 @@ fun ChatScreen(
     val isAudioFullScreenOpen by remember {
         audioController.state.map { it.isFullScreenOpen }.distinctUntilChanged()
     }.collectAsState(initial = false)
-    val permissionGate = com.anongram.app.core.permissions.rememberPermissionGateController()
+    val attachPermissionCoordinator = com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
 
     var pendingRecordMode by remember { mutableStateOf<RecordMode?>(null) }
     val recordPermissionLauncher = rememberLauncherForActivityResult(
@@ -456,12 +456,24 @@ fun ChatScreen(
                 onOpenFullEditor = { isFullEditorOpen = true },
                 onOpenReplyPreview = { isReplyPreviewOpen = true },
                 onOpenReplaceAttach = { tab ->
-                    val domain = com.anongram.app.core.permissions.permissionDomainForAttachTab(tab.name)
-                    if (domain == null) {
-                        replaceInitialTab = tab
-                        isReplaceAttachSheetOpen = true
-                    } else {
-                        permissionGate.require(domain) {
+                    when (tab) {
+                        AttachTab.GALLERY, AttachTab.FILE -> {
+                            attachPermissionCoordinator.requestSingle(
+                                com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.GALLERY
+                            ) {
+                                replaceInitialTab = tab
+                                isReplaceAttachSheetOpen = true
+                            }
+                        }
+                        AttachTab.MUSIC -> {
+                            attachPermissionCoordinator.requestSingle(
+                                com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.MUSIC
+                            ) {
+                                replaceInitialTab = tab
+                                isReplaceAttachSheetOpen = true
+                            }
+                        }
+                        else -> {
                             replaceInitialTab = tab
                             isReplaceAttachSheetOpen = true
                         }

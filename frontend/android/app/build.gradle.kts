@@ -92,7 +92,7 @@ android {
             )
         }
         dex {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
     }
     externalNativeBuild {
