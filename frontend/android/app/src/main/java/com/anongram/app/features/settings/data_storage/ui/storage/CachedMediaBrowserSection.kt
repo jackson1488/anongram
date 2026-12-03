@@ -247,12 +247,14 @@ fun CachedMediaBrowserSection(
             Spacer(modifier = Modifier.height(12.dp))
         }
 
+        val screenH = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp
+        val minPagerH = if (showChatsTab) (screenH - 115).coerceAtLeast(620).dp else 280.dp
         HorizontalPager(
             state = pagerState,
             verticalAlignment = Alignment.Top,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (showChatsTab) 580.dp else 260.dp)
+                .heightIn(min = minPagerH)
         ) { pageIdx ->
             when (visibleTabKeys.getOrNull(pageIdx)) {
                 STORAGE_TAB_CHATS -> {

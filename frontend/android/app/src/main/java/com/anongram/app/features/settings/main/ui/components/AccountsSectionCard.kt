@@ -84,7 +84,7 @@ fun AccountsSectionCard(
     val isRu = lang == AppLanguage.RU
     val activeAvatar by ProfileAvatarStore.avatar.collectAsState()
 
-    var expanded by remember(accounts.size) { mutableStateOf(accounts.size > 1) }
+    var expanded by remember { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         label = "accountsExpandArrow"
@@ -120,21 +120,19 @@ fun AccountsSectionCard(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold
                 )
-                if (accounts.size > 1) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(scheme.accentSoft)
-                            .padding(horizontal = 7.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = accounts.size.toString(),
-                            color = scheme.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(scheme.accentSoft)
+                        .padding(horizontal = 7.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = accounts.size.coerceAtLeast(1).toString(),
+                        color = scheme.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
             Icon(

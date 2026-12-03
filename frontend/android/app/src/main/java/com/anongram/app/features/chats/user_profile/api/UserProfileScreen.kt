@@ -924,16 +924,20 @@ fun UserProfileScreen(
                         onBack = { isNewContactSheetOpen = false },
                         onCreate = { firstName, lastName, note ->
                             val fullName = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+                            val cleanPid = when {
+                                session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
+                                else -> session.fingerprint.removePrefix("0x")
+                            }.trim().lowercase()
                             com.anongram.app.features.contacts.data.InMemoryContactRepository.upsertSavedContact(
                                 com.anongram.app.features.contacts.common.Contact(
-                                    id = session.id,
+                                    id = if (cleanPid.isNotBlank()) "dm_$cleanPid" else session.id,
                                     name = fullName.ifBlank { session.title },
-                                    fingerprint = session.fingerprint.ifBlank { session.id },
+                                    fingerprint = cleanPid.ifBlank { session.fingerprint.ifBlank { session.id } },
                                     isOnline = session.isOnline,
                                     isSasVerified = true,
                                     handle = username?.takeIf { it.isNotBlank() },
                                     bio = bio?.takeIf { it.isNotBlank() },
-                                    publicIdHex = session.id,
+                                    publicIdHex = cleanPid,
                                     note = note,
                                     avatarUri = session.avatarUri ?: savedExisting?.avatarUri,
                                     avatarResId = session.avatarResId

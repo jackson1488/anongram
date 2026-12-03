@@ -48,6 +48,9 @@ class InMemoryContactRepository : ContactRepository {
                             val obj = arr.getJSONObject(i)
                             fun cleanStr(key: String): String =
                                 if (obj.isNull(key)) "" else obj.optString(key, "").trim().takeUnless { it.equals("null", true) }.orEmpty()
+                            val rawPid = cleanStr("publicIdHex").removePrefix("dm_").removePrefix("0x").trim().lowercase()
+                            val rawFp = cleanStr("fingerprint").removePrefix("dm_").removePrefix("0x").trim().lowercase()
+                            val resolvedPid = rawPid.ifBlank { rawFp.takeIf { it.length in 32..64 } ?: "" }
                             sharedContacts += Contact(
                                 id = cleanStr("id"),
                                 name = cleanStr("name"),
@@ -56,7 +59,7 @@ class InMemoryContactRepository : ContactRepository {
                                 isSasVerified = obj.optBoolean("isSasVerified", false),
                                 handle = cleanStr("handle").takeIf { it.isNotBlank() },
                                 bio = cleanStr("bio").takeIf { it.isNotBlank() },
-                                publicIdHex = cleanStr("publicIdHex"),
+                                publicIdHex = resolvedPid,
                                 note = cleanStr("note"),
                                 avatarUri = cleanStr("avatarUri").takeIf { it.isNotBlank() },
                                 avatarResId = obj.optInt("avatarResId", 0).takeIf { it != 0 }
@@ -78,21 +81,31 @@ class InMemoryContactRepository : ContactRepository {
         fun upsertSavedContact(contact: Contact) {
             ensureLoaded()
             synchronized(sharedLock) {
-                val cleanPid = contact.publicIdHex.ifBlank { contact.fingerprint.removePrefix("0x") }.trim().lowercase()
+                val cleanPid = contact.publicIdHex
+                    .ifBlank { contact.fingerprint }
+                    .removePrefix("dm_")
+                    .removePrefix("0x")
+                    .trim()
+                    .lowercase()
+                val normalizedContact = contact.copy(
+                    id = if (cleanPid.length in 32..64) "dm_$cleanPid" else contact.id,
+                    publicIdHex = cleanPid
+                )
                 val idx = sharedContacts.indexOfFirst {
-                    (cleanPid.isNotBlank() && (it.publicIdHex.equals(cleanPid, ignoreCase = true) ||
-                        it.fingerprint.removePrefix("0x").equals(cleanPid, ignoreCase = true))) ||
-                        it.id == contact.id
+                    (cleanPid.isNotBlank() && (
+                        it.publicIdHex.removePrefix("dm_").equals(cleanPid, ignoreCase = true) ||
+                            it.fingerprint.removePrefix("dm_").removePrefix("0x").equals(cleanPid, ignoreCase = true)
+                        )) || it.id == normalizedContact.id
                 }
                 val merged = if (idx >= 0) {
                     val prev = sharedContacts[idx]
-                    contact.copy(
-                        avatarUri = contact.avatarUri?.takeIf { it.isNotBlank() } ?: prev.avatarUri,
-                        publicIdHex = contact.publicIdHex.ifBlank { prev.publicIdHex },
-                        handle = contact.handle?.takeIf { it.isNotBlank() } ?: prev.handle
+                    normalizedContact.copy(
+                        avatarUri = normalizedContact.avatarUri?.takeIf { it.isNotBlank() } ?: prev.avatarUri,
+                        publicIdHex = normalizedContact.publicIdHex.ifBlank { prev.publicIdHex },
+                        handle = normalizedContact.handle?.takeIf { it.isNotBlank() } ?: prev.handle
                     )
                 } else {
-                    contact
+                    normalizedContact
                 }
                 if (idx >= 0) {
                     sharedContacts[idx] = merged

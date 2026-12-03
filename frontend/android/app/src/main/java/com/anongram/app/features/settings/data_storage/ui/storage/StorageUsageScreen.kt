@@ -124,9 +124,9 @@ fun StorageUsageScreen(
     val settings by AutoDownloadPreferences.state.collectAsState()
     var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet() - StorageBucket.MODULES) }
     var isOtherExpanded by remember { mutableStateOf(false) }
+    var isModulesExpanded by remember { mutableStateOf(false) }
     var selectedFileIds by remember { mutableStateOf(emptySet<String>()) }
     var selectedModuleIds by remember { mutableStateOf(emptySet<String>()) }
-    var isModulesSheetOpen by remember { mutableStateOf(false) }
     var selectedTabKey by remember { mutableIntStateOf(STORAGE_TAB_CHATS) }
     var tabsOffsetYInColumn by remember { mutableFloatStateOf(Float.MAX_VALUE) }
     var overflowOpen by remember { mutableStateOf(false) }
@@ -141,7 +141,10 @@ fun StorageUsageScreen(
     val formattedTotal = StorageUsageManager.formatSize(totalBytes, isRu)
     val totalParts = formattedTotal.split(" ")
 
-    val topBuckets = listOf(StorageBucket.VIDEO, StorageBucket.MODULES, StorageBucket.OTHER_CACHE, StorageBucket.MUSIC)
+    val topBuckets = listOf(StorageBucket.VIDEO, StorageBucket.OTHER_CACHE, StorageBucket.MUSIC)
+    val modulesTotalBytes = report.bytesByBucket[StorageBucket.MODULES] ?: 0L
+    val allModulesChecked = StorageBucket.MODULES in checkedBuckets ||
+        (report.installedModules.isNotEmpty() && report.installedModules.all { it.id in selectedModuleIds })
     val otherSubBuckets = listOf(
         StorageBucket.FILES,
         StorageBucket.PHOTOS,
@@ -250,13 +253,93 @@ fun StorageUsageScreen(
                             checked = b in checkedBuckets,
                             onToggle = {
                                 checkedBuckets = if (b in checkedBuckets) checkedBuckets - b else checkedBuckets + b
-                            },
-                            onRowClick = if (b == StorageBucket.MODULES) {
-                                { isModulesSheetOpen = true }
-                            } else null
+                            }
                         )
                         HorizontalDivider(color = scheme.divider, thickness = 0.6.dp, modifier = Modifier.padding(start = 52.dp))
                     }
+
+                    // Раскрываемая строка «Модули ⌄» прямо внутри карточки (как «Другое ⌄», без модальных окон!)
+                    val modulesPct = if (totalBytes > 0L) ((modulesTotalBytes * 100L) / totalBytes).toInt() else 0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isModulesExpanded = !isModulesExpanded }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (allModulesChecked) StorageBucket.MODULES.color else Color.Transparent)
+                                .border(1.5.dp, if (allModulesChecked) StorageBucket.MODULES.color else scheme.textMuted, CircleShape)
+                                .clickable {
+                                    checkedBuckets = if (StorageBucket.MODULES in checkedBuckets) {
+                                        checkedBuckets - StorageBucket.MODULES
+                                    } else {
+                                        checkedBuckets + StorageBucket.MODULES
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (allModulesChecked) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(strings.bucketLabel(StorageBucket.MODULES), color = scheme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (modulesTotalBytes > 0L && modulesPct == 0) "<1%" else "$modulesPct%",
+                            color = scheme.textMuted,
+                            fontSize = 12.5.sp
+                        )
+                        Icon(
+                            imageVector = if (isModulesExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = scheme.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = StorageUsageManager.formatSize(modulesTotalBytes, isRu),
+                            color = scheme.accent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    AnimatedVisibility(visible = isModulesExpanded) {
+                        Column(modifier = Modifier.padding(start = 18.dp, bottom = 4.dp)) {
+                            if (report.installedModules.isEmpty()) {
+                                Text(
+                                    text = strings.emptyModulesLabel,
+                                    color = scheme.textMuted,
+                                    fontSize = 12.5.sp,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                            } else {
+                                report.installedModules.forEach { mod ->
+                                    val modChecked = mod.id in selectedModuleIds || StorageBucket.MODULES in checkedBuckets
+                                    val modPct = if (totalBytes > 0L) ((mod.sizeBytes * 100L) / totalBytes).toInt() else 0
+                                    BucketCheckRow(
+                                        label = mod.title,
+                                        pctText = if (mod.sizeBytes > 0L && modPct == 0) "<1%" else "$modPct%",
+                                        sizeText = StorageUsageManager.formatSize(mod.sizeBytes, isRu),
+                                        color = StorageBucket.MODULES.color,
+                                        checked = modChecked,
+                                        onToggle = {
+                                            selectedModuleIds = if (mod.id in selectedModuleIds) {
+                                                selectedModuleIds - mod.id
+                                            } else {
+                                                selectedModuleIds + mod.id
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = scheme.divider, thickness = 0.6.dp, modifier = Modifier.padding(start = 52.dp))
 
                     // Раскрываемая строка «Другое ⌄»
                     val otherPct = if (totalBytes > 0L) ((otherTotalBytes * 100L) / totalBytes).toInt() else 0
@@ -532,7 +615,7 @@ fun StorageUsageScreen(
                 }
             }
 
-            // Бесшовная стеклянная шапка (точная высота как в SettingsGlassScaffold!) + плавающие липкие вкладки
+            // Бесшовная матовая шапка — ТОЧНО как в Главном меню Настроек (`SettingsMainScreen`)
             AnonGramGlassHeaderColumn(
                 hazeState = hazeState,
                 glassBlurEnabled = animState.glassBlurEnabled,
@@ -544,7 +627,7 @@ fun StorageUsageScreen(
                         .fillMaxWidth()
                         .safeStatusBarPadding()
                         .padding(horizontal = 14.dp, vertical = 4.dp)
-                        .height(48.dp)
+                        .height(44.dp)
                 ) {
                     if (hasAnySelection) {
                         Row(
@@ -553,8 +636,10 @@ fun StorageUsageScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.card.copy(alpha = 0.72f))
+                                    .border(0.8.dp, scheme.cardBorder, CircleShape)
                                     .clickable {
                                         selectedFileIds = emptySet()
                                         selectedModuleIds = emptySet()
@@ -607,7 +692,7 @@ fun StorageUsageScreen(
                                         onRefreshReport()
                                     }
                                 }
-                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -622,8 +707,10 @@ fun StorageUsageScreen(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.CenterStart)
-                                .size(40.dp)
-                                .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(scheme.card.copy(alpha = 0.72f))
+                                .border(0.8.dp, scheme.cardBorder, CircleShape)
                                 .clickable(onClick = onBack),
                             contentAlignment = Alignment.Center
                         ) {
@@ -649,12 +736,14 @@ fun StorageUsageScreen(
                         Box(modifier = Modifier.align(Alignment.CenterEnd)) {
                             Box(
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.card.copy(alpha = 0.72f))
+                                    .border(0.8.dp, scheme.cardBorder, CircleShape)
                                     .clickable { overflowOpen = true },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(19.dp))
                             }
                             DropdownMenu(
                                 expanded = overflowOpen,
@@ -683,98 +772,8 @@ fun StorageUsageScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Выдвижная шторка управления отдельными модулями (ИИ, Whisper, Vosk, ML Kit, .so)
-            if (isModulesSheetOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .clickable { isModulesSheetOpen = false },
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                            .background(scheme.background)
-                            .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-                            .clickable(enabled = false) {}
-                            .padding(horizontal = 16.dp, vertical = 14.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterHorizontally)
-                                .width(38.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(scheme.textMuted.copy(alpha = 0.45f))
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = strings.tabModules,
-                                color = scheme.textPrimary,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            if (selectedModuleIds.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(22.dp))
-                                        .background(scheme.accent)
-                                        .clickable {
-                                            scope.launch {
-                                                withContext(Dispatchers.IO) {
-                                                    StorageUsageManager.deleteInstalledModules(context, selectedModuleIds)
-                                                }
-                                                selectedModuleIds = emptySet()
-                                                Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
-                                                onRefreshReport()
-                                            }
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                                ) {
-                                    Text(
-                                        text = strings.clearSelectedAction,
-                                        color = scheme.onAccent,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        if (report.installedModules.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(scheme.card)
-                                    .padding(vertical = 26.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(strings.emptyModulesLabel, color = scheme.textMuted, fontSize = 13.5.sp)
-                            }
-                        } else {
-                            StorageModulesList(
-                                modules = report.installedModules,
-                                selectedModuleIds = selectedModuleIds,
-                                isRu = isRu,
-                                onToggleSelectModule = { mid ->
-                                    selectedModuleIds = if (mid in selectedModuleIds) selectedModuleIds - mid else selectedModuleIds + mid
-                                }
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(18.dp))
-                    }
-                }
+                // Плавный хвост прогрессивного блюра — растворяется полностью без шва (как в SettingsMainScreen)
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
