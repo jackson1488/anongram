@@ -480,7 +480,8 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
         return std::ptr::null_mut();
     };
-    let pass_str = get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let pass_str =
+        get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
     let Ok(json) = derive_identity_24_json(&phrase_str, &pass_str) else {
         return std::ptr::null_mut();
     };
@@ -505,7 +506,8 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
         return std::ptr::null_mut();
     };
-    let pass_str = get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let pass_str =
+        get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
     let devices_str =
         get_jstring(&mut env, &devices_json).unwrap_or_else(|| Zeroizing::new(String::new()));
     let Ok(profile_bytes) = env.convert_byte_array(profile_plain) else {
@@ -538,7 +540,8 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     let Some(phrase_str) = get_jstring(&mut env, &phrase) else {
         return std::ptr::null_mut();
     };
-    let pass_str = get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
+    let pass_str =
+        get_jstring(&mut env, &passphrase).unwrap_or_else(|| Zeroizing::new(String::new()));
     let Ok(msg_bytes) = env.convert_byte_array(message) else {
         return std::ptr::null_mut();
     };
@@ -673,7 +676,10 @@ mod tests {
             parsed.decrypt_profile(&restored.profile_key()).unwrap(),
             b"{\"name\":\"Anon\"}"
         );
-        assert_eq!(parsed.body().devices[0].device_id, restored.master_device_id());
+        assert_eq!(
+            parsed.body().devices[0].device_id,
+            restored.master_device_id()
+        );
 
         // Challenge signature verifies against master verifying key
         let sig_json = sign_challenge_json(&phrase, "pass123", b"challenge-nonce").unwrap();

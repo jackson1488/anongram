@@ -115,7 +115,8 @@ impl HybridVerifyingKey {
             return Err(CryptoError::Malformed);
         }
         let (ed_slice, ml_slice) = bytes.split_at(ED25519_PK_LEN);
-        let ed25519: [u8; ED25519_PK_LEN] = ed_slice.try_into().map_err(|_| CryptoError::Malformed)?;
+        let ed25519: [u8; ED25519_PK_LEN] =
+            ed_slice.try_into().map_err(|_| CryptoError::Malformed)?;
         let _ = EdVerifyingKey::from_bytes(&ed25519).map_err(|_| CryptoError::Malformed)?;
         let enc = ml_slice.try_into().map_err(|_| CryptoError::Malformed)?;
         let _ = MlVerifyingKey::<MlDsa87>::decode(&enc);

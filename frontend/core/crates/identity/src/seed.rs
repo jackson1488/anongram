@@ -211,10 +211,18 @@ mod tests {
         // Corrupt English 24-word checksum
         let (en_phrase, _) = MasterSeed::generate_24(SeedLanguage::English).unwrap();
         let mut en_words: Vec<&str> = en_phrase.split_whitespace().collect();
-        en_words[23] = if en_words[23] == "abandon" { "about" } else { "abandon" };
+        en_words[23] = if en_words[23] == "abandon" {
+            "about"
+        } else {
+            "abandon"
+        };
         let bad_en = en_words.join(" ");
         if MasterSeed::validate_phrase_24(&bad_en).is_ok() {
-            en_words[22] = if en_words[22] == "abandon" { "ability" } else { "abandon" };
+            en_words[22] = if en_words[22] == "abandon" {
+                "ability"
+            } else {
+                "abandon"
+            };
         }
         let bad_en2 = en_words.join(" ");
         assert!(MasterSeed::validate_phrase_24(&bad_en2).is_err());
