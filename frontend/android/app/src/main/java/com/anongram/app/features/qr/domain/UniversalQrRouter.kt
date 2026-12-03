@@ -7,6 +7,7 @@ import com.anongram.app.features.auth.data.transfer.TransferCipher
 import com.anongram.app.features.contacts.common.Contact
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
@@ -153,12 +154,12 @@ object UniversalQrRouter {
         val json = sessionRes.getOrElse { err ->
             return ResolvedQrTarget.Error(err.localizedMessage ?: "Session unavailable")
         }
-        val status = json.optString("status", "pending")
+        val status = json.optCleanString("status", "pending")
         if (status == "expired") {
             return ResolvedQrTarget.Error("QR session expired")
         }
-        val ephPkB64 = json.optString("ephemeralKemPkB64", json.optString("ephemeralPkB64", ""))
-        val serverFp = json.optString("fingerprintHex", "")
+        val ephPkB64 = json.optCleanString("ephemeralKemPkB64", json.optCleanString("ephemeralPkB64"))
+        val serverFp = json.optCleanString("fingerprintHex")
         val localFp = if (ephPkB64.isNotBlank()) TransferCipher.fingerprintHex(ephPkB64) else ""
 
         val mitm = when {
@@ -170,9 +171,9 @@ object UniversalQrRouter {
             else -> MitmStatus.MISMATCH
         }
 
-        val deviceName = json.optString("deviceName", "AnonGram Device")
-        val platform = json.optString("platform", inferPlatformFromName(deviceName))
-        val appVersion = json.optString("appVersion", "")
+        val deviceName = json.optCleanString("deviceName", "AnonGram Device")
+        val platform = json.optCleanString("platform", inferPlatformFromName(deviceName))
+        val appVersion = json.optCleanString("appVersion")
         val expiresAt = json.optLong("expiresAt", 0L)
         val localRegion = ClientOnlyRegionResolver.resolveLocalOnlyRegion(context)
 
@@ -239,9 +240,9 @@ object UniversalQrRouter {
         if (hits != null && hits.length() > 0) {
             for (i in 0 until hits.length()) {
                 val obj = hits.optJSONObject(i) ?: continue
-                val pid = obj.optString("publicId", "")
-                val h = obj.optString("handle", "").takeIf { it.isNotBlank() }
-                val mk = obj.optString("masterEd25519Hex", "")
+                val pid = obj.optCleanString("publicId")
+                val h = obj.optCleanString("handle").takeIf { it.isNotBlank() }
+                val mk = obj.optCleanString("masterEd25519Hex", obj.optCleanString("masterVkHex"))
                 val pidMatch = payload.publicIdHex.isNotBlank() && pid.equals(payload.publicIdHex, ignoreCase = true)
                 val handleMatch = !payload.handle.isNullOrBlank() &&
                     h?.removePrefix("@").equals(payload.handle.removePrefix("@"), ignoreCase = true)
@@ -262,29 +263,37 @@ object UniversalQrRouter {
         }
 
         val suppliedFpRaw = payload.fingerprintHex.removePrefix("0x").lowercase()
+        val suppliedPidRaw = payload.publicIdHex.removePrefix("0x").lowercase()
         val keyCheckRaw = (matchedKeyHex.ifBlank { matchedPublicId }).lowercase()
+        val pidMatchesServer = matchedPublicId.isNotBlank() && suppliedPidRaw.isNotBlank() &&
+            matchedPublicId.equals(suppliedPidRaw, ignoreCase = true)
+        val fpMatchesServer = suppliedFpRaw.isNotBlank() && (
+            matchedPublicId.equals(suppliedFpRaw, ignoreCase = true) ||
+                keyCheckRaw.startsWith(suppliedFpRaw) ||
+                suppliedFpRaw.startsWith(keyCheckRaw) ||
+                sha256Hex(keyCheckRaw).startsWith(suppliedFpRaw) ||
+                computedFp.removePrefix("0x").equals(suppliedFpRaw, ignoreCase = true)
+            )
         val mitm = when {
             searchRes.isFailure -> MitmStatus.UNVERIFIED_OFFLINE
+            pidMatchesServer || fpMatchesServer -> MitmStatus.VERIFIED
             suppliedFpRaw.isBlank() && matchedPublicId.isNotBlank() -> MitmStatus.VERIFIED
-            suppliedFpRaw.isNotBlank() && keyCheckRaw.isNotBlank() &&
-                (keyCheckRaw.startsWith(suppliedFpRaw) ||
-                    sha256Hex(keyCheckRaw).startsWith(suppliedFpRaw) ||
-                    computedFp.removePrefix("0x").equals(suppliedFpRaw, ignoreCase = true)) ->
-                MitmStatus.VERIFIED
             matchedPublicId.isBlank() -> MitmStatus.UNVERIFIED_OFFLINE
             else -> MitmStatus.MISMATCH
         }
 
-        val resolvedName = payload.displayName
-            ?: matchedHandle?.removePrefix("@")?.replaceFirstChar { it.uppercase() }
+        val cleanDisplay = payload.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val cleanHandle = matchedHandle?.takeIf { it.isNotBlank() && !it.equals("null", true) && !it.equals("@null", true) }
+        val resolvedName = cleanDisplay
+            ?: cleanHandle?.removePrefix("@")?.replaceFirstChar { it.uppercase() }
             ?: "Anon ${matchedPublicId.take(6).uppercase()}"
 
         return ResolvedQrTarget.ContactProfile(
             VerifiedContactProfile(
                 publicIdHex = matchedPublicId,
                 displayName = resolvedName,
-                handle = matchedHandle?.let { if (it.startsWith("@")) it else "@$it" },
-                bio = payload.bio,
+                handle = cleanHandle?.let { if (it.startsWith("@")) it else "@$it" },
+                bio = payload.bio?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                 fingerprintHex = computedFp,
                 mitmStatus = mitm
             )
@@ -313,6 +322,12 @@ object UniversalQrRouter {
     private fun sha256Hex(text: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun JSONObject.optCleanString(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val raw = optString(key, fallback).trim()
+        return if (raw.isBlank() || raw.equals("null", ignoreCase = true)) fallback else raw
     }
 
     fun inferPlatformFromName(name: String): String {

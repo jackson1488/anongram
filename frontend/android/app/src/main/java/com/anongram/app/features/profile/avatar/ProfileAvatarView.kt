@@ -1,8 +1,13 @@
 package com.anongram.app.features.profile.avatar
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.net.Uri
 import android.view.TextureView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -30,9 +35,11 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 
 /**
  * Универсальный рендерер аватара профиля (фото, зацикленное видео до 20с,
@@ -56,21 +63,10 @@ fun ProfileAvatarView(
     ) {
         when (avatar) {
             is ProfileAvatar.None -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.linearGradient(colors = listOf(scheme.islandBg, scheme.card))
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = displayName.take(1).uppercase(),
-                        color = scheme.accent,
-                        fontSize = monogramFontSize,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                MonogramFallback(
+                    displayName = displayName,
+                    monogramFontSize = monogramFontSize
+                )
             }
 
             is ProfileAvatar.Emoji -> {
@@ -87,13 +83,10 @@ fun ProfileAvatarView(
             is ProfileAvatar.Photo -> {
                 var bitmap by remember(avatar.uriString) { mutableStateOf<ImageBitmap?>(null) }
                 LaunchedEffect(avatar.uriString) {
-                    bitmap = withContext(Dispatchers.IO) {
-                        runCatching {
-                            context.contentResolver.openInputStream(avatar.uri)?.use { stream ->
-                                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                                BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
-                            }
-                        }.getOrNull()
+                    bitmap = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
+                    if (bitmap == null) {
+                        delay(180L)
+                        bitmap = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
                     }
                 }
                 val bmp = bitmap
@@ -112,6 +105,11 @@ fun ProfileAvatarView(
                                 rotationZ = avatar.rotationDegrees.toFloat()
                             }
                     )
+                } else {
+                    MonogramFallback(
+                        displayName = displayName,
+                        monogramFontSize = monogramFontSize
+                    )
                 }
             }
 
@@ -120,18 +118,10 @@ fun ProfileAvatarView(
                     mutableStateOf<ImageBitmap?>(null)
                 }
                 LaunchedEffect(avatar.uriString, avatar.thumbnailFrameMs) {
-                    thumbBitmap = withContext(Dispatchers.IO) {
-                        val retriever = MediaMetadataRetriever()
-                        runCatching {
-                            retriever.setDataSource(context, avatar.uri)
-                            val frame = retriever.getFrameAtTime(
-                                avatar.thumbnailFrameMs * 1000L,
-                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                            ) ?: retriever.frameAtTime
-                            frame?.asImageBitmap()
-                        }.getOrNull().also {
-                            runCatching { retriever.release() }
-                        }
+                    thumbBitmap = loadAvatarVideoFrame(context, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs)
+                    if (thumbBitmap == null) {
+                        delay(180L)
+                        thumbBitmap = loadAvatarVideoFrame(context, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs)
                     }
                 }
 
@@ -151,6 +141,11 @@ fun ProfileAvatarView(
                                 rotationZ = avatar.rotationDegrees.toFloat()
                             }
                     )
+                } else {
+                    MonogramFallback(
+                        displayName = displayName,
+                        monogramFontSize = monogramFontSize
+                    )
                 }
 
                 if (playVideo) {
@@ -166,7 +161,12 @@ fun ProfileAvatarView(
                                     ) {
                                         val mp = MediaPlayer().apply {
                                             runCatching {
-                                                setDataSource(ctx, avatar.uri)
+                                                val vaultDs = MediaVaultManager.openMediaDataSource(avatar.uriString)
+                                                if (vaultDs != null) {
+                                                    setDataSource(vaultDs)
+                                                } else {
+                                                    setDataSource(ctx, avatar.uri)
+                                                }
                                                 setSurface(android.view.Surface(st))
                                                 setVolume(0f, 0f)
                                                 isLooping = true
@@ -230,5 +230,125 @@ fun ProfileAvatarView(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MonogramFallback(
+    displayName: String,
+    monogramFontSize: TextUnit
+) {
+    val scheme = LocalAnonGramScheme.current
+    val initial = remember(displayName) {
+        displayName.trim()
+            .firstOrNull { it.isLetterOrDigit() }
+            ?.uppercaseChar()
+            ?.toString()
+            ?: "A"
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.linearGradient(colors = listOf(scheme.islandBg, scheme.card))
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = initial,
+            color = scheme.accent,
+            fontSize = monogramFontSize,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+private suspend fun loadAvatarPhotoBitmap(
+    context: Context,
+    uriString: String,
+    uri: Uri
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    runCatching {
+        val vaultId = MediaVaultManager.extractFileId(uriString)
+        val rawBytes = if (vaultId != null) {
+            MediaVaultManager.decryptToBytes(vaultId, cacheInRam = true)
+        } else {
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        } ?: return@runCatching null
+
+        decodeRotatedBitmap(rawBytes)?.asImageBitmap()
+    }.getOrNull()
+}
+
+internal fun decodeAvatarBitmap(
+    context: Context,
+    uriString: String
+): Bitmap? = runCatching {
+    val vaultId = MediaVaultManager.extractFileId(uriString)
+    val rawBytes = if (vaultId != null) {
+        MediaVaultManager.decryptToBytes(vaultId, cacheInRam = true)
+    } else {
+        context.contentResolver.openInputStream(Uri.parse(uriString))?.use { it.readBytes() }
+    } ?: return@runCatching null
+    decodeRotatedBitmap(rawBytes)
+}.getOrNull()
+
+private fun decodeRotatedBitmap(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+    var sample = 1
+    while (maxDim / sample > 1024) {
+        sample *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+    val orientation = runCatching {
+        ExifInterface(ByteArrayInputStream(bytes))
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val matrix = Matrix()
+    var needsTransform = false
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> { matrix.postRotate(90f); needsTransform = true }
+        ExifInterface.ORIENTATION_ROTATE_180 -> { matrix.postRotate(180f); needsTransform = true }
+        ExifInterface.ORIENTATION_ROTATE_270 -> { matrix.postRotate(270f); needsTransform = true }
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> { matrix.postScale(-1f, 1f); needsTransform = true }
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> { matrix.postScale(1f, -1f); needsTransform = true }
+    }
+    return if (needsTransform) {
+        runCatching {
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+            if (rotated !== decoded) decoded.recycle()
+            rotated
+        }.getOrDefault(decoded)
+    } else {
+        decoded
+    }
+}
+
+private suspend fun loadAvatarVideoFrame(
+    context: Context,
+    uriString: String,
+    uri: Uri,
+    frameMs: Long
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    val retriever = MediaMetadataRetriever()
+    val vaultDs = MediaVaultManager.openMediaDataSource(uriString)
+    runCatching {
+        if (vaultDs != null) {
+            retriever.setDataSource(vaultDs)
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        val frame = retriever.getFrameAtTime(
+            frameMs * 1000L,
+            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+        ) ?: retriever.frameAtTime
+        frame?.asImageBitmap()
+    }.getOrNull().also {
+        runCatching { vaultDs?.close() }
+        runCatching { retriever.release() }
     }
 }

@@ -38,17 +38,19 @@ class InMemoryContactRepository : ContactRepository {
                         sharedContacts.clear()
                         for (i in 0 until arr.length()) {
                             val obj = arr.getJSONObject(i)
+                            fun cleanStr(key: String): String =
+                                if (obj.isNull(key)) "" else obj.optString(key, "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                             sharedContacts += Contact(
-                                id = obj.optString("id"),
-                                name = obj.optString("name"),
-                                fingerprint = obj.optString("fingerprint"),
+                                id = cleanStr("id"),
+                                name = cleanStr("name"),
+                                fingerprint = cleanStr("fingerprint"),
                                 isOnline = obj.optBoolean("isOnline", false),
                                 isSasVerified = obj.optBoolean("isSasVerified", false),
-                                handle = obj.optString("handle").takeIf { it.isNotBlank() },
-                                bio = obj.optString("bio").takeIf { it.isNotBlank() },
-                                publicIdHex = obj.optString("publicIdHex", ""),
-                                note = obj.optString("note", ""),
-                                avatarUri = obj.optString("avatarUri").takeIf { it.isNotBlank() },
+                                handle = cleanStr("handle").takeIf { it.isNotBlank() },
+                                bio = cleanStr("bio").takeIf { it.isNotBlank() },
+                                publicIdHex = cleanStr("publicIdHex"),
+                                note = cleanStr("note"),
+                                avatarUri = cleanStr("avatarUri").takeIf { it.isNotBlank() },
                                 avatarResId = obj.optInt("avatarResId", 0).takeIf { it != 0 }
                             )
                         }

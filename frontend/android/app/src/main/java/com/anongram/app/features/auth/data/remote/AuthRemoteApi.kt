@@ -131,7 +131,8 @@ object AuthRemoteApi {
                         AccountLookupResult(
                             exists = true,
                             publicId = pid,
-                            handle = obj.optString("handle", "").ifBlank { null }
+                            handle = obj.optString("handle", "").trim()
+                                .takeIf { !obj.isNull("handle") && it.isNotBlank() && !it.equals("null", true) }
                         )
                     )
                 }
@@ -147,12 +148,13 @@ object AuthRemoteApi {
         val targetNorm = rawHandle.lowercase()
         for (i in 0 until hits.length()) {
             val obj = hits.optJSONObject(i) ?: continue
-            val h = obj.optString("handle", "").trim()
+            val h = if (obj.isNull("handle")) "" else obj.optString("handle", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
             if (h.removePrefix("@").equals(targetNorm, ignoreCase = true)) {
+                val pid = if (obj.isNull("publicId")) null else obj.optString("publicId", "").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
                 return@withContext Result.success(
                     AccountLookupResult(
                         exists = true,
-                        publicId = obj.optString("publicId", "").ifBlank { null },
+                        publicId = pid,
                         handle = h.ifBlank { null }
                     )
                 )

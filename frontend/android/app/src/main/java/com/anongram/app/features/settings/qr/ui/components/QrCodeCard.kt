@@ -336,33 +336,38 @@ private fun QrMatrixWithLogo(
         }
         val activeAvatar by ProfileAvatarStore.avatar.collectAsState()
         val profileMeta by ProfileMetaStore.profileFlow.collectAsState()
-        val avatarTitle = profileMeta?.displayName?.takeIf { it.isNotBlank() } ?: "A"
+        val identity = remember {
+            runCatching {
+                com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
+            }.getOrNull()
+        }
+        val avatarTitle = profileMeta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: profileMeta?.username?.removePrefix("@")?.takeIf { it.isNotBlank() }
+            ?: identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
+            ?: "Anon"
+        val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
 
         Box(
             modifier = Modifier
                 .size(badgeSize)
                 .clip(CircleShape)
-                .background(effectiveColor)
+                .background(
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(scheme.accent, effectiveColor.takeIf { it != Color.Black } ?: scheme.accent.copy(alpha = 0.78f))
+                    )
+                )
                 .border(2.5.dp, Color.White, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (activeAvatar !is ProfileAvatar.None) {
-                ProfileAvatarView(
-                    avatar = activeAvatar,
-                    displayName = avatarTitle,
-                    monogramFontSize = (badgeSize.value * 0.36f).sp,
-                    emojiFontSize = (badgeSize.value * 0.48f).sp,
-                    playVideo = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_stat_anongram),
-                    contentDescription = "AnonGram Stealth Logo",
-                    tint = Color.White,
-                    modifier = Modifier.size(badgeSize * 0.53f)
-                )
-            }
+            ProfileAvatarView(
+                avatar = activeAvatar,
+                displayName = avatarTitle,
+                monogramFontSize = (badgeSize.value * 0.40f).sp,
+                emojiFontSize = (badgeSize.value * 0.50f).sp,
+                playVideo = false,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }

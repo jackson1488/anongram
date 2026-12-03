@@ -113,16 +113,17 @@ object MultiAccountStore {
             buildList {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("id")
-                    val name = obj.optString("displayName")
-                    val nick = obj.optString("nickname")
+                    val id = if (obj.isNull("id")) "" else obj.optString("id", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
+                    val name = if (obj.isNull("displayName")) "" else obj.optString("displayName", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
+                    val nick = if (obj.isNull("nickname")) "" else obj.optString("nickname", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
+                    val avatarSpecVal = if (obj.isNull("avatarSpec")) null else obj.optString("avatarSpec", "").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
                     if (id.isNotBlank()) {
                         add(
                             StoredAccountSummary(
                                 id = id,
                                 displayName = name.ifBlank { nick.ifBlank { "Anon" } },
                                 nickname = nick.ifBlank { name.ifBlank { "anon" } },
-                                avatarSpec = obj.optString("avatarSpec").takeIf { it.isNotBlank() }
+                                avatarSpec = avatarSpecVal
                             )
                         )
                     }

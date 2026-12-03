@@ -63,7 +63,17 @@ internal fun ContactListItem(
                 .border(1.dp, scheme.accent.copy(alpha = 0.75f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            if (contact.avatarResId != null) {
+            if (!contact.avatarUri.isNullOrBlank()) {
+                com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                    avatar = com.anongram.app.features.profile.avatar.ProfileAvatar.Photo(
+                        uriString = contact.avatarUri
+                    ),
+                    displayName = contact.name,
+                    monogramFontSize = 15.sp,
+                    playVideo = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else if (contact.avatarResId != null) {
                 Image(
                     painter = painterResource(id = contact.avatarResId),
                     contentDescription = contact.name,

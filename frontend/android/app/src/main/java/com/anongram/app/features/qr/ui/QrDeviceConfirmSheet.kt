@@ -42,6 +42,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,26 +112,59 @@ fun QrDeviceConfirmSheet(
                 .padding(horizontal = 20.dp, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Заголовок устройства с иконкой платформы (компактно по центру / в линию)
+            // Заголовок: аватар пользователя + бейдж платформы нового устройства
+            val ctx = LocalContext.current
+            LaunchedEffect(Unit) {
+                com.anongram.app.features.profile.avatar.ProfileAvatarStore.ensureLoaded(ctx)
+                com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(ctx)
+            }
+            val accountAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
+            val profileMeta by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
+            val avatarTitle = profileMeta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: session.deviceName
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(scheme.accent.copy(alpha = 0.16f))
-                        .border(1.4.dp, scheme.accent, CircleShape),
+                    modifier = Modifier.size(54.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = platformIcon(session.platform),
-                        contentDescription = session.platform,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(scheme.accent.copy(alpha = 0.16f))
+                            .border(1.4.dp, scheme.accent, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                            avatar = accountAvatar,
+                            displayName = avatarTitle,
+                            monogramFontSize = 20.sp,
+                            emojiFontSize = 24.sp,
+                            playVideo = false,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(21.dp)
+                            .clip(CircleShape)
+                            .background(scheme.accent)
+                            .border(1.5.dp, scheme.surface, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = platformIcon(session.platform),
+                            contentDescription = session.platform,
+                            tint = scheme.onAccent,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

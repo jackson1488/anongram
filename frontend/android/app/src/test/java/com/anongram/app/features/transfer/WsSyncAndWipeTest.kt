@@ -141,4 +141,26 @@ class WsSyncAndWipeTest {
         assertEquals(WsFrameCodec.OP_TEXT, f2!!.opcode)
         assertArrayEquals(mediumMsg, f2.payload)
     }
+
+    @Test
+    fun devModeDefaultsAvoidDeprecatedBrokenModelsAndNullHandlesParseCleanly() {
+        val defaults = com.anongram.app.features.settings.dev.data.DevModeState()
+        assertFalse(defaults.aliceModel in com.anongram.app.features.settings.dev.data.DevModeState.DEPRECATED_MODELS)
+        assertFalse(defaults.bobModel in com.anongram.app.features.settings.dev.data.DevModeState.DEPRECATED_MODELS)
+        assertFalse(defaults.groupModel in com.anongram.app.features.settings.dev.data.DevModeState.DEPRECATED_MODELS)
+        assertEquals("DeepSeek-V4-Flash", defaults.aliceModel)
+        assertEquals("qwen3.8-flash", defaults.bobModel)
+
+        val uri = com.anongram.app.features.qr.domain.UniversalQrRouter.buildUserQrPayload(
+            publicKeyHex = "a1b2c3d4e5f607081122334455667788",
+            handle = null,
+            slot10s = 100L
+        )
+        assertFalse("QR payload must never contain null string", uri.contains("null"))
+        val parsed = com.anongram.app.features.qr.domain.UniversalQrRouter.parse(uri)
+        assertTrue(parsed is com.anongram.app.features.qr.domain.QrScanPayload.ContactUser)
+        val userPayload = parsed as com.anongram.app.features.qr.domain.QrScanPayload.ContactUser
+        assertEquals("a1b2c3d4e5f607081122334455667788", userPayload.publicIdHex)
+        assertNull(userPayload.handle)
+    }
 }

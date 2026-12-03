@@ -89,12 +89,39 @@ object ProfileAvatarStore {
     private val _avatar = MutableStateFlow<ProfileAvatar>(ProfileAvatar.None)
     val avatar: StateFlow<ProfileAvatar> = _avatar.asStateFlow()
 
+    @Volatile
     private var loaded = false
 
+    @Volatile
+    private var appContext: Context? = null
+
+    init {
+        ioScope.launch {
+            var wasUnlocked = false
+            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
+                if (unlocked) {
+                    wasUnlocked = true
+                    appContext?.let { ctx ->
+                        reloadFromEncryptedStorage(ctx)
+                    }
+                } else if (wasUnlocked) {
+                    wasUnlocked = false
+                    loaded = false
+                    applyList(emptyList())
+                }
+            }
+        }
+    }
+
     fun ensureLoaded(context: Context) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
         if (loaded) return
         loaded = true
-        val appCtx = context.applicationContext
+        reloadFromEncryptedStorage(appCtx)
+    }
+
+    private fun reloadFromEncryptedStorage(appCtx: Context) {
         val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val dbReady = AnonGramEncryptedDb.isUnlocked()
         val dbRaw = if (dbReady) SecureKvDao.get(DB_KEY_AVATARS_JSON) else null
@@ -112,7 +139,7 @@ object ProfileAvatarStore {
         }
         applyList(list)
 
-        if (dbReady) {
+        if (dbReady && list.isNotEmpty()) {
             ioScope.launch {
                 val encryptedList = encryptPendingAvatars(appCtx, list)
                 if (encryptedList != list || dbRaw.isNullOrBlank()) {

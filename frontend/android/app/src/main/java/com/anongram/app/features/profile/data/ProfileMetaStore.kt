@@ -28,9 +28,14 @@ object ProfileMetaStore {
 
     init {
         ioScope.launch {
+            var wasUnlocked = false
             AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
                 if (unlocked) {
+                    wasUnlocked = true
                     appContext?.let { syncAndMigrate(it) }
+                } else if (wasUnlocked) {
+                    wasUnlocked = false
+                    _profileFlow.value = null
                 }
             }
         }

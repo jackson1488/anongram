@@ -82,13 +82,13 @@ class ContactsViewModel(private val repository: ContactRepository) : ViewModel()
                 if (hits != null) {
                     for (i in 0 until hits.length()) {
                         val o = hits.optJSONObject(i) ?: continue
-                        val pid = o.optString("publicId", "")
+                        val pid = if (o.isNull("publicId")) "" else o.optString("publicId", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                         if (pid.isBlank()) continue
-                        val rawHandle = o.optString("handle", "").trim()
+                        val rawHandle = if (o.isNull("handle")) "" else o.optString("handle", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                         val handle = if (rawHandle.isNotBlank()) {
                             if (rawHandle.startsWith("@")) rawHandle else "@$rawHandle"
                         } else null
-                        val masterKey = o.optString("masterEd25519Hex", "")
+                        val masterKey = if (o.isNull("masterEd25519Hex")) "" else o.optString("masterEd25519Hex", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                         val fp = UniversalQrRouter.formatShortFingerprint(masterKey.ifBlank { pid })
                         val displayName = rawHandle.removePrefix("@")
                             .takeIf { it.isNotBlank() }

@@ -170,7 +170,7 @@ object QrImageRenderer {
             }
         }
 
-        // 4. Фирменный центральный значок со стелс-иконкой приложения
+        // 4. Фирменный центральный бейдж: реальный аватар пользователя или его монограмма
         val cx = qrLeft + qrSize / 2f
         val cy = qrTop + qrSize / 2f
         val badgeRadius = cellSize * 2.8f
@@ -183,24 +183,92 @@ object QrImageRenderer {
         }
         canvas.drawCircle(cx, cy, badgeRadius + 6f, borderPaint)
 
-        // Цветной круг
-        canvas.drawCircle(cx, cy, badgeRadius, qrPaint)
+        com.anongram.app.features.profile.avatar.ProfileAvatarStore.ensureLoaded(context)
+        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+        val activeAvatar = com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
+        val profileMeta = com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.value
+        val identity = runCatching {
+            com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
+        }.getOrNull()
+        val displayTitle = profileMeta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: cleanHandle.takeIf { it.isNotBlank() }
+            ?: "Anon"
 
-        // Стелс-иконка приложения (Cryptographic Shield + Stealth Plane)
-        val stealthIcon = ContextCompat.getDrawable(context, R.drawable.ic_stat_anongram)
-        if (stealthIcon != null) {
-            val iconHalf = (badgeRadius * 0.58f).toInt()
-            stealthIcon.setBounds(
-                (cx - iconHalf).toInt(),
-                (cy - iconHalf).toInt(),
-                (cx + iconHalf).toInt(),
-                (cy + iconHalf).toInt()
-            )
-            stealthIcon.setTint(android.graphics.Color.WHITE)
-            stealthIcon.draw(canvas)
+        val avatarBmp: Bitmap? = when (activeAvatar) {
+            is com.anongram.app.features.profile.avatar.ProfileAvatar.Photo ->
+                com.anongram.app.features.profile.avatar.decodeAvatarBitmap(context, activeAvatar.uriString)
+            is com.anongram.app.features.profile.avatar.ProfileAvatar.Video -> runCatching {
+                val retriever = android.media.MediaMetadataRetriever()
+                val vaultDs = com.anongram.app.features.chats.media.data.MediaVaultManager
+                    .openMediaDataSource(activeAvatar.uriString)
+                try {
+                    if (vaultDs != null) retriever.setDataSource(vaultDs)
+                    else retriever.setDataSource(context, activeAvatar.uri)
+                    retriever.getFrameAtTime(
+                        activeAvatar.thumbnailFrameMs * 1000L,
+                        android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    ) ?: retriever.frameAtTime
+                } finally {
+                    runCatching { vaultDs?.close() }
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+            else -> null
         }
 
-        // 5. Текст @HANDLE
+        if (avatarBmp != null) {
+            canvas.save()
+            val clipPath = android.graphics.Path().apply {
+                addCircle(cx, cy, badgeRadius, android.graphics.Path.Direction.CW)
+            }
+            canvas.clipPath(clipPath)
+            val srcSize = minOf(avatarBmp.width, avatarBmp.height)
+            val srcLeft = (avatarBmp.width - srcSize) / 2
+            val srcTop = (avatarBmp.height - srcSize) / 2
+            val srcRect = android.graphics.Rect(srcLeft, srcTop, srcLeft + srcSize, srcTop + srcSize)
+            val dstRect = RectF(cx - badgeRadius, cy - badgeRadius, cx + badgeRadius, cy + badgeRadius)
+            val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(avatarBmp, srcRect, dstRect, imgPaint)
+            canvas.restore()
+        } else if (activeAvatar is com.anongram.app.features.profile.avatar.ProfileAvatar.Emoji) {
+            val emojiBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    cx - badgeRadius, cy - badgeRadius, cx + badgeRadius, cy + badgeRadius,
+                    activeAvatar.bgStart.toArgb(), activeAvatar.bgEnd.toArgb(),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(cx, cy, badgeRadius, emojiBg)
+            val emojiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textSize = badgeRadius * 0.95f
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = emojiPaint.fontMetrics
+            canvas.drawText(activeAvatar.emoji, cx, cy - (fm.ascent + fm.descent) / 2f, emojiPaint)
+        } else {
+            // Градиент + монограмма профиля пользователя
+            val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = LinearGradient(
+                    cx - badgeRadius, cy - badgeRadius, cx + badgeRadius, cy + badgeRadius,
+                    gradientInts.firstOrNull() ?: effectiveQrColorInt,
+                    gradientInts.lastOrNull() ?: effectiveQrColorInt,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawCircle(cx, cy, badgeRadius, circlePaint)
+            val initial = displayTitle.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "A"
+            val monoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = badgeRadius * 0.92f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.CENTER
+            }
+            val fm = monoPaint.fontMetrics
+            canvas.drawText(initial, cx, cy - (fm.ascent + fm.descent) / 2f, monoPaint)
+        }
+
+        // 5. Текст @HANDLE (или ANONGRAM если handle не задан)
         val textPaint = Paint().apply {
             isAntiAlias = true
             color = effectiveQrColorInt
@@ -209,7 +277,12 @@ object QrImageRenderer {
             textAlign = Paint.Align.CENTER
         }
         val textY = qrTop + qrSize + 98f
-        canvas.drawText("@$cleanHandle", cx, textY, textPaint)
+        val footerLabel = if (cleanHandle.isNotBlank() && !cleanHandle.equals("NULL", true)) {
+            "@$cleanHandle"
+        } else {
+            displayTitle.uppercase()
+        }
+        canvas.drawText(footerLabel, cx, textY, textPaint)
 
         return bitmap
     }

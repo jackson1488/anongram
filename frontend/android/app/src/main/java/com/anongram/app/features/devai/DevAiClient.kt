@@ -226,7 +226,7 @@ object DevAiClient {
                 requestMethod = "POST"
                 doOutput = true
                 connectTimeout = 15_000
-                readTimeout = 90_000
+                readTimeout = 30_000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "text/event-stream")
                 if (customUrl.isNotBlank() && state.customApiKey.isNotBlank()) {
@@ -257,7 +257,7 @@ object DevAiClient {
             conn.disconnect()
         }
 
-        if (streamAttempt.isFailure && !emittedAny) {
+        if (!emittedAny) {
             val fallback = sendChatCompletion(
                 context = context,
                 history = history,
@@ -265,8 +265,6 @@ object DevAiClient {
                 systemPromptOverride = systemPrompt
             ).getOrThrow()
             if (fallback.isNotEmpty()) emit(fallback)
-        } else if (streamAttempt.isFailure && streamAttempt.exceptionOrNull() != null && !emittedAny) {
-            throw streamAttempt.exceptionOrNull()!!
         }
     }.flowOn(Dispatchers.IO)
 

@@ -10,8 +10,8 @@ data class DevModeState(
     val enabled: Boolean = true,
     val selectedModel: String = "DeepSeek-V4-Flash",
     val aliceModel: String = "DeepSeek-V4-Flash",
-    val bobModel: String = "qwen4-max",
-    val groupModel: String = "glm-5.3",
+    val bobModel: String = "qwen3.8-flash",
+    val groupModel: String = "qwen3.8-omni-flash",
     val streamingEnabled: Boolean = true,
     val randomMediaEnabled: Boolean = true,
     val multiVoiceTtsEnabled: Boolean = true,
@@ -22,15 +22,24 @@ data class DevModeState(
     companion object {
         val DEFAULT_MODELS = listOf(
             "DeepSeek-V4-Flash",
-            "gpt-4o-mini",
+            "qwen3.8-flash",
+            "qwen3.8-omni-flash",
+            "deepseek-v4.1-flash",
+            "gemini-4-argon",
+            "deepseek-v4-1-flash",
+            "auto"
+        )
+
+        val DEPRECATED_MODELS = setOf(
             "qwen4-max",
             "glm-5.3",
+            "gpt-4o-mini",
             "deepai-gemini",
             "or-free",
-            "auto",
             "qwen3.8:27b",
             "llama3.1:8b",
-            "glm-4.7-flash"
+            "glm-4.7-flash",
+            "deepseek-v4-flash"
         )
     }
 }
@@ -70,21 +79,50 @@ object DevModeStore {
         synchronized(this) {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val fallbackModel = prefs.getString(KEY_MODEL, "DeepSeek-V4-Flash")
-                ?.takeIf { it.isNotBlank() } ?: "DeepSeek-V4-Flash"
+            fun resolveActive(raw: String?, fallback: String): String {
+                val clean = raw?.trim()?.takeIf { it.isNotBlank() } ?: return fallback
+                return if (clean in DevModeState.DEPRECATED_MODELS) fallback else clean
+            }
+            val customUrl = prefs.getString(KEY_ENDPOINT, "") ?: ""
+            val isRelay = customUrl.isBlank()
+            val fallbackModel = if (isRelay) {
+                resolveActive(prefs.getString(KEY_MODEL, "DeepSeek-V4-Flash"), "DeepSeek-V4-Flash")
+            } else {
+                prefs.getString(KEY_MODEL, "DeepSeek-V4-Flash")?.takeIf { it.isNotBlank() } ?: "DeepSeek-V4-Flash"
+            }
+            val aliceM = if (isRelay) {
+                resolveActive(prefs.getString(KEY_ALICE_MODEL, fallbackModel), fallbackModel)
+            } else {
+                prefs.getString(KEY_ALICE_MODEL, fallbackModel)?.takeIf { it.isNotBlank() } ?: fallbackModel
+            }
+            val bobM = if (isRelay) {
+                resolveActive(prefs.getString(KEY_BOB_MODEL, "qwen3.8-flash"), "qwen3.8-flash")
+            } else {
+                prefs.getString(KEY_BOB_MODEL, "qwen3.8-flash")?.takeIf { it.isNotBlank() } ?: "qwen3.8-flash"
+            }
+            val groupM = if (isRelay) {
+                resolveActive(prefs.getString(KEY_GROUP_MODEL, "qwen3.8-omni-flash"), "qwen3.8-omni-flash")
+            } else {
+                prefs.getString(KEY_GROUP_MODEL, "qwen3.8-omni-flash")?.takeIf { it.isNotBlank() } ?: "qwen3.8-omni-flash"
+            }
+            if (isRelay) {
+                prefs.edit()
+                    .putString(KEY_MODEL, fallbackModel)
+                    .putString(KEY_ALICE_MODEL, aliceM)
+                    .putString(KEY_BOB_MODEL, bobM)
+                    .putString(KEY_GROUP_MODEL, groupM)
+                    .apply()
+            }
             _state.value = DevModeState(
                 enabled = prefs.getBoolean(KEY_ENABLED, true),
                 selectedModel = fallbackModel,
-                aliceModel = prefs.getString(KEY_ALICE_MODEL, fallbackModel)?.takeIf { it.isNotBlank() }
-                    ?: fallbackModel,
-                bobModel = prefs.getString(KEY_BOB_MODEL, "qwen4-max")?.takeIf { it.isNotBlank() }
-                    ?: "qwen4-max",
-                groupModel = prefs.getString(KEY_GROUP_MODEL, "glm-5.3")?.takeIf { it.isNotBlank() }
-                    ?: "glm-5.3",
+                aliceModel = aliceM,
+                bobModel = bobM,
+                groupModel = groupM,
                 streamingEnabled = prefs.getBoolean(KEY_STREAMING, true),
                 randomMediaEnabled = prefs.getBoolean(KEY_RANDOM_MEDIA, true),
                 multiVoiceTtsEnabled = prefs.getBoolean(KEY_MULTI_VOICE, true),
-                customEndpointUrl = prefs.getString(KEY_ENDPOINT, "") ?: "",
+                customEndpointUrl = customUrl,
                 customApiKey = prefs.getString(KEY_API_KEY, "") ?: ""
             )
             initialized = true

@@ -221,8 +221,8 @@ class AuthRepositoryImpl(
 
                 val passport = AuthRemoteApi.fetchPassport(appContext, identity.publicId).getOrNull()
                 if (passport != null) {
-                    val remoteHandle = passport.optString("handle", "").ifBlank { null }
-                    val remoteNick = passport.optString("nickname", "").ifBlank { null }
+                    val remoteHandle = if (passport.isNull("handle")) null else passport.optString("handle", "").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    val remoteNick = if (passport.isNull("nickname")) null else passport.optString("nickname", "").trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
                     identity = identity.copy(
                         handle = remoteHandle ?: identity.handle,
                         nickname = remoteNick ?: remoteHandle ?: identity.nickname
@@ -276,24 +276,26 @@ class AuthRepositoryImpl(
                 newDeviceName = deviceName
             ).getOrElse { return@withContext Result.failure(it) }
 
-            val publicId = resp.optString("publicId", resolvedPublicId)
-            val masterVkHex = resp.optString("masterVkHex", parsedKey?.takeIf { it.length == 64 } ?: "")
-            val handle = resp.optString("handle", "").ifBlank { lookup.handle }
-            val displayName = resp.optString("displayName", resp.optString("nickname", "")).ifBlank {
-                handle ?: "AnonUser"
-            }
-            val bio = resp.optString("bio", "").ifBlank { null }
+            val publicId = resp.optString("publicId", resolvedPublicId).takeIf { !resp.isNull("publicId") && it.isNotBlank() && !it.equals("null", true) } ?: resolvedPublicId
+            val masterVkHex = resp.optString("masterVkHex", "").takeIf { !resp.isNull("masterVkHex") && it.isNotBlank() && !it.equals("null", true) }
+                ?: parsedKey?.takeIf { it.length == 64 } ?: ""
+            val handle = resp.optString("handle", "").trim().takeIf { !resp.isNull("handle") && it.isNotBlank() && !it.equals("null", true) } ?: lookup.handle
+            val displayName = resp.optString("displayName", "").trim().takeIf { !resp.isNull("displayName") && it.isNotBlank() && !it.equals("null", true) }
+                ?: resp.optString("nickname", "").trim().takeIf { !resp.isNull("nickname") && it.isNotBlank() && !it.equals("null", true) }
+                ?: handle
+                ?: "AnonUser"
+            val bio = resp.optString("bio", "").trim().takeIf { !resp.isNull("bio") && it.isNotBlank() && !it.equals("null", true) }
 
             val identity = UserIdentity(
                 publicId = publicId,
                 nickname = displayName,
                 avatarUri = null,
                 masterVkHex = masterVkHex,
-                pqMasterVkHex = resp.optString("pqMasterVkHex", "").ifBlank { null },
+                pqMasterVkHex = resp.optString("pqMasterVkHex", "").takeIf { !resp.isNull("pqMasterVkHex") && it.isNotBlank() && !it.equals("null", true) },
                 handle = handle,
                 deviceRole = DeviceRole.LINKED,
                 deviceIdHex = deviceIdHex,
-                mldsaVkBase64 = resp.optString("mldsaVkBase64", "").ifBlank { null }
+                mldsaVkBase64 = resp.optString("mldsaVkBase64", "").takeIf { !resp.isNull("mldsaVkBase64") && it.isNotBlank() && !it.equals("null", true) }
             )
 
             AnonGramEncryptedDb.ensureOpenWithoutPasscode(appContext)

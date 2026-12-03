@@ -305,6 +305,15 @@ object DevAiChatEngine {
                 }
             }
             if (sb.isNotEmpty()) return sb.toString().trim()
+            if (DevModeStore.state.value.customEndpointUrl.isBlank() && model != "DeepSeek-V4-Flash") {
+                val rescue = DevAiClient.sendChatCompletion(
+                    context = context,
+                    history = history,
+                    modelOverride = "DeepSeek-V4-Flash",
+                    systemPromptOverride = systemPrompt
+                )
+                rescue.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+            }
             val err = res.exceptionOrNull()
             return fallbackHint(model, err?.localizedMessage)
         } else {
@@ -314,6 +323,15 @@ object DevAiChatEngine {
                 modelOverride = model,
                 systemPromptOverride = systemPrompt
             )
+            if (res.isFailure && DevModeStore.state.value.customEndpointUrl.isBlank() && model != "DeepSeek-V4-Flash") {
+                val rescue = DevAiClient.sendChatCompletion(
+                    context = context,
+                    history = history,
+                    modelOverride = "DeepSeek-V4-Flash",
+                    systemPromptOverride = systemPrompt
+                )
+                rescue.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+            }
             return res.getOrElse { err -> fallbackHint(model, err.localizedMessage) }
         }
     }
