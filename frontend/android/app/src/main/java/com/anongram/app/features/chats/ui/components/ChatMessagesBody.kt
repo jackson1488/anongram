@@ -195,6 +195,7 @@ internal fun ChatMessagesBody(
                 },
                 onEmptyAreaTap = { audioController.stopVideoCircle() },
                 onPlayVoice = { targetMsg ->
+                    viewModel.markVoiceListened(targetMsg.id)
                     val (voiceTracks, current) = buildVoiceQueue(state.messages, targetMsg, session.title, session.id)
                     if (current != null) {
                         audioController.playVoiceSequence(voiceTracks, current)

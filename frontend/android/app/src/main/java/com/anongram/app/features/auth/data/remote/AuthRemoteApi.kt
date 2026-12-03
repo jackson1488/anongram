@@ -415,6 +415,49 @@ object AuthRemoteApi {
         postJson(context, "/api/v1/device-link/ack", body).map { Unit }
     }
 
+    suspend fun uploadTransferChunk(
+        context: Context,
+        sessionId: String,
+        publicId: String,
+        seq: Long,
+        kind: String,
+        isFinal: Boolean,
+        encryptedChunkB64: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("seq", seq)
+            put("kind", kind)
+            put("isFinal", isFinal)
+            put("encryptedChunkB64", encryptedChunkB64)
+        }
+        postJson(context, "/api/v1/device-link/chunk/${urlEncode(sessionId)}", body)
+    }
+
+    suspend fun fetchTransferChunks(
+        context: Context,
+        sessionId: String,
+        afterSeq: Long = -1L,
+        limit: Int = 6
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        getJson(
+            context,
+            "/api/v1/device-link/chunks/${urlEncode(sessionId)}?afterSeq=$afterSeq&limit=$limit"
+        )
+    }
+
+    suspend fun ackTransferChunks(
+        context: Context,
+        sessionId: String,
+        upToSeq: Long
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("sessionId", sessionId)
+            put("upToSeq", upToSeq)
+        }
+        postJson(context, "/api/v1/device-link/chunk-ack", body).map { Unit }
+    }
+
     suspend fun revokeDevice(
         context: Context,
         publicId: String,

@@ -174,6 +174,7 @@ object UniversalQrRouter {
         val platform = json.optString("platform", inferPlatformFromName(deviceName))
         val appVersion = json.optString("appVersion", "")
         val expiresAt = json.optLong("expiresAt", 0L)
+        val localRegion = ClientOnlyRegionResolver.resolveLocalOnlyRegion(context)
 
         return ResolvedQrTarget.DeviceLink(
             VerifiedDeviceSession(
@@ -183,9 +184,9 @@ object UniversalQrRouter {
                 appVersion = appVersion,
                 expiresAtSec = expiresAt,
                 mitmStatus = mitm,
-                approxLocationLabel = "",
-                approxLat = 0.0,
-                approxLon = 0.0
+                approxLocationLabel = localRegion.label,
+                approxLat = localRegion.lat,
+                approxLon = localRegion.lon
             )
         )
     }

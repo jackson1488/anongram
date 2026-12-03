@@ -84,6 +84,29 @@ class ChatMessagesViewModel(
                 )
             }
         }
+        viewModelScope.launch {
+            repository.updatesFlow.collect { updatedSessionId ->
+                if (updatedSessionId == sessionId) {
+                    val refreshed = repository.loadMessages(sessionId)
+                    _uiState.update { s ->
+                        if (s.messages != refreshed) s.copy(messages = refreshed) else s
+                    }
+                }
+            }
+        }
+    }
+
+    fun markVoiceListened(messageId: String) {
+        viewModelScope.launch {
+            val target = _uiState.value.messages.firstOrNull { it.id == messageId } ?: return@launch
+            val voice = target.attachment as? MessageAttachment.Voice ?: return@launch
+            if (voice.isVoiceListened) return@launch
+            val updatedMsg = target.copy(attachment = voice.copy(isVoiceListened = true))
+            _uiState.update { s ->
+                s.copy(messages = s.messages.map { if (it.id == messageId) updatedMsg else it })
+            }
+            repository.updateMessage(sessionId, updatedMsg)
+        }
     }
 
     fun refreshMessages() {
@@ -271,27 +294,72 @@ class ChatMessagesViewModel(
         delay(220)
         setStatus(messageId, MessageStatus.SENT)
 
-        // В Dev Mode живой AI-ассистент и генератор медиатестов отвечают только в чате `dev_ai`
-        if (sessionId == DevAiChatEngine.DEV_AI_SESSION_ID && DevModeStore.isEnabled()) {
+        // В Dev Mode живые AI-боты (Алиса, Боб и их группа) отвечают с потоковым выводом и медиа
+        if (DevAiChatEngine.isDevSession(sessionId) && DevModeStore.isEnabled()) {
             val appCtx = DevModeStore.getAppContextOrNull() ?: return
             setStatus(messageId, MessageStatus.READ)
-            _uiState.update { it.copy(isPeerTyping = true, peerActivity = "думает…") }
-            val aiReplies = DevAiChatEngine.respondToMessages(appCtx, _uiState.value.messages)
-            for (reply in aiReplies) {
-                repository.addMessage(sessionId, reply)
-                chatsRepository.updateLastMessage(
-                    sessionId = sessionId,
-                    preview = reply.text,
-                    epochMs = reply.epochMs,
-                    attachment = reply.attachment
-                )
-            }
+            _uiState.update { it.copy(isPeerTyping = true, peerActivity = "печатает…") }
+            var activeDraftId: String? = null
+            val committedCount = intArrayOf(0)
+
+            DevAiChatEngine.streamResponse(
+                context = appCtx,
+                sessionId = sessionId,
+                conversation = _uiState.value.messages,
+                onStreamingMessage = { draft ->
+                    _uiState.update { s ->
+                        val base = if (activeDraftId != null) {
+                            s.messages.filterNot { it.id == activeDraftId }
+                        } else {
+                            s.messages
+                        }
+                        activeDraftId = draft.id
+                        s.copy(
+                            isPeerTyping = true,
+                            peerActivity = "печатает…",
+                            messages = base + draft
+                        )
+                    }
+                },
+                onCommitMessage = { finalMsg ->
+                    val dropDraftId = activeDraftId
+                    activeDraftId = null
+                    committedCount[0] = committedCount[0] + 1
+                    _uiState.update { s ->
+                        val withoutDraft = if (dropDraftId != null) {
+                            s.messages.filterNot { it.id == dropDraftId }
+                        } else {
+                            s.messages
+                        }
+                        val nextMsgs = if (withoutDraft.any { it.id == finalMsg.id }) {
+                            withoutDraft.map { if (it.id == finalMsg.id) finalMsg else it }
+                        } else {
+                            withoutDraft + finalMsg
+                        }
+                        s.copy(
+                            messages = nextMsgs,
+                            unreadBadge = s.unreadBadge + 1
+                        )
+                    }
+                    repository.addMessage(sessionId, finalMsg)
+                    chatsRepository.updateLastMessage(
+                        sessionId = sessionId,
+                        preview = finalMsg.text,
+                        epochMs = finalMsg.epochMs,
+                        attachment = finalMsg.attachment
+                    )
+                }
+            )
             _uiState.update { s ->
+                val cleaned = if (activeDraftId != null) {
+                    s.messages.filterNot { it.id == activeDraftId }
+                } else {
+                    s.messages
+                }
                 s.copy(
                     isPeerTyping = false,
                     peerActivity = null,
-                    messages = s.messages + aiReplies,
-                    unreadBadge = s.unreadBadge + aiReplies.size
+                    messages = cleaned
                 )
             }
         }
@@ -1344,7 +1412,8 @@ class ChatMessagesViewModel(
                 val voice = MessageAttachment.Voice(
                     durationLabel = result.durationLabel,
                     waveform = result.waveform,
-                    uri = result.file.absolutePath
+                    uri = result.file.absolutePath,
+                    isVoiceListened = true
                 )
                 if (_uiState.value.editing?.attachment is MessageAttachment.Voice) {
                     replaceEditingAttachment(voice)
@@ -1554,21 +1623,14 @@ class ChatMessagesViewModel(
                 val attachment = MessageAttachment.Voice(
                     durationLabel = result.durationLabel,
                     waveform = result.waveform,
-                    uri = result.file.absolutePath
+                    uri = result.file.absolutePath,
+                    isVoiceListened = true
                 )
                 if (_uiState.value.editing?.attachment is MessageAttachment.Voice) {
                     replaceEditingAttachment(attachment)
                 } else {
                     sendAttachment(attachment)
                 }
-            }
-        } else {
-            if (recording.elapsedTenths >= 2) {
-                val attachment = MessageAttachment.VideoCircle(
-                    durationLabel = recording.durationLabel,
-                    colorSeed = Random.nextInt(0, 5)
-                )
-                sendAttachment(attachment)
             }
         }
     }

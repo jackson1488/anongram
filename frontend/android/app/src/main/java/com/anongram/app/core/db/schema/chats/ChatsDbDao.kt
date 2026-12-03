@@ -11,6 +11,9 @@ import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.chats.messages.domain.matchesQuery
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,6 +35,21 @@ data class PersistedChatMeta(
  * DAO для зашифрованных таблиц `chats` и `messages` в `anongram.db`.
  */
 object ChatsDbDao {
+
+    private val _chatUpdatesFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    val chatUpdatesFlow: SharedFlow<String> = _chatUpdatesFlow.asSharedFlow()
+
+    private val _chatMetaUpdatesFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+    val chatMetaUpdatesFlow: SharedFlow<Unit> = _chatMetaUpdatesFlow.asSharedFlow()
+
+    fun notifyChatUpdated(chatId: String) {
+        _chatUpdatesFlow.tryEmit(chatId)
+        _chatMetaUpdatesFlow.tryEmit(Unit)
+    }
+
+    fun notifyChatMetaUpdated() {
+        _chatMetaUpdatesFlow.tryEmit(Unit)
+    }
 
     fun hasMessages(chatId: String): Boolean {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
@@ -81,6 +99,7 @@ object ChatsDbDao {
             } finally {
                 db.endTransaction()
             }
+            _chatUpdatesFlow.tryEmit(chatId)
         }
     }
 
@@ -98,6 +117,7 @@ object ChatsDbDao {
             } finally {
                 db.endTransaction()
             }
+            _chatUpdatesFlow.tryEmit(chatId)
         }
     }
 
@@ -149,6 +169,15 @@ object ChatsDbDao {
         }
     }
 
+    fun deleteChatMeta(chatId: String) {
+        clearChatMessages(chatId)
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            db.delete("chats", "chat_id = ?", arrayOf(chatId))
+            _chatMetaUpdatesFlow.tryEmit(Unit)
+        }
+    }
+
     fun markAllRead(chatId: String) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
@@ -181,6 +210,7 @@ object ChatsDbDao {
                 put("updated_at", System.currentTimeMillis())
             }
             db.insert("chats", SQLiteDatabase.CONFLICT_REPLACE, cv)
+            _chatMetaUpdatesFlow.tryEmit(Unit)
         }
     }
 
@@ -266,11 +296,11 @@ object ChatsDbDao {
             })
         }
         msg.attachment?.let { att ->
-            put("attachment", encodeAttachment(att))
+            put("attachment", encodeAttachmentJson(att))
         }
     }.toString()
 
-    private fun encodeAttachment(att: MessageAttachment): JSONObject = when (att) {
+    fun encodeAttachmentJson(att: MessageAttachment): JSONObject = when (att) {
         is MessageAttachment.Photo -> JSONObject().apply {
             put("type", "photo")
             put("label", att.label)
@@ -309,6 +339,7 @@ object ChatsDbDao {
             put("durationLabel", att.durationLabel)
             put("waveform", JSONArray(att.waveform))
             att.uri?.let { put("uri", it) }
+            put("isVoiceListened", att.isVoiceListened)
         }
         is MessageAttachment.VideoCircle -> JSONObject().apply {
             put("type", "video_circle")
@@ -380,7 +411,7 @@ object ChatsDbDao {
                 description = o.optString("description")
             )
         }
-        val att = obj?.optJSONObject("attachment")?.let { decodeAttachment(it) }
+        val att = obj?.optJSONObject("attachment")?.let { decodeAttachmentJson(it) }
         return ChatMessage(
             id = id,
             direction = dir,
@@ -399,7 +430,7 @@ object ChatsDbDao {
         )
     }
 
-    private fun decodeAttachment(o: JSONObject): MessageAttachment? = when (o.optString("type")) {
+    fun decodeAttachmentJson(o: JSONObject): MessageAttachment? = when (o.optString("type")) {
         "photo" -> MessageAttachment.Photo(
             label = o.optString("label"),
             colorSeed = o.optInt("colorSeed", 0),
@@ -436,7 +467,8 @@ object ChatsDbDao {
             MessageAttachment.Voice(
                 durationLabel = o.optString("durationLabel", "0:05"),
                 waveform = List(arr.length()) { arr.optInt(it, 6) },
-                uri = o.optString("uri", "").ifEmpty { null }
+                uri = o.optString("uri", "").ifEmpty { null },
+                isVoiceListened = o.optBoolean("isVoiceListened", false)
             )
         }
         "video_circle" -> MessageAttachment.VideoCircle(

@@ -94,6 +94,18 @@ impl Db {
                 expires_at INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS device_link_chunks (
+                session_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                chunk_path TEXT NOT NULL,
+                is_final INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                PRIMARY KEY(session_id, seq)
+            );
+            CREATE INDEX IF NOT EXISTS idx_device_link_chunks_exp ON device_link_chunks(expires_at);
+
             CREATE TABLE IF NOT EXISTS offline_envelopes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 recipient_id TEXT NOT NULL,
@@ -209,6 +221,23 @@ impl Db {
             drop(stmt);
 
             let mut paths = Vec::new();
+            let mut chunk_stmt = conn.prepare(
+                "SELECT chunk_path FROM device_link_chunks WHERE expires_at < ?1",
+            )?;
+            let expired_chunks: Vec<String> = chunk_stmt
+                .query_map(params![now], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(chunk_stmt);
+            for cp in expired_chunks {
+                if !cp.is_empty() {
+                    paths.push(cp);
+                }
+            }
+            let _ = conn.execute(
+                "DELETE FROM device_link_chunks WHERE expires_at < ?1",
+                params![now],
+            );
+
             for (sid, path_opt) in &expired_sessions {
                 if let Some(p) = path_opt {
                     if !p.is_empty() {

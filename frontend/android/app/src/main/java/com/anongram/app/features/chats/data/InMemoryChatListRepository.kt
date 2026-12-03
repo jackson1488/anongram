@@ -1,5 +1,8 @@
 package com.anongram.app.features.chats.data
 
+import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.core.db.schema.chats.ChatsDbDao
+import com.anongram.app.core.db.schema.chats.PersistedChatMeta
 import com.anongram.app.features.chats.common.ChatSecurityTier
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.direct.DirectChatSession
@@ -22,8 +25,9 @@ const val DEV_TEST_DATA_ENABLED = false
 
 /**
  * Хранилище чат-сессий:
- * - В продакшен-режиме содержит только «Избранное» (`0`) и реальные чаты пользователя (без фейковых моков);
- * - При активном [DevModeStore] динамически добавляет живой AI-чат `AnonGram AI (Dev)`.
+ * - Загружает и сохраняет реальные и перенесённые чаты в шифрованную `anongram.db` (`chats`);
+ * - Автоматически подхватывает потоковые обновления из [ChatsDbDao] при E2EE-переносе;
+ * - При активном [DevModeStore] поддерживает 3 живых AI-чата: Алиса, Боб и совместную группу Алиса + Боб.
  */
 class InMemoryChatListRepository(
     private val messagesRepository: ChatMessagesRepository? = null
@@ -48,48 +52,192 @@ class InMemoryChatListRepository(
     override val sessionsFlow: StateFlow<List<IChatSession>> = _sessionsFlow.asStateFlow()
 
     init {
-        syncDevAiSession(DevModeStore.state.value.enabled, DevModeStore.state.value.selectedModel)
+        hydrateFromDbLocked()
+        syncDevAiSessions(DevModeStore.state.value.enabled)
         scope.launch {
             DevModeStore.state.collect { devState ->
-                syncDevAiSession(devState.enabled, devState.selectedModel)
+                syncDevAiSessions(devState.enabled, devState.aliceModel, devState.bobModel, devState.groupModel)
+            }
+        }
+        scope.launch {
+            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
+                if (unlocked) {
+                    hydrateFromDbLocked()
+                    syncDevAiSessions(DevModeStore.state.value.enabled)
+                }
+            }
+        }
+        scope.launch {
+            ChatsDbDao.chatMetaUpdatesFlow.collect {
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    hydrateFromDbLocked()
+                    syncDevAiSessions(DevModeStore.state.value.enabled)
+                }
+            }
+        }
+        scope.launch {
+            ChatsDbDao.chatUpdatesFlow.collect { chatId ->
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    hydrateSingleChatFromDbLocked(chatId)
+                }
             }
         }
     }
 
-    private fun syncDevAiSession(enabled: Boolean, modelName: String) {
+    private fun hydrateFromDbLocked() {
+        if (!AnonGramEncryptedDb.isUnlocked()) return
+        val dbMeta = ChatsDbDao.loadAllChatMeta()
+        if (dbMeta.isEmpty()) return
+        var changed = false
         synchronized(sessions) {
-            val idx = sessions.indexOfFirst { it.id == DevAiChatEngine.DEV_AI_SESSION_ID }
-            if (enabled) {
-                if (idx < 0) {
-                    val savedCount = if (sessions.firstOrNull()?.id == "0") 1 else 0
-                    sessions.add(
-                        savedCount,
-                        DirectChatSession(
-                            id = DevAiChatEngine.DEV_AI_SESSION_ID,
-                            title = DevAiChatEngine.DEV_AI_TITLE,
-                            fingerprint = DevAiChatEngine.DEV_AI_FINGERPRINT,
-                            lastMessagePreview = "Модель: $modelName • можно просить 10/100 фото, видео, гео",
-                            lastMessageEpochMs = System.currentTimeMillis(),
-                            isPinned = true,
-                            isOnline = true
-                        )
-                    )
+            for ((cid, meta) in dbMeta) {
+                if (meta.isDeleted) {
+                    if (cid != "0" && sessions.removeAll { it.id == cid }) changed = true
+                    continue
                 }
-            } else if (idx >= 0) {
-                sessions.removeAt(idx)
+                val hydrated = metaToSession(meta)
+                val idx = sessions.indexOfFirst { it.id == cid }
+                if (idx >= 0) {
+                    val cur = sessions[idx]
+                    if (hydrated.lastMessageEpochMs > cur.lastMessageEpochMs ||
+                        (hydrated.lastMessagePreview.isNotBlank() && cur.lastMessagePreview.isBlank()) ||
+                        hydrated.isPinned != cur.isPinned ||
+                        hydrated.isArchived != cur.isArchived
+                    ) {
+                        sessions[idx] = hydrated
+                        changed = true
+                    }
+                } else {
+                    sessions.add(hydrated)
+                    changed = true
+                }
             }
+            if (changed) {
+                sortSessionsLocked()
+                _sessionsFlow.value = sessions.toList()
+            }
+        }
+    }
+
+    private fun hydrateSingleChatFromDbLocked(chatId: String) {
+        if (!AnonGramEncryptedDb.isUnlocked()) return
+        val meta = ChatsDbDao.loadAllChatMeta()[chatId]
+        val latest = ChatsDbDao.loadMessages(chatId, 1500).lastOrNull()
+        synchronized(sessions) {
+            val idx = sessions.indexOfFirst { it.id == chatId }
+            if (idx >= 0) {
+                val base = sessions[idx]
+                val updated = if (latest != null) {
+                    base.withLastMessage(
+                        latest.text.ifBlank { attachmentPreview(latest.attachment) },
+                        latest.epochMs,
+                        latest.attachment
+                    )
+                } else if (meta != null) {
+                    metaToSession(meta)
+                } else {
+                    base
+                }
+                if (updated != base) {
+                    sessions[idx] = updated
+                    sortSessionsLocked()
+                    _sessionsFlow.value = sessions.toList()
+                }
+            } else if (meta != null && !meta.isDeleted) {
+                val created = if (latest != null) {
+                    metaToSession(meta).withLastMessage(
+                        latest.text.ifBlank { attachmentPreview(latest.attachment) },
+                        latest.epochMs,
+                        latest.attachment
+                    )
+                } else {
+                    metaToSession(meta)
+                }
+                sessions.add(created)
+                sortSessionsLocked()
+                _sessionsFlow.value = sessions.toList()
+            }
+        }
+    }
+
+    private fun syncDevAiSessions(
+        enabled: Boolean,
+        aliceModel: String = DevModeStore.state.value.aliceModel,
+        bobModel: String = DevModeStore.state.value.bobModel,
+        groupModel: String = DevModeStore.state.value.groupModel
+    ) {
+        synchronized(sessions) {
+            if (enabled) {
+                val savedOffset = if (sessions.firstOrNull()?.id == "0") 1 else 0
+                DevAiChatEngine.DEV_PRESETS.forEachIndexed { offset, preset ->
+                    val idx = sessions.indexOfFirst { it.id == preset.id }
+                    val modelTag = when (preset.botKey) {
+                        "bob" -> bobModel
+                        "group" -> "$aliceModel + $bobModel"
+                        else -> aliceModel
+                    }
+                    if (idx < 0) {
+                        val dbMeta = if (AnonGramEncryptedDb.isUnlocked()) ChatsDbDao.loadAllChatMeta()[preset.id] else null
+                        val defaultPreview = when (preset.botKey) {
+                            "group" -> "Алиса ($aliceModel) + Боб ($bobModel)"
+                            else -> "Модель: $modelTag • потоковый AI + голос + медиа"
+                        }
+                        val created: IChatSession = if (dbMeta != null && !dbMeta.isDeleted) {
+                            metaToSession(dbMeta)
+                        } else if (preset.isGroup) {
+                            GroupChatSession(
+                                id = preset.id,
+                                title = preset.title,
+                                fingerprint = preset.fingerprint,
+                                lastMessagePreview = defaultPreview,
+                                lastMessageEpochMs = System.currentTimeMillis(),
+                                isPinned = true,
+                                tier = ChatSecurityTier.STANDARD,
+                                memberCount = preset.memberCount
+                            )
+                        } else {
+                            DirectChatSession(
+                                id = preset.id,
+                                title = preset.title,
+                                fingerprint = preset.fingerprint,
+                                lastMessagePreview = defaultPreview,
+                                lastMessageEpochMs = System.currentTimeMillis(),
+                                isPinned = true,
+                                isOnline = true
+                            )
+                        }
+                        sessions.add((savedOffset + offset).coerceAtMost(sessions.size), created)
+                        if (AnonGramEncryptedDb.isUnlocked() && dbMeta == null) {
+                            persistSessionMeta(created)
+                        }
+                    }
+                }
+            } else {
+                sessions.removeAll { DevAiChatEngine.isDevSession(it.id) }
+            }
+            sortSessionsLocked()
             _sessionsFlow.value = sessions.toList()
         }
     }
 
     private fun notifyChanged() {
         synchronized(sessions) {
+            sortSessionsLocked()
             _sessionsFlow.value = sessions.toList()
         }
     }
 
+    private fun sortSessionsLocked() {
+        sessions.sortWith(
+            compareByDescending<IChatSession> { it.id == "0" }
+                .thenByDescending { it.isPinned }
+                .thenByDescending { it.lastMessageEpochMs }
+        )
+    }
+
     override suspend fun loadSessions(): List<IChatSession> {
-        syncDevAiSession(DevModeStore.state.value.enabled, DevModeStore.state.value.selectedModel)
+        hydrateFromDbLocked()
+        syncDevAiSessions(DevModeStore.state.value.enabled)
         if (messagesRepository != null) {
             syncWithMessages(messagesRepository)
         }
@@ -103,11 +251,16 @@ class InMemoryChatListRepository(
             val msgs = repo.loadMessages(session.id)
             if (msgs.isNotEmpty()) {
                 val last = msgs.last()
-                val updated = session.withLastMessage(last.text, last.epochMs, last.attachment)
+                val updated = session.withLastMessage(
+                    last.text.ifBlank { attachmentPreview(last.attachment) },
+                    last.epochMs,
+                    last.attachment
+                )
                 synchronized(sessions) {
                     val idx = sessions.indexOfFirst { it.id == session.id }
                     if (idx >= 0 && sessions[idx] != updated) {
                         sessions[idx] = updated
+                        persistSessionMeta(updated)
                         changed = true
                     }
                 }
@@ -125,9 +278,9 @@ class InMemoryChatListRepository(
                 val currentlyPinnedCount = sessions.count { it.isPinned && it.id !in sessionIds }
                 val allowedCount = (10 - currentlyPinnedCount).coerceAtLeast(0)
                 val allowedToPin = sessionIds.take(allowedCount).toSet()
-                mutateAll(allowedToPin) { it.withPinned(true) }
+                mutateAll(allowedToPin) { it.withPinned(true).also(::persistSessionMeta) }
             } else {
-                mutateAll(sessionIds) { it.withPinned(false) }
+                mutateAll(sessionIds) { it.withPinned(false).also(::persistSessionMeta) }
             }
         }
         notifyChanged()
@@ -139,7 +292,7 @@ class InMemoryChatListRepository(
         untilEpochMs: Long?
     ): List<IChatSession> {
         synchronized(sessions) {
-            mutateAll(sessionIds) { it.withMutedUntil(untilEpochMs) }
+            mutateAll(sessionIds) { it.withMutedUntil(untilEpochMs).also(::persistSessionMeta) }
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
@@ -150,7 +303,7 @@ class InMemoryChatListRepository(
         archived: Boolean
     ): List<IChatSession> {
         synchronized(sessions) {
-            mutateAll(sessionIds) { it.withArchived(archived) }
+            mutateAll(sessionIds) { it.withArchived(archived).also(::persistSessionMeta) }
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
@@ -159,12 +312,14 @@ class InMemoryChatListRepository(
     override suspend fun markAsRead(sessionIds: Collection<String>): List<IChatSession> {
         synchronized(sessions) {
             mutateAll(sessionIds) {
-                when (it) {
+                val next = when (it) {
                     is DirectChatSession -> it.copy(unreadCount = 0)
                     is GroupChatSession -> it.copy(unreadCount = 0)
                     is OtpBurnChatSession -> it.copy(unreadCount = 0)
                     else -> it
                 }
+                persistSessionMeta(next)
+                next
             }
         }
         notifyChanged()
@@ -176,7 +331,7 @@ class InMemoryChatListRepository(
         forEveryone: Boolean
     ): List<IChatSession> {
         synchronized(sessions) {
-            mutateAll(sessionIds) { it.withHistoryCleared() }
+            mutateAll(sessionIds) { it.withHistoryCleared().also(::persistSessionMeta) }
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
@@ -188,6 +343,11 @@ class InMemoryChatListRepository(
     ): List<IChatSession> {
         synchronized(sessions) {
             sessions.removeAll { it.id in sessionIds && it.id != "0" }
+            if (AnonGramEncryptedDb.isUnlocked()) {
+                sessionIds.filter { it != "0" }.forEach { cid ->
+                    ChatsDbDao.deleteChatMeta(cid)
+                }
+            }
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
@@ -205,6 +365,7 @@ class InMemoryChatListRepository(
                 lastMessagePreview = "",
                 lastMessageEpochMs = System.currentTimeMillis()
             )
+            persistSessionMeta(created)
             val pinnedCount = sessions.count { it.isPinned }
             sessions.add(pinnedCount, created)
             notifyChanged()
@@ -242,17 +403,101 @@ class InMemoryChatListRepository(
             val index = sessions.indexOfFirst { it.id == sessionId }
             if (index >= 0) {
                 val current = sessions[index]
-                val updated = current.withLastMessage(preview, epochMs, attachment)
-                sessions.removeAt(index)
-                if (updated.isPinned) {
-                    sessions.add(0, updated)
-                } else {
-                    val pinnedCount = sessions.count { it.isPinned }
-                    sessions.add(pinnedCount, updated)
-                }
+                val effectivePreview = preview.ifBlank { attachmentPreview(attachment) }
+                val updated = current.withLastMessage(effectivePreview, epochMs, attachment)
+                sessions[index] = updated
+                persistSessionMeta(updated)
             }
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
+    }
+
+    private fun persistSessionMeta(session: IChatSession) {
+        if (!AnonGramEncryptedDb.isUnlocked()) return
+        val type = when (session) {
+            is OtpBurnChatSession -> "otp"
+            is GroupChatSession -> if (session.tier == ChatSecurityTier.POST_QUANTUM) "group_pq" else "group"
+            else -> if (session.tier == ChatSecurityTier.POST_QUANTUM) "secret" else "direct"
+        }
+        ChatsDbDao.upsertChatMeta(
+            PersistedChatMeta(
+                chatId = session.id,
+                title = session.title,
+                chatType = type,
+                fingerprint = session.fingerprint,
+                lastPreview = session.lastMessagePreview,
+                lastTs = session.lastMessageEpochMs,
+                unreadCount = session.unreadCount,
+                isPinned = session.isPinned,
+                isArchived = session.isArchived,
+                mutedUntilMs = session.mutedUntil,
+                isDeleted = false
+            )
+        )
+    }
+
+    private fun metaToSession(meta: PersistedChatMeta): IChatSession {
+        val t = meta.chatType.trim().lowercase()
+        val isDev = DevAiChatEngine.isDevSession(meta.chatId)
+        return when {
+            t == "otp" || t == "otp_pad" -> OtpBurnChatSession(
+                id = meta.chatId,
+                title = meta.title,
+                fingerprint = meta.fingerprint,
+                lastMessagePreview = meta.lastPreview,
+                lastMessageEpochMs = meta.lastTs,
+                unreadCount = meta.unreadCount,
+                isPinned = meta.isPinned,
+                isArchived = meta.isArchived,
+                mutedUntil = meta.mutedUntilMs,
+                pagesLeft = 64
+            )
+            t == "group" || t == "group_pq" -> GroupChatSession(
+                id = meta.chatId,
+                title = meta.title,
+                fingerprint = meta.fingerprint,
+                lastMessagePreview = meta.lastPreview,
+                lastMessageEpochMs = meta.lastTs,
+                unreadCount = meta.unreadCount,
+                isPinned = meta.isPinned,
+                isArchived = meta.isArchived,
+                tier = if (t == "group_pq") ChatSecurityTier.POST_QUANTUM else ChatSecurityTier.STANDARD,
+                mutedUntil = meta.mutedUntilMs,
+                memberCount = if (isDev) 3 else 4
+            )
+            else -> DirectChatSession(
+                id = meta.chatId,
+                title = meta.title.ifBlank { if (meta.chatId == "0") "Избранное" else "Чат" },
+                fingerprint = meta.fingerprint,
+                lastMessagePreview = meta.lastPreview,
+                lastMessageEpochMs = meta.lastTs,
+                unreadCount = meta.unreadCount,
+                isPinned = meta.isPinned,
+                isOnline = isDev,
+                isArchived = meta.isArchived,
+                tier = if (t == "secret" || t == "post_quantum" || t == "pq") {
+                    ChatSecurityTier.POST_QUANTUM
+                } else {
+                    ChatSecurityTier.STANDARD
+                },
+                mutedUntil = meta.mutedUntilMs
+            )
+        }
+    }
+
+    private fun attachmentPreview(att: MessageAttachment?): String = when (att) {
+        is MessageAttachment.Photo -> if (att.isVideo) "Видео" else "Фото"
+        is MessageAttachment.MediaAlbum -> "Альбом (${att.items.size})"
+        is MessageAttachment.Voice -> "Голосовое сообщение"
+        is MessageAttachment.VideoCircle -> "Видеосообщение"
+        is MessageAttachment.File -> att.name
+        is MessageAttachment.FileGroup -> "Файлы (${att.items.size})"
+        is MessageAttachment.Music -> "${att.artist} — ${att.title}"
+        is MessageAttachment.MusicGroup -> "Треки (${att.items.size})"
+        is MessageAttachment.Contact -> att.name
+        is MessageAttachment.Geo -> "Геолокация"
+        is MessageAttachment.Sticker -> att.symbol
+        null -> ""
     }
 }

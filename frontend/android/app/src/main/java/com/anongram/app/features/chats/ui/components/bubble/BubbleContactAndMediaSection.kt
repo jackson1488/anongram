@@ -566,12 +566,26 @@ internal fun ChatVoiceSection(
                         playerState?.positionLabel ?: attachment.durationLabel
                     else -> attachment.durationLabel
                 }
-                Text(
-                    text = "$displayedTime •",
-                    color = timeColor,
-                    fontSize = 11.5.sp,
-                    maxLines = 1
-                )
+                val showUnlistenedDot = isIncoming && !attachment.isVoiceListened
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = displayedTime,
+                        color = timeColor,
+                        fontSize = 11.5.sp,
+                        maxLines = 1
+                    )
+                    if (showUnlistenedDot) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.width(8.dp))
@@ -731,8 +745,13 @@ internal fun ChatVideoCircleSection(
     val currentSizePx = with(density) { currentSize.toPx() }
     val radiusPx = (currentSizePx / 2f) - with(density) { 4.dp.toPx() }
 
-    val videoFile = remember(attachment.uri) {
-        attachment.uri?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+    val videoUri = remember(attachment.uri) {
+        val raw = attachment.uri?.trim().orEmpty()
+        when {
+            raw.isBlank() -> null
+            raw.startsWith("content://") || raw.startsWith("file://") -> android.net.Uri.parse(raw)
+            else -> File(raw).takeIf { it.exists() && it.length() > 0L }?.let { android.net.Uri.fromFile(it) }
+        }
     }
 
     val fallbackTotalMs = remember(attachment.durationLabel) {
@@ -752,8 +771,8 @@ internal fun ChatVideoCircleSection(
     var playSurfaceRef by remember { mutableStateOf<android.view.Surface?>(null) }
     var textureViewRef by remember { mutableStateOf<android.view.TextureView?>(null) }
     var mutedPreviewPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
-    val mutedPreparedRef = remember(videoFile?.absolutePath) { AtomicBoolean(false) }
-    var hasRenderedVideoFrame by remember(videoFile?.absolutePath) { mutableStateOf(false) }
+    val mutedPreparedRef = remember(videoUri?.toString()) { AtomicBoolean(false) }
+    var hasRenderedVideoFrame by remember(videoUri?.toString()) { mutableStateOf(false) }
     val circleScope = rememberCoroutineScope()
 
     suspend fun releaseMutedPreviewSync() {
@@ -777,24 +796,25 @@ internal fun ChatVideoCircleSection(
     }
 
     val cachedMeta = remember(attachment.uri) { VideoCircleMetaCache.get(attachment.uri) }
-    val videoMeta by produceState(initialValue = cachedMeta ?: VideoCircleMeta(), key1 = attachment.uri) {
+    val videoMeta by produceState(initialValue = cachedMeta ?: VideoCircleMeta(), key1 = attachment.uri, key2 = videoUri) {
         if (cachedMeta != null) {
             value = cachedMeta
             return@produceState
         }
-        val file = videoFile
-        if (file != null) {
+        val uri = videoUri
+        val cacheKey = attachment.uri
+        if (uri != null && cacheKey != null) {
             withContext(Dispatchers.IO) {
                 val mmr = MediaMetadataRetriever()
                 try {
-                    mmr.setDataSource(file.absolutePath)
+                    mmr.setDataSource(context, uri)
                     val bmp = mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                     val rawW = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val rawH = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                     val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
                     val (w, h) = if (rot == 90 || rot == 270) rawH to rawW else rawW to rawH
                     val meta = VideoCircleMeta(bmp, w, h)
-                    VideoCircleMetaCache.put(file.absolutePath, meta)
+                    VideoCircleMetaCache.put(cacheKey, meta)
                     value = meta
                 } catch (_: Exception) {
                 } finally {
@@ -812,7 +832,7 @@ internal fun ChatVideoCircleSection(
     }
 
     // Безопасно переключаем SurfaceTexture между muted-превью и воспроизведением со звуком без конфликта BufferQueue
-    LaunchedEffect(isExpanded, surfaceTextureRef, videoFile?.absolutePath) {
+    LaunchedEffect(isExpanded, surfaceTextureRef, videoUri?.toString()) {
         val st = surfaceTextureRef ?: return@LaunchedEffect
         if (isExpanded) {
             releaseMutedPreviewSync()
@@ -828,7 +848,7 @@ internal fun ChatVideoCircleSection(
                 audioController.detachVideoSurface(oldPlaySurf)
                 withContext(Dispatchers.IO) { runCatching { oldPlaySurf.release() } }
             }
-            val file = videoFile ?: return@LaunchedEffect
+            val uri = videoUri ?: return@LaunchedEffect
             snapshotFlow { scrollingState.value }
                 .distinctUntilChanged()
                 .collectLatest { isListScrolling ->
@@ -857,7 +877,7 @@ internal fun ChatVideoCircleSection(
                                 try {
                                     android.media.MediaPlayer().apply {
                                         setSurface(mSurf)
-                                        setDataSource(file.absolutePath)
+                                        setDataSource(context, uri)
                                         setVolume(0f, 0f)
                                         isLooping = true
                                     }
@@ -907,7 +927,7 @@ internal fun ChatVideoCircleSection(
         }
     }
 
-    DisposableEffect(videoFile?.absolutePath) {
+    DisposableEffect(videoUri?.toString()) {
         onDispose {
             VideoCirclePreviewPool.release(circleTrackId)
             mutedPreparedRef.set(false)
@@ -1043,7 +1063,7 @@ internal fun ChatVideoCircleSection(
                 )
             }
 
-            if (videoFile != null) {
+            if (videoUri != null) {
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
                         android.view.TextureView(ctx).apply {

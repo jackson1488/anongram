@@ -14,10 +14,24 @@ interface DevModeStrings {
     val toggleDesc: String
     val aiModelsTitle: String
     val aiRefreshModels: String
+    val botAliceLabel: String
+    val botBobLabel: String
+    val botGroupLabel: String
+    val streamingToggleTitle: String
+    val streamingToggleDesc: String
+    val randomMediaToggleTitle: String
+    val randomMediaToggleDesc: String
+    val multiVoiceTtsTitle: String
+    val multiVoiceTtsDesc: String
     val customEndpointLabel: String
     val customApiKeyLabel: String
     val saveEndpointButton: String
     val savedToast: String
+    val aiActionsTitle: String
+    val seedPackButton: String
+    val seedPackDoneToast: String
+    val aliceBobDialogButton: String
+    val aliceBobDialogDoneToast: String
     val previewsTitle: String
     val previewSeedButton: String
     val previewOrbButton: String
@@ -27,40 +41,68 @@ interface DevModeStrings {
 
 object DevModeStringsRu : DevModeStrings {
     override val menuTitle = "Dev Mode (временный)"
-    override val menuSubtitle = "AI-чат, медиатесты и предпросмотр экранов"
+    override val menuSubtitle = "AI-боты, TTS-голоса, потоковый SSE и медиатесты"
     override val screenTitle = "Режим разработчика"
     override val toggleTitle = "Включить Dev Mode"
-    override val toggleDesc = "Добавляет живой AI-чат (AnonGram AI) в список чатов вместо моковых контактов и открывает инструменты тестирования."
-    override val aiModelsTitle = "Модель AI-чата (iishko / Ollama)"
-    override val aiRefreshModels = "Обновить список"
+    override val toggleDesc = "Добавляет три живых AI-чата (Алиса, Боб и совместную группу) с сохранением в шифрованную БД для тестов UX и E2EE-переноса."
+    override val aiModelsTitle = "Модели ботов (iishko / Ollama)"
+    override val aiRefreshModels = "Обновить"
+    override val botAliceLabel = "Алиса"
+    override val botBobLabel = "Боб"
+    override val botGroupLabel = "Группа"
+    override val streamingToggleTitle = "Потоковый вывод (SSE)"
+    override val streamingToggleDesc = "Печатать текст ИИ токен за токеном в реальном времени."
+    override val randomMediaToggleTitle = "Спонтанные случайные медиа"
+    override val randomMediaToggleDesc = "Боты иногда присылают фото, видео, кружки, голос и гео сами."
+    override val multiVoiceTtsTitle = "Разные голоса (TTS) Алисы и Боба"
+    override val multiVoiceTtsDesc = "Синтез реальной речи разным тембром и сохранение в зашифрованное хранилище."
     override val customEndpointLabel = "Свой OpenAI URL (необязательно)"
     override val customApiKeyLabel = "API-ключ (только локально, не в APK)"
     override val saveEndpointButton = "Сохранить маршрут"
     override val savedToast = "Настройки Dev Mode сохранены"
+    override val aiActionsTitle = "Инструменты AI и тестов переноса"
+    override val seedPackButton = "Наполнить Dev-чаты тестовыми медиа"
+    override val seedPackDoneToast = "Тестовые фото, кружки, видео, гео и голос сохранены в БД"
+    override val aliceBobDialogButton = "Запустить диалог Алисы и Боба в группе"
+    override val aliceBobDialogDoneToast = "Алиса и Боб обменялись репликами в группе"
     override val previewsTitle = "Предпросмотр экранов регистрации"
     override val previewSeedButton = "Экран сид-фразы (24 слова)"
     override val previewOrbButton = "Анимация создания Орба"
-    override val testCommandsTitle = "Команды медиатестов в AI-чате"
-    override val testCommandsDesc = "Напишите боту: «скинь 10 фото», «скинь 100 фото», «скинь видео», «скинь кружок», «скинь голосовое» или «скинь гео»."
+    override val testCommandsTitle = "Команды медиатестов в AI-чатах"
+    override val testCommandsDesc = "Напишите Алисе, Бобу или в группу: «скинь 10 фото», «скинь 100 фото», «скинь видео», «скинь кружок», «скинь голосовое», «ответь голосом» или «скинь гео»."
 }
 
 object DevModeStringsEn : DevModeStrings {
     override val menuTitle = "Dev Mode (temporary)"
-    override val menuSubtitle = "Live AI chat, media generator & UI previews"
+    override val menuSubtitle = "AI bots, TTS voices, SSE streaming & media tests"
     override val screenTitle = "Developer Mode"
     override val toggleTitle = "Enable Dev Mode"
-    override val toggleDesc = "Replaces static mocks with a live AI chat (AnonGram AI) and unlocks UI & media stress-test tools."
-    override val aiModelsTitle = "AI Chat Model (iishko / Ollama)"
-    override val aiRefreshModels = "Refresh models"
+    override val toggleDesc = "Adds three persistent AI chats (Alice, Bob, and Alice+Bob group) backed by the encrypted DB for UI & E2EE transfer testing."
+    override val aiModelsTitle = "Bot AI Models (iishko / Ollama)"
+    override val aiRefreshModels = "Refresh"
+    override val botAliceLabel = "Alice"
+    override val botBobLabel = "Bob"
+    override val botGroupLabel = "Group"
+    override val streamingToggleTitle = "Token Streaming (SSE)"
+    override val streamingToggleDesc = "Stream AI responses token-by-token inside chat bubbles."
+    override val randomMediaToggleTitle = "Spontaneous Random Media"
+    override val randomMediaToggleDesc = "Allow bots to attach photos, circles, voice notes, or geo naturally."
+    override val multiVoiceTtsTitle = "Distinct TTS Voices (Alice vs Bob)"
+    override val multiVoiceTtsDesc = "Synthesize spoken audio with distinct pitch/voice per bot into the vault."
     override val customEndpointLabel = "Custom OpenAI URL (optional)"
     override val customApiKeyLabel = "API Key (local only, never in APK)"
     override val saveEndpointButton = "Save endpoint"
     override val savedToast = "Dev Mode settings saved"
+    override val aiActionsTitle = "AI & Transfer Stress-Test Tools"
+    override val seedPackButton = "Populate Dev chats with test media"
+    override val seedPackDoneToast = "Sample photos, video, circle, geo & voices vaulted in DB"
+    override val aliceBobDialogButton = "Trigger Alice ↔ Bob group dialogue"
+    override val aliceBobDialogDoneToast = "Alice and Bob replied in the group chat"
     override val previewsTitle = "Registration Screen Previews"
     override val previewSeedButton = "Seed Phrase Screen (24 words)"
     override val previewOrbButton = "Orb Creation Animation"
-    override val testCommandsTitle = "Media Test Commands in AI Chat"
-    override val testCommandsDesc = "Send in chat: \"send 10 photos\", \"send 100 photos\", \"send video\", \"send circle\", \"send voice\" or \"send geo\"."
+    override val testCommandsTitle = "Media Test Commands in AI Chats"
+    override val testCommandsDesc = "Send to Alice, Bob, or Group: \"send 10 photos\", \"send 100 photos\", \"send video\", \"send circle\", \"send voice\", \"speak\", or \"send geo\"."
 }
 
 object DevModeI18n {

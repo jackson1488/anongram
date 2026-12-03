@@ -668,7 +668,7 @@ fun MainAppShell(
                         isDirectScannerOpen = false
                     },
                     isScanningPaused = directScanResolving || directScanTarget != null,
-                    showGalleryButton = false,
+                    showGalleryButton = true,
                     onQrDetected = { rawQr ->
                         if (directScanResolving) return@QrCameraScannerScreen
                         directScanResolving = true

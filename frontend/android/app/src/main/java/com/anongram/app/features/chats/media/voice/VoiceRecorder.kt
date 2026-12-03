@@ -32,7 +32,7 @@ data class VoiceRecordResult(
  * Менеджер реальной записи голосовых сообщений через MediaRecorder.
  * Поддерживает мгновенный старт на фоновом потоке (без фриза UI),
  * захват микрофона, вычисление живой волны (maxAmplitude),
- * корректное завершение и очистку временных файлов.
+ * потокобезопасную финализацию без гонок при коротких/быстрых нажатиях.
  */
 class VoiceRecorder {
 
@@ -43,8 +43,11 @@ class VoiceRecorder {
     private val scope = CoroutineScope(Dispatchers.Default + Job())
     private val executor = Executors.newSingleThreadExecutor()
     private val lock = Any()
+
     @Volatile
-    private var cancelledPending: Boolean = false
+    private var discardPending: Boolean = false
+    @Volatile
+    private var stopPending: Boolean = false
     private var startFuture: Future<*>? = null
 
     private val _liveWaveform = MutableStateFlow<List<Int>>(emptyList())
@@ -58,7 +61,8 @@ class VoiceRecorder {
 
         val appContext = context.applicationContext
         val file = File(appContext.cacheDir, "voice_${System.currentTimeMillis()}.m4a")
-        cancelledPending = false
+        discardPending = false
+        stopPending = false
         currentFile = file
         startTimeMs = System.currentTimeMillis()
         _isRecording.value = true
@@ -66,38 +70,30 @@ class VoiceRecorder {
 
         startFuture = executor.submit {
             synchronized(lock) {
-                if (cancelledPending || !_isRecording.value) {
+                if (discardPending) {
                     file.delete()
                     return@synchronized
                 }
-                try {
-                    val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        MediaRecorder(appContext)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        MediaRecorder()
-                    }
-                    mr.apply {
-                        setAudioSource(MediaRecorder.AudioSource.MIC)
-                        setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        setAudioEncodingBitRate(64000)
-                        setAudioSamplingRate(44100)
-                        setOutputFile(file.absolutePath)
-                        prepare()
-                        start()
-                    }
-                    if (cancelledPending) {
-                        runCatching { mr.stop() }
-                        runCatching { mr.release() }
-                        file.delete()
-                    } else {
-                        recorder = mr
-                    }
+                val mr = try {
+                    createConfiguredRecorder(appContext, MediaRecorder.AudioSource.MIC, file)
                 } catch (_: Exception) {
-                    runCatching { recorder?.release() }
-                    recorder = null
+                    try {
+                        createConfiguredRecorder(appContext, MediaRecorder.AudioSource.DEFAULT, file)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                if (mr == null) {
                     file.delete()
+                    recorder = null
+                    return@synchronized
+                }
+                if (discardPending) {
+                    runCatching { mr.stop() }
+                    runCatching { mr.release() }
+                    file.delete()
+                } else {
+                    recorder = mr
                 }
             }
         }
@@ -105,7 +101,7 @@ class VoiceRecorder {
         // Сбор реальной амплитуды микрофона (50 мс) для точной звуковой волны любой длительности
         amplitudeJob = scope.launch {
             val rawSamples = mutableListOf<Int>()
-            while (isActive && _isRecording.value) {
+            while (isActive && _isRecording.value && !stopPending) {
                 delay(50)
                 val rawAmp = try {
                     recorder?.maxAmplitude ?: 0
@@ -121,6 +117,36 @@ class VoiceRecorder {
         }
 
         return true
+    }
+
+    private fun createConfiguredRecorder(
+        appContext: Context,
+        audioSource: Int,
+        outFile: File
+    ): MediaRecorder {
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaRecorder(appContext)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+        return try {
+            mr.apply {
+                setAudioSource(audioSource)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioChannels(1)
+                setAudioEncodingBitRate(96_000)
+                setAudioSamplingRate(44_100)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+        } catch (t: Throwable) {
+            runCatching { mr.reset() }
+            runCatching { mr.release() }
+            throw t
+        }
     }
 
     private fun downsampleWaveform(samples: List<Int>, targetBars: Int = 36): List<Int> {
@@ -146,12 +172,14 @@ class VoiceRecorder {
 
     fun stop(): VoiceRecordResult? {
         if (!_isRecording.value) return null
+        stopPending = true
         _isRecording.value = false
-        cancelledPending = true
         amplitudeJob?.cancel()
         amplitudeJob = null
 
-        runCatching { startFuture?.get(500, TimeUnit.MILLISECONDS) }
+        // Ждём завершения prepare()+start() БЕЗ выставления discardPending,
+        // чтобы не удалять только что записанный файл при отпускании кнопки.
+        runCatching { startFuture?.get(1_500, TimeUnit.MILLISECONDS) }
         startFuture = null
 
         val file: File?
@@ -161,14 +189,15 @@ class VoiceRecorder {
             currentFile = null
             try {
                 recorder?.stop()
-                recorder?.release()
             } catch (_: Exception) {
             } finally {
+                runCatching { recorder?.reset() }
+                runCatching { recorder?.release() }
                 recorder = null
             }
         }
 
-        if (file == null || !file.exists() || file.length() == 0L || elapsedMs < 300) {
+        if (file == null || !file.exists() || file.length() < 256L || elapsedMs < 250) {
             file?.delete()
             return null
         }
@@ -196,20 +225,22 @@ class VoiceRecorder {
 
     fun cancel() {
         _isRecording.value = false
-        cancelledPending = true
+        discardPending = true
+        stopPending = true
         amplitudeJob?.cancel()
         amplitudeJob = null
 
         val pending = startFuture
         startFuture = null
         executor.execute {
-            runCatching { pending?.get(500, TimeUnit.MILLISECONDS) }
+            runCatching { pending?.get(1_000, TimeUnit.MILLISECONDS) }
             synchronized(lock) {
                 try {
                     recorder?.stop()
-                    recorder?.release()
                 } catch (_: Exception) {
                 } finally {
+                    runCatching { recorder?.reset() }
+                    runCatching { recorder?.release() }
                     recorder = null
                 }
                 currentFile?.delete()

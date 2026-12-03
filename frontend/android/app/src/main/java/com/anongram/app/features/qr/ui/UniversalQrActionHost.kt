@@ -159,9 +159,9 @@ fun UniversalQrResultHost(
                                 includeChatsHistory = includeChats,
                                 acceptSecretChats = acceptSecretChats,
                                 acceptCalls = acceptCalls,
-                                localRegionLabel = "",
-                                localLat = 0.0,
-                                localLon = 0.0
+                                localRegionLabel = sess.approxLocationLabel,
+                                localLat = sess.approxLat,
+                                localLon = sess.approxLon
                             )
                             isLinkingBusy = false
                             res.fold(

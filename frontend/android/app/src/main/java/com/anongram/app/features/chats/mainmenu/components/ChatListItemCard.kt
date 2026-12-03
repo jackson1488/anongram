@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -278,6 +279,15 @@ internal fun ChatListItemCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val transferState by com.anongram.app.features.transfer.TransferProgressRegistry.state.collectAsState()
+                        if (transferState.isChatSyncing(session.id)) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            androidx.compose.material3.CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = scheme.accent,
+                                modifier = Modifier.size(11.dp)
+                            )
+                        }
                     }
                     if (session.lastMessagePreview.isNotEmpty()) {
                         Spacer(modifier = Modifier.width(8.dp))

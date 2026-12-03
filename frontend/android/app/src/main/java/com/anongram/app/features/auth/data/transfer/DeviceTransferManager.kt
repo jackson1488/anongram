@@ -20,6 +20,8 @@ import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.profile.data.ProfileMetaStore
+import com.anongram.app.features.transfer.StreamedTransferManager
+import com.anongram.app.features.transfer.TransferArchiveSerializer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -217,14 +219,26 @@ object DeviceLinkCoordinator {
         val linkedVkHex = KeyGenerator.deriveEd25519PublicKeyFromSeedHex(linkedSeedHex)
         val linkedDeviceIdHex = KeyGenerator.deriveDeviceIdHex(linkedVkHex)
 
-        val archive = DeviceTransferArchive.buildFromLocalDevice(
-            context = appCtx,
-            identity = identity,
-            linkedDeviceIdHex = linkedDeviceIdHex,
-            linkedDeviceSeedHex = linkedSeedHex,
-            includeChatsHistory = includeChatsHistory
+        val linkedBundle = LinkedDeviceBundle(
+            publicId = identity.publicId,
+            masterVkHex = identity.masterVkHex,
+            pqMasterVkHex = identity.pqMasterVkHex,
+            mldsaVkBase64 = identity.mldsaVkBase64,
+            handle = identity.handle,
+            nickname = identity.nickname,
+            deviceIdHex = linkedDeviceIdHex,
+            deviceSeedHex = linkedSeedHex,
+            avatarUri = identity.avatarUri
         )
-        val archiveBytes = archive.toJsonString().toByteArray(StandardCharsets.UTF_8)
+        val transferPlan = StreamedTransferManager.buildTransferPayload(
+            context = appCtx,
+            bundle = linkedBundle,
+            includeChatsHistory = includeChatsHistory,
+            acceptSecretChats = acceptSecretChats
+        )
+        val archiveBytes = TransferArchiveSerializer
+            .serializeBootstrap(transferPlan.bootstrap)
+            .toByteArray(StandardCharsets.UTF_8)
 
         onProgress("encrypt")
         val sealedBytes = NativeAuthBridgeAdapter.sealTransferArchive(ephemeralPkB64, archiveBytes)
@@ -295,6 +309,13 @@ object DeviceLinkCoordinator {
                     localLon
                 )
             }
+            // Мастер остаётся открытым и шлёт историю и медиафайлы чанками в фоне
+            StreamedTransferManager.startBackgroundStream(
+                context = appCtx,
+                sessionId = parsed.sessionId,
+                publicId = identity.publicId,
+                plan = transferPlan
+            )
         }
     }
 
@@ -550,13 +571,13 @@ object LocalDeviceGeoStore {
             runCatching {
                 val o = JSONObject(raw)
                 return LocalRegion(
-                    label = o.optString("label", "Private Relay Node (Local)"),
-                    lat = o.optDouble("lat", 42.8746),
-                    lon = o.optDouble("lon", 74.5698)
+                    label = o.optString("label", ""),
+                    lat = o.optDouble("lat", 0.0),
+                    lon = o.optDouble("lon", 0.0)
                 )
             }
         }
-        return LocalRegion("Private Relay Node (Local)", 42.8746, 74.5698)
+        return LocalRegion("", 0.0, 0.0)
     }
 
     fun clearSessionTemp(context: Context, sessionId: String) {

@@ -557,7 +557,7 @@ pub async fn ack_device_link(
 ) -> Result<Json<Value>, AppError> {
     let session_id = validate_session_id(&req.session_id)?;
 
-    let transfer_path_opt = state.db.with_conn(|conn| {
+    let (transfer_path_opt, chunk_paths) = state.db.with_conn(|conn| {
         let p: Option<Option<String>> = conn
             .query_row(
                 "SELECT transfer_path FROM device_link_sessions WHERE session_id = ?1",
@@ -565,11 +565,22 @@ pub async fn ack_device_link(
                 |r| r.get(0),
             )
             .optional()?;
+        let mut cstmt = conn.prepare(
+            "SELECT chunk_path FROM device_link_chunks WHERE session_id = ?1",
+        )?;
+        let chunk_paths: Vec<String> = cstmt
+            .query_map(params![session_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(cstmt);
+        let _ = conn.execute(
+            "DELETE FROM device_link_chunks WHERE session_id = ?1",
+            params![session_id],
+        );
         conn.execute(
             "DELETE FROM device_link_sessions WHERE session_id = ?1",
             params![session_id],
         )?;
-        Ok(p.flatten())
+        Ok((p.flatten(), chunk_paths))
     })?;
 
     let bin_path = transfer_path_opt
@@ -577,6 +588,11 @@ pub async fn ack_device_link(
         .unwrap_or_else(|| state.transfers_dir.join(format!("{session_id}.bin")));
     if tokio::fs::try_exists(&bin_path).await.unwrap_or(false) {
         let _ = tokio::fs::remove_file(&bin_path).await;
+    }
+    for cp in chunk_paths {
+        if !cp.is_empty() {
+            let _ = tokio::fs::remove_file(&cp).await;
+        }
     }
 
     Ok(Json(json!({ "status": "acked" })))
@@ -1028,4 +1044,198 @@ pub async fn update_session_ttl(
         "status": "updated",
         "sessionAutoTerminateSecs": req.ttl_secs
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UploadTransferChunkRequest {
+    pub public_id: String,
+    pub seq: i64,
+    pub kind: String,
+    pub is_final: Option<bool>,
+    pub encrypted_chunk_b64: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchChunksQuery {
+    pub after_seq: Option<i64>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AckTransferChunksRequest {
+    pub session_id: String,
+    pub up_to_seq: i64,
+}
+
+const MAX_CHUNK_BYTES: usize = 6 * 1024 * 1024;
+const STREAM_CHUNK_TTL_SECS: i64 = 600;
+
+/// `POST /api/v1/device-link/chunk/:sessionId`
+/// Uploads an E2EE-encrypted transfer chunk (chats/media) for progressive streaming to the linked device.
+pub async fn upload_transfer_chunk(
+    State(state): State<AppState>,
+    Path(raw_sid): Path<String>,
+    Json(req): Json<UploadTransferChunkRequest>,
+) -> Result<Json<Value>, AppError> {
+    let session_id = validate_session_id(&raw_sid)?;
+    let public_id = normalize_hex_id(&req.public_id);
+    if req.seq < 0 {
+        return Err(AppError::BadRequest("invalid_chunk_seq".to_string()));
+    }
+    let chunk_bytes = BASE64
+        .decode(req.encrypted_chunk_b64.trim())
+        .map_err(|_| AppError::BadRequest("invalid_encrypted_chunk_b64".to_string()))?;
+    if chunk_bytes.len() > MAX_CHUNK_BYTES {
+        return Err(AppError::PayloadTooLarge("chunk_exceeds_6mb".to_string()));
+    }
+
+    let now = now_unix();
+    let expires_at = now + STREAM_CHUNK_TTL_SECS;
+
+    state.db.with_conn(|conn| {
+        let sess: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT status, public_id FROM device_link_sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (status, sess_pid) = sess.ok_or_else(|| AppError::NotFound("session_not_found".to_string()))?;
+        if status != "approved" {
+            return Err(AppError::Conflict("session_not_approved".to_string()));
+        }
+        if sess_pid.as_deref() != Some(public_id.as_str()) {
+            return Err(AppError::Unauthorized("public_id_mismatch".to_string()));
+        }
+        Ok(())
+    })?;
+
+    tokio::fs::create_dir_all(&state.transfers_dir)
+        .await
+        .map_err(|e| AppError::internal(format!("create_transfers_dir: {e}")))?;
+    let chunk_path = state.transfers_dir.join(format!("{session_id}_{}.chk", req.seq));
+    tokio::fs::write(&chunk_path, &chunk_bytes)
+        .await
+        .map_err(|e| AppError::internal(format!("write_chunk_chk: {e}")))?;
+    let chunk_path_str = chunk_path.to_string_lossy().to_string();
+    let is_final_int = if req.is_final.unwrap_or(false) { 1i64 } else { 0i64 };
+    let kind = req.kind.trim().to_string();
+
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO device_link_chunks(session_id, seq, kind, chunk_path, is_final, created_at, expires_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(session_id, seq) DO UPDATE SET
+               kind = excluded.kind,
+               chunk_path = excluded.chunk_path,
+               is_final = excluded.is_final,
+               expires_at = excluded.expires_at",
+            params![session_id, req.seq, kind, chunk_path_str, is_final_int, now, expires_at],
+        )?;
+        conn.execute(
+            "UPDATE device_link_sessions SET expires_at = ?1 WHERE session_id = ?2 AND expires_at < ?1",
+            params![expires_at, session_id],
+        )?;
+        Ok(())
+    })?;
+
+    let ws_notice = json!({
+        "type": "device_link_chunk",
+        "sessionId": session_id,
+        "seq": req.seq,
+        "kind": kind,
+        "isFinal": req.is_final.unwrap_or(false)
+    })
+    .to_string();
+    state.ws_hub.notify_link_session(&session_id, &ws_notice);
+
+    Ok(Json(json!({
+        "status": "stored",
+        "sessionId": session_id,
+        "seq": req.seq
+    })))
+}
+
+/// `GET /api/v1/device-link/chunks/:sessionId?afterSeq=-1&limit=6`
+pub async fn fetch_transfer_chunks(
+    State(state): State<AppState>,
+    Path(raw_sid): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<FetchChunksQuery>,
+) -> Result<Json<Value>, AppError> {
+    let session_id = validate_session_id(&raw_sid)?;
+    let after_seq = q.after_seq.unwrap_or(-1);
+    let limit = q.limit.unwrap_or(6).clamp(1, 20);
+
+    let (sess_status, rows) = state.db.with_conn(|conn| {
+        let sess_status: Option<String> = conn
+            .query_row(
+                "SELECT status FROM device_link_sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let status = sess_status.unwrap_or_else(|| "missing".to_string());
+        let mut stmt = conn.prepare(
+            "SELECT seq, kind, chunk_path, is_final
+             FROM device_link_chunks
+             WHERE session_id = ?1 AND seq > ?2
+             ORDER BY seq ASC
+             LIMIT ?3",
+        )?;
+        let rows: Vec<(i64, String, String, i64)> = stmt
+            .query_map(params![session_id, after_seq, limit], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((status, rows))
+    })?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (seq, kind, path, is_final) in rows {
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            out.push(json!({
+                "seq": seq,
+                "kind": kind,
+                "isFinal": is_final != 0,
+                "encryptedChunkB64": BASE64.encode(bytes)
+            }));
+        }
+    }
+
+    Ok(Json(json!({
+        "sessionId": session_id,
+        "sessionStatus": sess_status,
+        "chunks": out
+    })))
+}
+
+/// `POST /api/v1/device-link/chunk-ack`
+pub async fn ack_transfer_chunks(
+    State(state): State<AppState>,
+    Json(req): Json<AckTransferChunksRequest>,
+) -> Result<Json<Value>, AppError> {
+    let session_id = validate_session_id(&req.session_id)?;
+    let paths = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT chunk_path FROM device_link_chunks WHERE session_id = ?1 AND seq <= ?2",
+        )?;
+        let paths: Vec<String> = stmt
+            .query_map(params![session_id, req.up_to_seq], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        conn.execute(
+            "DELETE FROM device_link_chunks WHERE session_id = ?1 AND seq <= ?2",
+            params![session_id, req.up_to_seq],
+        )?;
+        Ok(paths)
+    })?;
+
+    for p in paths {
+        let _ = tokio::fs::remove_file(&p).await;
+    }
+
+    Ok(Json(json!({ "status": "acked", "upToSeq": req.up_to_seq })))
 }

@@ -32,10 +32,11 @@ import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.auth.data.crypto.NativeAuthBridgeAdapter
 import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
-import com.anongram.app.features.auth.data.transfer.DeviceTransferArchive
 import com.anongram.app.features.auth.data.transfer.TransferCipher
 import com.anongram.app.features.auth.domain.model.UserIdentity
 import com.anongram.app.features.auth.domain.repository.LinkedDeviceBundle
+import com.anongram.app.features.transfer.StreamedTransferManager
+import com.anongram.app.features.transfer.TransferArchiveSerializer
 import com.anongram.app.features.auth.i18n.AuthI18n
 import com.anongram.app.features.auth.ui.components.AuthGlassHeader
 import com.anongram.app.features.auth.ui.components.CleanLoginQrCard
@@ -140,12 +141,12 @@ fun QrLoginScreen(
                         val plainBytes = NativeAuthBridgeAdapter.openTransferArchive(skB64, sealedBytes)
                             ?: TransferCipher.openWithEphemeralPrivateKey(skB64, sealedBytes)
                         transferStageLabel = strings.qrLoginStageImporting
-                        val archive = DeviceTransferArchive.fromJsonString(
+                        val bootstrap = TransferArchiveSerializer.deserializeBootstrap(
                             String(plainBytes, StandardCharsets.UTF_8)
                         )
-                        archive.applyToLocalDevice(context)
-                        AuthRemoteApi.ackDeviceLink(context, sid)
-                        onLoginWithBundle(archive.bundle).getOrThrow()
+                        StreamedTransferManager.applyBootstrapImmediate(context, bootstrap)
+                        onLoginWithBundle(bootstrap.bundle).getOrThrow()
+                        StreamedTransferManager.startReceiverLoop(context, sid, bootstrap)
                     }
                     if (importRes.isSuccess) {
                         transferStageLabel = strings.qrLoginStageDone

@@ -160,6 +160,26 @@ object ProfileAvatarStore {
         deleteRemovedVaultFiles(current, updated)
     }
 
+    fun exportRawJson(context: Context): String {
+        ensureLoaded(context)
+        return encodeList(_avatars.value)
+    }
+
+    fun importRawJsonAndReload(context: Context, rawJson: String) {
+        if (rawJson.isBlank()) return
+        val decoded = decodeList(rawJson)
+        if (decoded.isEmpty()) return
+        loaded = true
+        applyList(decoded)
+        val appCtx = context.applicationContext
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            SecureKvDao.put(DB_KEY_AVATARS_JSON, encodeList(decoded))
+        } else {
+            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_AVATARS_JSON, encodeList(decoded)).apply()
+        }
+    }
+
     private fun applyList(list: List<ProfileAvatar>) {
         _avatars.value = list
         _avatar.value = list.firstOrNull() ?: ProfileAvatar.None

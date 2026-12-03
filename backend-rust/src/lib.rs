@@ -49,6 +49,19 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/device-link/poll/:sessionId",
             get(device_link::poll_device_link),
         )
+        .route(
+            "/api/v1/device-link/chunk/:sessionId",
+            post(device_link::upload_transfer_chunk)
+                .layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/device-link/chunks/:sessionId",
+            get(device_link::fetch_transfer_chunks),
+        )
+        .route(
+            "/api/v1/device-link/chunk-ack",
+            post(device_link::ack_transfer_chunks),
+        )
         .route("/api/v1/device-link/ack", post(device_link::ack_device_link))
         .route(
             "/api/v1/device-link/reject",
@@ -74,6 +87,7 @@ pub fn build_router(state: AppState) -> Router {
         // Dev Mode AI proxy (no keys exposed to APK)
         .route("/api/v1/dev-ai/models", get(dev_ai::list_dev_ai_models))
         .route("/api/v1/dev-ai/chat", post(dev_ai::chat_dev_ai))
+        .route("/api/v1/dev-ai/chat/stream", post(dev_ai::chat_dev_ai_stream))
         .layer(CorsLayer::permissive())
         .with_state(state)
 }
@@ -94,7 +108,8 @@ pub async fn run_cleanup_once(state: &AppState) {
     if let Ok(mut entries) = tokio::fs::read_dir(&state.transfers_dir).await {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("bin") {
+            let ext = path.extension().and_then(|e| e.to_str());
+            if ext != Some("bin") && ext != Some("chk") {
                 continue;
             }
             if let Ok(meta) = entry.metadata().await {

@@ -1009,3 +1009,136 @@ async fn test_device_capabilities_reject_session_ttl_and_dev_ai_models() {
     assert_eq!(linked_entry["acceptCalls"].as_bool(), Some(true));
     let _ = (master_dev_sk, master_dev_id);
 }
+
+#[tokio::test]
+async fn test_streamed_transfer_chunks_upload_fetch_and_ack() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let (seed, _master_sk, _master_id, public_id, _p1, _p1_b64) =
+        register_identity(&client, &srv.base_url, Some("stream_owner"), "tok_stream").await;
+
+    // 1. Init link session
+    let init_resp: Value = client
+        .post(format!("{}/api/v1/device-link/init", srv.base_url))
+        .json(&json!({
+            "ephemeralKemPkB64": BASE64.encode(b"eph_stream_pk"),
+            "deviceName": "Stream Target",
+            "platform": "android",
+            "appVersion": "1.2.0"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid = init_resp["sessionId"].as_str().unwrap().to_string();
+
+    // 2. Approve session
+    let dev2_sk = HybridSigningKey::generate();
+    let dev2_id = [0x88u8; 16];
+    let dev2_id_hex = hex::encode(dev2_id);
+    let (_p2, p2_b64) = make_signed_passport(
+        &seed,
+        2,
+        vec![DeviceEntry {
+            device_id: dev2_id,
+            key: dev2_sk.verifying_key().clone(),
+            added_at: 1_700_000_100,
+            revoked: false,
+        }],
+    );
+    let nonce = fetch_challenge(&client, &srv.base_url, &public_id, "update_passport").await;
+    let sig = sign_auth(&seed.master_signing_key(), "update_passport", &public_id, &nonce, "2");
+    let app_resp = client
+        .post(format!("{}/api/v1/device-link/approve", srv.base_url))
+        .json(&json!({
+            "sessionId": sid,
+            "publicId": public_id,
+            "nonce": nonce,
+            "signature": sig,
+            "passportBlobBase64": p2_b64,
+            "newDeviceIdHex": dev2_id_hex,
+            "newDevicePkHex": hex::encode(dev2_sk.verifying_key().ed25519),
+            "newDeviceName": "Stream Target",
+            "encryptedArchiveB64": BASE64.encode(b"bootstrap_manifest_stub")
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app_resp.status().as_u16(), 200);
+
+    // 3. Upload 3 encrypted chunks (seq 0..=2)
+    for (seq, kind, is_final, bytes) in [
+        (0i64, "CHAT_BATCH", false, b"enc_chat_0".as_slice()),
+        (1i64, "CHAT_BATCH", false, b"enc_chat_1".as_slice()),
+        (2i64, "MEDIA_PART", true, b"enc_media_2".as_slice()),
+    ] {
+        let up = client
+            .post(format!("{}/api/v1/device-link/chunk/{sid}", srv.base_url))
+            .json(&json!({
+                "publicId": public_id,
+                "seq": seq,
+                "kind": kind,
+                "isFinal": is_final,
+                "encryptedChunkB64": BASE64.encode(bytes)
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(up.status().as_u16(), 200);
+    }
+
+    assert!(srv.transfers_dir.join(format!("{sid}_0.chk")).exists());
+    assert!(srv.transfers_dir.join(format!("{sid}_2.chk")).exists());
+
+    // 4. Receiver fetches first 2 chunks & acks up to seq=1
+    let page1: Value = client
+        .get(format!("{}/api/v1/device-link/chunks/{sid}?afterSeq=-1&limit=2", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let arr1 = page1["chunks"].as_array().unwrap();
+    assert_eq!(arr1.len(), 2);
+    assert_eq!(arr1[0]["seq"], 0);
+    assert_eq!(arr1[1]["seq"], 1);
+    assert_eq!(arr1[1]["isFinal"], false);
+
+    let ack_c = client
+        .post(format!("{}/api/v1/device-link/chunk-ack", srv.base_url))
+        .json(&json!({ "sessionId": sid, "upToSeq": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ack_c.status().as_u16(), 200);
+    assert!(!srv.transfers_dir.join(format!("{sid}_0.chk")).exists());
+    assert!(!srv.transfers_dir.join(format!("{sid}_1.chk")).exists());
+    assert!(srv.transfers_dir.join(format!("{sid}_2.chk")).exists());
+
+    // 5. Receiver fetches final chunk seq=2 and sends final device-link/ack
+    let page2: Value = client
+        .get(format!("{}/api/v1/device-link/chunks/{sid}?afterSeq=1&limit=4", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let arr2 = page2["chunks"].as_array().unwrap();
+    assert_eq!(arr2.len(), 1);
+    assert_eq!(arr2[0]["seq"], 2);
+    assert_eq!(arr2[0]["isFinal"], true);
+
+    let ack_fin = client
+        .post(format!("{}/api/v1/device-link/ack", srv.base_url))
+        .json(&json!({ "sessionId": sid }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ack_fin.status().as_u16(), 200);
+    assert!(!srv.transfers_dir.join(format!("{sid}_2.chk")).exists());
+    assert!(!srv.transfers_dir.join(format!("{sid}.bin")).exists());
+}

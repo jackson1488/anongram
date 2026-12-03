@@ -42,8 +42,8 @@ enum class MapLayerMode {
 
 object OsmMapHelper {
 
-    var rememberedPinLat: Double = 42.8746
-    var rememberedPinLon: Double = 74.5698
+    var rememberedPinLat: Double = 0.0
+    var rememberedPinLon: Double = 0.0
     var rememberedUserLat: Double? = null
     var rememberedUserLon: Double? = null
     var rememberedAddress: String = ""
@@ -68,10 +68,18 @@ object OsmMapHelper {
         cfg.osmdroidBasePath = baseDir
         cfg.osmdroidTileCache = tileDir
         initialized = true
-        prewarmTilesCache(context)
+        if (!hasGpsFix && !hasUserMovedPin && rememberedPinLat == 0.0 && rememberedPinLon == 0.0) {
+            val localRegion = com.anongram.app.features.qr.domain.ClientOnlyRegionResolver.resolveLocalOnlyRegion(appCtx)
+            if (localRegion.lat != 0.0 || localRegion.lon != 0.0) {
+                rememberedPinLat = localRegion.lat
+                rememberedPinLon = localRegion.lon
+                prewarmTilesCache(appCtx, localRegion.lat, localRegion.lon)
+            }
+        }
     }
 
-    fun prewarmTilesCache(context: Context, lat: Double = 42.8746, lon: Double = 74.5698) {
+    fun prewarmTilesCache(context: Context, lat: Double = rememberedPinLat, lon: Double = rememberedPinLon) {
+        if (lat == 0.0 && lon == 0.0) return
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             for (z in 13..15) {

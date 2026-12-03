@@ -492,6 +492,10 @@ fun ChatsMainMenuScreen(
                         }
                     }
 
+                    item(key = "transfer_progress_banner") {
+                        com.anongram.app.features.transfer.ui.TransferProgressBanner()
+                    }
+
                     if (displaySessions.isEmpty() && !state.hasArchived) {
                         item(key = "empty") { EmptyChatsState() }
                     } else {

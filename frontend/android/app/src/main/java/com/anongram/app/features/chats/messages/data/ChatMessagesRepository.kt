@@ -2,12 +2,17 @@ package com.anongram.app.features.chats.messages.data
 
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.MessageStatus
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Контракт хранилища переписки (FakeRepository до Rust-моста): треды,
  * постраничная подгрузка истории, черновики не здесь (они в ChatListRepository).
  */
 interface ChatMessagesRepository {
+    val updatesFlow: Flow<String>
+        get() = emptyFlow()
+
     suspend fun loadMessages(sessionId: String): List<ChatMessage>
 
     /** Порция истории старше указанного сообщения (paging без прыжков позиции). */

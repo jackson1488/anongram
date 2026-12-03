@@ -63,7 +63,8 @@ sealed interface MessageAttachment {
     data class Voice(
         val durationLabel: String,
         val waveform: List<Int>,
-        val uri: String? = null
+        val uri: String? = null,
+        val isVoiceListened: Boolean = false
     ) : MessageAttachment
 
     /** Видео-кружок: круглое превью, лимит 60 сек. */

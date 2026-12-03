@@ -11,18 +11,25 @@ import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
 /**
- * Хранилище переписок поверх зашифрованной `anongram.db` (с предзаполнением демо-чатов,
- * включая 1000 сообщений у Алисы для нагрузочного теста скролла и шифрования).
+ * Хранилище переписок поверх зашифрованной `anongram.db`.
+ * Синхронизирует шифрованные Vault URI обратно в UI через [updatesFlow],
+ * а также автоматически подхватывает потоково расшифрованные сообщения при переносе.
  */
 class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     private val ioScope = CoroutineScope(Dispatchers.IO)
     private val dbHydratedSessions = mutableSetOf<String>()
+
+    private val _updatesFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    override val updatesFlow: Flow<String> = _updatesFlow.asSharedFlow()
 
     private val threads = mutableMapOf<String, MutableList<ChatMessage>>()
     private val replyIndex = mutableMapOf<String, Int>()
@@ -54,7 +61,15 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
                 if (unlocked) {
                     val keys = synchronized(threads) { threads.keys.toList() }
-                    keys.forEach { syncSessionWithDb(it) }
+                    keys.forEach { syncSessionWithDb(it, force = true) }
+                }
+            }
+        }
+        ioScope.launch {
+            ChatsDbDao.chatUpdatesFlow.collect { updatedChatId ->
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    syncSessionWithDb(updatedChatId, force = true)
+                    _updatesFlow.tryEmit(updatedChatId)
                 }
             }
         }
@@ -63,10 +78,14 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
     private fun thread(sessionId: String): MutableList<ChatMessage> =
         synchronized(threads) { threads.getOrPut(sessionId) { mutableListOf() } }
 
-    private fun syncSessionWithDb(sessionId: String) {
+    private fun syncSessionWithDb(sessionId: String, force: Boolean = false) {
         if (!AnonGramEncryptedDb.isUnlocked()) return
-        synchronized(dbHydratedSessions) {
-            if (!dbHydratedSessions.add(sessionId)) return
+        if (!force) {
+            synchronized(dbHydratedSessions) {
+                if (!dbHydratedSessions.add(sessionId)) return
+            }
+        } else {
+            synchronized(dbHydratedSessions) { dbHydratedSessions.add(sessionId) }
         }
         val currentInMem = synchronized(threads) { threads[sessionId]?.toList().orEmpty() }
         if (ChatsDbDao.hasMessages(sessionId)) {
@@ -137,6 +156,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             message
         }
         ChatsDbDao.upsertMessage(sessionId, finalMsg)
+        _updatesFlow.tryEmit(sessionId)
     }
 
     override suspend fun addMessage(sessionId: String, message: ChatMessage) {

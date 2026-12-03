@@ -180,6 +180,33 @@ fun QrDeviceConfirmSheet(
                     }
                 }
 
+                if (session.approxLocationLabel.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(scheme.card)
+                            .border(1.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = session.approxLocationLabel,
+                                color = scheme.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = strings.deviceLocationPrivacyNote,
+                                color = scheme.textMuted,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                    }
+                }
+
                 // Переключатели переноса и прав нового сеанса
                 Column(
                     modifier = Modifier

@@ -1,6 +1,11 @@
 use std::time::Duration;
 
-use axum::Json;
+use axum::{
+    body::Body,
+    http::{header, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -156,4 +161,56 @@ pub async fn chat_dev_ai(Json(req): Json<DevAiChatRequest>) -> Result<Json<Value
         "reply": reply,
         "raw": json_body
     })))
+}
+
+/// `POST /api/v1/dev-ai/chat/stream`
+/// Proxies OpenAI-compatible Server-Sent Events (`stream: true`) directly to the Android client.
+pub async fn chat_dev_ai_stream(Json(req): Json<DevAiChatRequest>) -> Result<Response, AppError> {
+    let api_key = upstream_api_key()
+        .ok_or_else(|| AppError::BadRequest("dev_ai_not_configured_on_relay".to_string()))?;
+
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("DeepSeek-V4-Flash");
+
+    let client = Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| AppError::internal(format!("reqwest_build: {e}")))?;
+
+    let payload = json!({
+        "model": model,
+        "messages": req.messages,
+        "temperature": req.temperature.unwrap_or(0.7),
+        "max_tokens": req.max_tokens.unwrap_or(1024),
+        "stream": true
+    });
+
+    let url = format!("{}/chat/completions", upstream_base_url());
+    let resp = client
+        .post(&url)
+        .bearer_auth(api_key)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| AppError::internal(format!("dev_ai_stream_failed: {e}")))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(AppError::BadRequest(format!(
+            "dev_ai_upstream_{}",
+            status.as_u16()
+        )));
+    }
+
+    let body = Body::from_stream(resp.bytes_stream());
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(body)
+        .map_err(|e| AppError::internal(format!("sse_response_build: {e}")))
 }

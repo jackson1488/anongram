@@ -90,6 +90,33 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
+        fun getAllForExport(): List<Contact> {
+            ensureLoaded()
+            return synchronized(sharedLock) { sharedContacts.toList() }
+        }
+
+        fun importTransferredContacts(context: Context, contacts: List<Contact>) {
+            if (contacts.isEmpty()) return
+            DevModeStore.ensureInitialized(context)
+            ensureLoaded()
+            synchronized(sharedLock) {
+                for (contact in contacts) {
+                    val idx = sharedContacts.indexOfFirst {
+                        (contact.publicIdHex.isNotBlank() && it.publicIdHex.equals(contact.publicIdHex, ignoreCase = true)) ||
+                            (contact.fingerprint.isNotBlank() && it.fingerprint.equals(contact.fingerprint, ignoreCase = true)) ||
+                            it.id == contact.id
+                    }
+                    if (idx >= 0) {
+                        sharedContacts[idx] = contact
+                    } else {
+                        sharedContacts.add(contact)
+                    }
+                }
+                persistLocked()
+                _contactsFlow.value = sharedContacts.toList()
+            }
+        }
+
         private fun persistLocked() {
             val ctx = DevModeStore.getAppContextOrNull() ?: return
             val arr = JSONArray()

@@ -42,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -147,9 +148,24 @@ internal fun ChatTopBar(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        val transferState by com.anongram.app.features.transfer.TransferProgressRegistry.state.collectAsState()
+                        val isSyncingChat = transferState.isChatSyncing(session.id)
+                        val transferStrings = com.anongram.app.features.transfer.i18n.TransferI18n.current
+                        if (isSyncingChat) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                strokeWidth = 1.6.dp,
+                                color = scheme.accent,
+                                modifier = Modifier.size(10.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                        }
                         Text(
-                            text = statusLine(isPeerTyping, peerActivity, session),
-                            color = if (isPeerTyping || peerActivity != null || session.isOnline) {
+                            text = if (isSyncingChat) {
+                                transferStrings.chatSyncingSubtitle
+                            } else {
+                                statusLine(isPeerTyping, peerActivity, session)
+                            },
+                            color = if (isSyncingChat || isPeerTyping || peerActivity != null || session.isOnline) {
                                 scheme.accent.copy(alpha = 0.85f)
                             } else {
                                 scheme.textMuted

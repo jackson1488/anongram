@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.features.devai.DevAiChatEngine
 import com.anongram.app.features.devai.DevAiClient
 import com.anongram.app.features.settings.common.ui.SettingsGlassScaffold
 import com.anongram.app.features.settings.dev.data.DevModeStore
@@ -81,7 +82,9 @@ fun DevModeScreen(
     val devState by DevModeStore.state.collectAsState()
     var customUrl by remember(devState.customEndpointUrl) { mutableStateOf(devState.customEndpointUrl) }
     var customKey by remember(devState.customApiKey) { mutableStateOf(devState.customApiKey) }
+    var selectedBotTab by remember { mutableStateOf("alice") }
     var isRefreshingModels by remember { mutableStateOf(false) }
+    var isRunningTool by remember { mutableStateOf(false) }
 
     SettingsGlassScaffold(
         title = strings.screenTitle,
@@ -196,19 +199,58 @@ fun DevModeScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
+                // Переключатель бота: Алиса / Боб / Группа
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        "alice" to strings.botAliceLabel,
+                        "bob" to strings.botBobLabel,
+                        "group" to strings.botGroupLabel
+                    ).forEach { (key, label) ->
+                        val isTabSelected = selectedBotTab == key
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (isTabSelected) scheme.accent.copy(alpha = 0.16f) else scheme.surface,
+                            border = BorderStroke(1.dp, if (isTabSelected) scheme.accent else scheme.islandBorder),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(20.dp))
+                                .clickable { selectedBotTab = key }
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (isTabSelected) scheme.accent else scheme.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isTabSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 10.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                val activeBotModel = when (selectedBotTab) {
+                    "bob" -> devState.bobModel
+                    "group" -> devState.groupModel
+                    else -> devState.aliceModel
+                }
+
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     devState.availableModels.forEach { modelId ->
-                        val selected = devState.selectedModel == modelId
+                        val selected = activeBotModel == modelId
                         Surface(
                             shape = RoundedCornerShape(20.dp),
                             color = if (selected) scheme.accent else scheme.surface,
                             border = BorderStroke(1.dp, if (selected) scheme.accent else scheme.islandBorder),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(20.dp))
-                                .clickable { DevModeStore.setSelectedModel(context, modelId) }
+                                .clickable { DevModeStore.setBotModel(context, selectedBotTab, modelId) }
                         ) {
                             Text(
                                 text = modelId,
@@ -219,6 +261,30 @@ fun DevModeScreen(
                             )
                         }
                     }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Переключатели поведения ботов: SSE, случайные медиа, мульти-голос
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DevFeatureToggleRow(
+                        title = strings.streamingToggleTitle,
+                        subtitle = strings.streamingToggleDesc,
+                        checked = devState.streamingEnabled,
+                        onCheckedChange = { DevModeStore.setStreamingEnabled(context, it) }
+                    )
+                    DevFeatureToggleRow(
+                        title = strings.randomMediaToggleTitle,
+                        subtitle = strings.randomMediaToggleDesc,
+                        checked = devState.randomMediaEnabled,
+                        onCheckedChange = { DevModeStore.setRandomMediaEnabled(context, it) }
+                    )
+                    DevFeatureToggleRow(
+                        title = strings.multiVoiceTtsTitle,
+                        subtitle = strings.multiVoiceTtsDesc,
+                        checked = devState.multiVoiceTtsEnabled,
+                        onCheckedChange = { DevModeStore.setMultiVoiceTtsEnabled(context, it) }
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -270,6 +336,67 @@ fun DevModeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(strings.saveEndpointButton, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            // 2.5 Инструменты AI-ботов и наполнение базы медиа для тестов переноса
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(scheme.card)
+                    .border(1.dp, scheme.cardBorder, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.aiActionsTitle,
+                        color = scheme.accent,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                OutlinedButton(
+                    enabled = !isRunningTool,
+                    onClick = {
+                        isRunningTool = true
+                        scope.launch {
+                            DevAiChatEngine.seedTransferStressPack(context)
+                            isRunningTool = false
+                            Toast.makeText(context, strings.seedPackDoneToast, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, scheme.islandBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(strings.seedPackButton, color = scheme.textPrimary)
+                }
+
+                OutlinedButton(
+                    enabled = !isRunningTool,
+                    onClick = {
+                        isRunningTool = true
+                        scope.launch {
+                            DevAiChatEngine.runAliceBobGroupDialog(context)
+                            isRunningTool = false
+                            Toast.makeText(context, strings.aliceBobDialogDoneToast, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, scheme.islandBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(strings.aliceBobDialogButton, color = scheme.textPrimary)
                 }
             }
 
@@ -344,5 +471,49 @@ fun DevModeScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DevFeatureToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(scheme.surface)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = scheme.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                color = scheme.textSecondary,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = scheme.onAccent,
+                checkedTrackColor = scheme.accent,
+                uncheckedThumbColor = scheme.textSecondary,
+                uncheckedTrackColor = scheme.card
+            )
+        )
     }
 }

@@ -99,8 +99,11 @@ internal fun ChatGeoViewerScreen(
     val strings = remember(appLanguage) { AttachI18n.forLanguage(appLanguage) }
     val context = LocalContext.current
 
-    val targetLat = if (geo.lat != 0.0 || geo.lon != 0.0) geo.lat else 42.8746
-    val targetLon = if (geo.lat != 0.0 || geo.lon != 0.0) geo.lon else 74.5698
+    val fallbackRegion = remember(context) {
+        com.anongram.app.features.qr.domain.ClientOnlyRegionResolver.resolveLocalOnlyRegion(context)
+    }
+    val targetLat = if (geo.lat != 0.0 || geo.lon != 0.0) geo.lat else fallbackRegion.lat
+    val targetLon = if (geo.lat != 0.0 || geo.lon != 0.0) geo.lon else fallbackRegion.lon
 
     var cameraLat by remember(targetLat) { androidx.compose.runtime.mutableDoubleStateOf(targetLat) }
     var cameraLon by remember(targetLon) { androidx.compose.runtime.mutableDoubleStateOf(targetLon) }

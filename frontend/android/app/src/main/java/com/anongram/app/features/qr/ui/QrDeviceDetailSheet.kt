@@ -106,7 +106,12 @@ fun QrDeviceDetailSheet(
                 fontSize = 13.sp
             )
 
-            // Метаданные приложения и тумблеры разрешений сеанса (без фейковой геопозиции)
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val localRegion = androidx.compose.runtime.remember(device.deviceIdHex) {
+                com.anongram.app.features.auth.data.transfer.LocalDeviceGeoStore.getRegion(context, device.deviceIdHex)
+            }
+
+            // Метаданные приложения, опциональный локальный регион (без сервера) и тумблеры разрешений
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -139,6 +144,23 @@ fun QrDeviceDetailSheet(
                             text = strings.detailAppLabel,
                             color = scheme.textMuted,
                             fontSize = 12.sp
+                        )
+                    }
+                }
+
+                if (localRegion.label.isNotBlank()) {
+                    HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = localRegion.label,
+                            color = scheme.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = strings.detailLocationPrivacyLabel,
+                            color = scheme.textMuted,
+                            fontSize = 11.5.sp
                         )
                     }
                 }

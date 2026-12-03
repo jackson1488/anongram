@@ -276,6 +276,31 @@ object MediaVaultManager {
         }.getOrNull()
     }
 
+    fun getIndexedMetadata(fileId: String): IndexedMediaEntry? {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
+        return runCatching {
+            db.query(
+                "SELECT chat_id, media_type, enc_path, mime_type, size_bytes, duration_ms, created_at FROM media_index WHERE file_id = ? LIMIT 1",
+                arrayOf(fileId)
+            ).use { c ->
+                if (!c.moveToFirst()) return@use null
+                val folder = c.getString(1)
+                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == folder }
+                    ?: MediaVaultCategory.FILES
+                IndexedMediaEntry(
+                    fileId = fileId,
+                    chatId = c.getString(0),
+                    category = cat,
+                    encPath = c.getString(2),
+                    mimeType = c.getString(3),
+                    sizeBytes = c.getLong(4),
+                    durationMs = c.getLong(5),
+                    createdAt = c.getLong(6)
+                )
+            }
+        }.getOrNull()
+    }
+
     fun deleteMediaFile(fileId: String) {
         thumbCache.remove(fileId)
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
