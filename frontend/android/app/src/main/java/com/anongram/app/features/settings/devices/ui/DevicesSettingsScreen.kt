@@ -83,18 +83,13 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
-import com.anongram.app.features.auth.data.transfer.LocalDeviceGeoStore
-import com.anongram.app.features.chats.attach.tabs.location.MapLayerMode
-import com.anongram.app.features.chats.attach.tabs.location.OsmMapView
+import com.anongram.app.features.qr.ui.QrDeviceDetailSheet
 import com.anongram.app.features.qr.ui.platformIcon
 import com.anongram.app.features.settings.common.ui.SettingsGlassScaffold
 import com.anongram.app.features.settings.devices.i18n.AUTO_TERMINATE_OPTIONS
 import com.anongram.app.features.settings.devices.i18n.DevicesI18n
 import com.anongram.app.features.settings.devices.i18n.closestTtlOption
 import com.anongram.app.features.settings.devices.ui.components.AnimatedLaptopIllustration
-import com.anongram.app.features.settings.security.data.PasscodeStore
-import com.anongram.app.features.settings.security.ui.components.PasscodeLockOverlay
-import com.anongram.app.features.settings.security.ui.components.PasscodeScreenMode
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -132,7 +127,6 @@ fun DevicesSettingsScreen(
     var isLoading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf<String?>(null) }
 
-    var showConnectPinPrompt by remember { mutableStateOf(false) }
     var selectedSessionDetail by remember { mutableStateOf<DeviceLinkCoordinator.RemoteDeviceItem?>(null) }
     var showTerminateOthersDialog by remember { mutableStateOf(false) }
     var isTerminatingOthers by remember { mutableStateOf(false) }
@@ -160,20 +154,15 @@ fun DevicesSettingsScreen(
         reloadDevices()
     }
 
-    BackHandler(enabled = showConnectPinPrompt || selectedSessionDetail != null || showAutoTerminateWheel) {
+    BackHandler(enabled = selectedSessionDetail != null || showAutoTerminateWheel) {
         when {
-            showConnectPinPrompt -> showConnectPinPrompt = false
             selectedSessionDetail != null -> selectedSessionDetail = null
             showAutoTerminateWheel -> showAutoTerminateWheel = false
         }
     }
 
     fun launchConnectDevice() {
-        if (PasscodeStore.isPasscodeEnabled(context) && PasscodeStore.isQrPinCheckEnabled(context)) {
-            showConnectPinPrompt = true
-        } else {
-            onOpenQrScanner()
-        }
+        onOpenQrScanner()
     }
 
     val currentDevice = devices.firstOrNull {
@@ -254,9 +243,6 @@ fun DevicesSettingsScreen(
                 )
                 Spacer(modifier = Modifier.height(12.dp))
 
-                val localGeo = remember(currentDevice.deviceIdHex) {
-                    LocalDeviceGeoStore.getRegion(context, currentDevice.deviceIdHex)
-                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -291,7 +277,7 @@ fun DevicesSettingsScreen(
                             fontSize = 13.sp
                         )
                         Text(
-                            text = "${localGeo.label} • ${strings.onlineLabel}",
+                            text = "AnonGram E2EE • ${strings.onlineLabel}",
                             color = scheme.textMuted,
                             fontSize = 12.sp
                         )
@@ -398,9 +384,6 @@ fun DevicesSettingsScreen(
 
                     else -> {
                         otherActiveSessions.forEachIndexed { idx, session ->
-                            val devGeo = remember(session.deviceIdHex) {
-                                LocalDeviceGeoStore.getRegion(context, session.deviceIdHex)
-                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -444,7 +427,7 @@ fun DevicesSettingsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${devGeo.label} • ${formatSessionTime(session.lastSeenAtSec)}",
+                                        text = "AnonGram E2EE • ${formatSessionTime(session.lastSeenAtSec)}",
                                         color = scheme.textMuted,
                                         fontSize = 12.sp,
                                         maxLines = 1,
@@ -511,26 +494,7 @@ fun DevicesSettingsScreen(
             }
         }
 
-        // ПИН перед подключением устройства
-        AnimatedVisibility(
-            visible = showConnectPinPrompt,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.zIndex(40f)
-        ) {
-            PasscodeLockOverlay(
-                mode = PasscodeScreenMode.UNLOCK,
-                subtitleOverride = strings.connectPinSubtitle,
-                allowBack = true,
-                onSuccess = {
-                    showConnectPinPrompt = false
-                    onOpenQrScanner()
-                },
-                onBack = { showConnectPinPrompt = false }
-            )
-        }
-
-        // Непрозрачная нижняя шторка деталей активного сеанса
+        // Непрозрачная нижняя шторка деталей активного сеанса (из модуля features/qr/)
         val activeDetail = selectedSessionDetail
         AnimatedVisibility(
             visible = activeDetail != null,
@@ -539,7 +503,7 @@ fun DevicesSettingsScreen(
             modifier = Modifier.zIndex(35f)
         ) {
             if (activeDetail != null) {
-                DeviceDetailBottomSheet(
+                QrDeviceDetailSheet(
                     device = activeDetail,
                     canManageCapabilities = isMasterDevice,
                     onToggleCapabilities = { secretChats, calls ->
@@ -661,7 +625,6 @@ fun DevicesSettingsScreen(
                                 isRevokingSingle = false
                                 pendingRevokeSingle = null
                                 res.onSuccess {
-                                    LocalDeviceGeoStore.clearDevice(context, revokeTarget.deviceIdHex)
                                     selectedSessionDetail = null
                                     Toast.makeText(context, strings.revokeSuccess, Toast.LENGTH_SHORT).show()
                                     reloadDevices()
@@ -685,181 +648,6 @@ fun DevicesSettingsScreen(
         }
     }
 }
-
-@Composable
-private fun DeviceDetailBottomSheet(
-    device: DeviceLinkCoordinator.RemoteDeviceItem,
-    canManageCapabilities: Boolean,
-    onToggleCapabilities: (secretChats: Boolean, calls: Boolean) -> Unit,
-    onTerminateSession: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val scheme = LocalAnonGramScheme.current
-    val strings = DevicesI18n.current
-    val geo = remember(device.deviceIdHex) { LocalDeviceGeoStore.getRegion(context, device.deviceIdHex) }
-
-    val switchColors = SwitchDefaults.colors(
-        checkedThumbColor = scheme.onAccent,
-        checkedTrackColor = scheme.accent,
-        uncheckedThumbColor = scheme.textSecondary,
-        uncheckedTrackColor = scheme.card
-    )
-
-    com.anongram.app.core.ui.SwipeDismissBottomSheetContainer(
-        onDismiss = onDismiss,
-        maxHeight = 650.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(58.dp)
-                    .clip(CircleShape)
-                    .background(scheme.accent.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = platformIcon(device.platform),
-                    contentDescription = device.platform,
-                    tint = scheme.accent,
-                    modifier = Modifier.size(30.dp)
-                )
-            }
-
-            Text(
-                text = device.deviceName,
-                color = scheme.textPrimary,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = formatSessionDateTimeFull(device.lastSeenAtSec),
-                    color = scheme.textSecondary,
-                    fontSize = 13.sp
-                )
-
-                // Метаданные + мини-карта + тумблеры
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(scheme.card)
-                        .border(1.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(Icons.Outlined.Devices, contentDescription = null, tint = scheme.textSecondary, modifier = Modifier.size(20.dp))
-                        Column {
-                            Text(
-                                text = device.appVersion.ifBlank { "AnonGram ${device.platform.replaceFirstChar { it.uppercase() }}" },
-                                color = scheme.textPrimary,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(strings.detailAppLabel, color = scheme.textMuted, fontSize = 12.sp)
-                        }
-                    }
-
-                    HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
-
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Icon(Icons.Outlined.Place, contentDescription = null, tint = scheme.textSecondary, modifier = Modifier.size(20.dp))
-                        Column {
-                            Text(geo.label, color = scheme.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
-                            Text(strings.detailLocationPrivacyLabel, color = scheme.textMuted, fontSize = 11.5.sp)
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(110.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                    ) {
-                        OsmMapView(
-                            centerLat = geo.lat,
-                            centerLon = geo.lon,
-                            recenterNonce = 0,
-                            userLat = null,
-                            userLon = null,
-                            layerMode = MapLayerMode.STANDARD,
-                            targetPinLat = geo.lat,
-                            targetPinLon = geo.lon,
-                            initialZoom = 11.0,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = scheme.textSecondary, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.detailAcceptSecretChats, color = scheme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text(strings.detailAcceptSecretChatsDesc, color = scheme.textMuted, fontSize = 11.5.sp)
-                        }
-                        Switch(
-                            checked = device.acceptSecretChats,
-                            enabled = canManageCapabilities,
-                            onCheckedChange = { checked ->
-                                onToggleCapabilities(checked, device.acceptCalls)
-                            },
-                            colors = switchColors
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Call, contentDescription = null, tint = scheme.textSecondary, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(strings.detailAcceptCalls, color = scheme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                            Text(strings.detailAcceptCallsDesc, color = scheme.textMuted, fontSize = 11.5.sp)
-                        }
-                        Switch(
-                            checked = device.acceptCalls,
-                            enabled = canManageCapabilities,
-                            onCheckedChange = { checked ->
-                                onToggleCapabilities(device.acceptSecretChats, checked)
-                            },
-                            colors = switchColors
-                        )
-                    }
-                }
-
-                if (canManageCapabilities && !device.isMaster) {
-                    Button(
-                        onClick = onTerminateSession,
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = CrimsonKillSwitch.copy(alpha = 0.92f),
-                            contentColor = scheme.onAccent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Text(strings.terminateSessionButton, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-                }
-            }
-        }
-    }
 
 @Composable
 private fun AutoTerminateDrumSheet(

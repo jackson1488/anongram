@@ -9,7 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -94,39 +94,34 @@ fun RegOrbCreationScreen(
         applySystemBarsPadding = false,
         modifier = modifier
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .safeStatusBarPadding()
-                .safeNavigationBarPadding()
-                .padding(vertical = 8.dp)
-                .animateContentSize(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // 1. Орб сверху — максимально огромный по всей ширине/высоте окна
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center
-            ) {
-                val orbSize = minOf(maxWidth, maxHeight)
-                    .coerceAtLeast(if (hasBottomCard) 220.dp else 320.dp)
-                ShieldOrbView(
-                    size = orbSize,
-                    pulseCount = (percent / 8),
-                    shaderScale = 1.32f
-                )
-            }
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Полноэкранный OpenGL Орб без квадратных границ: мягкое сияние заполняет весь экран
+            ShieldOrbView(
+                fillScreen = true,
+                pulseCount = (percent / 8),
+                shaderScale = if (hasBottomCard) 0.92f else 1.08f,
+                modifier = Modifier.fillMaxSize()
+            )
 
-            // 2. Под орбом — этап генерации («Хэшируем...» и др.) и в самом низу процент
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .fillMaxSize()
+                    .safeStatusBarPadding()
+                    .safeNavigationBarPadding()
+                    .padding(vertical = 8.dp)
+                    .animateContentSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom
             ) {
+                Spacer(modifier = Modifier.weight(1f))
+
+                // Под орбом — этап генерации («Хэшируем...» и др.) и в самом низу процент
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                 KineticAnimatedText(
                     text = phaseLabel,
                     style = MaterialTheme.typography.titleMedium.copy(
@@ -228,3 +223,5 @@ fun RegOrbCreationScreen(
         }
     }
 }
+}
+

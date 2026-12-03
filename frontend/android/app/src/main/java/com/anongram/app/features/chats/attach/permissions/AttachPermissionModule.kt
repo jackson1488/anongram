@@ -11,20 +11,28 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -42,6 +50,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -97,13 +106,21 @@ internal object AttachPermissionPrefs {
 @Stable
 class AttachPermissionCoordinator(private val context: Context) {
     internal var activeStep by mutableStateOf<AttachPermissionStep?>(null)
-    private var isSequentialFlow by mutableStateOf(false)
+    internal var isSequentialFlow by mutableStateOf(false)
+    internal var pendingSystemStep by mutableStateOf<AttachPermissionStep?>(null)
+    internal var refreshNonce by mutableIntStateOf(0)
     private var pendingCallback: (() -> Unit)? = null
 
     fun openAttachFlow(onReady: () -> Unit) {
         isSequentialFlow = true
         pendingCallback = onReady
-        advanceOrFinish()
+        val next = nextRequiredStep(after = null)
+        if (next == null) {
+            dismiss()
+            onReady()
+        } else {
+            activeStep = next
+        }
     }
 
     fun requestSingle(step: AttachPermissionStep, onReady: () -> Unit) {
@@ -130,8 +147,25 @@ class AttachPermissionCoordinator(private val context: Context) {
         AttachPermissionStep.CAMERA -> PermissionUtils.getCameraPermissions()
     }
 
-    internal fun isOptional(step: AttachPermissionStep): Boolean =
-        step == AttachPermissionStep.MUSIC || step == AttachPermissionStep.LOCATION
+    internal fun firstPendingSequentialStep(): AttachPermissionStep? =
+        nextRequiredStep(after = null)
+
+    internal fun nextAfterSequentialGrant(completed: AttachPermissionStep): AttachPermissionStep? =
+        nextRequiredStep(after = completed)
+
+    internal fun skipAllOptionalAndContinue() {
+        AttachPermissionPrefs.setMusicSkipped(context, true)
+        AttachPermissionPrefs.setLocationSkipped(context, true)
+        val missingRequired = !isGranted(AttachPermissionStep.GALLERY)
+        if (!missingRequired) {
+            val cb = pendingCallback
+            dismiss()
+            cb?.invoke()
+        } else {
+            activeStep = AttachPermissionStep.GALLERY
+            refreshNonce++
+        }
+    }
 
     internal fun skipCurrentOptional() {
         val current = activeStep ?: return
@@ -141,7 +175,15 @@ class AttachPermissionCoordinator(private val context: Context) {
             AttachPermissionPrefs.setLocationSkipped(context, true)
         }
         if (isSequentialFlow) {
-            advanceAfter(current)
+            val next = nextRequiredStep(after = current)
+            if (next == null) {
+                val cb = pendingCallback
+                dismiss()
+                cb?.invoke()
+            } else {
+                activeStep = next
+                refreshNonce++
+            }
         } else {
             val cb = pendingCallback
             dismiss()
@@ -151,12 +193,20 @@ class AttachPermissionCoordinator(private val context: Context) {
         }
     }
 
-    internal fun onSystemPermissionResult() {
-        val current = activeStep ?: return
-        if (isGranted(current)) {
-            if (isSequentialFlow) {
-                advanceAfter(current)
+    internal fun finishIfReadyOrUpdate() {
+        refreshNonce++
+        if (isSequentialFlow) {
+            val next = nextRequiredStep(after = null)
+            if (next == null) {
+                val cb = pendingCallback
+                dismiss()
+                cb?.invoke()
             } else {
+                activeStep = next
+            }
+        } else {
+            val current = activeStep ?: return
+            if (isGranted(current)) {
                 val cb = pendingCallback
                 dismiss()
                 cb?.invoke()
@@ -164,32 +214,50 @@ class AttachPermissionCoordinator(private val context: Context) {
         }
     }
 
+    internal fun handleSequentialResult(
+        step: AttachPermissionStep,
+        launchNextSystemDialog: (AttachPermissionStep) -> Unit
+    ) {
+        refreshNonce++
+        val granted = isGranted(step)
+        if (!granted && (step == AttachPermissionStep.MUSIC || step == AttachPermissionStep.LOCATION)) {
+            if (step == AttachPermissionStep.MUSIC) {
+                AttachPermissionPrefs.setMusicSkipped(context, true)
+            } else {
+                AttachPermissionPrefs.setLocationSkipped(context, true)
+            }
+        }
+        val next = nextRequiredStep(after = if (granted || step != AttachPermissionStep.GALLERY) step else null)
+        if (granted || step != AttachPermissionStep.GALLERY) {
+            if (next == null) {
+                if (isGranted(AttachPermissionStep.GALLERY)) {
+                    val cb = pendingCallback
+                    dismiss()
+                    cb?.invoke()
+                } else {
+                    activeStep = AttachPermissionStep.GALLERY
+                }
+            } else {
+                activeStep = next
+                launchNextSystemDialog(next)
+            }
+        }
+    }
+
+    internal fun handleSingleResult(step: AttachPermissionStep) {
+        refreshNonce++
+        if (isGranted(step)) {
+            val cb = pendingCallback
+            dismiss()
+            cb?.invoke()
+        }
+    }
+
     internal fun dismiss() {
         activeStep = null
+        pendingSystemStep = null
         pendingCallback = null
         isSequentialFlow = false
-    }
-
-    private fun advanceOrFinish() {
-        val next = nextRequiredStep(after = null)
-        if (next == null) {
-            val cb = pendingCallback
-            dismiss()
-            cb?.invoke()
-        } else {
-            activeStep = next
-        }
-    }
-
-    private fun advanceAfter(done: AttachPermissionStep) {
-        val next = nextRequiredStep(after = done)
-        if (next == null) {
-            val cb = pendingCallback
-            dismiss()
-            cb?.invoke()
-        } else {
-            activeStep = next
-        }
     }
 
     private fun nextRequiredStep(after: AttachPermissionStep?): AttachPermissionStep? {
@@ -219,9 +287,11 @@ fun rememberAttachPermissionCoordinator(): AttachPermissionCoordinator {
 }
 
 /**
- * Матовая модульная карточка разрешений шторки вложений (`features/chats/attach/permissions/`):
- * - Открывается только когда нужные разрешения ещё не выданы (выданные автоматически пропускает);
- * - Поддерживает опциональное отклонение (Геолокация / Музыка), после чего всё равно пускает в шторку вложений.
+ * Единая матовая карточка разрешений шторки вложений (`features/chats/attach/permissions/`):
+ * - В основном потоке шторки занимает чуть больше 50% высоты экрана, показывая одну обзорную карточку
+ *   «Нужен доступ к этим разделам» со статусами для Фото и видео, Музыки и Геолокации.
+ * - Уже выданные разрешения автоматически отмечены и пропускаются, по нажатию «Разрешить доступ»
+ *   последовательно запрашиваются только недостающие.
  */
 @Composable
 fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
@@ -232,192 +302,433 @@ fun AttachPermissionMatteHost(coordinator: AttachPermissionCoordinator) {
     val isRu = lang == AppLanguage.RU
     val animState by AnimationsSettingsStore.state.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
+    val screenHeight = LocalConfiguration.current.screenHeightDp.dp
 
-    var attemptCount by remember(step) { mutableIntStateOf(0) }
-    val isPartialGallery = step == AttachPermissionStep.GALLERY && PermissionUtils.isGalleryPartialAccess(context)
+    val refreshTick = coordinator.refreshNonce
+    var attemptCount by remember(coordinator.isSequentialFlow, step) { mutableIntStateOf(0) }
+    val isPartialGallery = remember(refreshTick) { PermissionUtils.isGalleryPartialAccess(context) }
+
+    val activity = remember(context) { context.findActivity() }
+    val activePerms = remember(step, refreshTick) { coordinator.permissionsFor(step) }
+    val galleryGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.GALLERY) }
+    val musicGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.MUSIC) }
+    val locationGranted = remember(refreshTick) { coordinator.isGranted(AttachPermissionStep.LOCATION) }
+
+    lateinit var launchSystemForStep: (AttachPermissionStep) -> Unit
 
     val launcher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         attemptCount++
-        coordinator.onSystemPermissionResult()
+        val launchedStep = coordinator.pendingSystemStep ?: step
+        coordinator.pendingSystemStep = null
+        if (coordinator.isSequentialFlow) {
+            coordinator.handleSequentialResult(launchedStep) { nextStep ->
+                launchSystemForStep(nextStep)
+            }
+        } else {
+            coordinator.handleSingleResult(launchedStep)
+        }
+    }
+
+    launchSystemForStep = { targetStep ->
+        coordinator.pendingSystemStep = targetStep
+        launcher.launch(coordinator.permissionsFor(targetStep))
     }
 
     DisposableEffect(lifecycleOwner, step) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                coordinator.onSystemPermissionResult()
+                coordinator.finishIfReadyOrUpdate()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val activity = remember(context) { context.findActivity() }
-    val perms = remember(step) { coordinator.permissionsFor(step) }
-    val openSettings = remember(step, attemptCount, isPartialGallery) {
-        if (isPartialGallery) {
+    val targetForSettingsCheck = if (coordinator.isSequentialFlow) {
+        coordinator.firstPendingSequentialStep() ?: step
+    } else {
+        step
+    }
+    val targetPerms = remember(targetForSettingsCheck) { coordinator.permissionsFor(targetForSettingsCheck) }
+    val openSettings = remember(targetForSettingsCheck, attemptCount, isPartialGallery, refreshTick) {
+        if (targetForSettingsCheck == AttachPermissionStep.GALLERY && isPartialGallery) {
             attemptCount > 0
-        } else if (attemptCount > 0 && activity != null) {
-            perms.any { !PermissionUtils.hasPermission(context, it) } &&
-                perms.none { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
+        } else if (attemptCount > 0 && activity != null && !coordinator.isGranted(targetForSettingsCheck)) {
+            targetPerms.any { !PermissionUtils.hasPermission(context, it) } &&
+                targetPerms.none { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
         } else {
             false
         }
     }
 
-    val copy = attachCopy(step = step, isRu = isRu, isPartialGallery = isPartialGallery)
     val hazeState = remember { HazeState() }
+    val sheetMinHeight = (screenHeight * 0.56f).coerceAtLeast(420.dp)
+    val sheetMaxHeight = (screenHeight * 0.86f).coerceAtLeast(sheetMinHeight)
 
     SwipeDismissBottomSheetContainer(
         onDismiss = { coordinator.dismiss() },
-        maxHeight = 460.dp
+        maxHeight = sheetMaxHeight
     ) {
         val matteModifier = if (animState.glassBlurEnabled) {
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = if (coordinator.isSequentialFlow) sheetMinHeight else 320.dp)
                 .hazeSource(state = hazeState)
                 .hazeEffect(
                     state = hazeState,
                     style = HazeStyle(
                         backgroundColor = scheme.surface,
-                        tint = HazeTint(scheme.surface.copy(alpha = 0.72f)),
-                        blurRadius = 24.dp,
+                        tint = HazeTint(scheme.surface.copy(alpha = 0.78f)),
+                        blurRadius = 26.dp,
                         noiseFactor = 0.03f
                     )
                 )
         } else {
             Modifier
                 .fillMaxWidth()
-                .background(scheme.surface.copy(alpha = 0.96f))
+                .heightIn(min = if (coordinator.isSequentialFlow) sheetMinHeight else 320.dp)
+                .background(scheme.surface.copy(alpha = 0.97f))
         }
 
         Column(
             modifier = matteModifier
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(62.dp)
-                    .clip(CircleShape)
-                    .background(scheme.accent.copy(alpha = 0.16f))
-                    .border(1.4.dp, scheme.accent, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = copy.icon,
-                    contentDescription = copy.title,
-                    tint = scheme.accent,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-
-            Text(
-                text = copy.title,
-                color = scheme.textPrimary,
-                fontSize = 18.5.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            )
-
-            Text(
-                text = copy.description,
-                color = scheme.textSecondary,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center
-            )
-
-            if (isPartialGallery) {
+            if (coordinator.isSequentialFlow) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(scheme.accent.copy(alpha = 0.12f))
-                        .border(1.dp, scheme.accent.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .size(60.dp)
+                        .clip(CircleShape)
+                        .background(scheme.accent.copy(alpha = 0.16f))
+                        .border(1.4.dp, scheme.accent, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (isRu) {
-                            "Сейчас выдан ограниченный доступ. Для отображения всех альбомов в шторке выберите «Разрешить всё»."
-                        } else {
-                            "Limited photo access is currently active. Choose \"Allow all\" to show all albums."
-                        },
-                        color = scheme.accent,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
+                    Icon(
+                        imageVector = Icons.Rounded.Shield,
+                        contentDescription = null,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(28.dp)
                     )
                 }
-            }
 
-            Spacer(modifier = Modifier.height(2.dp))
-
-            Button(
-                onClick = {
-                    if (openSettings) {
-                        PermissionUtils.openAppSettings(context)
-                    } else {
-                        launcher.launch(perms)
-                    }
-                },
-                shape = RoundedCornerShape(24.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = scheme.accent,
-                    contentColor = scheme.onAccent
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
                 Text(
-                    text = if (openSettings) {
-                        if (isRu) "Открыть настройки" else "Open settings"
-                    } else {
-                        copy.actionLabel
-                    },
+                    text = if (isRu) "Нужен доступ к разделам" else "Access needed for attachments",
+                    color = scheme.textPrimary,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 15.sp
+                    textAlign = TextAlign.Center
                 )
-            }
 
-            if (coordinator.isOptional(step)) {
-                OutlinedButton(
-                    onClick = { coordinator.skipCurrentOptional() },
-                    shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, scheme.islandBorder),
+                Text(
+                    text = if (isRu) {
+                        "Чтобы шторка вложений сразу открывала альбомы, музыку и карту, выдайте недостающие разрешения. Уже выданные будут пропущены."
+                    } else {
+                        "Grant missing permissions so your albums, audio tracks, and map work seamlessly inside attachments. Already granted items are skipped."
+                    },
+                    color = scheme.textSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(scheme.card.copy(alpha = 0.88f))
+                        .border(1.dp, scheme.cardBorder, RoundedCornerShape(22.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    PermissionOverviewRow(
+                        icon = Icons.Outlined.PhotoLibrary,
+                        title = if (isRu) "Фото и видео (Галерея)" else "Photos & Videos (Gallery)",
+                        subtitle = if (isRu) {
+                            if (isPartialGallery) "Выдан частичный доступ — выберите «Разрешить всё»"
+                            else "Полный доступ к альбомам и медиа"
+                        } else {
+                            if (isPartialGallery) "Limited access active — choose \"Allow all\""
+                            else "Full access to albums and media"
+                        },
+                        statusText = when {
+                            galleryGranted -> if (isRu) "Разрешено" else "Allowed"
+                            isPartialGallery -> if (isRu) "Частично" else "Limited"
+                            else -> if (isRu) "Нужно" else "Required"
+                        },
+                        isGranted = galleryGranted
+                    )
+
+                    HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
+
+                    PermissionOverviewRow(
+                        icon = Icons.Outlined.MusicNote,
+                        title = if (isRu) "Музыка и аудио" else "Music & Audio",
+                        subtitle = if (isRu) "Аудиофайлы устройства для отправки" else "Device audio tracks for sharing",
+                        statusText = when {
+                            musicGranted -> if (isRu) "Разрешено" else "Allowed"
+                            AttachPermissionPrefs.isMusicSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
+                            else -> if (isRu) "Опционально" else "Optional"
+                        },
+                        isGranted = musicGranted
+                    )
+
+                    HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
+
+                    PermissionOverviewRow(
+                        icon = Icons.Outlined.LocationOn,
+                        title = if (isRu) "Геолокация" else "Location",
+                        subtitle = if (isRu) "При использовании приложения" else "While using the app",
+                        statusText = when {
+                            locationGranted -> if (isRu) "Разрешено" else "Allowed"
+                            AttachPermissionPrefs.isLocationSkipped(context) -> if (isRu) "Пропущено" else "Skipped"
+                            else -> if (isRu) "Опционально" else "Optional"
+                        },
+                        isGranted = locationGranted
+                    )
+                }
+
+                Spacer(modifier = Modifier.weight(1f, fill = false))
+
+                Button(
+                    onClick = {
+                        val firstMissing = coordinator.firstPendingSequentialStep()
+                        if (firstMissing == null) {
+                            coordinator.finishIfReadyOrUpdate()
+                        } else if (openSettings) {
+                            PermissionUtils.openAppSettings(context)
+                        } else {
+                            launchSystemForStep(firstMissing)
+                        }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.accent,
+                        contentColor = scheme.onAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
                 ) {
                     Text(
-                        text = if (isRu) "Отклонить (не сейчас)" else "Decline (Not now)",
-                        color = scheme.textPrimary,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 14.sp
+                        text = when {
+                            openSettings -> if (isRu) "Открыть настройки" else "Open settings"
+                            !galleryGranted && isPartialGallery -> if (isRu) "Разрешить всё" else "Allow all"
+                            else -> if (isRu) "Разрешить доступ" else "Allow access"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
                     )
+                }
+
+                if (galleryGranted && (!musicGranted || !locationGranted)) {
+                    OutlinedButton(
+                        onClick = { coordinator.skipAllOptionalAndContinue() },
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, scheme.islandBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = if (isRu) "Продолжить без необязательных" else "Continue without optional",
+                            color = scheme.textPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { coordinator.dismiss() },
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                    ) {
+                        Text(
+                            text = if (isRu) "Закрыть" else "Close",
+                            color = scheme.textMuted,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp
+                        )
+                    }
                 }
             } else {
-                OutlinedButton(
-                    onClick = { coordinator.dismiss() },
-                    shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, Color.Transparent),
+                val copy = attachCopy(step = step, isRu = isRu, isPartialGallery = isPartialGallery)
+
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(40.dp)
+                        .size(62.dp)
+                        .clip(CircleShape)
+                        .background(scheme.accent.copy(alpha = 0.16f))
+                        .border(1.4.dp, scheme.accent, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = if (isRu) "Закрыть" else "Close",
-                        color = scheme.textMuted,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 13.5.sp
+                    Icon(
+                        imageVector = copy.icon,
+                        contentDescription = copy.title,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(28.dp)
                     )
                 }
+
+                Text(
+                    text = copy.title,
+                    color = scheme.textPrimary,
+                    fontSize = 18.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
+
+                Text(
+                    text = copy.description,
+                    color = scheme.textSecondary,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Button(
+                    onClick = {
+                        if (openSettings) {
+                            PermissionUtils.openAppSettings(context)
+                        } else {
+                            launchSystemForStep(step)
+                        }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = scheme.accent,
+                        contentColor = scheme.onAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text(
+                        text = if (openSettings) {
+                            if (isRu) "Открыть настройки" else "Open settings"
+                        } else {
+                            copy.actionLabel
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+
+                if (step == AttachPermissionStep.MUSIC || step == AttachPermissionStep.LOCATION) {
+                    OutlinedButton(
+                        onClick = { coordinator.skipCurrentOptional() },
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, scheme.islandBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                    ) {
+                        Text(
+                            text = if (isRu) "Отклонить (не сейчас)" else "Decline (Not now)",
+                            color = scheme.textPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp
+                        )
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = { coordinator.dismiss() },
+                        shape = RoundedCornerShape(24.dp),
+                        border = BorderStroke(1.dp, Color.Transparent),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                    ) {
+                        Text(
+                            text = if (isRu) "Закрыть" else "Close",
+                            color = scheme.textMuted,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun PermissionOverviewRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    statusText: String,
+    isGranted: Boolean
+) {
+    val scheme = LocalAnonGramScheme.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(scheme.accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = title,
+                tint = scheme.accent,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = scheme.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = subtitle,
+                color = scheme.textMuted,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(
+                    if (isGranted) scheme.accent.copy(alpha = 0.16f)
+                    else scheme.surface.copy(alpha = 0.85f)
+                )
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            if (isGranted) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = scheme.accent,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = statusText,
+                color = if (isGranted) scheme.accent else scheme.textSecondary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }
@@ -453,9 +764,9 @@ private fun attachCopy(
         icon = Icons.Outlined.MusicNote,
         title = if (isRu) "Шторка вложений · Музыка" else "Attachments · Music",
         description = if (isRu) {
-            "Разрешите доступ к аудиофайлам на устройстве, чтобы открывать и отправлять музыку в шторке вложений (можно пропустить)."
+            "Разрешите доступ к аудиофайлам на устройстве, чтобы открывать и отправлять музыку в шторке вложений."
         } else {
-            "Allow audio access to browse and send music tracks in the attachment sheet (optional)."
+            "Allow audio access to browse and send music tracks in the attachment sheet."
         },
         actionLabel = if (isRu) "Разрешить музыку" else "Allow audio access"
     )
@@ -464,7 +775,7 @@ private fun attachCopy(
         icon = Icons.Outlined.LocationOn,
         title = if (isRu) "Шторка вложений · Геолокация" else "Attachments · Location",
         description = if (isRu) {
-            "Разрешите доступ к геолокации при использовании приложения (опционально — без этого карту всё равно можно открыть и выбрать точку вручную)."
+            "Разрешите доступ к геолокации при использовании приложения (можно отклонить — карту всё равно можно открыть и выбрать точку вручную)."
         } else {
             "Allow location access while using the app (optional — you can still open the map and pick a spot manually)."
         },

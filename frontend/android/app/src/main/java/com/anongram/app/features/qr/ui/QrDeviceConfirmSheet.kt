@@ -57,8 +57,6 @@ import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.CrimsonKillSwitch
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.SwipeDismissBottomSheetContainer
-import com.anongram.app.features.chats.attach.tabs.location.MapLayerMode
-import com.anongram.app.features.chats.attach.tabs.location.OsmMapView
 import com.anongram.app.features.qr.domain.MitmStatus
 import com.anongram.app.features.qr.domain.VerifiedDeviceSession
 import com.anongram.app.features.qr.i18n.QrCenterI18n
@@ -67,7 +65,6 @@ import com.anongram.app.features.qr.i18n.QrCenterI18n
  * Единая непрозрачная шторка подтверждения входа нового устройства по QR-коду:
  * - Иконка платформы, название и версия клиента;
  * - Сверка anti-MITM fingerprint сеанса;
- * - Скроллируемая мини-карта (только локальный контекст на устройствах пользователя);
  * - Переключатель «Перенести чаты и переписки» + права «Секретные чаты» / «Звонки»;
  * - «Подтвердить вход» или «Отклонить» (мгновенное локальное удаление).
  */
@@ -179,48 +176,6 @@ fun QrDeviceConfirmSheet(
                             color = scheme.textPrimary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp
-                        )
-                    }
-                }
-
-                // Мини-карта (скроллируемая внутри окна, хранение ТОЛЬКО на устройствах)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(scheme.card)
-                        .border(1.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(132.dp)
-                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    ) {
-                        OsmMapView(
-                            centerLat = session.approxLat,
-                            centerLon = session.approxLon,
-                            recenterNonce = 0,
-                            userLat = null,
-                            userLon = null,
-                            layerMode = MapLayerMode.STANDARD,
-                            targetPinLat = session.approxLat,
-                            targetPinLon = session.approxLon,
-                            initialZoom = 11.5,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                        Text(
-                            text = session.approxLocationLabel,
-                            color = scheme.textPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = strings.deviceLocationPrivacyNote,
-                            color = scheme.textMuted,
-                            fontSize = 11.5.sp
                         )
                     }
                 }

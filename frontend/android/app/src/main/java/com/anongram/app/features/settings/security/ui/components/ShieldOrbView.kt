@@ -57,6 +57,7 @@ fun ShieldOrbView(
     pulseCount: Int = 0,
     errorCount: Int = 0,
     shaderScale: Float = 0.54f,
+    fillScreen: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -78,7 +79,11 @@ fun ShieldOrbView(
     }
 
     if (isInspection) {
-        ShieldOrbCanvasFallback(palette = palette, size = size, modifier = modifier)
+        ShieldOrbCanvasFallback(
+            palette = palette,
+            size = size,
+            modifier = if (fillScreen) modifier.fillMaxSize() else modifier
+        )
         return
     }
 
@@ -102,7 +107,7 @@ fun ShieldOrbView(
     )
 
     Box(
-        modifier = modifier.size(size),
+        modifier = if (fillScreen) modifier.fillMaxSize() else modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
@@ -703,9 +708,14 @@ private class ShieldOrbGlThread(
                 }
 
                 // Плавное исчезновение краёв к фону без квадратной рамки вокруг щита
-                float edgeEnd = mix(1.24, 1.06, clamp((vScale - 0.85) * 1.4, 0.0, 1.0));
-                float edgeStart = mix(0.90, 0.82, clamp((vScale - 0.85) * 1.4, 0.0, 1.0));
-                float outerFade = 1.0 - smoothstep(edgeStart, edgeEnd, len);
+                vec2 clipMargin = smoothstep(vec2(0.0), vec2(0.08), uv * 0.5 + 0.5)
+                    * (1.0 - smoothstep(vec2(0.92), vec2(1.0), uv * 0.5 + 0.5));
+                vec2 ndc = (gl_FragCoord.xy / vScreenSize.xy);
+                float viewportMask = smoothstep(0.0, 0.06, ndc.x)
+                    * (1.0 - smoothstep(0.94, 1.0, ndc.x))
+                    * smoothstep(0.0, 0.06, ndc.y)
+                    * (1.0 - smoothstep(0.94, 1.0, ndc.y));
+                float outerFade = (1.0 - smoothstep(0.88, 1.24, len)) * viewportMask;
                 float finalAlpha = clamp(accumAlpha * 1.15, 0.0, 1.0) * outerFade;
                 if (uMonoMode > 0.5 && uLightMode < 0.5) {
                     float innerMask = 1.0 - smoothstep(0.92, 1.06, len);

@@ -64,7 +64,7 @@ fun UniversalQrResultHost(
     var pinVerifiedForSessionId by remember { mutableStateOf<String?>(null) }
     var isLinkingBusy by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize().zIndex(60f)) {
+    Box(modifier = modifier.fillMaxSize().zIndex(90f)) {
         AnimatedVisibility(
             visible = isResolving,
             enter = fadeIn(),
@@ -119,7 +119,8 @@ fun UniversalQrResultHost(
         AnimatedVisibility(
             visible = deviceTarget != null && needsPin,
             enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut()
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.zIndex(90f)
         ) {
             if (deviceTarget != null) {
                 PasscodeLockOverlay(
@@ -158,9 +159,9 @@ fun UniversalQrResultHost(
                                 includeChatsHistory = includeChats,
                                 acceptSecretChats = acceptSecretChats,
                                 acceptCalls = acceptCalls,
-                                localRegionLabel = sess.approxLocationLabel,
-                                localLat = sess.approxLat,
-                                localLon = sess.approxLon
+                                localRegionLabel = "",
+                                localLat = 0.0,
+                                localLon = 0.0
                             )
                             isLinkingBusy = false
                             res.fold(

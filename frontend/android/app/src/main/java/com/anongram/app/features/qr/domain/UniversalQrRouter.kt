@@ -174,7 +174,6 @@ object UniversalQrRouter {
         val platform = json.optString("platform", inferPlatformFromName(deviceName))
         val appVersion = json.optString("appVersion", "")
         val expiresAt = json.optLong("expiresAt", 0L)
-        val (label, lat, lon) = defaultLocalRegionFromDeviceLocale()
 
         return ResolvedQrTarget.DeviceLink(
             VerifiedDeviceSession(
@@ -184,9 +183,9 @@ object UniversalQrRouter {
                 appVersion = appVersion,
                 expiresAtSec = expiresAt,
                 mitmStatus = mitm,
-                approxLocationLabel = label,
-                approxLat = lat,
-                approxLon = lon
+                approxLocationLabel = "",
+                approxLat = 0.0,
+                approxLon = 0.0
             )
         )
     }
@@ -327,24 +326,6 @@ object UniversalQrRouter {
             lower.contains("web") -> "web"
             lower.contains("desktop") -> "desktop"
             else -> "android"
-        }
-    }
-
-    /**
-     * Приблизительный локальный контекст только для отображения пользователю на его собственных устройствах
-     * (никогда не передаётся на сервер и не использует IP-слежку).
-     */
-    private fun defaultLocalRegionFromDeviceLocale(): Triple<String, Double, Double> {
-        val tz = java.util.TimeZone.getDefault().id.lowercase()
-        return when {
-            tz.contains("bishkek") || Locale.getDefault().country.equals("KG", true) ->
-                Triple("Bishkek, Kyrgyzstan (Local)", 42.8746, 74.5698)
-            tz.contains("almaty") || tz.contains("astana") ->
-                Triple("Almaty, Kazakhstan (Local)", 43.2389, 76.8897)
-            tz.contains("moscow") ->
-                Triple("Moscow, Local Region", 55.7558, 37.6173)
-            else ->
-                Triple("Private E2EE Relay Node (Local)", 47.3769, 8.5417)
         }
     }
 }
