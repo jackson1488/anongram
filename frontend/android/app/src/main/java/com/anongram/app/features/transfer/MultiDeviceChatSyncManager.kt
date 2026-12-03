@@ -187,16 +187,25 @@ object MultiDeviceChatSyncManager {
             val edSeedForMedia = loadMyEd25519Seed(ctx)
             for (ref in collectMediaRefs(sanitizedMsg.attachment)) {
                 val info = MediaVaultManager.getIndexedMetadata(ref.fileId)
-                val maxAllowedBytes = 25L * 1024L * 1024L
+                val maxAllowedBytes = 64L * 1024L * 1024L
                 if (info != null && info.sizeBytes > maxAllowedBytes) continue
                 val bytes = MediaVaultManager.decryptToBytes(
                     fileId = ref.fileId,
                     cacheInRam = false,
                     maxBytes = maxAllowedBytes.toInt()
                 ) ?: continue
-                val catFolder = (info?.category ?: ref.category).folderName
+                val cat = info?.category ?: ref.category
+                val catFolder = cat.folderName
                 val mime = info?.mimeType ?: ref.defaultMime
                 val dur = info?.durationMs ?: 0L
+                val thumbB64 = if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.VIDEO) {
+                    RelayMediaTransferManager.generateMicroThumbB64(
+                        context = ctx,
+                        plainBytes = bytes,
+                        isVideo = cat == MediaVaultCategory.VIDEO,
+                        vaultUri = MediaVaultManager.buildVaultUri(ref.fileId)
+                    )
+                } else ""
 
                 val uploaded = if (edSeedForMedia != null) {
                     RelayMediaTransferManager.uploadEncryptedBlob(
@@ -209,7 +218,8 @@ object MultiDeviceChatSyncManager {
                         categoryFolder = catFolder,
                         mimeType = mime,
                         durationMs = dur,
-                        expectedAcks = expectedAcks
+                        expectedAcks = expectedAcks,
+                        thumbB64 = thumbB64
                     )
                 } else null
 
@@ -223,6 +233,7 @@ object MultiDeviceChatSyncManager {
                             put("mimeType", uploaded.mimeType)
                             put("durationMs", uploaded.durationMs)
                             put("sizeBytes", uploaded.sizeBytes)
+                            if (uploaded.thumbB64.isNotBlank()) put("thumbB64", uploaded.thumbB64)
                         }
                     )
                 } else if (bytes.size <= MAX_INLINE_MEDIA_BYTES &&
@@ -375,6 +386,13 @@ object MultiDeviceChatSyncManager {
                 }
             })
         }
+        appContext?.let { ctx ->
+            com.anongram.app.features.settings.data_storage.data.NetworkTrafficTracker.recordSent(
+                ctx,
+                com.anongram.app.features.settings.data_storage.data.TrafficCategory.MESSAGES,
+                plain.size.toLong()
+            )
+        }
         clientRef.get()?.enqueueJson(frame)
     }
 
@@ -458,6 +476,11 @@ object MultiDeviceChatSyncManager {
             )
             myEdSeed.fill(0)
             plainBytes ?: return@launch
+            com.anongram.app.features.settings.data_storage.data.NetworkTrafficTracker.recordReceived(
+                context,
+                com.anongram.app.features.settings.data_storage.data.TrafficCategory.MESSAGES,
+                plainBytes.size.toLong()
+            )
 
             val body = runCatching {
                 JSONObject(String(plainBytes, StandardCharsets.UTF_8))
@@ -549,6 +572,7 @@ object MultiDeviceChatSyncManager {
                 val mime = item.optString("mimeType", "application/octet-stream")
                 val dur = item.optLong("durationMs", 0L)
                 val sizeBytes = item.optLong("sizeBytes", 0L)
+                val thumbB64 = item.optString("thumbB64", "")
                 val desc = EphemeralMediaDescriptor(
                     fileId = fileId,
                     blobId = blobId,
@@ -557,6 +581,7 @@ object MultiDeviceChatSyncManager {
                     mimeType = mime,
                     durationMs = dur,
                     sizeBytes = sizeBytes,
+                    thumbB64 = thumbB64,
                     chatId = chatId,
                     myPublicId = myPidForAck
                 )

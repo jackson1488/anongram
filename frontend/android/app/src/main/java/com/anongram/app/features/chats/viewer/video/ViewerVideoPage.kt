@@ -148,8 +148,14 @@ internal fun ViewerVideoPage(
             if (quickThumb != null) previewThumb = quickThumb.asImageBitmap()
             val (aspect, detectedRot) = withContext(Dispatchers.IO) {
                 val retriever = MediaMetadataRetriever()
+                val ds = com.anongram.app.features.transfer.RelayMediaTransferManager
+                    .openStreamingOrVaultDataSource(context, parsedUri.toString())
                 try {
-                    retriever.setDataSource(context, parsedUri)
+                    if (ds != null) {
+                        retriever.setDataSource(ds)
+                    } else {
+                        retriever.setDataSource(context, parsedUri)
+                    }
                     val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                     val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
@@ -162,6 +168,7 @@ internal fun ViewerVideoPage(
                 } catch (_: Exception) {
                     (16f / 9f) to 0
                 } finally {
+                    runCatching { ds?.close() }
                     runCatching { retriever.release() }
                 }
             }
@@ -417,7 +424,13 @@ internal fun ViewerVideoPage(
                                     val surface = Surface(st)
                                     val mp = MediaPlayer()
                                     runCatching {
-                                        mp.setDataSource(ctx, parsedUri)
+                                        val ds = com.anongram.app.features.transfer.RelayMediaTransferManager
+                                            .openStreamingOrVaultDataSource(ctx, parsedUri.toString())
+                                        if (ds != null) {
+                                            mp.setDataSource(ds)
+                                        } else {
+                                            mp.setDataSource(ctx, parsedUri)
+                                        }
                                         mp.setSurface(surface)
                                         mp.isLooping = isLooping
                                         mp.setOnPreparedListener { preparedMp ->

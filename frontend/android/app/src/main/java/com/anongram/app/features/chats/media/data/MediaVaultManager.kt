@@ -273,6 +273,8 @@ object MediaVaultManager {
 
     const val VAULT_URI_PREFIX = "content://com.anongram.app.vault/"
 
+    fun buildVaultUri(fileId: String): String = "$VAULT_URI_PREFIX$fileId"
+
     fun extractFileId(uri: String?): String? {
         if (uri.isNullOrBlank() || !uri.startsWith(VAULT_URI_PREFIX)) return null
         return uri.removePrefix(VAULT_URI_PREFIX).substringBefore("?").ifBlank { null }
@@ -344,6 +346,101 @@ object MediaVaultManager {
         MediaVaultCategory.entries.forEach { cat ->
             val chatDir = File(File(accountMediaRoot(context), cat.folderName), safeChat)
             if (chatDir.exists()) chatDir.deleteRecursively()
+        }
+    }
+
+    fun listAllIndexed(limit: Int = 600): List<IndexedMediaEntry> {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+        return runCatching {
+            val out = mutableListOf<IndexedMediaEntry>()
+            db.query(
+                "SELECT file_id, chat_id, media_type, enc_path, mime_type, size_bytes, duration_ms, created_at " +
+                    "FROM media_index ORDER BY created_at DESC LIMIT ?",
+                arrayOf(limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == c.getString(2) }
+                        ?: MediaVaultCategory.FILES
+                    out += IndexedMediaEntry(
+                        fileId = c.getString(0),
+                        chatId = c.getString(1),
+                        category = cat,
+                        encPath = c.getString(3),
+                        mimeType = c.getString(4),
+                        sizeBytes = c.getLong(5),
+                        durationMs = c.getLong(6),
+                        createdAt = c.getLong(7)
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun listByChat(chatId: String, limit: Int = 500): List<IndexedMediaEntry> {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+        return runCatching {
+            val out = mutableListOf<IndexedMediaEntry>()
+            db.query(
+                "SELECT file_id, chat_id, media_type, enc_path, mime_type, size_bytes, duration_ms, created_at " +
+                    "FROM media_index WHERE chat_id = ? ORDER BY created_at DESC LIMIT ?",
+                arrayOf(chatId, limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == c.getString(2) }
+                        ?: MediaVaultCategory.FILES
+                    out += IndexedMediaEntry(
+                        fileId = c.getString(0),
+                        chatId = c.getString(1),
+                        category = cat,
+                        encPath = c.getString(3),
+                        mimeType = c.getString(4),
+                        sizeBytes = c.getLong(5),
+                        durationMs = c.getLong(6),
+                        createdAt = c.getLong(7)
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    fun deleteMediaFiles(fileIds: Collection<String>) {
+        fileIds.forEach { deleteMediaFile(it) }
+    }
+
+    fun clearChatCategories(chatId: String, categories: Set<MediaVaultCategory>) {
+        if (categories.isEmpty()) return
+        val entries = listByChat(chatId, limit = 2000).filter { it.category in categories }
+        entries.forEach { deleteMediaFile(it.fileId) }
+    }
+
+    fun enforceCacheLimits(maxCacheGb: Int, directDays: Int, groupDays: Int) {
+        val all = listAllIndexed(limit = 5000).filter { it.chatId != "__profile_avatar__" }
+        if (all.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val chatMeta = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadAllChatMeta()
+        val remaining = mutableListOf<IndexedMediaEntry>()
+        for (entry in all) {
+            val isGroup = chatMeta[entry.chatId]?.chatType?.startsWith("group") == true
+            val ttlDays = if (isGroup) groupDays else directDays
+            if (ttlDays > 0 && (now - entry.createdAt) > ttlDays * 86_400_000L) {
+                deleteMediaFile(entry.fileId)
+            } else {
+                remaining += entry
+            }
+        }
+        if (maxCacheGb > 0) {
+            val maxBytes = maxCacheGb.toLong() * 1024L * 1024L * 1024L
+            var total = remaining.sumOf { it.sizeBytes }
+            // remaining отсортирован от новых к старым — удаляем самые старые с конца
+            var idx = remaining.lastIndex
+            while (total > maxBytes && idx >= 0) {
+                val oldest = remaining[idx]
+                deleteMediaFile(oldest.fileId)
+                total -= oldest.sizeBytes
+                idx--
+            }
         }
     }
 

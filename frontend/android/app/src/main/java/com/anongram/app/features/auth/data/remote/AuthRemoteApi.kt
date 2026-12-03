@@ -582,6 +582,33 @@ object AuthRemoteApi {
         }
     }
 
+    suspend fun downloadEncryptedMediaRange(
+        context: Context,
+        blobId: String,
+        startByte: Long,
+        endByte: Long
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/${urlEncode(blobId)}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 45_000
+                setRequestProperty("Range", "bytes=$startByte-$endByte")
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val raw = readStream(conn.errorStream)
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     suspend fun ackEncryptedMedia(
         context: Context,
         blobId: String,

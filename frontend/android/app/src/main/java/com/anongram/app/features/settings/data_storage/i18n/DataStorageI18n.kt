@@ -5,90 +5,280 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
+import com.anongram.app.features.settings.data_storage.data.TrafficCategory
+import com.anongram.app.features.settings.data_storage.domain.StorageBucket
 
 /**
- * Локализация раздела «Данные и память» (RU / EN).
+ * Локализация раздела «Данные и память» и всех его подэкранов (RU / EN).
  */
 data class DataStorageStrings(
     val title: String,
+    val networkAndCacheSection: String,
+    val storageUsageTitle: String,
+    val trafficUsageTitle: String,
     val mediaCacheLabel: String,
     val localDbLabel: String,
     val clearCacheAction: (String) -> String,
     val cacheClearedToast: String,
     val clearAllLocalDataAction: String,
+    val clearDatabaseAction: String,
     val confirmClearTitle: String,
     val confirmClearBody: String,
     val confirmClearButton: String,
     val cancelButton: String,
     val localDataClearedToast: String,
     val autoDownloadTitle: String,
-    val autoDownloadSubtitle: String,
-    val wifiTab: String,
-    val cellularTab: String,
+    val viaMobileTitle: String,
+    val viaWifiTitle: String,
+    val resetSettingsAction: String,
+    val resetSettingsToast: String,
+    val autoDownloadMasterToggle: String,
+    val dataUsagePresetTitle: String,
+    val presetLow: String,
+    val presetMedium: String,
+    val presetHigh: String,
+    val downloadMediaSection: String,
     val photosLabel: String,
     val videosLabel: String,
-    val voiceCirclesLabel: String,
-    val filesMusicLabel: String,
-    val maxFileSizeLabel: String,
-    val avatarsLabel: String,
-    val avatarsSubtitle: String,
-    val ephemeralNote: String,
-    val mbUnit: String
+    val filesLabel: String,
+    val voiceAlwaysAutoNote: String,
+    val enabledAllChats: String,
+    val disabledLabel: String,
+    val noAutoDownload: String,
+    val saveToGallerySection: String,
+    val directChatsLabel: String,
+    val groupsLabel: String,
+    val yesLabel: String,
+    val noLabel: String,
+    val streamingSection: String,
+    val streamingToggleTitle: String,
+    val streamingToggleSubtitle: String,
+    val deleteDraftsAction: String,
+    val draftsDeletedToast: String,
+    val deviceUsageCaption: (Int) -> String,
+    val otherGroupLabel: String,
+    val autoDeleteCachedSection: String,
+    val autoDeleteCachedNote: String,
+    val maxCacheSizeTitle: String,
+    val maxCacheSizeNote: String,
+    val neverLabel: String,
+    val oneDayLabel: String,
+    val oneWeekLabel: String,
+    val oneMonthLabel: String,
+    val tabChats: String,
+    val tabMedia: String,
+    val tabFiles: String,
+    val tabMusic: String,
+    val emptyMediaLabel: String,
+    val selectAction: String,
+    val showInChatAction: String,
+    val deleteSelectedAction: (Int, String) -> String,
+    val trafficAllTab: String,
+    val trafficMobileTab: String,
+    val trafficWifiTab: String,
+    val trafficSinceCaption: (String) -> String,
+    val tapRowForDetailsNote: String,
+    val totalTrafficSection: String,
+    val sentLabel: String,
+    val receivedLabel: String,
+    val autoDownloadSettingsAction: String,
+    val resetStatsAction: String,
+    val statsResetToast: String,
+    val bucketLabel: (StorageBucket) -> String,
+    val trafficCatLabel: (TrafficCategory) -> String
 )
 
 object DataStorageI18n {
     private val ru = DataStorageStrings(
         title = "Данные и память",
+        networkAndCacheSection = "Использование сети и кэша",
+        storageUsageTitle = "Использование памяти",
+        trafficUsageTitle = "Использование трафика",
         mediaCacheLabel = "Кэш медиа и файлов",
         localDbLabel = "Локальная база и настройки",
-        clearCacheAction = { size -> "Очистить кэш ($size)" },
-        cacheClearedToast = "Кэш медиафайлов очищен",
+        clearCacheAction = { size -> "Очистить кэш $size" },
+        cacheClearedToast = "Кэш очищен",
         clearAllLocalDataAction = "Очистить все локальные данные",
-        confirmClearTitle = "Очистить все локальные данные?",
-        confirmClearBody = "Локальные данные устройства (кэш, зашифрованная база, чаты, ключи и настройки) будут безвозвратно удалены. Ваш аккаунт останется на сервере — в него можно снова войти по seed-фразе из 24 слов или по Public Key + паролю.",
+        clearDatabaseAction = "Очистить базу данных",
+        confirmClearTitle = "Очистить локальные данные?",
+        confirmClearBody = "Локальные данные устройства (кэш, зашифрованная база, чаты, ключи и настройки) будут удалены. Аккаунт останется на сервере.",
         confirmClearButton = "Очистить",
         cancelButton = "Отмена",
         localDataClearedToast = "Локальные данные очищены",
         autoDownloadTitle = "Автозагрузка медиа",
-        autoDownloadSubtitle = "E2EE-медиа автоматически удаляются с сервера сразу после доставки получателю",
-        wifiTab = "Через Wi-Fi",
-        cellularTab = "Мобильная сеть",
-        photosLabel = "Фотографии",
+        viaMobileTitle = "Через мобильную сеть",
+        viaWifiTitle = "Через сети Wi-Fi",
+        resetSettingsAction = "Сбросить настройки",
+        resetSettingsToast = "Настройки автозагрузки сброшены",
+        autoDownloadMasterToggle = "Загружать автоматически",
+        dataUsagePresetTitle = "Расход трафика",
+        presetLow = "Низкий",
+        presetMedium = "Средний",
+        presetHigh = "Высокий",
+        downloadMediaSection = "Загружать мультимедиа",
+        photosLabel = "Фото",
         videosLabel = "Видео",
-        voiceCirclesLabel = "Голосовые и кружки",
-        filesMusicLabel = "Файлы и музыка",
-        maxFileSizeLabel = "Лимит размера автозагрузки",
-        avatarsLabel = "Аватарки собеседников",
-        avatarsSubtitle = "Загружать и обновлять фото профиля в реальном времени",
-        ephemeralNote = "Если автозагрузка отключена или файл крупнее лимита, в чате появится кнопка ручного скачивания.",
-        mbUnit = "МБ"
+        filesLabel = "Файлы",
+        voiceAlwaysAutoNote = "Голосовые сообщения имеют небольшой размер и всегда загружаются автоматически.",
+        enabledAllChats = "Включено для всех чатов",
+        disabledLabel = "Выключено",
+        noAutoDownload = "Не загружать",
+        saveToGallerySection = "Сохранять в галерее",
+        directChatsLabel = "Личные чаты",
+        groupsLabel = "Группы",
+        yesLabel = "Да",
+        noLabel = "Нет",
+        streamingSection = "Стриминг",
+        streamingToggleTitle = "Стриминг аудиофайлов и видео",
+        streamingToggleSubtitle = "Когда это возможно, приложение будет воспроизводить видеозаписи и музыку, не дожидаясь завершения загрузки.",
+        deleteDraftsAction = "Удалить черновики",
+        draftsDeletedToast = "Все черновики удалены",
+        deviceUsageCaption = { pct -> "AnonGram занимает $pct% места на устройстве." },
+        otherGroupLabel = "Другое",
+        autoDeleteCachedSection = "Автоудаление закэшированных медиа",
+        autoDeleteCachedNote = "Фотографии, видео и другие файлы, которые Вы не открывали в течение этого срока, будут удалены с устройства для экономии места.",
+        maxCacheSizeTitle = "Максимальный размер кэша",
+        maxCacheSizeNote = "Если размер кэша превысит этот лимит, самые старые из неиспользуемых медиа будут удалены из памяти устройства.",
+        neverLabel = "Никогда",
+        oneDayLabel = "1 день",
+        oneWeekLabel = "1 неделя",
+        oneMonthLabel = "1 месяц",
+        tabChats = "Чаты",
+        tabMedia = "Медиа",
+        tabFiles = "Файлы",
+        tabMusic = "Музыка",
+        emptyMediaLabel = "Нет кэшированных файлов",
+        selectAction = "Выбрать",
+        showInChatAction = "Показать в чате",
+        deleteSelectedAction = { count, size -> "Удалить ($count) · $size" },
+        trafficAllTab = "Весь",
+        trafficMobileTab = "Мобильный",
+        trafficWifiTab = "Wi-Fi",
+        trafficSinceCaption = { date -> "Статистика использования сети с $date" },
+        tapRowForDetailsNote = "При нажатии на строку появится подробная информация.",
+        totalTrafficSection = "Общий расход трафика",
+        sentLabel = "Отправлено",
+        receivedLabel = "Получено",
+        autoDownloadSettingsAction = "Настройки автозагрузки",
+        resetStatsAction = "Сбросить статистику",
+        statsResetToast = "Статистика трафика сброшена",
+        bucketLabel = { b ->
+            when (b) {
+                StorageBucket.VIDEO -> "Видео"
+                StorageBucket.OTHER_CACHE -> "Прочее"
+                StorageBucket.MUSIC -> "Музыка"
+                StorageBucket.FILES -> "Файлы"
+                StorageBucket.PHOTOS -> "Фото"
+                StorageBucket.PROFILE_AVATARS -> "Фото профиля"
+                StorageBucket.VOICE -> "Голосовые сообщения"
+            }
+        },
+        trafficCatLabel = { c ->
+            when (c) {
+                TrafficCategory.VIDEO -> "Видео"
+                TrafficCategory.FILES -> "Файлы"
+                TrafficCategory.MUSIC -> "Музыка"
+                TrafficCategory.MESSAGES -> "Сообщения"
+                TrafficCategory.PHOTOS -> "Фото"
+                TrafficCategory.VOICE -> "Голосовые сообщения"
+            }
+        }
     )
 
     private val en = DataStorageStrings(
         title = "Data and Storage",
+        networkAndCacheSection = "Disk and network usage",
+        storageUsageTitle = "Storage Usage",
+        trafficUsageTitle = "Data Usage",
         mediaCacheLabel = "Media & file cache",
         localDbLabel = "Local database & settings",
-        clearCacheAction = { size -> "Clear cache ($size)" },
-        cacheClearedToast = "Media cache cleared",
+        clearCacheAction = { size -> "Clear Cache $size" },
+        cacheClearedToast = "Cache cleared",
         clearAllLocalDataAction = "Clear all local data",
-        confirmClearTitle = "Clear all local data?",
-        confirmClearBody = "Local data on this device (cache, encrypted database, chats, keys, and settings) will be permanently erased. Your account remains intact on the server and can be restored via your 24-word seed phrase or Public Key + Password.",
+        clearDatabaseAction = "Clear local database",
+        confirmClearTitle = "Clear local data?",
+        confirmClearBody = "Local data on this device (cache, encrypted DB, chats, keys, settings) will be erased. Your account remains on the server.",
         confirmClearButton = "Clear",
         cancelButton = "Cancel",
         localDataClearedToast = "Local data cleared",
-        autoDownloadTitle = "Media Auto-Download",
-        autoDownloadSubtitle = "E2EE media blobs are erased from relay storage right after delivery",
-        wifiTab = "When on Wi-Fi",
-        cellularTab = "Mobile Data",
+        autoDownloadTitle = "Automatic media download",
+        viaMobileTitle = "When using mobile data",
+        viaWifiTitle = "When connected to Wi-Fi",
+        resetSettingsAction = "Reset Auto-Download Settings",
+        resetSettingsToast = "Auto-download settings reset",
+        autoDownloadMasterToggle = "Auto-download media",
+        dataUsagePresetTitle = "Data usage",
+        presetLow = "Low",
+        presetMedium = "Medium",
+        presetHigh = "High",
+        downloadMediaSection = "Types of media",
         photosLabel = "Photos",
         videosLabel = "Videos",
-        voiceCirclesLabel = "Voice & video notes",
-        filesMusicLabel = "Files & music",
-        maxFileSizeLabel = "Max auto-download size",
-        avatarsLabel = "Contact profile avatars",
-        avatarsSubtitle = "Download and update peer avatars in real time",
-        ephemeralNote = "When disabled or larger than the limit, media shows a tap-to-download button in chat.",
-        mbUnit = "MB"
+        filesLabel = "Files",
+        voiceAlwaysAutoNote = "Voice messages are small and are always downloaded automatically.",
+        enabledAllChats = "Enabled for all chats",
+        disabledLabel = "Disabled",
+        noAutoDownload = "No media",
+        saveToGallerySection = "Save to Gallery",
+        directChatsLabel = "Private Chats",
+        groupsLabel = "Groups",
+        yesLabel = "On",
+        noLabel = "Off",
+        streamingSection = "Streaming",
+        streamingToggleTitle = "Stream Videos and Audio Files",
+        streamingToggleSubtitle = "When possible, AnonGram will play videos and music right away without waiting for them to download.",
+        deleteDraftsAction = "Delete All Drafts",
+        draftsDeletedToast = "All drafts deleted",
+        deviceUsageCaption = { pct -> "AnonGram uses $pct% of your device storage." },
+        otherGroupLabel = "Other",
+        autoDeleteCachedSection = "Auto-remove cached media",
+        autoDeleteCachedNote = "Photos, videos and other files you haven't opened during this period will be removed from this device to save space.",
+        maxCacheSizeTitle = "Maximum cache size",
+        maxCacheSizeNote = "If your cache size exceeds this limit, the oldest unused media will be removed from your device.",
+        neverLabel = "Never",
+        oneDayLabel = "1 day",
+        oneWeekLabel = "1 week",
+        oneMonthLabel = "1 month",
+        tabChats = "Chats",
+        tabMedia = "Media",
+        tabFiles = "Files",
+        tabMusic = "Music",
+        emptyMediaLabel = "No cached files yet",
+        selectAction = "Select",
+        showInChatAction = "Show in Chat",
+        deleteSelectedAction = { count, size -> "Delete ($count) · $size" },
+        trafficAllTab = "Total",
+        trafficMobileTab = "Mobile",
+        trafficWifiTab = "Wi-Fi",
+        trafficSinceCaption = { date -> "Network usage since $date" },
+        tapRowForDetailsNote = "Tap any row to view sent and received breakdown.",
+        totalTrafficSection = "Total traffic",
+        sentLabel = "Sent",
+        receivedLabel = "Received",
+        autoDownloadSettingsAction = "Auto-download settings",
+        resetStatsAction = "Reset Statistics",
+        statsResetToast = "Traffic statistics reset",
+        bucketLabel = { b ->
+            when (b) {
+                StorageBucket.VIDEO -> "Videos"
+                StorageBucket.OTHER_CACHE -> "Other"
+                StorageBucket.MUSIC -> "Music"
+                StorageBucket.FILES -> "Files"
+                StorageBucket.PHOTOS -> "Photos"
+                StorageBucket.PROFILE_AVATARS -> "Profile Photos"
+                StorageBucket.VOICE -> "Voice Messages"
+            }
+        },
+        trafficCatLabel = { c ->
+            when (c) {
+                TrafficCategory.VIDEO -> "Videos"
+                TrafficCategory.FILES -> "Files"
+                TrafficCategory.MUSIC -> "Music"
+                TrafficCategory.MESSAGES -> "Messages"
+                TrafficCategory.PHOTOS -> "Photos"
+                TrafficCategory.VOICE -> "Voice Messages"
+            }
+        }
     )
 
     val current: DataStorageStrings

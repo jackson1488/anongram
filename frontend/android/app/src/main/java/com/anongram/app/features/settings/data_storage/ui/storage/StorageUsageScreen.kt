@@ -1,0 +1,702 @@
+package com.anongram.app.features.settings.data_storage.ui.storage
+
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PersonOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anongram.app.core.i18n.AppLanguage
+import com.anongram.app.core.i18n.LanguageSettingsStore
+import com.anongram.app.core.theme.CrimsonKillSwitch
+import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.ui.AnonGramScreenSurface
+import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.features.chats.media.data.IndexedMediaEntry
+import com.anongram.app.features.chats.media.data.MediaVaultManager
+import com.anongram.app.features.settings.data_storage.data.AutoDownloadPreferences
+import com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+import com.anongram.app.features.settings.data_storage.domain.ChatStorageSummary
+import com.anongram.app.features.settings.data_storage.domain.DetailedStorageReport
+import com.anongram.app.features.settings.data_storage.domain.StorageBucket
+import com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n
+import com.anongram.app.features.settings.data_storage.ui.components.DonutSegment
+import com.anongram.app.features.settings.data_storage.ui.components.StorageDonutChart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+/**
+ * Экран «Использование памяти»:
+ * - Donut-диаграмма, чекбоксы категорий + раскрываемый блок «Другое ⌄»;
+ * - Автоудаление закэшированных медиа (Личные чаты / Группы);
+ * - Максимальный размер кэша (5 GB / 16 GB / 32 GB / ∞);
+ * - Вкладки Чаты / Медиа / Файлы / Музыка;
+ * - В режиме выделения кнопка «Назад» (←) превращается в крестик (✕).
+ */
+@Composable
+fun StorageUsageScreen(
+    report: DetailedStorageReport,
+    onBack: () -> Unit,
+    onRefreshReport: () -> Unit,
+    onOpenChatStorage: (ChatStorageSummary) -> Unit,
+    onShowInChat: (String) -> Unit,
+    onPreviewEntry: (IndexedMediaEntry) -> Unit,
+    onClearDatabaseConfirmed: () -> Unit
+) {
+    val context = LocalContext.current
+    val scheme = LocalAnonGramScheme.current
+    val strings = DataStorageI18n.current
+    val scope = rememberCoroutineScope()
+    val lang by LanguageSettingsStore.language.collectAsState()
+    val isRu = lang == AppLanguage.RU
+
+    val settings by AutoDownloadPreferences.state.collectAsState()
+    var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet()) }
+    var isOtherExpanded by remember { mutableStateOf(false) }
+    var selectedFileIds by remember { mutableStateOf(emptySet<String>()) }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var confirmClearDbOpen by remember { mutableStateOf(false) }
+    var ttlPickerForGroup by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(Unit) {
+        AutoDownloadPreferences.ensureLoaded(context)
+    }
+
+    val totalBytes = report.totalOccupiedBytes
+    val formattedTotal = StorageUsageManager.formatSize(totalBytes, isRu)
+    val totalParts = formattedTotal.split(" ")
+
+    val topBuckets = listOf(StorageBucket.VIDEO, StorageBucket.OTHER_CACHE, StorageBucket.MUSIC)
+    val otherSubBuckets = listOf(
+        StorageBucket.FILES,
+        StorageBucket.PHOTOS,
+        StorageBucket.PROFILE_AVATARS,
+        StorageBucket.VOICE
+    )
+    val otherTotalBytes = otherSubBuckets.sumOf { report.bytesByBucket[it] ?: 0L }
+    val allOtherChecked = otherSubBuckets.all { it in checkedBuckets }
+
+    val selectedBucketsBytes = checkedBuckets.sumOf { report.bytesByBucket[it] ?: 0L }
+    val selectedFilesBytes = report.allEntriesNewestFirst
+        .filter { it.fileId in selectedFileIds }
+        .sumOf { it.sizeBytes }
+
+    val maxCacheIndex = when (settings.maxCacheGb) {
+        5 -> 0
+        16 -> 1
+        32 -> 2
+        else -> 3
+    }
+
+    fun ttlLabel(days: Int): String = when (days) {
+        1 -> strings.oneDayLabel
+        7 -> strings.oneWeekLabel
+        30 -> strings.oneMonthLabel
+        else -> strings.neverLabel
+    }
+
+    AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .safeStatusBarPadding()
+                    .padding(top = 60.dp, bottom = if (selectedFileIds.isNotEmpty()) 90.dp else 28.dp, start = 14.dp, end = 14.dp)
+            ) {
+                // Кольцевая диаграмма
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    StorageDonutChart(
+                        segments = StorageBucket.entries.map { b ->
+                            DonutSegment(value = report.bytesByBucket[b] ?: 0L, color = b.color)
+                        },
+                        centerValue = totalParts.firstOrNull().orEmpty(),
+                        centerUnit = totalParts.getOrNull(1).orEmpty()
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = strings.storageUsageTitle,
+                    color = scheme.textPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+                Text(
+                    text = strings.deviceUsageCaption(report.deviceUsagePercent),
+                    color = scheme.textSecondary,
+                    fontSize = 12.5.sp,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Карточка категорий + Очистить кэш
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(scheme.card)
+                        .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                        .padding(bottom = 14.dp)
+                ) {
+                    topBuckets.forEach { b ->
+                        val v = report.bytesByBucket[b] ?: 0L
+                        val pct = if (totalBytes > 0L) ((v * 100L) / totalBytes).toInt() else 0
+                        BucketCheckRow(
+                            label = strings.bucketLabel(b),
+                            pctText = if (v > 0L && pct == 0) "<1%" else "$pct%",
+                            sizeText = StorageUsageManager.formatSize(v, isRu),
+                            color = b.color,
+                            checked = b in checkedBuckets,
+                            onToggle = {
+                                checkedBuckets = if (b in checkedBuckets) checkedBuckets - b else checkedBuckets + b
+                            }
+                        )
+                        HorizontalDivider(color = scheme.divider, thickness = 0.6.dp, modifier = Modifier.padding(start = 52.dp))
+                    }
+
+                    // Раскрываемая строка «Другое ⌄»
+                    val otherPct = if (totalBytes > 0L) ((otherTotalBytes * 100L) / totalBytes).toInt() else 0
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { isOtherExpanded = !isOtherExpanded }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (allOtherChecked) Color(0xFFD5A621) else Color.Transparent)
+                                .border(1.5.dp, if (allOtherChecked) Color(0xFFD5A621) else scheme.textMuted, CircleShape)
+                                .clickable {
+                                    checkedBuckets = if (allOtherChecked) {
+                                        checkedBuckets - otherSubBuckets.toSet()
+                                    } else {
+                                        checkedBuckets + otherSubBuckets
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (allOtherChecked) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(strings.otherGroupLabel, color = scheme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (otherTotalBytes > 0L && otherPct == 0) "<1%" else "$otherPct%",
+                            color = scheme.textMuted,
+                            fontSize = 12.5.sp
+                        )
+                        Icon(
+                            imageVector = if (isOtherExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = scheme.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = StorageUsageManager.formatSize(otherTotalBytes, isRu),
+                            color = scheme.accent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    AnimatedVisibility(visible = isOtherExpanded) {
+                        Column(modifier = Modifier.padding(start = 18.dp)) {
+                            otherSubBuckets.forEach { b ->
+                                val v = report.bytesByBucket[b] ?: 0L
+                                val pct = if (totalBytes > 0L) ((v * 100L) / totalBytes).toInt() else 0
+                                BucketCheckRow(
+                                    label = strings.bucketLabel(b),
+                                    pctText = if (v > 0L && pct == 0) "<1%" else "$pct%",
+                                    sizeText = StorageUsageManager.formatSize(v, isRu),
+                                    color = b.color,
+                                    checked = b in checkedBuckets,
+                                    onToggle = {
+                                        checkedBuckets = if (b in checkedBuckets) checkedBuckets - b else checkedBuckets + b
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Button(
+                        onClick = {
+                            if (selectedBucketsBytes <= 0L) return@Button
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    StorageUsageManager.clearSelectedBuckets(context, checkedBuckets)
+                                }
+                                Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                onRefreshReport()
+                            }
+                        },
+                        enabled = selectedBucketsBytes > 0L,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.accent,
+                            contentColor = scheme.onAccent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .height(48.dp)
+                    ) {
+                        Text(
+                            text = strings.clearCacheAction(StorageUsageManager.formatSize(selectedBucketsBytes, isRu)),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Автоудаление закэшированных медиа (только Личные чаты и Группы)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(scheme.card)
+                        .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                        .padding(vertical = 10.dp)
+                ) {
+                    Text(
+                        text = strings.autoDeleteCachedSection,
+                        color = scheme.accent,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { ttlPickerForGroup = false }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF3E8EF7).copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.PersonOutline, contentDescription = null, tint = Color(0xFF3E8EF7), modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(strings.directChatsLabel, color = scheme.textPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(ttlLabel(settings.autoDeleteDirectDays), color = scheme.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    HorizontalDivider(color = scheme.divider, thickness = 0.6.dp, modifier = Modifier.padding(start = 60.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { ttlPickerForGroup = true }
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF42C767).copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Outlined.Group, contentDescription = null, tint = Color(0xFF42C767), modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(strings.groupsLabel, color = scheme.textPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text(ttlLabel(settings.autoDeleteGroupDays), color = scheme.accent, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = strings.autoDeleteCachedNote,
+                    color = scheme.textMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Максимальный размер кэша (5 GB / 16 GB / 32 GB / ∞)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(scheme.card)
+                        .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                        .padding(16.dp)
+                ) {
+                    Text(
+                        text = strings.maxCacheSizeTitle,
+                        color = scheme.accent,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        listOf("5 GB", "16 GB", "32 GB", "∞").forEachIndexed { i, lbl ->
+                            Text(
+                                text = lbl,
+                                color = if (maxCacheIndex == i) scheme.accent else scheme.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (maxCacheIndex == i) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                    Slider(
+                        value = maxCacheIndex.toFloat(),
+                        onValueChange = { v ->
+                            val gb = when (v.roundToInt()) {
+                                0 -> 5
+                                1 -> 16
+                                2 -> 32
+                                else -> 0
+                            }
+                            AutoDownloadPreferences.update(context) { it.copy(maxCacheGb = gb) }
+                            scope.launch(Dispatchers.IO) {
+                                MediaVaultManager.enforceCacheLimits(gb, settings.autoDeleteDirectDays, settings.autoDeleteGroupDays)
+                                onRefreshReport()
+                            }
+                        },
+                        valueRange = 0f..3f,
+                        steps = 2,
+                        colors = SliderDefaults.colors(
+                            thumbColor = scheme.accent,
+                            activeTrackColor = scheme.accent,
+                            inactiveTrackColor = scheme.surface
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = strings.maxCacheSizeNote,
+                    color = scheme.textMuted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Вкладки Чаты / Медиа / Файлы / Музыка
+                CachedMediaBrowserSection(
+                    showChatsTab = true,
+                    chatSummaries = report.chatSummaries,
+                    entriesNewestFirst = report.allEntriesNewestFirst,
+                    selectedFileIds = selectedFileIds,
+                    isRu = isRu,
+                    onToggleSelectFile = { fid ->
+                        selectedFileIds = if (fid in selectedFileIds) selectedFileIds - fid else selectedFileIds + fid
+                    },
+                    onOpenChatStorage = onOpenChatStorage,
+                    onShowInChat = onShowInChat,
+                    onPreviewEntry = onPreviewEntry
+                )
+            }
+
+            // Топ-бар: кнопка «Назад» (←) превращается в крестик (✕) при активном выделении!
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(scheme.background.copy(alpha = 0.92f))
+                    .safeStatusBarPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(scheme.card)
+                        .border(0.7.dp, scheme.islandBorder, CircleShape)
+                        .clickable {
+                            if (selectedFileIds.isNotEmpty()) selectedFileIds = emptySet() else onBack()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (selectedFileIds.isNotEmpty()) Icons.Outlined.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        tint = scheme.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = if (selectedFileIds.isNotEmpty()) "${selectedFileIds.size}" else strings.storageUsageTitle,
+                    color = scheme.textPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(scheme.card)
+                            .border(0.7.dp, scheme.islandBorder, CircleShape)
+                            .clickable { overflowOpen = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Outlined.MoreVert, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(
+                        expanded = overflowOpen,
+                        onDismissRequest = { overflowOpen = false },
+                        modifier = Modifier
+                            .background(scheme.card, RoundedCornerShape(18.dp))
+                            .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(18.dp))
+                    ) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = CrimsonKillSwitch, modifier = Modifier.size(20.dp)) },
+                            text = { Text(strings.clearDatabaseAction, color = CrimsonKillSwitch, fontSize = 14.5.sp, fontWeight = FontWeight.Medium) },
+                            onClick = {
+                                overflowOpen = false
+                                confirmClearDbOpen = true
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Нижняя кнопка удаления выбранных файлов/фото
+            if (selectedFileIds.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .safeNavigationBarPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    MediaVaultManager.deleteMediaFiles(selectedFileIds)
+                                }
+                                selectedFileIds = emptySet()
+                                Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                onRefreshReport()
+                            }
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.accent,
+                            contentColor = scheme.onAccent
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                    ) {
+                        Text(
+                            text = strings.deleteSelectedAction(
+                                selectedFileIds.size,
+                                StorageUsageManager.formatSize(selectedFilesBytes, isRu)
+                            ),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Диалог выбора TTL автоудаления кэша
+    val targetGroup = ttlPickerForGroup
+    if (targetGroup != null) {
+        AlertDialog(
+            onDismissRequest = { ttlPickerForGroup = null },
+            containerColor = scheme.card,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    text = if (targetGroup) strings.groupsLabel else strings.directChatsLabel,
+                    color = scheme.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf(1, 7, 30, 0).forEach { days ->
+                        val active = (if (targetGroup) settings.autoDeleteGroupDays else settings.autoDeleteDirectDays) == days
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (active) scheme.accent.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable {
+                                    AutoDownloadPreferences.update(context) { cur ->
+                                        if (targetGroup) cur.copy(autoDeleteGroupDays = days) else cur.copy(autoDeleteDirectDays = days)
+                                    }
+                                    ttlPickerForGroup = null
+                                    scope.launch(Dispatchers.IO) {
+                                        MediaVaultManager.enforceCacheLimits(
+                                            settings.maxCacheGb,
+                                            if (targetGroup) settings.autoDeleteDirectDays else days,
+                                            if (targetGroup) days else settings.autoDeleteGroupDays
+                                        )
+                                        onRefreshReport()
+                                    }
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = ttlLabel(days),
+                                color = if (active) scheme.accent else scheme.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (active) {
+                                Icon(Icons.Outlined.Check, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { ttlPickerForGroup = null }) {
+                    Text(strings.cancelButton, color = scheme.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (confirmClearDbOpen) {
+        AlertDialog(
+            onDismissRequest = { confirmClearDbOpen = false },
+            containerColor = scheme.card,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text(strings.confirmClearTitle, color = scheme.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text(strings.confirmClearBody, color = scheme.textSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearDbOpen = false
+                        onClearDatabaseConfirmed()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = CrimsonKillSwitch)
+                ) {
+                    Text(strings.confirmClearButton, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearDbOpen = false }) {
+                    Text(strings.cancelButton, color = scheme.textPrimary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun BucketCheckRow(
+    label: String,
+    pctText: String,
+    sizeText: String,
+    color: Color,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (checked) color else Color.Transparent)
+                .border(1.5.dp, if (checked) color else scheme.textMuted, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (checked) {
+                Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(label, color = scheme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(pctText, color = scheme.textMuted, fontSize = 12.5.sp)
+        Spacer(modifier = Modifier.weight(1f))
+        Text(sizeText, color = scheme.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    }
+}

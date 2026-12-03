@@ -98,4 +98,29 @@ class UniversalQrAndDevicesUnitTest {
             (img as com.anongram.app.features.profile.avatar.ProfileAvatar.Photo).uriString
         )
     }
+
+    @Test
+    fun chunkedE2eeCodecEncryptsAndRandomAccessDecryptsChunks() {
+        val key = ByteArray(32) { (it * 7 + 3).toByte() }
+        val plain = ByteArray(700_000) { (it % 251).toByte() }
+        val sealed = com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
+            .encryptChunked(plain, key, chunkSize = 256 * 1024)
+        val hdr = com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
+            .parseHeader(sealed)!!
+        assertEquals(3, hdr.chunkCount)
+        assertEquals(700_000L, hdr.plainTotalLen)
+
+        // Random-access decrypt last chunk (simulating seeking to end of long video)
+        val lastRange = hdr.cipherRangeForChunk(2)
+        val lastCipher = sealed.copyOfRange(lastRange.first.toInt(), (lastRange.last + 1L).toInt())
+        val lastPlain = com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
+            .decryptSingleChunk(lastCipher, key, 2)!!
+        assertEquals(700_000 - 2 * 256 * 1024, lastPlain.size)
+        assertTrue(lastPlain.contentEquals(plain.copyOfRange(2 * 256 * 1024, 700_000)))
+
+        // Full decrypt roundtrip
+        val full = com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
+            .decryptAny(sealed, key)!!
+        assertTrue(full.contentEquals(plain))
+    }
 }

@@ -2,12 +2,13 @@ use axum::{
     body::Bytes,
     extract::{Path, State},
     http::{header, HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     Json,
 };
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::crypto_auth::{
     normalize_hex_id, random_hex, validate_session_id, verify_device_ed25519_action,
@@ -16,7 +17,7 @@ use crate::db::{now_unix, Db};
 use crate::error::AppError;
 use crate::state::AppState;
 
-const MAX_MEDIA_BLOB_BYTES: usize = 25 * 1024 * 1024;
+const MAX_MEDIA_BLOB_BYTES: usize = 64 * 1024 * 1024;
 const MEDIA_TTL_SECS: i64 = 24 * 3600;
 
 #[derive(Deserialize)]
@@ -47,7 +48,7 @@ pub async fn upload_media_blob(
         return Err(AppError::BadRequest("empty_media_blob".to_string()));
     }
     if body.len() > MAX_MEDIA_BLOB_BYTES {
-        return Err(AppError::PayloadTooLarge("media_exceeds_25mb".to_string()));
+        return Err(AppError::PayloadTooLarge("media_exceeds_64mb".to_string()));
     }
 
     let public_id = normalize_hex_id(&header_str(&headers, "x-anongram-publicid"));
@@ -129,11 +130,13 @@ pub async fn upload_media_blob(
 }
 
 /// `GET /api/v1/media/:blobId`
-/// Streams encrypted bytes directly to recipient without touching plaintext.
+/// Streams encrypted bytes directly to recipient with full HTTP `Range` (`206 Partial Content`)
+/// support for real-time E2EE video/audio streaming.
 pub async fn download_media_blob(
     State(state): State<AppState>,
     Path(raw_blob_id): Path<String>,
-) -> Result<impl IntoResponse, AppError> {
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     let blob_id = validate_session_id(&raw_blob_id)?;
     let now = now_unix();
     let row: Option<(String, i64)> = state.db.with_conn(|conn| {
@@ -155,15 +158,85 @@ pub async fn download_media_blob(
         return Err(AppError::Gone("media_expired".to_string()));
     }
 
-    let bytes = tokio::fs::read(&file_path)
+    let mut file = tokio::fs::File::open(&file_path)
+        .await
+        .map_err(|_| AppError::NotFound("media_file_missing".to_string()))?;
+    let total_len = file
+        .metadata()
+        .await
+        .map_err(|_| AppError::NotFound("media_file_missing".to_string()))?
+        .len();
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = parse_single_byte_range(range_val, total_len) {
+            let chunk_len = (end - start + 1) as usize;
+            file.seek(std::io::SeekFrom::Start(start))
+                .await
+                .map_err(|e| AppError::internal(format!("media_seek: {e}")))?;
+            let mut buf = vec![0u8; chunk_len];
+            file.read_exact(&mut buf)
+                .await
+                .map_err(|e| AppError::internal(format!("media_read_range: {e}")))?;
+            let content_range = format!("bytes {start}-{end}/{total_len}");
+            return Ok((
+                StatusCode::PARTIAL_CONTENT,
+                [
+                    (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+                    (header::ACCEPT_RANGES, "bytes".to_string()),
+                    (header::CONTENT_RANGE, content_range),
+                    (header::CONTENT_LENGTH, chunk_len.to_string()),
+                ],
+                buf,
+            )
+                .into_response());
+        }
+    }
+
+    let mut bytes = Vec::with_capacity(total_len as usize);
+    file.read_to_end(&mut bytes)
         .await
         .map_err(|_| AppError::NotFound("media_file_missing".to_string()))?;
 
     Ok((
         StatusCode::OK,
-        [(header::CONTENT_TYPE, "application/octet-stream")],
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+            (header::CONTENT_LENGTH, bytes.len().to_string()),
+        ],
         bytes,
-    ))
+    )
+        .into_response())
+}
+
+fn parse_single_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let spec = header_val.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (s_str, e_str) = first.split_once('-')?;
+    if s_str.is_empty() {
+        let suffix: u64 = e_str.trim().parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = s_str.trim().parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if e_str.trim().is_empty() {
+        total_len - 1
+    } else {
+        e_str.trim().parse::<u64>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
 }
 
 /// `POST /api/v1/media/:blobId/ack`

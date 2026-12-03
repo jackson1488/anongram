@@ -1452,6 +1452,20 @@ async fn test_avatar_realtime_ws_and_ephemeral_media_ack_delete() {
     assert_eq!(dl_resp.status().as_u16(), 200);
     assert_eq!(dl_resp.bytes().await.unwrap().as_ref(), cipher_bytes);
 
+    // HTTP Range partial-content streaming check (206 Partial Content)
+    let range_resp = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .header("Range", "bytes=7-19")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range_resp.status().as_u16(), 206);
+    assert_eq!(
+        range_resp.headers().get("content-range").unwrap().to_str().unwrap(),
+        format!("bytes 7-19/{}", cipher_bytes.len())
+    );
+    assert_eq!(range_resp.bytes().await.unwrap().as_ref(), &cipher_bytes[7..=19]);
+
     let ack_resp = client
         .post(format!("{}/api/v1/media/{blob_id}/ack", srv.base_url))
         .json(&json!({ "publicId": b_pid }))

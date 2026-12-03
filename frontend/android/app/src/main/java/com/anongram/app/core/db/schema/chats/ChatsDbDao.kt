@@ -179,6 +179,13 @@ object ChatsDbDao {
         }
     }
 
+    fun clearAllDrafts() {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            db.delete("chat_drafts", null, null)
+        }
+    }
+
     fun markAllRead(chatId: String) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {

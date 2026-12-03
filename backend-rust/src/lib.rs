@@ -39,7 +39,7 @@ pub fn build_router(state: AppState) -> Router {
         // Ephemeral E2EE media relay
         .route(
             "/api/v1/media/upload",
-            post(media::upload_media_blob).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+            post(media::upload_media_blob).layer(DefaultBodyLimit::max(72 * 1024 * 1024)),
         )
         .route("/api/v1/media/:blobId", get(media::download_media_blob))
         .route("/api/v1/media/:blobId/ack", post(media::ack_media_blob))

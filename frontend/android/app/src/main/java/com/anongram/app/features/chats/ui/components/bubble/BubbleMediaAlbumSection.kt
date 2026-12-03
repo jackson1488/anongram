@@ -818,10 +818,16 @@ internal fun ChatRealPhotoBox(
                     if (isUploading) {
                         MediaUploadTracker.cancelItem(messageId, uriString)
                     } else if (pendingDownload != null && vaultFileId != null) {
-                        com.anongram.app.features.transfer.RelayMediaTransferManager.downloadPendingByFileId(
-                            context,
-                            vaultFileId
-                        )
+                        val canStream = isVideo && com.anongram.app.features.transfer.RelayMediaTransferManager
+                            .canStreamUri(context, uriString)
+                        if (canStream) {
+                            onPhotoClick()
+                        } else if (!pendingDownload.isDownloading) {
+                            com.anongram.app.features.transfer.RelayMediaTransferManager.downloadPendingByFileId(
+                                context,
+                                vaultFileId
+                            )
+                        }
                     } else if (showSelectionBadge) {
                         onPhotoClick()
                     } else if (showSpoiler) {
@@ -853,9 +859,9 @@ internal fun ChatRealPhotoBox(
 
         // If user explicitly set a custom cover on the video, keep their custom cover visible in the bubble instead of overwriting it with autoplay!
         var allowVideoAutoplay by remember(uriString, coverUriString) { mutableStateOf(false) }
-        LaunchedEffect(uriString, isVideo, isUploading, parsedCoverUri) {
-            if (isVideo && !isUploading && parsedCoverUri == null) {
-                kotlinx.coroutines.delay(320L)
+        LaunchedEffect(uriString, isVideo, isUploading, parsedCoverUri, isDownloadDone) {
+            if (isVideo && !isUploading && isDownloadDone && parsedCoverUri == null) {
+                kotlinx.coroutines.delay(240L)
                 allowVideoAutoplay = true
             } else {
                 allowVideoAutoplay = false
@@ -1008,7 +1014,7 @@ internal fun ChatRealPhotoBox(
                     )
                 }
             }
-        } else if (isVideo && !showSpoiler && !isUploading) {
+        } else if (isVideo && !showSpoiler && !isUploading && isDownloadDone) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
@@ -1071,55 +1077,128 @@ internal fun ChatRealPhotoBox(
         }
 
         if (pendingDownload != null && bitmap == null && !isUploading) {
+            val microThumb = remember(pendingDownload.descriptor.thumbB64) {
+                pendingDownload.descriptor.thumbB64.takeIf { it.isNotBlank() }?.let { b64 ->
+                    runCatching {
+                        val bytes = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP)
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+            }
+            val canStreamVideo = isVideo && com.anongram.app.features.transfer.RelayMediaTransferManager
+                .canStreamUri(context, uriString)
+
+            if (microThumb != null) {
+                Image(
+                    bitmap = microThumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .blur(20.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(scheme.card.copy(alpha = 0.88f))
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(scheme.card.copy(alpha = 0.85f)),
+                    .background(Color.Black.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                // Современный центральный Telegram-style индикатор загрузки / стриминга
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(scheme.accent.copy(alpha = 0.22f))
-                            .border(1.dp, scheme.accent.copy(alpha = 0.65f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (pendingDownload.isDownloading) {
+                    if (pendingDownload.isDownloading) {
+                        val prog = pendingDownload.progress
+                        if (prog > 0.02f) {
                             CircularProgressIndicator(
-                                color = scheme.accent,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(26.dp)
+                                progress = { prog.coerceIn(0.05f, 1f) },
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.24f),
+                                strokeWidth = 2.6.dp,
+                                modifier = Modifier.size(44.dp)
                             )
                         } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Download,
-                                contentDescription = null,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(24.dp)
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                trackColor = Color.White.copy(alpha = 0.24f),
+                                strokeWidth = 2.6.dp,
+                                modifier = Modifier.size(44.dp)
                             )
                         }
-                    }
-                    if (pendingDownload.descriptor.sizeBytes > 0L) {
-                        val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
-                            com.anongram.app.core.i18n.AppLanguage.RU
-                        val sizeText = com.anongram.app.features.settings.data_storage.data.StorageUsageManager
-                            .formatSize(pendingDownload.descriptor.sizeBytes, isRu)
-                        Text(
-                            text = sizeText,
-                            color = scheme.textPrimary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(scheme.surface.copy(alpha = 0.85f))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        Icon(
+                            imageVector = if (canStreamVideo) Icons.Outlined.PlayArrow else Icons.Outlined.Close,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
                         )
+                    } else if (canStreamVideo) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    } else {
+                        androidx.compose.foundation.Canvas(modifier = Modifier.size(22.dp)) {
+                            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 2.4.dp.toPx(),
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                join = androidx.compose.ui.graphics.StrokeJoin.Round
+                            )
+                            val cx = size.width / 2f
+                            drawLine(
+                                color = Color.White,
+                                start = androidx.compose.ui.geometry.Offset(cx, size.height * 0.16f),
+                                end = androidx.compose.ui.geometry.Offset(cx, size.height * 0.78f),
+                                strokeWidth = stroke.width,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            )
+                            val chevron = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(size.width * 0.24f, size.height * 0.54f)
+                                lineTo(cx, size.height * 0.80f)
+                                lineTo(size.width * 0.76f, size.height * 0.54f)
+                            }
+                            drawPath(path = chevron, color = Color.White, style = stroke)
+                        }
                     }
+                }
+
+                if (pendingDownload.descriptor.sizeBytes > 0L) {
+                    val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+                        com.anongram.app.core.i18n.AppLanguage.RU
+                    val badgeText = if (pendingDownload.isDownloading && pendingDownload.downloadedBytes > 0L) {
+                        val doneStr = com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+                            .formatSize(pendingDownload.downloadedBytes, isRu)
+                        val totStr = com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+                            .formatSize(pendingDownload.totalBytes, isRu)
+                        "$doneStr / $totStr"
+                    } else {
+                        com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+                            .formatSize(pendingDownload.descriptor.sizeBytes, isRu)
+                    }
+                    Text(
+                        text = badgeText,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.56f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
                 }
             }
         }

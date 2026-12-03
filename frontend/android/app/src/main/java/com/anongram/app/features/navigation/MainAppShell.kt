@@ -957,6 +957,18 @@ fun MainAppShell(
         val contactsList by contactsViewModel.contacts.collectAsState()
         val mainChatsState by chatsViewModel.uiState.collectAsState()
 
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            com.anongram.app.features.settings.data_storage.ui.DataStorageNavigationBus.openChatFlow.collect { targetChatId ->
+                val target = mainChatsState.sessions.firstOrNull { it.id == targetChatId }
+                    ?: mainChatsState.archivedSessions.firstOrNull { it.id == targetChatId }
+                if (target != null) {
+                    currentTab = 0
+                    isSettingsSubScreenOpen = false
+                    openSession(target)
+                }
+            }
+        }
+
         androidx.compose.runtime.LaunchedEffect(
             mainChatsState.sessions,
             mainChatsState.archivedSessions,

@@ -1,9 +1,18 @@
 package com.anongram.app.features.settings.data_storage.data
 
 import android.content.Context
+import android.os.Environment
+import android.os.StatFs
+import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.core.theme.AnonGramThemes
 import com.anongram.app.core.theme.SharedPrefsThemeRepository
 import com.anongram.app.features.auth.data.wipe.AccountWipeManager
+import com.anongram.app.features.chats.media.data.IndexedMediaEntry
+import com.anongram.app.features.chats.media.data.MediaVaultCategory
+import com.anongram.app.features.chats.media.data.MediaVaultManager
+import com.anongram.app.features.settings.data_storage.domain.ChatStorageSummary
+import com.anongram.app.features.settings.data_storage.domain.DetailedStorageReport
+import com.anongram.app.features.settings.data_storage.domain.StorageBucket
 import java.io.File
 
 data class StorageStats(
@@ -31,6 +40,89 @@ object StorageUsageManager {
         val totalAppDataBytes = if (dataDir != null && dataDir.exists()) dirSize(dataDir) else 0L
         val dataBytes = (totalAppDataBytes - cacheBytes).coerceAtLeast(0L)
         return StorageStats(cacheBytes = cacheBytes, dataBytes = dataBytes)
+    }
+
+    fun calculateDetailedReport(context: Context): DetailedStorageReport {
+        val base = calculateUsage(context)
+        val allEntries = MediaVaultManager.listAllIndexed(limit = 1000)
+        val chatMeta = ChatsDbDao.loadAllChatMeta()
+
+        val bucketTotals = mutableMapOf<StorageBucket, Long>()
+        StorageBucket.entries.forEach { bucketTotals[it] = 0L }
+
+        val byChat = linkedMapOf<String, MutableList<IndexedMediaEntry>>()
+        for (entry in allEntries) {
+            val bucket = bucketForEntry(entry)
+            bucketTotals[bucket] = (bucketTotals[bucket] ?: 0L) + entry.sizeBytes
+            if (entry.chatId != "__profile_avatar__") {
+                byChat.getOrPut(entry.chatId) { mutableListOf() }.add(entry)
+            }
+        }
+        bucketTotals[StorageBucket.OTHER_CACHE] = (bucketTotals[StorageBucket.OTHER_CACHE] ?: 0L) + base.cacheBytes
+
+        val chatSummaries = byChat.map { (chatId, list) ->
+            val meta = chatMeta[chatId]
+            val title = when {
+                chatId == "0" -> "Избранное"
+                !meta?.title.isNullOrBlank() -> meta!!.title
+                else -> "Чат ${chatId.take(8)}"
+            }
+            val perBucket = mutableMapOf<StorageBucket, Long>()
+            for (e in list) {
+                val b = bucketForEntry(e)
+                perBucket[b] = (perBucket[b] ?: 0L) + e.sizeBytes
+            }
+            ChatStorageSummary(
+                chatId = chatId,
+                title = title,
+                avatarUri = meta?.avatarUri,
+                totalBytes = list.sumOf { it.sizeBytes },
+                bytesByBucket = perBucket,
+                entries = list
+            )
+        }.sortedByDescending { it.totalBytes }
+
+        val deviceTotal = runCatching {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            stat.blockCountLong * stat.blockSizeLong
+        }.getOrDefault(0L)
+
+        return DetailedStorageReport(
+            totalCacheBytes = base.cacheBytes,
+            totalDataBytes = base.dataBytes,
+            deviceTotalBytes = deviceTotal,
+            bytesByBucket = bucketTotals,
+            chatSummaries = chatSummaries,
+            allEntriesNewestFirst = allEntries.filter { it.chatId != "__profile_avatar__" }
+        )
+    }
+
+    fun clearSelectedBuckets(context: Context, buckets: Set<StorageBucket>): DetailedStorageReport {
+        if (StorageBucket.OTHER_CACHE in buckets) {
+            clearCache(context)
+        }
+        val entries = MediaVaultManager.listAllIndexed(limit = 5000)
+        val toDelete = entries.filter { bucketForEntry(it) in buckets }.map { it.fileId }
+        MediaVaultManager.deleteMediaFiles(toDelete)
+        return calculateDetailedReport(context)
+    }
+
+    fun clearChatSelectedBuckets(context: Context, chatId: String, buckets: Set<StorageBucket>): DetailedStorageReport {
+        val entries = MediaVaultManager.listByChat(chatId, limit = 5000)
+        val toDelete = entries.filter { bucketForEntry(it) in buckets }.map { it.fileId }
+        MediaVaultManager.deleteMediaFiles(toDelete)
+        return calculateDetailedReport(context)
+    }
+
+    fun bucketForEntry(entry: IndexedMediaEntry): StorageBucket {
+        if (entry.chatId == "__profile_avatar__") return StorageBucket.PROFILE_AVATARS
+        return when (entry.category) {
+            MediaVaultCategory.VIDEO, MediaVaultCategory.VIDEO_NOTES -> StorageBucket.VIDEO
+            MediaVaultCategory.PHOTO -> StorageBucket.PHOTOS
+            MediaVaultCategory.MUSIC -> StorageBucket.MUSIC
+            MediaVaultCategory.VOICE -> StorageBucket.VOICE
+            MediaVaultCategory.FILES -> StorageBucket.FILES
+        }
     }
 
     fun clearCache(context: Context): StorageStats {
