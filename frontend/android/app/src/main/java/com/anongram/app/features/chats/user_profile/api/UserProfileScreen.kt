@@ -162,6 +162,24 @@ fun UserProfileScreen(
     LaunchedEffect(Unit) {
         com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(context)
     }
+    LaunchedEffect(session.id, session.fingerprint) {
+        val candidatePid = when {
+            session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
+            else -> session.fingerprint.removePrefix("0x")
+        }.trim().lowercase()
+        if (candidatePid.length in 32..64 && candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) {
+            val remoteAv = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                .fetchAccountAvatar(context, candidatePid)
+                .getOrNull()?.first
+            if (remoteAv != null) {
+                val normalized = remoteAv.ifBlank { null }
+                if (normalized != session.avatarUri) {
+                    com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerAvatar(candidatePid, normalized)
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.updateAvatarByPublicId(candidatePid, normalized)
+                }
+            }
+        }
+    }
     val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()
     val isBlocked = session.id in blockedIds
 
@@ -237,7 +255,7 @@ fun UserProfileScreen(
         }
     }
 
-    val hasRealAvatar = session.avatarResId != null || session.avatarResIds.isNotEmpty()
+    val hasRealAvatar = !session.avatarUri.isNullOrBlank() || session.avatarResId != null || session.avatarResIds.isNotEmpty()
     val density = LocalDensity.current
     val pullThresholdPx = with(density) { 120.dp.toPx() }
     var lockPullUntilRelease by remember { mutableStateOf(false) }
@@ -800,12 +818,13 @@ fun UserProfileScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             )
 
-            if (isAvatarFullscreenOpen && session.avatarResIds.isNotEmpty()) {
+            if (isAvatarFullscreenOpen && (session.avatarResIds.isNotEmpty() || !session.avatarUri.isNullOrBlank())) {
                 UserProfileAvatarFullscreenOverlay(
                     avatarResIds = session.avatarResIds,
                     title = session.title,
                     strings = strings,
                     initialPage = currentAvatarIndex,
+                    avatarUri = session.avatarUri,
                     onClose = { isAvatarFullscreenOpen = false }
                 )
             }
@@ -906,6 +925,7 @@ fun UserProfileScreen(
                                     bio = bio?.takeIf { it.isNotBlank() },
                                     publicIdHex = session.id,
                                     note = note,
+                                    avatarUri = session.avatarUri ?: savedExisting?.avatarUri,
                                     avatarResId = session.avatarResId
                                 )
                             )

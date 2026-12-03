@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -724,6 +725,10 @@ internal fun ChatRealPhotoBox(
     val messageId = LocalUploadingMessageId.current
     val uploadState = MediaUploadTracker.rememberState(messageId, uriString)
     val isUploading = uploadState != null
+    val vaultFileId = remember(uriString) {
+        com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uriString)
+    }
+    val pendingDownload = com.anongram.app.features.transfer.PendingMediaDownloadStore.rememberState(vaultFileId)
     val parsedUri = remember(uriString) { runCatching { Uri.parse(uriString) }.getOrNull() }
     val parsedCoverUri = remember(coverUriString) {
         coverUriString?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
@@ -749,8 +754,9 @@ internal fun ChatRealPhotoBox(
     }
 
     val isScrollingState = com.anongram.app.features.chats.ui.components.LocalIsListScrollingState.current
-    LaunchedEffect(thumbTargetUri, isVideo) {
-        if (thumbTargetUri != null) {
+    val isDownloadDone = pendingDownload == null
+    LaunchedEffect(thumbTargetUri, isVideo, isDownloadDone) {
+        if (thumbTargetUri != null && isDownloadDone) {
             if (bitmap == null) {
                 var quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, thumbTargetUri) }
                 if (quick == null) {
@@ -762,8 +768,8 @@ internal fun ChatRealPhotoBox(
         }
     }
     val isScrollingNow = isScrollingState.value
-    LaunchedEffect(thumbTargetUri, isVideo, parsedCoverUri, isScrollingNow) {
-        if (thumbTargetUri != null && (!isVideo || parsedCoverUri != null) && !isScrollingNow) {
+    LaunchedEffect(thumbTargetUri, isVideo, parsedCoverUri, isScrollingNow, isDownloadDone) {
+        if (thumbTargetUri != null && isDownloadDone && (!isVideo || parsedCoverUri != null) && !isScrollingNow) {
             delay(100)
             val hd = withContext(Dispatchers.IO) { loadHdBitmap(context, thumbTargetUri) }
             if (hd != null) bitmap = hd.asImageBitmap()
@@ -811,6 +817,11 @@ internal fun ChatRealPhotoBox(
                 onClick = {
                     if (isUploading) {
                         MediaUploadTracker.cancelItem(messageId, uriString)
+                    } else if (pendingDownload != null && vaultFileId != null) {
+                        com.anongram.app.features.transfer.RelayMediaTransferManager.downloadPendingByFileId(
+                            context,
+                            vaultFileId
+                        )
                     } else if (showSelectionBadge) {
                         onPhotoClick()
                     } else if (showSpoiler) {
@@ -1056,6 +1067,60 @@ internal fun ChatRealPhotoBox(
                         .background(Color.Black.copy(alpha = 0.56f))
                         .padding(horizontal = 6.dp, vertical = 3.dp)
                 )
+            }
+        }
+
+        if (pendingDownload != null && bitmap == null && !isUploading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.card.copy(alpha = 0.85f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(scheme.accent.copy(alpha = 0.22f))
+                            .border(1.dp, scheme.accent.copy(alpha = 0.65f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (pendingDownload.isDownloading) {
+                            CircularProgressIndicator(
+                                color = scheme.accent,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    if (pendingDownload.descriptor.sizeBytes > 0L) {
+                        val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+                            com.anongram.app.core.i18n.AppLanguage.RU
+                        val sizeText = com.anongram.app.features.settings.data_storage.data.StorageUsageManager
+                            .formatSize(pendingDownload.descriptor.sizeBytes, isRu)
+                        Text(
+                            text = sizeText,
+                            color = scheme.textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(scheme.surface.copy(alpha = 0.85f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
 

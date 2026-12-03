@@ -39,6 +39,8 @@ import com.anongram.app.features.chats.media.data.MediaVaultManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import android.util.Base64
+import android.util.LruCache
 import java.io.ByteArrayInputStream
 
 /**
@@ -263,27 +265,29 @@ private fun MonogramFallback(
     }
 }
 
+private val inlineAvatarBitmapCache = LruCache<String, Bitmap>(64)
+
 private suspend fun loadAvatarPhotoBitmap(
     context: Context,
     uriString: String,
     uri: Uri
 ): ImageBitmap? = withContext(Dispatchers.IO) {
-    runCatching {
-        val vaultId = MediaVaultManager.extractFileId(uriString)
-        val rawBytes = if (vaultId != null) {
-            MediaVaultManager.decryptToBytes(vaultId, cacheInRam = true)
-        } else {
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        } ?: return@runCatching null
-
-        decodeRotatedBitmap(rawBytes)?.asImageBitmap()
-    }.getOrNull()
+    decodeAvatarBitmap(context, uriString)?.asImageBitmap()
 }
 
 internal fun decodeAvatarBitmap(
     context: Context,
     uriString: String
 ): Bitmap? = runCatching {
+    if (uriString.startsWith("img|")) {
+        val cacheKey = "${uriString.length}:${uriString.hashCode()}"
+        inlineAvatarBitmapCache.get(cacheKey)?.let { if (!it.isRecycled) return it }
+        val b64 = uriString.removePrefix("img|").trim()
+        val raw = Base64.decode(b64, Base64.NO_WRAP)
+        val bmp = BitmapFactory.decodeByteArray(raw, 0, raw.size)
+        if (bmp != null) inlineAvatarBitmapCache.put(cacheKey, bmp)
+        return bmp
+    }
     val vaultId = MediaVaultManager.extractFileId(uriString)
     val rawBytes = if (vaultId != null) {
         MediaVaultManager.decryptToBytes(vaultId, cacheInRam = true)
@@ -334,19 +338,27 @@ private suspend fun loadAvatarVideoFrame(
     uri: Uri,
     frameMs: Long
 ): ImageBitmap? = withContext(Dispatchers.IO) {
+    extractAvatarVideoFrameBitmap(context, uriString, uri, frameMs)?.asImageBitmap()
+}
+
+internal fun extractAvatarVideoFrameBitmap(
+    context: Context,
+    uriString: String,
+    uri: Uri,
+    frameMs: Long
+): Bitmap? {
     val retriever = MediaMetadataRetriever()
     val vaultDs = MediaVaultManager.openMediaDataSource(uriString)
-    runCatching {
+    return runCatching {
         if (vaultDs != null) {
             retriever.setDataSource(vaultDs)
         } else {
             retriever.setDataSource(context, uri)
         }
-        val frame = retriever.getFrameAtTime(
+        retriever.getFrameAtTime(
             frameMs * 1000L,
             MediaMetadataRetriever.OPTION_CLOSEST_SYNC
         ) ?: retriever.frameAtTime
-        frame?.asImageBitmap()
     }.getOrNull().also {
         runCatching { vaultDs?.close() }
         runCatching { retriever.release() }

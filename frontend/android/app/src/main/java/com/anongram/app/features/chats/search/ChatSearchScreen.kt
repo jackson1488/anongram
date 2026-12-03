@@ -280,11 +280,15 @@ private fun SearchSessionRow(session: IChatSession, onClick: () -> Unit) {
                 .background(accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = session.avatarMonogram ?: "··",
-                fontWeight = FontWeight.Bold,
-                color = scheme.textPrimary,
-                fontSize = 14.sp
+            com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                title = session.title,
+                avatarUri = session.avatarUri,
+                avatarResId = session.avatarResId,
+                monogram = session.avatarMonogram ?: "··",
+                monogramFontSize = 14.sp,
+                emojiFontSize = 20.sp,
+                textColor = scheme.textPrimary,
+                modifier = Modifier.size(42.dp)
             )
         }
         Spacer(modifier = Modifier.width(14.dp))
@@ -333,11 +337,15 @@ private fun SearchContactRow(contact: Contact, onClick: () -> Unit) {
                 .background(scheme.accent.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = contact.monogram,
-                fontWeight = FontWeight.Bold,
-                color = scheme.textPrimary,
-                fontSize = 14.sp
+            com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                title = contact.name,
+                avatarUri = contact.avatarUri,
+                avatarResId = contact.avatarResId,
+                monogram = contact.monogram,
+                monogramFontSize = 14.sp,
+                emojiFontSize = 20.sp,
+                textColor = scheme.textPrimary,
+                modifier = Modifier.size(42.dp)
             )
         }
         Spacer(modifier = Modifier.width(14.dp))

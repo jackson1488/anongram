@@ -12,7 +12,7 @@ use axum::{
 use tower_http::cors::CorsLayer;
 
 use crate::db::now_unix;
-use crate::handlers::{auth_accounts, dev_ai, device_link, ws};
+use crate::handlers::{auth_accounts, dev_ai, device_link, media, ws};
 pub use crate::state::AppState;
 
 /// Builds the complete Axum router for both production binary and integration tests.
@@ -34,6 +34,15 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/prekeys/:publicId", get(auth_accounts::get_prekeys))
         .route("/api/v1/push/register", post(auth_accounts::register_push_token))
         .route("/api/v1/server-config", get(auth_accounts::get_server_config))
+        .route("/api/v1/account/avatar", post(auth_accounts::set_account_avatar))
+        .route("/api/v1/account/:publicId/avatar", get(auth_accounts::get_account_avatar))
+        // Ephemeral E2EE media relay
+        .route(
+            "/api/v1/media/upload",
+            post(media::upload_media_blob).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route("/api/v1/media/:blobId", get(media::download_media_blob))
+        .route("/api/v1/media/:blobId/ack", post(media::ack_media_blob))
         // Device link & revocation
         .route("/api/v1/device-link/init", post(device_link::init_device_link))
         .route(

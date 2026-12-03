@@ -89,13 +89,14 @@ pub fn verify_hybrid_auth_signature(
         .map_err(|_| AppError::Unauthorized("invalid_hybrid_signature".to_string()))
 }
 
-/// Verifies an Ed25519 `DeviceKey` (`device_pk_hex`) signature for linked-device WS auth
-/// over `"ANONGRAM_AUTH_V1|ws_auth|<publicId>|<nonce>|<deviceId>"`.
-pub fn verify_device_ed25519_auth(
+/// Verifies an Ed25519 `DeviceKey` (`device_pk_hex`) signature over
+/// `"ANONGRAM_AUTH_V1|<action>|<publicId>|<nonce>|<extra>"`.
+pub fn verify_device_ed25519_action(
     device_pk_hex: &str,
+    action: &str,
     public_id: &str,
     nonce: &str,
-    device_id: &str,
+    extra: &str,
     ed25519_hex: &str,
 ) -> Result<(), AppError> {
     let pk_bytes = hex::decode(device_pk_hex.trim())
@@ -113,7 +114,7 @@ pub fn verify_device_ed25519_auth(
         .map_err(|_| AppError::Unauthorized("invalid_ed25519_sig_len".to_string()))?;
     let sig = EdSignature::from_bytes(&sig_arr);
 
-    let msg = build_auth_message("ws_auth", public_id, nonce, device_id);
+    let msg = build_auth_message(action, public_id, nonce, extra);
     let mut framed = Vec::with_capacity(SIG_DOMAIN.len() + msg.len());
     framed.extend_from_slice(SIG_DOMAIN);
     framed.extend_from_slice(msg.as_bytes());
@@ -123,6 +124,18 @@ pub fn verify_device_ed25519_auth(
     } else {
         Err(AppError::Unauthorized("invalid_device_signature".to_string()))
     }
+}
+
+/// Verifies an Ed25519 `DeviceKey` (`device_pk_hex`) signature for linked-device WS auth
+/// over `"ANONGRAM_AUTH_V1|ws_auth|<publicId>|<nonce>|<deviceId>"`.
+pub fn verify_device_ed25519_auth(
+    device_pk_hex: &str,
+    public_id: &str,
+    nonce: &str,
+    device_id: &str,
+    ed25519_hex: &str,
+) -> Result<(), AppError> {
+    verify_device_ed25519_action(device_pk_hex, "ws_auth", public_id, nonce, device_id, ed25519_hex)
 }
 
 /// Validates that `pk_hex` is a well-formed 32-byte Ed25519 public key.

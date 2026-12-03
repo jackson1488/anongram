@@ -126,7 +126,8 @@ internal fun ChatTopBar(
                 PeerAvatar(
                     title = session.title,
                     accent = scheme.accent,
-                    avatarResId = session.avatarResId
+                    avatarResId = session.avatarResId,
+                    avatarUri = session.avatarUri
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
@@ -691,7 +692,8 @@ private fun PeerAvatar(
     title: String,
     accent: Color,
     size: Dp = 34.dp,
-    avatarResId: Int? = null
+    avatarResId: Int? = null,
+    avatarUri: String? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val monogram = title.split(" ")
@@ -705,7 +707,18 @@ private fun PeerAvatar(
             .background(accent.copy(alpha = 0.18f)),
         contentAlignment = Alignment.Center
     ) {
-        if (avatarResId != null) {
+        if (!avatarUri.isNullOrBlank()) {
+            com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                title = title,
+                avatarUri = avatarUri,
+                avatarResId = avatarResId,
+                monogram = monogram,
+                monogramFontSize = if (size > 40.dp) 16.sp else 12.sp,
+                emojiFontSize = if (size > 40.dp) 22.sp else 17.sp,
+                textColor = scheme.textPrimary,
+                modifier = Modifier.size(size)
+            )
+        } else if (avatarResId != null) {
             androidx.compose.foundation.Image(
                 painter = painterResource(id = avatarResId),
                 contentDescription = title,

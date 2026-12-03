@@ -121,7 +121,9 @@ class InMemoryChatListRepository(
                     if (hydrated.lastMessageEpochMs > cur.lastMessageEpochMs ||
                         (hydrated.lastMessagePreview.isNotBlank() && cur.lastMessagePreview.isBlank()) ||
                         hydrated.isPinned != cur.isPinned ||
-                        hydrated.isArchived != cur.isArchived
+                        hydrated.isArchived != cur.isArchived ||
+                        hydrated.avatarUri != cur.avatarUri ||
+                        (hydrated.title.isNotBlank() && hydrated.title != cur.title)
                     ) {
                         sessions[idx] = hydrated
                         changed = true
@@ -146,14 +148,15 @@ class InMemoryChatListRepository(
             val idx = sessions.indexOfFirst { it.id == chatId }
             if (idx >= 0) {
                 val base = sessions[idx]
+                val refreshedBase = if (meta != null) metaToSession(meta) else base
                 val updated = if (latest != null) {
-                    base.withLastMessage(
+                    refreshedBase.withLastMessage(
                         latest.text.ifBlank { attachmentPreview(latest.attachment) },
                         latest.epochMs,
                         latest.attachment
                     )
                 } else if (meta != null) {
-                    metaToSession(meta)
+                    refreshedBase
                 } else {
                     base
                 }
@@ -376,6 +379,10 @@ class InMemoryChatListRepository(
         val cleanFp = fingerprint.removePrefix("0x").removePrefix("0X").trim().lowercase()
         val isRealPeerId = cleanFp.length in 32..64 && cleanFp.all { it in '0'..'9' || it in 'a'..'f' }
         val deterministicId = if (isRealPeerId) "dm_$cleanFp" else null
+        val contactAvatar = (com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(cleanFp)
+            ?: com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(fingerprint))
+            ?.avatarUri
+            ?.takeIf { it.isNotBlank() }
         synchronized(sessions) {
             sessions.firstOrNull {
                 it is DirectChatSession && (
@@ -383,14 +390,26 @@ class InMemoryChatListRepository(
                         it.fingerprint.equals(fingerprint, ignoreCase = true) ||
                         (isRealPeerId && it.fingerprint.equals(cleanFp, ignoreCase = true))
                     )
-            }?.let { return it }
+            }?.let { existing ->
+                val directExisting = existing as? DirectChatSession
+                if (directExisting != null && contactAvatar != null && directExisting.avatarUri != contactAvatar) {
+                    val idx = sessions.indexOfFirst { it.id == directExisting.id }
+                    val updated = directExisting.copy(avatarUri = contactAvatar)
+                    if (idx >= 0) sessions[idx] = updated
+                    persistSessionMeta(updated)
+                    notifyChanged()
+                    return updated
+                }
+                return existing
+            }
 
             val created = DirectChatSession(
                 id = deterministicId ?: "d${nextId.incrementAndGet()}",
                 title = name,
                 fingerprint = if (isRealPeerId) cleanFp else fingerprint,
                 lastMessagePreview = "",
-                lastMessageEpochMs = System.currentTimeMillis()
+                lastMessageEpochMs = System.currentTimeMillis(),
+                avatarUri = contactAvatar
             )
             persistSessionMeta(created)
             val pinnedCount = sessions.count { it.isPinned }
@@ -459,7 +478,8 @@ class InMemoryChatListRepository(
                 isPinned = session.isPinned,
                 isArchived = session.isArchived,
                 mutedUntilMs = session.mutedUntil,
-                isDeleted = false
+                isDeleted = false,
+                avatarUri = session.avatarUri
             )
         )
     }
@@ -469,6 +489,11 @@ class InMemoryChatListRepository(
         val isDev = DevAiChatEngine.isDevSession(meta.chatId)
         val displayTitle = DevAiChatEngine.DEV_PRESETS.firstOrNull { it.id == meta.chatId }?.title
             ?: meta.title
+        val resolvedAvatarUri = meta.avatarUri?.takeIf { it.isNotBlank() }
+            ?: (com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(meta.chatId)
+                ?: com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(meta.fingerprint))
+                ?.avatarUri
+                ?.takeIf { it.isNotBlank() }
         return when {
             t == "otp" || t == "otp_pad" -> OtpBurnChatSession(
                 id = meta.chatId,
@@ -493,6 +518,7 @@ class InMemoryChatListRepository(
                 isArchived = meta.isArchived,
                 tier = if (t == "group_pq") ChatSecurityTier.POST_QUANTUM else ChatSecurityTier.STANDARD,
                 mutedUntil = meta.mutedUntilMs,
+                avatarUri = resolvedAvatarUri,
                 memberCount = if (isDev) 3 else 4
             )
             else -> DirectChatSession(
@@ -510,7 +536,8 @@ class InMemoryChatListRepository(
                 } else {
                     ChatSecurityTier.STANDARD
                 },
-                mutedUntil = meta.mutedUntilMs
+                mutedUntil = meta.mutedUntilMs,
+                avatarUri = resolvedAvatarUri
             )
         }
     }

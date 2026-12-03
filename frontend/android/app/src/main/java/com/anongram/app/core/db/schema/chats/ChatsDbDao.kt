@@ -28,7 +28,8 @@ data class PersistedChatMeta(
     val isPinned: Boolean,
     val isArchived: Boolean,
     val mutedUntilMs: Long?,
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val avatarUri: String? = null
 )
 
 /**
@@ -200,6 +201,7 @@ object ChatsDbDao {
                 put("title", meta.title)
                 put("chat_type", meta.chatType)
                 put("fingerprint", meta.fingerprint)
+                if (!meta.avatarUri.isNullOrBlank()) put("avatar_ref", meta.avatarUri) else putNull("avatar_ref")
                 put("last_msg_preview", meta.lastPreview)
                 put("last_msg_ts", meta.lastTs)
                 put("unread_count", meta.unreadCount)
@@ -214,16 +216,41 @@ object ChatsDbDao {
         }
     }
 
+    fun updatePeerAvatar(publicId: String, avatarSpec: String?) {
+        val cleanPid = publicId.trim().removePrefix("0x").lowercase()
+        if (cleanPid.isBlank()) return
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            val cleanSpec = avatarSpec?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            val cv = ContentValues().apply {
+                if (cleanSpec != null) put("avatar_ref", cleanSpec) else putNull("avatar_ref")
+                put("updated_at", System.currentTimeMillis())
+            }
+            val updated = db.update(
+                "chats",
+                SQLiteDatabase.CONFLICT_REPLACE,
+                cv,
+                "chat_id = ? OR LOWER(fingerprint) = ?",
+                arrayOf("dm_$cleanPid", cleanPid)
+            )
+            if (updated > 0) {
+                _chatUpdatesFlow.tryEmit("dm_$cleanPid")
+                _chatMetaUpdatesFlow.tryEmit(Unit)
+            }
+        }
+    }
+
     fun loadAllChatMeta(): Map<String, PersistedChatMeta> {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyMap()
         return runCatching {
             val map = linkedMapOf<String, PersistedChatMeta>()
             db.query(
-                "SELECT chat_id, title, chat_type, fingerprint, last_msg_preview, last_msg_ts, unread_count, is_pinned, is_archived, muted_until_ms, payload_json FROM chats",
+                "SELECT chat_id, title, chat_type, fingerprint, last_msg_preview, last_msg_ts, unread_count, is_pinned, is_archived, muted_until_ms, payload_json, avatar_ref FROM chats",
                 emptyArray()
             ).use { c ->
                 while (c.moveToNext()) {
                     val payload = runCatching { JSONObject(c.getString(10)) }.getOrNull()
+                    val avatarRef = if (c.isNull(11)) null else c.getString(11)?.takeIf { it.isNotBlank() }
                     val meta = PersistedChatMeta(
                         chatId = c.getString(0),
                         title = c.getString(1),
@@ -235,7 +262,8 @@ object ChatsDbDao {
                         isPinned = c.getInt(7) != 0,
                         isArchived = c.getInt(8) != 0,
                         mutedUntilMs = if (c.isNull(9)) null else c.getLong(9),
-                        isDeleted = payload?.optBoolean("isDeleted", false) ?: false
+                        isDeleted = payload?.optBoolean("isDeleted", false) ?: false,
+                        avatarUri = avatarRef
                     )
                     map[meta.chatId] = meta
                 }

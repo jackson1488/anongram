@@ -18,7 +18,10 @@ import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
+import com.anongram.app.features.contacts.data.InMemoryContactRepository
+import com.anongram.app.features.profile.avatar.ProfileAvatarStore
 import com.anongram.app.features.profile.data.ProfileMetaStore
+import com.anongram.app.features.settings.data_storage.data.AutoDownloadPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,7 +83,10 @@ object MultiDeviceChatSyncManager {
         )
         if (clientRef.compareAndSet(null, client)) {
             client.start()
-            syncScope.launch { refreshSiblings(appCtx, force = true) }
+            syncScope.launch {
+                refreshSiblings(appCtx, force = true)
+                publishOwnAvatarUpdate(appCtx, onlyIfChanged = true)
+            }
         }
     }
 
@@ -88,6 +94,64 @@ object MultiDeviceChatSyncManager {
         clientRef.getAndSet(null)?.stop()
         cachedSiblings = emptyList()
         lastSiblingsRefreshMs = 0L
+        PendingMediaDownloadStore.resetMemory()
+    }
+
+    fun publishOwnAvatarUpdate(context: Context, onlyIfChanged: Boolean = false) {
+        val appCtx = context.applicationContext
+        syncScope.launch {
+            val vault = KeystoreVault(appCtx)
+            val identity = vault.loadIdentity() ?: return@launch
+            val publicId = identity.publicId.trim().lowercase()
+            if (publicId.isBlank()) return@launch
+            ProfileAvatarStore.ensureLoaded(appCtx)
+            val currentAvatar = ProfileAvatarStore.avatar.value
+            val spec = ProfileAvatarStore.encodeContactAvatarSpec(currentAvatar, appCtx).orEmpty()
+
+            val prefs = appCtx.getSharedPreferences("anongram_avatar_sync_state", Context.MODE_PRIVATE)
+            val prefKey = "synced_av_$publicId"
+            val currentDigest = "${spec.length}:${spec.hashCode()}"
+            if (onlyIfChanged && prefs.getString(prefKey, null) == currentDigest) {
+                return@launch
+            }
+
+            val nonce = AuthRemoteApi.fetchChallenge(appCtx, publicId, "set_avatar").getOrNull() ?: return@launch
+            val isMaster = vault.isMasterDevice()
+            val deviceIdHex = if (isMaster) "" else vault.loadDeviceIdHex().lowercase()
+            val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
+            val payload = KeyGenerator.buildAuthSigningMessage(
+                action = "set_avatar",
+                publicId = publicId,
+                nonce = nonce,
+                extra = "$actorTag:${spec.length}"
+            )
+
+            var edHex = ""
+            var mlB64 = ""
+            if (isMaster) {
+                val phrase = vault.loadSeedPhrase() ?: return@launch
+                val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
+                edHex = hybrid.ed25519Hex
+                mlB64 = hybrid.mldsaBase64
+            } else {
+                val seedHex = vault.loadDeviceSeedHex() ?: return@launch
+                val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return@launch
+                edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
+            }
+
+            val res = AuthRemoteApi.publishAccountAvatar(
+                context = appCtx,
+                publicId = publicId,
+                deviceIdHex = deviceIdHex,
+                avatarSpec = spec,
+                nonce = nonce,
+                ed25519Hex = edHex,
+                mldsaBase64 = mlB64
+            )
+            if (res.isSuccess) {
+                prefs.edit().putString(prefKey, currentDigest).apply()
+            }
+        }
     }
 
     /**
@@ -117,27 +181,66 @@ object MultiDeviceChatSyncManager {
             val payloadJson = ChatsDbDao.encodeMessagePayload(sanitizedMsg)
 
             val mediaBlobs = JSONArray()
-            var totalBytes = 0
+            val mediaRelay = JSONArray()
+            var totalInlineBytes = 0
+            val expectedAcks = (siblingTargets.size + peerTargets.size).coerceAtLeast(1)
+            val edSeedForMedia = loadMyEd25519Seed(ctx)
             for (ref in collectMediaRefs(sanitizedMsg.attachment)) {
                 val info = MediaVaultManager.getIndexedMetadata(ref.fileId)
-                if (info != null && info.sizeBytes > MAX_INLINE_MEDIA_BYTES) continue
+                val maxAllowedBytes = 25L * 1024L * 1024L
+                if (info != null && info.sizeBytes > maxAllowedBytes) continue
                 val bytes = MediaVaultManager.decryptToBytes(
                     fileId = ref.fileId,
                     cacheInRam = false,
-                    maxBytes = MAX_INLINE_MEDIA_BYTES
+                    maxBytes = maxAllowedBytes.toInt()
                 ) ?: continue
-                if (totalBytes + bytes.size > MAX_TOTAL_MEDIA_BYTES) continue
-                totalBytes += bytes.size
-                mediaBlobs.put(
-                    JSONObject().apply {
-                        put("fileId", ref.fileId)
-                        put("category", (info?.category ?: ref.category).folderName)
-                        put("mimeType", info?.mimeType ?: ref.defaultMime)
-                        put("durationMs", info?.durationMs ?: 0L)
-                        put("b64", Base64.getEncoder().encodeToString(bytes))
-                    }
-                )
+                val catFolder = (info?.category ?: ref.category).folderName
+                val mime = info?.mimeType ?: ref.defaultMime
+                val dur = info?.durationMs ?: 0L
+
+                val uploaded = if (edSeedForMedia != null) {
+                    RelayMediaTransferManager.uploadEncryptedBlob(
+                        context = ctx,
+                        publicId = creds.publicId,
+                        deviceIdHex = creds.deviceId,
+                        ed25519Seed = edSeedForMedia,
+                        plainBytes = bytes,
+                        fileId = ref.fileId,
+                        categoryFolder = catFolder,
+                        mimeType = mime,
+                        durationMs = dur,
+                        expectedAcks = expectedAcks
+                    )
+                } else null
+
+                if (uploaded != null) {
+                    mediaRelay.put(
+                        JSONObject().apply {
+                            put("fileId", uploaded.fileId)
+                            put("blobId", uploaded.blobId)
+                            put("mediaKeyB64", uploaded.mediaKeyB64)
+                            put("category", uploaded.categoryFolder)
+                            put("mimeType", uploaded.mimeType)
+                            put("durationMs", uploaded.durationMs)
+                            put("sizeBytes", uploaded.sizeBytes)
+                        }
+                    )
+                } else if (bytes.size <= MAX_INLINE_MEDIA_BYTES &&
+                    totalInlineBytes + bytes.size <= MAX_TOTAL_MEDIA_BYTES
+                ) {
+                    totalInlineBytes += bytes.size
+                    mediaBlobs.put(
+                        JSONObject().apply {
+                            put("fileId", ref.fileId)
+                            put("category", catFolder)
+                            put("mimeType", mime)
+                            put("durationMs", dur)
+                            put("b64", Base64.getEncoder().encodeToString(bytes))
+                        }
+                    )
+                }
             }
+            edSeedForMedia?.fill(0)
 
             val senderProfile = ProfileMetaStore.profileFlow.value
             val senderIdentity = runCatching { KeystoreVault(ctx).loadIdentity() }.getOrNull()
@@ -147,6 +250,8 @@ object MultiDeviceChatSyncManager {
                 ?: "Anon ${creds.publicId.take(6).uppercase()}"
             val senderHandle = senderIdentity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?: senderProfile?.username?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            val senderAvatarSpec = ProfileAvatarStore.encodeContactAvatarSpec(ProfileAvatarStore.avatar.value, ctx)
+                ?.takeIf { it.isNotBlank() && it.length <= 98_304 }
 
             val baseBody = JSONObject().apply {
                 put("kind", "chat_msg_upsert")
@@ -155,6 +260,7 @@ object MultiDeviceChatSyncManager {
                     put("publicId", creds.publicId)
                     put("name", senderName)
                     if (!senderHandle.isNullOrBlank()) put("handle", senderHandle)
+                    if (!senderAvatarSpec.isNullOrBlank()) put("avatarSpec", senderAvatarSpec)
                 })
                 if (meta != null) {
                     put("chatMeta", JSONObject().apply {
@@ -177,6 +283,9 @@ object MultiDeviceChatSyncManager {
                     put("isEdited", sanitizedMsg.isEdited)
                     put("payloadRaw", payloadJson)
                 })
+                if (mediaRelay.length() > 0) {
+                    put("mediaRelay", mediaRelay)
+                }
                 if (mediaBlobs.length() > 0) {
                     put("mediaBlobs", mediaBlobs)
                 }
@@ -309,6 +418,21 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
+        if (envelope.optString("type") == "profile_avatar_updated") {
+            AutoDownloadPreferences.ensureLoaded(context)
+            if (!AutoDownloadPreferences.state.value.autoDownloadAvatars) return
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            if (pid.isBlank()) return
+            val spec = envelope.optString("avatarSpec", "").trim()
+                .takeIf { it.isNotBlank() && !it.equals("null", true) }
+            syncScope.launch {
+                InMemoryContactRepository.updateAvatarByPublicId(pid, spec)
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    ChatsDbDao.updatePeerAvatar(pid, spec)
+                }
+            }
+            return
+        }
         syncScope.launch {
             val creds = loadCredentials(context) ?: return@launch
             val senderId = envelope.optString("senderId", "").trim().lowercase()
@@ -409,6 +533,42 @@ object MultiDeviceChatSyncManager {
             }
         }
 
+        val myPidForAck = KeystoreVault(context).loadIdentity()?.publicId?.lowercase().orEmpty()
+        val relayMedia = body.optJSONArray("mediaRelay")
+        if (relayMedia != null) {
+            for (i in 0 until relayMedia.length()) {
+                val item = relayMedia.optJSONObject(i) ?: continue
+                val fileId = item.optString("fileId", "")
+                val blobId = item.optString("blobId", "")
+                val mediaKeyB64 = item.optString("mediaKeyB64", "")
+                if (fileId.isBlank() || blobId.isBlank() || mediaKeyB64.isBlank()) continue
+                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
+                val catFolder = item.optString("category", "files")
+                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
+                    ?: MediaVaultCategory.FILES
+                val mime = item.optString("mimeType", "application/octet-stream")
+                val dur = item.optLong("durationMs", 0L)
+                val sizeBytes = item.optLong("sizeBytes", 0L)
+                val desc = EphemeralMediaDescriptor(
+                    fileId = fileId,
+                    blobId = blobId,
+                    mediaKeyB64 = mediaKeyB64,
+                    categoryFolder = catFolder,
+                    mimeType = mime,
+                    durationMs = dur,
+                    sizeBytes = sizeBytes,
+                    chatId = chatId,
+                    myPublicId = myPidForAck
+                )
+                PendingMediaDownloadStore.enqueue(desc)
+                if (isSelfSync || AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
+                    syncScope.launch {
+                        RelayMediaTransferManager.downloadAndStoreBlob(context, desc)
+                    }
+                }
+            }
+        }
+
         val mObj = body.optJSONObject("msg") ?: return
         val msgId = mObj.optString("id", "").ifBlank { return }
         val decoded = ChatsDbDao.decodeMessage(
@@ -437,6 +597,11 @@ object MultiDeviceChatSyncManager {
         val senderMeta = body.optJSONObject("senderMeta")
         val existing = existingChats[chatId]
         if (!isSelfSync) {
+            val senderAvatarSpec = senderMeta?.optString("avatarSpec", "")?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            if (senderAvatarSpec != null) {
+                InMemoryContactRepository.updateAvatarByPublicId(peerSenderPublicId, senderAvatarSpec)
+            }
             val senderName = senderMeta?.optString("name", "")?.trim()
                 ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?: senderMeta?.optString("handle", "")?.trim()?.removePrefix("@")
@@ -454,7 +619,8 @@ object MultiDeviceChatSyncManager {
                 isPinned = existing?.isPinned ?: false,
                 isArchived = false,
                 mutedUntilMs = existing?.mutedUntilMs,
-                isDeleted = false
+                isDeleted = false,
+                avatarUri = senderAvatarSpec ?: existing?.avatarUri
             )
             ChatsDbDao.upsertChatMeta(resolvedMeta)
         } else if (metaObj != null || existing == null) {

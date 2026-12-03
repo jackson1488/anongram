@@ -224,7 +224,9 @@ object UniversalQrRouter {
         if (!cleanHandle.isNullOrBlank()) {
             sb.append("&handle=").append(java.net.URLEncoder.encode(cleanHandle, "UTF-8"))
         }
-        val cleanAv = avatarSpec?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        val cleanAv = avatarSpec?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it.length <= 512
+        }
         if (!cleanAv.isNullOrBlank()) {
             sb.append("&av=").append(java.net.URLEncoder.encode(cleanAv, "UTF-8"))
         }
@@ -245,6 +247,7 @@ object UniversalQrRouter {
         var matchedPublicId = payload.publicIdHex
         var matchedHandle = payload.handle
         var matchedKeyHex = ""
+        var matchedAvatar = payload.avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) }
 
         if (hits != null && hits.length() > 0) {
             for (i in 0 until hits.length()) {
@@ -252,6 +255,7 @@ object UniversalQrRouter {
                 val pid = obj.optCleanString("publicId")
                 val h = obj.optCleanString("handle").takeIf { it.isNotBlank() }
                 val mk = obj.optCleanString("masterEd25519Hex", obj.optCleanString("masterVkHex"))
+                val av = obj.optCleanString("avatarSpec").takeIf { it.isNotBlank() }
                 val pidMatch = payload.publicIdHex.isNotBlank() && pid.equals(payload.publicIdHex, ignoreCase = true)
                 val handleMatch = !payload.handle.isNullOrBlank() &&
                     h?.removePrefix("@").equals(payload.handle.removePrefix("@"), ignoreCase = true)
@@ -259,9 +263,14 @@ object UniversalQrRouter {
                     matchedPublicId = pid.ifBlank { matchedPublicId }
                     matchedHandle = h ?: matchedHandle
                     matchedKeyHex = mk
+                    if (av != null) matchedAvatar = av
                     if (pidMatch || handleMatch) break
                 }
             }
+        }
+        if (matchedAvatar == null && matchedPublicId.isNotBlank()) {
+            matchedAvatar = AuthRemoteApi.fetchAccountAvatar(context, matchedPublicId)
+                .getOrNull()?.first?.takeIf { it.isNotBlank() }
         }
 
         // Вычисляем локальный отпечаток для анти-MITM сверки
@@ -305,7 +314,7 @@ object UniversalQrRouter {
                 bio = payload.bio?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                 fingerprintHex = computedFp,
                 mitmStatus = mitm,
-                avatarUri = payload.avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                avatarUri = matchedAvatar
             )
         )
     }

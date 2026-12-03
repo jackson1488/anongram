@@ -18,6 +18,7 @@ data class GroupChatSession(
     override val tier: ChatSecurityTier = ChatSecurityTier.POST_QUANTUM,
     override val mutedUntil: Long? = null,
     override val lastMessageAttachment: MessageAttachment? = null,
+    override val avatarUri: String? = null,
     val memberCount: Int = 2
 ) : IChatSession {
 

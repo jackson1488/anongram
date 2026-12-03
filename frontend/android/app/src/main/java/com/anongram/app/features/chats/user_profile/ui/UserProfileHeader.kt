@@ -277,7 +277,8 @@ internal fun UserProfileHeroHeader(
     val statusText = if (session.isOnline) strings.online else strings.lastSeenRecently
     val avatarResIds = session.avatarResIds
     val primaryAvatar = avatarResIds.firstOrNull() ?: session.avatarResId
-    val canExpandHero = primaryAvatar != null
+    val peerAvatarUri = session.avatarUri?.takeIf { it.isNotBlank() }
+    val canExpandHero = primaryAvatar != null || peerAvatarUri != null
     val effectiveExpanded = canExpandHero && isExpandedHero
     val peerAppearance = remember(session.id) {
         com.anongram.app.features.profile.appearance.ProfileAppearanceStore.appearanceForPeer(session.id)
@@ -367,6 +368,16 @@ internal fun UserProfileHeroHeader(
                         painter = androidx.compose.ui.res.painterResource(id = displayedAvatar),
                         contentDescription = session.title,
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (peerAvatarUri != null) {
+                    com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                        title = session.title,
+                        avatarUri = peerAvatarUri,
+                        monogram = initials,
+                        monogramFontSize = 32.sp,
+                        emojiFontSize = if (expandFraction > 0.5f) 84.sp else 46.sp,
+                        textColor = scheme.onAccent,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
@@ -509,14 +520,16 @@ internal fun UserProfileAvatarFullscreenOverlay(
     title: String,
     strings: UserProfileStrings,
     onClose: () -> Unit,
-    initialPage: Int = 0
+    initialPage: Int = 0,
+    avatarUri: String? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val safeList = if (avatarResIds.isNotEmpty()) avatarResIds else return
+    val cleanUri = avatarUri?.takeIf { it.isNotBlank() }
+    val pageCount = if (avatarResIds.isNotEmpty()) avatarResIds.size else if (cleanUri != null) 1 else return
     val pagerState = androidx.compose.foundation.pager.rememberPagerState(
-        initialPage = initialPage.coerceIn(0, (safeList.size - 1).coerceAtLeast(0)),
-        pageCount = { safeList.size }
+        initialPage = initialPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0)),
+        pageCount = { pageCount }
     )
     var isMenuOpen by remember { mutableStateOf(false) }
     var isHudVisible by remember { mutableStateOf(true) }
@@ -580,7 +593,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(pageIdx, safeList.size, scale) {
+                    .pointerInput(pageIdx, pageCount, scale) {
                         detectTapGestures(
                             onDoubleTap = {
                                 if (scale > 1.05f) {
@@ -595,7 +608,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
                                 }
                             },
                             onTap = { offset ->
-                                if (safeList.size > 1 && scale <= 1.02f) {
+                                if (pageCount > 1 && scale <= 1.02f) {
                                     when {
                                         offset.x < size.width * 0.24f -> {
                                             scope.launch {
@@ -604,7 +617,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
                                         }
                                         offset.x > size.width * 0.76f -> {
                                             scope.launch {
-                                                pagerState.animateScrollToPage((pageIdx + 1).coerceAtMost(safeList.lastIndex))
+                                                pagerState.animateScrollToPage((pageIdx + 1).coerceAtMost(pageCount - 1))
                                             }
                                         }
                                         else -> isHudVisible = !isHudVisible
@@ -617,23 +630,35 @@ internal fun UserProfileAvatarFullscreenOverlay(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                androidx.compose.foundation.Image(
-                    painter = androidx.compose.ui.res.painterResource(id = safeList[pageIdx]),
-                    contentDescription = title,
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .transformable(
-                            state = transformState,
-                            canPan = { scale > 1.02f }
-                        )
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offsetX
-                            translationY = offsetY
-                        }
-                )
+                val zoomModifier = Modifier
+                    .fillMaxSize()
+                    .transformable(
+                        state = transformState,
+                        canPan = { scale > 1.02f }
+                    )
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = offsetX
+                        translationY = offsetY
+                    }
+                if (avatarResIds.isNotEmpty()) {
+                    androidx.compose.foundation.Image(
+                        painter = androidx.compose.ui.res.painterResource(id = avatarResIds[pageIdx]),
+                        contentDescription = title,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = zoomModifier
+                    )
+                } else if (cleanUri != null) {
+                    com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                        title = title,
+                        avatarUri = cleanUri,
+                        monogramFontSize = 64.sp,
+                        emojiFontSize = 110.sp,
+                        textColor = Color.White,
+                        modifier = zoomModifier
+                    )
+                }
             }
         }
 
@@ -679,9 +704,9 @@ internal fun UserProfileAvatarFullscreenOverlay(
                         modifier = Modifier.padding(start = 4.dp)
                     )
                 }
-                if (safeList.size > 1) {
+                if (pageCount > 1) {
                     Text(
-                        text = "${pagerState.currentPage + 1} / ${safeList.size}",
+                        text = "${pagerState.currentPage + 1} / $pageCount",
                         color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
@@ -717,8 +742,11 @@ internal fun UserProfileAvatarFullscreenOverlay(
                             text = { Text(strings.saveToGallery, color = scheme.textPrimary, fontSize = 14.sp) },
                             onClick = {
                                 isMenuOpen = false
-                                val resId = safeList[pagerState.currentPage]
-                                val ok = saveDrawableToGallery(context, resId, "${title}_${pagerState.currentPage + 1}")
+                                val ok = if (avatarResIds.isNotEmpty()) {
+                                    saveDrawableToGallery(context, avatarResIds[pagerState.currentPage], "${title}_${pagerState.currentPage + 1}")
+                                } else if (cleanUri != null) {
+                                    saveUriAvatarToGallery(context, cleanUri, title)
+                                } else false
                                 android.widget.Toast.makeText(
                                     context,
                                     if (ok) strings.savedToGalleryToast else "Error",
@@ -738,8 +766,12 @@ internal fun UserProfileAvatarFullscreenOverlay(
                             text = { Text(strings.sharePhoto, color = scheme.textPrimary, fontSize = 14.sp) },
                             onClick = {
                                 isMenuOpen = false
-                                val resId = safeList[pagerState.currentPage]
-                                shareDrawableSystem(context, resId, "${title}_${pagerState.currentPage + 1}")
+                                if (avatarResIds.isNotEmpty()) {
+                                    val resId = avatarResIds[pagerState.currentPage]
+                                    shareDrawableSystem(context, resId, "${title}_${pagerState.currentPage + 1}")
+                                } else if (cleanUri != null) {
+                                    shareUriAvatarSystem(context, cleanUri, title)
+                                }
                             }
                         )
                     }
@@ -749,7 +781,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
 
         // Нижняя лента миниатюр альбома аватаров
         androidx.compose.animation.AnimatedVisibility(
-            visible = isHudVisible && safeList.size > 1,
+            visible = isHudVisible && avatarResIds.size > 1,
             enter = androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -766,7 +798,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
                     .padding(vertical = 14.dp, horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
             ) {
-                items(safeList.size) { idx ->
+                items(avatarResIds.size) { idx ->
                     val isCurrent = idx == pagerState.currentPage
                     Box(
                         modifier = Modifier
@@ -782,7 +814,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
                             }
                     ) {
                         androidx.compose.foundation.Image(
-                            painter = androidx.compose.ui.res.painterResource(id = safeList[idx]),
+                            painter = androidx.compose.ui.res.painterResource(id = avatarResIds[idx]),
                             contentDescription = null,
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -791,6 +823,49 @@ internal fun UserProfileAvatarFullscreenOverlay(
                 }
             }
         }
+    }
+}
+
+private fun saveUriAvatarToGallery(context: android.content.Context, avatarUri: String, name: String): Boolean {
+    return runCatching {
+        val bmp = com.anongram.app.features.profile.avatar.decodeAvatarBitmap(context, avatarUri) ?: return false
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "AnonGram_${name}.jpg")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/AnonGram")
+            }
+        }
+        val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: return false
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+        }
+        true
+    }.getOrDefault(false)
+}
+
+private fun shareUriAvatarSystem(context: android.content.Context, avatarUri: String, name: String) {
+    runCatching {
+        val bmp = com.anongram.app.features.profile.avatar.decodeAvatarBitmap(context, avatarUri) ?: return
+        val file = java.io.File(context.cacheDir, "share_avatar_${name}.jpg")
+        java.io.FileOutputStream(file).use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, out)
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.provider",
+            file
+        )
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            android.content.Intent.createChooser(intent, name)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
     }
 }
 

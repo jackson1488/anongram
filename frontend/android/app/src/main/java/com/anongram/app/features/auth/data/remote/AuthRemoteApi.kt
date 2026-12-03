@@ -482,6 +482,115 @@ object AuthRemoteApi {
         postJson(context, "/api/v1/device/revoke", body).map { Unit }
     }
 
+    suspend fun fetchAccountAvatar(
+        context: Context,
+        publicId: String
+    ): Result<Pair<String, Long>> = withContext(Dispatchers.IO) {
+        val clean = publicId.trim().removePrefix("0x").lowercase()
+        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar").map { json ->
+            val spec = json.optString("avatarSpec", "").trim()
+            val updatedAt = json.optLong("avatarUpdatedAt", 0L)
+            spec to updatedAt
+        }
+    }
+
+    suspend fun publishAccountAvatar(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        avatarSpec: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            put("avatarSpec", avatarSpec)
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+            if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
+        }
+        postJson(context, "/api/v1/account/avatar", body).map { Unit }
+    }
+
+    suspend fun uploadEncryptedMedia(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        signatureHex: String,
+        expectedAcks: Int,
+        cipherBytes: ByteArray
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/upload").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-AnonGram-PublicId", publicId)
+                setRequestProperty("X-AnonGram-DeviceId", deviceIdHex)
+                setRequestProperty("X-AnonGram-Nonce", nonce)
+                setRequestProperty("X-AnonGram-Signature", signatureHex)
+                setRequestProperty("X-AnonGram-Expected-Acks", expectedAcks.coerceIn(1, 32).toString())
+            }
+            try {
+                conn.setFixedLengthStreamingMode(cipherBytes.size)
+                conn.outputStream.use { os ->
+                    os.write(cipherBytes)
+                    os.flush()
+                }
+                val code = conn.responseCode
+                val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+                if (code !in 200..299) {
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                JSONObject(raw).optString("blobId", "").ifBlank {
+                    throw IllegalStateException("missing_blob_id")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun downloadEncryptedMedia(
+        context: Context,
+        blobId: String
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/${urlEncode(blobId)}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 60_000
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val raw = readStream(conn.errorStream)
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                conn.inputStream.use { it.readBytes() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun ackEncryptedMedia(
+        context: Context,
+        blobId: String,
+        publicId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { put("publicId", publicId) }
+        postJson(context, "/api/v1/media/${urlEncode(blobId)}/ack", body).map { Unit }
+    }
+
     private fun getJson(context: Context, path: String): Result<JSONObject> = runCatching {
         val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {

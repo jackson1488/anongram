@@ -1333,3 +1333,139 @@ async fn test_session_auto_terminate_6_months_and_1_year_enforced() {
     assert_eq!(rev_ok_1y, 0, "200d inactive linked device must stay active under 1-year TTL");
     assert_eq!(rev_exp_1y, 1, "366d inactive linked device must revoke under 1-year TTL");
 }
+
+#[tokio::test]
+async fn test_avatar_realtime_ws_and_ephemeral_media_ack_delete() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (a_seed, a_dev_sk, a_dev_id, a_pid, _ap, _ab64) =
+        register_identity(&client, &srv.base_url, Some("av_alice"), "tok_ava").await;
+    let (_b_seed, b_dev_sk, b_dev_id, b_pid, _bp, _bb64) =
+        register_identity(&client, &srv.base_url, Some("av_bob"), "tok_avb").await;
+
+    // Bob connects on WS so he receives real-time profile_avatar_updated
+    let (_b_sink, mut b_source) = ws_connect_and_auth(
+        &srv.ws_url,
+        &b_pid,
+        &hex::encode(b_dev_id),
+        &b_dev_sk,
+        false,
+    )
+    .await;
+
+    let avatar_spec = "img|dGVzdF9hdmF0YXJfcHJldmlldw==";
+    let av_nonce = fetch_challenge(&client, &srv.base_url, &a_pid, "set_avatar").await;
+    let master_sk = a_seed.master_signing_key();
+    let av_sig = sign_auth(
+        &master_sk,
+        "set_avatar",
+        &a_pid,
+        &av_nonce,
+        &format!("master:{}", avatar_spec.len()),
+    );
+    let set_resp = client
+        .post(format!("{}/api/v1/account/avatar", srv.base_url))
+        .json(&json!({
+            "publicId": a_pid,
+            "avatarSpec": avatar_spec,
+            "nonce": av_nonce,
+            "signature": av_sig
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_resp.status().as_u16(), 200);
+
+    // Bob gets real-time push over WS
+    let ws_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "profile_avatar_updated" {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting profile_avatar_updated");
+    assert_eq!(ws_ev["publicId"], a_pid);
+    assert_eq!(ws_ev["avatarSpec"], avatar_spec);
+
+    // Search & avatar endpoint also return avatarSpec
+    let fetched_av: Value = client
+        .get(format!("{}/api/v1/account/{a_pid}/avatar", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fetched_av["avatarSpec"], avatar_spec);
+
+    let search_res: Value = client
+        .get(format!("{}/api/v1/search", srv.base_url))
+        .query(&[("q", "av_alice")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search_res["results"][0]["avatarSpec"], avatar_spec);
+
+    // Ephemeral E2EE media upload -> GET -> ack -> immediate delete
+    let cipher_bytes = b"opaque_aes256gcm_media_ciphertext_payload";
+    let up_nonce = fetch_challenge(&client, &srv.base_url, &a_pid, "media_upload").await;
+    let a_dev_id_hex = hex::encode(a_dev_id);
+    let msg = build_auth_message(
+        "media_upload",
+        &a_pid,
+        &up_nonce,
+        &format!("{}:1", cipher_bytes.len()),
+    );
+    let sig = a_dev_sk.sign(msg.as_bytes());
+    let up_resp = client
+        .post(format!("{}/api/v1/media/upload", srv.base_url))
+        .header("X-AnonGram-PublicId", &a_pid)
+        .header("X-AnonGram-DeviceId", &a_dev_id_hex)
+        .header("X-AnonGram-Nonce", &up_nonce)
+        .header("X-AnonGram-Signature", hex::encode(sig.ed25519))
+        .header("X-AnonGram-Expected-Acks", "1")
+        .body(cipher_bytes.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_resp.status().as_u16(), 200);
+    let up_json: Value = up_resp.json().await.unwrap();
+    let blob_id = up_json["blobId"].as_str().unwrap().to_string();
+
+    let dl_resp = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_resp.status().as_u16(), 200);
+    assert_eq!(dl_resp.bytes().await.unwrap().as_ref(), cipher_bytes);
+
+    let ack_resp = client
+        .post(format!("{}/api/v1/media/{blob_id}/ack", srv.base_url))
+        .json(&json!({ "publicId": b_pid }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ack_resp.status().as_u16(), 200);
+    let ack_json: Value = ack_resp.json().await.unwrap();
+    assert_eq!(ack_json["status"], "deleted");
+
+    let gone_resp = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone_resp.status().as_u16(), 404);
+}

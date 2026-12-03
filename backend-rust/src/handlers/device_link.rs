@@ -773,15 +773,15 @@ pub async fn get_account_devices(
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
 
-    let (ttl_secs, devices) = state.db.with_conn(|conn| {
-        let acct: Option<(String, i64)> = conn
+    let (ttl_secs, avatar_spec, avatar_updated_at, devices) = state.db.with_conn(|conn| {
+        let acct: Option<(String, i64, String, i64)> = conn
             .query_row(
-                "SELECT status, session_auto_terminate_secs FROM accounts WHERE public_id = ?1",
+                "SELECT status, session_auto_terminate_secs, avatar_spec, avatar_updated_at FROM accounts WHERE public_id = ?1",
                 params![public_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let (status, ttl) = acct.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+        let (status, ttl, av_spec, av_ts) = acct.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
         if status == "burned" {
             return Err(AppError::Gone("account_burned".to_string()));
         }
@@ -812,12 +812,14 @@ pub async fn get_account_devices(
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
-        Ok((ttl, rows))
+        Ok((ttl, av_spec, av_ts, rows))
     })?;
 
     Ok(Json(json!({
         "publicId": public_id,
         "sessionAutoTerminateSecs": ttl_secs,
+        "avatarSpec": avatar_spec,
+        "avatarUpdatedAt": avatar_updated_at,
         "devices": devices
     })))
 }

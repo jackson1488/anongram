@@ -56,7 +56,19 @@ internal fun ChatAvatar(
             contentAlignment = Alignment.Center
         ) {
             val resId = session.avatarResId
-            if (resId != null) {
+            val avUri = session.avatarUri
+            if (!avUri.isNullOrBlank()) {
+                com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                    title = session.title,
+                    avatarUri = avUri,
+                    avatarResId = resId,
+                    monogram = session.avatarMonogram,
+                    monogramFontSize = 15.sp,
+                    emojiFontSize = 22.sp,
+                    textColor = scheme.textPrimary,
+                    modifier = Modifier.size(46.dp)
+                )
+            } else if (resId != null) {
                 androidx.compose.foundation.Image(
                     painter = painterResource(id = resId),
                     contentDescription = session.title,

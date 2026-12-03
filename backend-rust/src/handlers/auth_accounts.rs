@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 
 use crate::crypto_auth::{
     decode_master_vk, hash_lite_token, normalize_hex_id, random_hex, resolve_signature_fields,
-    validate_and_normalize_handle, validate_ed25519_pk_hex, verify_hybrid_auth_signature,
-    verify_lite_token, SignatureDto,
+    validate_and_normalize_handle, validate_ed25519_pk_hex, verify_device_ed25519_action,
+    verify_hybrid_auth_signature, verify_lite_token, SignatureDto,
 };
 use crate::db::{now_unix, Db};
 use crate::error::AppError;
@@ -123,6 +123,20 @@ pub struct SearchResultItem {
     pub handle: Option<String>,
     pub master_ed25519_hex: String,
     pub passport_blob_base64: String,
+    pub avatar_spec: String,
+    pub avatar_updated_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetAvatarRequest {
+    pub public_id: String,
+    pub device_id_hex: Option<String>,
+    pub avatar_spec: String,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
 }
 
 /// `GET /health`
@@ -228,13 +242,11 @@ pub async fn search_directory(
         // 1. Exact handle match first
         if let Some(item) = conn
             .query_row(
-                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_base64_or_col
-                 FROM (
-                     SELECT public_id, master_ed25519_hex, passport_blob_b64 AS passport_blob_base64_or_col
-                     FROM accounts WHERE status = 'active'
-                 ) a
+                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64,
+                        a.avatar_spec, a.avatar_updated_at
+                 FROM accounts a
                  JOIN handles h ON h.public_id = a.public_id
-                 WHERE h.handle_norm = ?1",
+                 WHERE a.status = 'active' AND h.handle_norm = ?1",
                 params![handle_query],
                 |r| {
                     Ok(SearchResultItem {
@@ -242,6 +254,8 @@ pub async fn search_directory(
                         handle: r.get(1)?,
                         master_ed25519_hex: r.get(2)?,
                         passport_blob_base64: r.get(3)?,
+                        avatar_spec: r.get(4)?,
+                        avatar_updated_at: r.get(5)?,
                     })
                 },
             )
@@ -255,7 +269,8 @@ pub async fn search_directory(
         // 2. Handle prefix match
         let handle_like = format!("{}%", escape_like(&handle_query));
         let mut stmt = conn.prepare(
-            "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64
+            "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64,
+                    a.avatar_spec, a.avatar_updated_at
              FROM handles h
              JOIN accounts a ON a.public_id = h.public_id
              WHERE a.status = 'active' AND h.handle_norm LIKE ?1 ESCAPE '\\'
@@ -268,6 +283,8 @@ pub async fn search_directory(
                 handle: r.get(1)?,
                 master_ed25519_hex: r.get(2)?,
                 passport_blob_base64: r.get(3)?,
+                avatar_spec: r.get(4)?,
+                avatar_updated_at: r.get(5)?,
             })
         })?;
         for row in rows {
@@ -285,7 +302,8 @@ pub async fn search_directory(
         if is_hex_prefix {
             let hex_like = format!("{}%", escape_like(&hex_query));
             let mut stmt = conn.prepare(
-                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64
+                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64,
+                        a.avatar_spec, a.avatar_updated_at
                  FROM accounts a
                  LEFT JOIN handles h ON h.public_id = a.public_id
                  WHERE a.status = 'active'
@@ -298,6 +316,8 @@ pub async fn search_directory(
                     handle: r.get(1)?,
                     master_ed25519_hex: r.get(2)?,
                     passport_blob_base64: r.get(3)?,
+                    avatar_spec: r.get(4)?,
+                    avatar_updated_at: r.get(5)?,
                 })
             })?;
             for row in rows {
@@ -763,14 +783,26 @@ pub async fn get_passport(
 ) -> Result<Json<Value>, AppError> {
     let public_id = normalize_hex_id(&raw_public_id);
     let row = state.db.with_conn(|conn| {
-        let res: Option<(i64, String, String, i64, Option<String>, i64)> = conn
+        let res: Option<(i64, String, String, i64, Option<String>, i64, String, i64)> = conn
             .query_row(
-                "SELECT a.passport_version, a.passport_blob_b64, a.status, a.updated_at, h.handle_display, a.session_auto_terminate_secs
+                "SELECT a.passport_version, a.passport_blob_b64, a.status, a.updated_at, h.handle_display,
+                        a.session_auto_terminate_secs, a.avatar_spec, a.avatar_updated_at
                  FROM accounts a
                  LEFT JOIN handles h ON h.public_id = a.public_id
                  WHERE a.public_id = ?1",
                 params![public_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
             )
             .optional()?;
         Ok(res)
@@ -778,18 +810,22 @@ pub async fn get_passport(
 
     match row {
         None => Err(AppError::NotFound("passport_not_found".to_string())),
-        Some((_, _, status, _, _, _)) if status == "burned" => {
+        Some((_, _, status, _, _, _, _, _)) if status == "burned" => {
             Err(AppError::Gone("account_burned".to_string()))
         }
-        Some((version, blob_b64, _, updated_at, handle, session_ttl_secs)) => Ok(Json(json!({
-            "publicId": public_id,
-            "version": version,
-            "blobBase64": blob_b64,
-            "passportBlobBase64": blob_b64,
-            "handle": handle,
-            "updatedAt": updated_at,
-            "sessionAutoTerminateSecs": session_ttl_secs
-        }))),
+        Some((version, blob_b64, _, updated_at, handle, session_ttl_secs, avatar_spec, avatar_updated_at)) => {
+            Ok(Json(json!({
+                "publicId": public_id,
+                "version": version,
+                "blobBase64": blob_b64,
+                "passportBlobBase64": blob_b64,
+                "handle": handle,
+                "updatedAt": updated_at,
+                "sessionAutoTerminateSecs": session_ttl_secs,
+                "avatarSpec": avatar_spec,
+                "avatarUpdatedAt": avatar_updated_at
+            })))
+        }
     }
 }
 
@@ -1176,5 +1212,151 @@ pub async fn get_server_config(State(state): State<AppState>) -> Result<Json<Val
     Ok(Json(json!({
         "activeEndpoint": endpoint,
         "protocol": PROTOCOL_VERSION
+    })))
+}
+
+/// `GET /api/v1/account/:publicId/avatar`
+pub async fn get_account_avatar(
+    State(state): State<AppState>,
+    Path(raw_public_id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&raw_public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let row: Option<(String, String, i64)> = state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT status, avatar_spec, avatar_updated_at FROM accounts WHERE public_id = ?1",
+            params![public_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+    match row {
+        None => Err(AppError::NotFound("account_not_found".to_string())),
+        Some((status, _, _)) if status == "burned" => {
+            Err(AppError::Gone("account_burned".to_string()))
+        }
+        Some((_, avatar_spec, avatar_updated_at)) => Ok(Json(json!({
+            "publicId": public_id,
+            "avatarSpec": avatar_spec,
+            "avatarUpdatedAt": avatar_updated_at
+        }))),
+    }
+}
+
+/// `POST /api/v1/account/avatar`
+/// Updates user profile avatar (`emoji|...` or `img|<b64>` or `""` to clear) and broadcasts
+/// real-time `profile_avatar_updated` over active WebSocket connections.
+pub async fn set_account_avatar(
+    State(state): State<AppState>,
+    Json(req): Json<SetAvatarRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let spec = req.avatar_spec.trim();
+    if spec.len() > 262_144 {
+        return Err(AppError::PayloadTooLarge("avatar_too_large".to_string()));
+    }
+
+    let device_id = req
+        .device_id_hex
+        .as_deref()
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let (ed_hex, ml_b64) = if let Some(sig) = &req.signature {
+        (sig.ed25519_hex.as_str(), sig.mldsa_base64.as_str())
+    } else {
+        (
+            req.ed25519_hex.as_deref().unwrap_or(""),
+            req.mldsa_base64.as_deref().unwrap_or(""),
+        )
+    };
+    if ed_hex.is_empty() {
+        return Err(AppError::BadRequest("missing_signature".to_string()));
+    }
+
+    let now = now_unix();
+    let actor_tag = if device_id.is_empty() {
+        "master"
+    } else {
+        device_id.as_str()
+    };
+    let extra = format!("{}:{}", actor_tag, spec.len());
+
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "set_avatar", now)?;
+
+    if !ml_b64.is_empty() {
+        let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+        verify_hybrid_auth_signature(
+            &master_vk,
+            "set_avatar",
+            &public_id,
+            req.nonce.trim(),
+            &extra,
+            ed_hex,
+            ml_b64,
+        )?;
+    } else {
+        if device_id.is_empty() {
+            return Err(AppError::Unauthorized("missing_device_id".to_string()));
+        }
+        let dev: Option<(String, String, i64)> = state.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT device_pk_hex, role, revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                params![public_id, device_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(Into::into)
+        })?;
+        let (dev_pk, role, revoked) = dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+        if revoked != 0 {
+            return Err(AppError::Forbidden("device_revoked".to_string()));
+        }
+        if verify_device_ed25519_action(&dev_pk, "set_avatar", &public_id, req.nonce.trim(), &extra, ed_hex).is_err() {
+            if role == "master" {
+                verify_device_ed25519_action(&meta.master_ed25519_hex, "set_avatar", &public_id, req.nonce.trim(), &extra, ed_hex)?;
+            } else {
+                return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
+            }
+        }
+    }
+
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE accounts SET avatar_spec = ?1, avatar_updated_at = ?2, updated_at = ?2 WHERE public_id = ?3",
+            params![spec, now, public_id],
+        )?;
+        Ok(())
+    })?;
+
+    let frame = json!({
+        "type": "profile_avatar_updated",
+        "publicId": public_id,
+        "avatarSpec": spec,
+        "updatedAt": now
+    })
+    .to_string();
+    state.ws_hub.broadcast_all(&frame);
+
+    Ok(Json(json!({
+        "status": "saved",
+        "publicId": public_id,
+        "avatarSpec": spec,
+        "avatarUpdatedAt": now
     })))
 }

@@ -314,10 +314,14 @@ fun ContactsScreen(
                                             .background(scheme.accent.copy(alpha = 0.16f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Text(
-                                            text = profile.displayName.take(1).uppercase(),
-                                            color = scheme.accent,
-                                            fontWeight = FontWeight.Bold
+                                        com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                                            title = profile.displayName,
+                                            avatarUri = profile.avatarUri,
+                                            monogram = profile.displayName.take(1).uppercase(),
+                                            monogramFontSize = 15.sp,
+                                            emojiFontSize = 20.sp,
+                                            textColor = scheme.accent,
+                                            modifier = Modifier.fillMaxSize()
                                         )
                                     }
                                     Column(modifier = Modifier.weight(1f)) {

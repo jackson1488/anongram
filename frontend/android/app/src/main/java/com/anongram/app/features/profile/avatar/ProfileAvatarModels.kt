@@ -1,12 +1,15 @@
 package com.anongram.app.features.profile.avatar
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Base64
 import androidx.compose.ui.graphics.Color
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.core.SecureKvDao
 import com.anongram.app.features.chats.media.data.MediaVaultCategory
 import com.anongram.app.features.chats.media.data.MediaVaultManager
+import com.anongram.app.features.transfer.MultiDeviceChatSyncManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 const val MAX_PROFILE_VIDEO_MS = 20_000L
@@ -187,11 +191,46 @@ object ProfileAvatarStore {
         deleteRemovedVaultFiles(current, updated)
     }
 
-    fun encodeContactAvatarSpec(avatar: ProfileAvatar): String? = when (avatar) {
+    @JvmOverloads
+    fun encodeContactAvatarSpec(
+        avatar: ProfileAvatar,
+        context: Context? = AnonGramEncryptedDb.getAppContextOrNull()
+    ): String? = when (avatar) {
         is ProfileAvatar.Emoji ->
             "emoji|${avatar.emoji}|${avatar.bgStartArgb}|${avatar.bgEndArgb}"
+        is ProfileAvatar.Photo -> {
+            val raw = avatar.uriString.trim()
+            if (raw.startsWith("img|")) {
+                raw
+            } else {
+                val ctx = context ?: appContext
+                val bmp = if (ctx != null && raw.isNotBlank()) decodeAvatarBitmap(ctx, raw) else null
+                bmp?.let { compressBitmapToAvatarSpec(it) }
+            }
+        }
+        is ProfileAvatar.Video -> {
+            val ctx = context ?: appContext
+            val bmp = if (ctx != null && avatar.uriString.isNotBlank()) {
+                extractAvatarVideoFrameBitmap(ctx, avatar.uriString, Uri.parse(avatar.uriString), avatar.thumbnailFrameMs)
+            } else null
+            bmp?.let { compressBitmapToAvatarSpec(it) }
+        }
         else -> null
     }
+
+    private fun compressBitmapToAvatarSpec(src: Bitmap): String? = runCatching {
+        val maxDim = 256
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val scale = (maxDim.toFloat() / maxOf(w, h).toFloat()).coerceAtMost(1f)
+        val dstW = (w * scale).toInt().coerceAtLeast(1)
+        val dstH = (h * scale).toInt().coerceAtLeast(1)
+        val scaled = if (dstW != w || dstH != h) Bitmap.createScaledBitmap(src, dstW, dstH, true) else src
+        val out = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        if (scaled !== src) scaled.recycle()
+        "img|" + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
 
     fun parseContactAvatarSpec(spec: String): ProfileAvatar {
         val clean = spec.trim()
@@ -245,10 +284,12 @@ object ProfileAvatarStore {
                 }
                 val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 cleanupPlaintextAvatarStorage(appCtx, encryptedList, p)
+                MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx)
             }
         } else {
             val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             p.edit().putString(KEY_AVATARS_JSON, encodeList(list)).apply()
+            ioScope.launch { MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx) }
         }
     }
 

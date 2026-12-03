@@ -39,6 +39,9 @@ interface IChatSession {
     /** Реальное фото аватара (локальный ресурс), если установлено у собеседника. */
     val avatarResId: Int? get() = null
 
+    /** Спецификация или URI аватара собеседника (`img|<b64>`, `emoji|...`, `vault://`). */
+    val avatarUri: String? get() = null
+
     /** Альбом аватаров собеседника (для перелистывания в профиле и полноэкранном просмотре). */
     val avatarResIds: List<Int> get() = listOfNotNull(avatarResId)
 

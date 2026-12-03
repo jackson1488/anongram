@@ -239,6 +239,24 @@ fun MainAppShell(
         chatsViewModel.markRead(session.id)
         isDetailExiting = false
         scope.openOverlay(detailProgress, navConfig) { selectedSession = session }
+        val peerPid = when {
+            session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
+            else -> session.fingerprint.removePrefix("0x")
+        }.trim().lowercase()
+        if (peerPid.length in 32..64 && peerPid.all { it in '0'..'9' || it in 'a'..'f' }) {
+            scope.launch {
+                val remoteAv = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                    .fetchAccountAvatar(context, peerPid)
+                    .getOrNull()?.first
+                if (remoteAv != null) {
+                    val normalized = remoteAv.ifBlank { null }
+                    if (normalized != session.avatarUri) {
+                        com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerAvatar(peerPid, normalized)
+                        com.anongram.app.features.contacts.data.InMemoryContactRepository.updateAvatarByPublicId(peerPid, normalized)
+                    }
+                }
+            }
+        }
     }
 
     fun closeSession() {
@@ -938,6 +956,19 @@ fun MainAppShell(
         val currentProfileAvatar by ProfileAvatarStore.avatar.collectAsState()
         val contactsList by contactsViewModel.contacts.collectAsState()
         val mainChatsState by chatsViewModel.uiState.collectAsState()
+
+        androidx.compose.runtime.LaunchedEffect(
+            mainChatsState.sessions,
+            mainChatsState.archivedSessions,
+            selectedSession?.id
+        ) {
+            val activeId = selectedSession?.id ?: return@LaunchedEffect
+            val fresh = mainChatsState.sessions.firstOrNull { it.id == activeId }
+                ?: mainChatsState.archivedSessions.firstOrNull { it.id == activeId }
+            if (fresh != null && fresh != selectedSession) {
+                selectedSession = fresh
+            }
+        }
 
         IslandLongPressOverlay(
             activeMenu = activeLongPressMenu,

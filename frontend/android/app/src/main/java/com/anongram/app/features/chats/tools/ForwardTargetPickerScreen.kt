@@ -656,8 +656,20 @@ private fun ForwardActiveSessionRow(
                     .border(1.dp, accent.copy(alpha = 0.45f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                when (session.avatarGlyph) {
-                    SessionGlyph.GROUP -> {
+                when {
+                    !session.avatarUri.isNullOrBlank() || session.avatarResId != null -> {
+                        com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                            title = session.title,
+                            avatarUri = session.avatarUri,
+                            avatarResId = session.avatarResId,
+                            monogram = monogram,
+                            monogramFontSize = 16.sp,
+                            emojiFontSize = 22.sp,
+                            textColor = scheme.textPrimary,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    session.avatarGlyph == SessionGlyph.GROUP -> {
                         Icon(
                             imageVector = Icons.Outlined.Group,
                             contentDescription = null,

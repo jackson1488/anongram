@@ -79,6 +79,32 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
+        fun updateAvatarByPublicId(publicId: String, avatarSpec: String?) {
+            val cleanPid = publicId.trim().removePrefix("0x").lowercase()
+            if (cleanPid.isBlank()) return
+            ensureLoaded()
+            val cleanSpec = avatarSpec?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            synchronized(sharedLock) {
+                var changed = false
+                for (i in sharedContacts.indices) {
+                    val c = sharedContacts[i]
+                    if (c.publicIdHex.equals(cleanPid, ignoreCase = true) ||
+                        c.fingerprint.removePrefix("0x").equals(cleanPid, ignoreCase = true) ||
+                        c.id.equals("dm_$cleanPid", ignoreCase = true)
+                    ) {
+                        if (c.avatarUri != cleanSpec) {
+                            sharedContacts[i] = c.copy(avatarUri = cleanSpec)
+                            changed = true
+                        }
+                    }
+                }
+                if (changed) {
+                    persistLocked()
+                    _contactsFlow.value = sharedContacts.toList()
+                }
+            }
+        }
+
         fun findByKeyOrId(key: String): Contact? {
             ensureLoaded()
             val clean = key.trim()

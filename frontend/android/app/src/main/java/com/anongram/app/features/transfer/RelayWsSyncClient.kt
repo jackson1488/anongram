@@ -444,7 +444,7 @@ internal class RelayWsSyncClient(
                     onRevoked(err)
                 }
             }
-            "envelope" -> onEnvelope(obj)
+            "envelope", "profile_avatar_updated" -> onEnvelope(obj)
         }
     }
 

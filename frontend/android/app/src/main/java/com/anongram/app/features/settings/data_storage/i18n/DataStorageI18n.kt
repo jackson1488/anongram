@@ -20,7 +20,20 @@ data class DataStorageStrings(
     val confirmClearBody: String,
     val confirmClearButton: String,
     val cancelButton: String,
-    val localDataClearedToast: String
+    val localDataClearedToast: String,
+    val autoDownloadTitle: String,
+    val autoDownloadSubtitle: String,
+    val wifiTab: String,
+    val cellularTab: String,
+    val photosLabel: String,
+    val videosLabel: String,
+    val voiceCirclesLabel: String,
+    val filesMusicLabel: String,
+    val maxFileSizeLabel: String,
+    val avatarsLabel: String,
+    val avatarsSubtitle: String,
+    val ephemeralNote: String,
+    val mbUnit: String
 )
 
 object DataStorageI18n {
@@ -35,7 +48,20 @@ object DataStorageI18n {
         confirmClearBody = "Локальные данные устройства (кэш, зашифрованная база, чаты, ключи и настройки) будут безвозвратно удалены. Ваш аккаунт останется на сервере — в него можно снова войти по seed-фразе из 24 слов или по Public Key + паролю.",
         confirmClearButton = "Очистить",
         cancelButton = "Отмена",
-        localDataClearedToast = "Локальные данные очищены"
+        localDataClearedToast = "Локальные данные очищены",
+        autoDownloadTitle = "Автозагрузка медиа",
+        autoDownloadSubtitle = "E2EE-медиа автоматически удаляются с сервера сразу после доставки получателю",
+        wifiTab = "Через Wi-Fi",
+        cellularTab = "Мобильная сеть",
+        photosLabel = "Фотографии",
+        videosLabel = "Видео",
+        voiceCirclesLabel = "Голосовые и кружки",
+        filesMusicLabel = "Файлы и музыка",
+        maxFileSizeLabel = "Лимит размера автозагрузки",
+        avatarsLabel = "Аватарки собеседников",
+        avatarsSubtitle = "Загружать и обновлять фото профиля в реальном времени",
+        ephemeralNote = "Если автозагрузка отключена или файл крупнее лимита, в чате появится кнопка ручного скачивания.",
+        mbUnit = "МБ"
     )
 
     private val en = DataStorageStrings(
@@ -49,7 +75,20 @@ object DataStorageI18n {
         confirmClearBody = "Local data on this device (cache, encrypted database, chats, keys, and settings) will be permanently erased. Your account remains intact on the server and can be restored via your 24-word seed phrase or Public Key + Password.",
         confirmClearButton = "Clear",
         cancelButton = "Cancel",
-        localDataClearedToast = "Local data cleared"
+        localDataClearedToast = "Local data cleared",
+        autoDownloadTitle = "Media Auto-Download",
+        autoDownloadSubtitle = "E2EE media blobs are erased from relay storage right after delivery",
+        wifiTab = "When on Wi-Fi",
+        cellularTab = "Mobile Data",
+        photosLabel = "Photos",
+        videosLabel = "Videos",
+        voiceCirclesLabel = "Voice & video notes",
+        filesMusicLabel = "Files & music",
+        maxFileSizeLabel = "Max auto-download size",
+        avatarsLabel = "Contact profile avatars",
+        avatarsSubtitle = "Download and update peer avatars in real time",
+        ephemeralNote = "When disabled or larger than the limit, media shows a tap-to-download button in chat.",
+        mbUnit = "MB"
     )
 
     val current: DataStorageStrings

@@ -144,12 +144,25 @@ impl Db {
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS media_blobs (
+                blob_id TEXT PRIMARY KEY,
+                uploader_id TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                remaining_acks INTEGER NOT NULL DEFAULT 1,
+                file_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_blobs_expires ON media_blobs(expires_at);
             ",
         )?;
 
         // Idempotent column migrations for existing production databases
         let migrations = [
             "ALTER TABLE accounts ADD COLUMN session_auto_terminate_secs INTEGER NOT NULL DEFAULT 15552000",
+            "ALTER TABLE accounts ADD COLUMN avatar_spec TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'android'",
             "ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN accept_secret_chats INTEGER NOT NULL DEFAULT 1",
@@ -254,6 +267,23 @@ impl Db {
                 "DELETE FROM offline_envelopes WHERE expires_at < ?1",
                 params![now],
             )?;
+
+            let mut media_stmt = conn.prepare(
+                "SELECT file_path FROM media_blobs WHERE expires_at < ?1 OR remaining_acks <= 0",
+            )?;
+            let expired_media: Vec<String> = media_stmt
+                .query_map(params![now], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(media_stmt);
+            for mp in expired_media {
+                if !mp.is_empty() {
+                    paths.push(mp);
+                }
+            }
+            let _ = conn.execute(
+                "DELETE FROM media_blobs WHERE expires_at < ?1 OR remaining_acks <= 0",
+                params![now],
+            );
 
             // Auto-terminate linked devices inactive longer than the account's configured TTL
             let _ = conn.execute(

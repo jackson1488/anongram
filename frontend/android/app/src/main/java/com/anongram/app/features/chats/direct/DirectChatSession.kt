@@ -20,6 +20,7 @@ data class DirectChatSession(
     override val mutedUntil: Long? = null,
     override val lastMessageAttachment: MessageAttachment? = null,
     override val avatarResId: Int? = null,
+    override val avatarUri: String? = null,
     override val avatarResIds: List<Int> = listOfNotNull(avatarResId)
 ) : IChatSession {
 

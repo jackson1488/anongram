@@ -90,6 +90,8 @@ class ContactsViewModel(private val repository: ContactRepository) : ViewModel()
                         } else null
                         val masterKey = if (o.isNull("masterEd25519Hex")) "" else o.optString("masterEd25519Hex", "").trim().takeUnless { it.equals("null", true) }.orEmpty()
                         val fp = UniversalQrRouter.formatShortFingerprint(masterKey.ifBlank { pid })
+                        val avatarSpec = if (o.isNull("avatarSpec")) null else o.optString("avatarSpec", "").trim()
+                            .takeIf { it.isNotBlank() && !it.equals("null", true) }
                         val displayName = rawHandle.removePrefix("@")
                             .takeIf { it.isNotBlank() }
                             ?.replaceFirstChar { it.uppercase() }
@@ -101,7 +103,8 @@ class ContactsViewModel(private val repository: ContactRepository) : ViewModel()
                                 handle = handle,
                                 bio = null,
                                 fingerprintHex = fp,
-                                mitmStatus = MitmStatus.VERIFIED
+                                mitmStatus = MitmStatus.VERIFIED,
+                                avatarUri = avatarSpec
                             )
                         )
                     }

@@ -83,4 +83,19 @@ class UniversalQrAndDevicesUnitTest {
         assertTrue(DevMediaTestGenerator.isMediaCommand("скинь гео"))
         assertFalse(DevMediaTestGenerator.isMediaCommand("Привет, как дела?"))
     }
+
+    @Test
+    fun parseContactAvatarSpecSupportsImgAndEmoji() {
+        val emoji = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+            .parseContactAvatarSpec("emoji|🦊|4284664058|4281036761")
+        assertTrue(emoji is com.anongram.app.features.profile.avatar.ProfileAvatar.Emoji)
+
+        val img = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+            .parseContactAvatarSpec("img|dGVzdF9hdmF0YXI=")
+        assertTrue(img is com.anongram.app.features.profile.avatar.ProfileAvatar.Photo)
+        assertEquals(
+            "img|dGVzdF9hdmF0YXI=",
+            (img as com.anongram.app.features.profile.avatar.ProfileAvatar.Photo).uriString
+        )
+    }
 }
