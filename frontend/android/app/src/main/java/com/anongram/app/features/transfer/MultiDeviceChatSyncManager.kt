@@ -389,13 +389,53 @@ object MultiDeviceChatSyncManager {
         ids.forEach { publishPeerAclForPeer(appCtx, it) }
     }
 
+    private fun isAccountBurnedError(err: Throwable?): Boolean {
+        val http = err as? com.anongram.app.features.auth.data.remote.HttpApiException
+        if (http != null && http.statusCode == 410) return true
+        val msg = err?.message.orEmpty()
+        return msg.contains("account_burned", ignoreCase = true) ||
+            msg.contains("410")
+    }
+
+    private fun handlePeerAccountDeleted(
+        context: Context,
+        rawPublicId: String,
+        rawMasterVkHex: String = ""
+    ) {
+        val pid = rawPublicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        val vk = rawMasterVkHex.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        if (pid.isBlank() && vk.isBlank()) return
+        if (pid.isNotBlank() && vk.isNotBlank()) {
+            com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
+        }
+        if (pid.isNotBlank()) {
+            com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
+        }
+        if (vk.isNotBlank()) {
+            com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, vk)
+        }
+        com.anongram.app.features.chats.direct.PeerPresenceStore.markAccountDeleted(pid, vk)
+        com.anongram.app.features.profile.appearance.ProfileAppearanceStore.clearPeerAppearance(pid, vk)
+        syncScope.launch {
+            InMemoryContactRepository.wipeDeletedPeerByPublicId(pid, vk)
+            if (AnonGramEncryptedDb.isUnlocked()) {
+                ChatsDbDao.purgeDeletedPeerData(pid, vk)
+            }
+        }
+    }
+
     suspend fun refreshSinglePeerProfileFromServer(context: Context, rawPeerId: String) {
         val candidatePid = rawPeerId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
         if (candidatePid.length !in 16..64 || !candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) return
         val appCtx = context.applicationContext
         val myPid = KeystoreVault(appCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
         if (candidatePid == myPid) return
-        val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(appCtx, candidatePid, myPid).getOrNull() ?: return
+        val metaRes = AuthRemoteApi.fetchAccountProfileMeta(appCtx, candidatePid, myPid)
+        if (metaRes.isFailure && isAccountBurnedError(metaRes.exceptionOrNull())) {
+            handlePeerAccountDeleted(appCtx, candidatePid)
+            return
+        }
+        val remoteMeta = metaRes.getOrNull() ?: return
         val canonicalPid = remoteMeta.publicId.ifBlank { candidatePid }
         com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
             publicId = canonicalPid,
@@ -554,7 +594,12 @@ object MultiDeviceChatSyncManager {
             }
         }
         for (pid in peerPids) {
-            val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid).getOrNull() ?: continue
+            val metaRes = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid)
+            if (metaRes.isFailure && isAccountBurnedError(metaRes.exceptionOrNull())) {
+                handlePeerAccountDeleted(context, pid)
+                continue
+            }
+            val remoteMeta = metaRes.getOrNull() ?: continue
             val canonicalPid = remoteMeta.publicId.ifBlank { pid }
             com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
                 publicId = canonicalPid,
@@ -1025,10 +1070,7 @@ object MultiDeviceChatSyncManager {
                     com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
                 }
                 if (item.optBoolean("deleted", false)) {
-                    com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
-                    if (vk.isNotBlank()) {
-                        com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, vk)
-                    }
+                    handlePeerAccountDeleted(context, pid, vk)
                     continue
                 }
                 val hideAvatar = item.optBoolean("hideAvatar", false)
@@ -1103,7 +1145,12 @@ object MultiDeviceChatSyncManager {
             } else {
                 syncScope.launch {
                     val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-                    val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid).getOrNull()
+                    val metaRes = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid)
+                    if (metaRes.isFailure && isAccountBurnedError(metaRes.exceptionOrNull())) {
+                        handlePeerAccountDeleted(context, pid, vk)
+                        return@launch
+                    }
+                    val remoteMeta = metaRes.getOrNull()
                     if (remoteMeta != null) {
                         val canonicalPid = remoteMeta.publicId.ifBlank { pid }
                         com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
@@ -1253,12 +1300,7 @@ object MultiDeviceChatSyncManager {
         if (msgType == "account_deleted") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             val vk = envelope.optString("masterVkHex", "").trim().lowercase()
-            if (pid.isNotBlank()) {
-                com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
-            }
-            if (vk.isNotBlank()) {
-                com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, vk)
-            }
+            handlePeerAccountDeleted(context, pid, vk)
             return
         }
         if (msgType == "typing") {

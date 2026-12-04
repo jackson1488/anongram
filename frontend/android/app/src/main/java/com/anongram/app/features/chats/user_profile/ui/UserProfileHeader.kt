@@ -329,39 +329,39 @@ internal fun UserProfileHeroHeader(
         !remotePeer.peerHidesLastSeen && remotePeer.isOnline
     } else session.isOnline
     val initials = (session.avatarMonogram ?: liveTitle.take(2)).uppercase()
-    val statusText = when {
-        isPeerDeleted -> ""
-        remotePeer.publicId.isNotBlank() -> com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
-            rawPeerId = session.id,
-            isOnlineFallback = session.isOnline,
-            lastMessageEpochMs = session.lastMessageEpochMs,
-            isPeerInContacts = savedContact != null,
-            snapshot = peerStates,
-            fallbackFingerprint = session.fingerprint,
-            isRu = isRu
-        )
-        liveOnline -> strings.online
-        else -> strings.lastSeenRecently
-    }
-    val avatarResIds = session.avatarResIds
-    val primaryAvatar = avatarResIds.firstOrNull() ?: session.avatarResId
+    val statusText = com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
+        rawPeerId = session.id,
+        isOnlineFallback = session.isOnline,
+        lastMessageEpochMs = session.lastMessageEpochMs,
+        isPeerInContacts = savedContact != null,
+        snapshot = peerStates,
+        fallbackFingerprint = session.fingerprint,
+        isRu = isRu,
+        isDeleted = isPeerDeleted
+    )
+    val avatarResIds = if (isPeerDeleted) emptyList() else session.avatarResIds
+    val primaryAvatar = if (isPeerDeleted) null else (avatarResIds.firstOrNull() ?: session.avatarResId)
     val peerAvatarUri = when {
         isPeerDeleted || remotePeer.peerHidesAvatar -> null
         remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
         remotePeer.publicId.isNotBlank() -> null
         else -> session.avatarUri?.takeIf { it.isNotBlank() }
     }
-    val canExpandHero = primaryAvatar != null || peerAvatarUri != null
+    val canExpandHero = !isPeerDeleted && (primaryAvatar != null || peerAvatarUri != null)
     val effectiveExpanded = canExpandHero && isExpandedHero
     val peerAppearancesMap by com.anongram.app.features.profile.appearance.ProfileAppearanceStore.peerAppearances.collectAsState()
-    val peerAppearance = remember(session.id, session.fingerprint, peerAppearancesMap) {
-        val cleanPid = session.id.removePrefix("dm_").lowercase()
-        val fpPid = session.fingerprint.removePrefix("0x").lowercase()
-        peerAppearancesMap[session.id]
-            ?: peerAppearancesMap[cleanPid]
-            ?: peerAppearancesMap["dm_$cleanPid"]
-            ?: peerAppearancesMap[fpPid]
-            ?: com.anongram.app.features.profile.appearance.ProfileAppearanceStore.appearanceForPeer(session.id)
+    val peerAppearance = if (isPeerDeleted) {
+        com.anongram.app.features.profile.appearance.ProfileAppearanceState()
+    } else {
+        remember(session.id, session.fingerprint, peerAppearancesMap) {
+            val cleanPid = session.id.removePrefix("dm_").lowercase()
+            val fpPid = session.fingerprint.removePrefix("0x").lowercase()
+            peerAppearancesMap[session.id]
+                ?: peerAppearancesMap[cleanPid]
+                ?: peerAppearancesMap["dm_$cleanPid"]
+                ?: peerAppearancesMap[fpPid]
+                ?: com.anongram.app.features.profile.appearance.ProfileAppearanceStore.appearanceForPeer(session.id)
+        }
     }
     val expandFraction by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (effectiveExpanded) 1f else 0f,
@@ -443,7 +443,11 @@ internal fun UserProfileHeroHeader(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (displayedAvatar != null) {
+                if (isPeerDeleted) {
+                    com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (displayedAvatar != null) {
                     androidx.compose.foundation.Image(
                         painter = androidx.compose.ui.res.painterResource(id = displayedAvatar),
                         contentDescription = session.title,
@@ -536,7 +540,7 @@ internal fun UserProfileHeroHeader(
                             color = statusColor,
                             fontSize = 13.5.sp
                         )
-                        if (!liveOnline) {
+                        if (!liveOnline && !isPeerDeleted) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))

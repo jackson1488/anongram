@@ -30,7 +30,8 @@ data class PeerRemoteState(
     val allowVideo: Boolean = true,
     val allowCalls: Boolean = true,
     val allowTyping: Boolean = true,
-    val isBlockedByPeer: Boolean = false
+    val isBlockedByPeer: Boolean = false,
+    val isDeleted: Boolean = false
 )
 
 /**
@@ -39,6 +40,8 @@ data class PeerRemoteState(
  * Автоматически связывает `publicId` и `masterVkHex` (чтобы старые и новые чаты матчились 1:1).
  */
 object PeerPresenceStore {
+
+    const val LONG_TIME_AGO_THRESHOLD_MS: Long = 30L * 24L * 60L * 60L * 1000L
 
     private val _peerStates = MutableStateFlow<Map<String, PeerRemoteState>>(emptyMap())
     val peerStates: StateFlow<Map<String, PeerRemoteState>> = _peerStates.asStateFlow()
@@ -256,6 +259,36 @@ object PeerPresenceStore {
         putForAllKeys(updated.publicId.ifBlank { canonical }, updated.masterVkHex.ifBlank { vk }, updated)
     }
 
+    fun markAccountDeleted(rawPeerId: String, masterVkHex: String = "") {
+        val pid = normalize(rawPeerId)
+        val vk = normalize(masterVkHex)
+        val canonical = pid.ifBlank { resolveCanonicalId(vk) }
+        if (canonical.isBlank() && vk.isBlank()) return
+        val wiped = PeerRemoteState(
+            publicId = canonical,
+            masterVkHex = vk,
+            displayName = "",
+            handle = "",
+            bio = "",
+            birthday = "",
+            avatarSpec = "",
+            hasServerPresence = true,
+            isOnline = false,
+            lastActiveMs = 0L,
+            peerHidesLastSeen = false,
+            peerHidesAvatar = true,
+            peerHidesBio = true,
+            peerHidesBirthday = true,
+            allowVoice = false,
+            allowVideo = false,
+            allowCalls = false,
+            allowTyping = false,
+            isBlockedByPeer = false,
+            isDeleted = true
+        )
+        putForAllKeys(canonical, vk, wiped)
+    }
+
     fun getPeerState(
         rawPeerId: String,
         fallbackFingerprint: String = "",
@@ -280,9 +313,21 @@ object PeerPresenceStore {
         myPolicy: PrivacyPolicyState = PrivacyPolicyStore.state.value,
         snapshot: Map<String, PeerRemoteState> = _peerStates.value,
         fallbackFingerprint: String = "",
-        isRu: Boolean = true
+        isRu: Boolean = true,
+        isDeleted: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
     ): String {
         val remote = getPeerState(rawPeerId, fallbackFingerprint, snapshot)
+        val effectiveDeleted = isDeleted ||
+            remote.isDeleted ||
+            DeletedAccountsStore.isDeleted(rawPeerId) ||
+            DeletedAccountsStore.isDeleted(fallbackFingerprint) ||
+            DeletedAccountsStore.isDeleted(remote.publicId)
+        val longTimeAgoLabel = if (isRu) "был(а) давно" else "last seen a long time ago"
+        if (effectiveDeleted) {
+            return longTimeAgoLabel
+        }
+
         val canonicalKey = remote.publicId.ifBlank { resolveCanonicalId(rawPeerId) }
         val allowByMyPolicy = PrivacyPolicyStore.isAllowedForPeer(
             PrivacyRuleKey.LAST_SEEN,
@@ -306,7 +351,12 @@ object PeerPresenceStore {
             return recentlyLabel
         }
 
-        val calNow = Calendar.getInstance()
+        val elapsedMs = nowMs - lastSeenMs
+        if (elapsedMs >= LONG_TIME_AGO_THRESHOLD_MS) {
+            return longTimeAgoLabel
+        }
+
+        val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
         val calSeen = Calendar.getInstance().apply { timeInMillis = lastSeenMs }
         val sameDay = calNow.get(Calendar.YEAR) == calSeen.get(Calendar.YEAR) &&
             calNow.get(Calendar.DAY_OF_YEAR) == calSeen.get(Calendar.DAY_OF_YEAR)

@@ -22,6 +22,8 @@ import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +50,12 @@ internal fun ContactListItem(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
+    val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+    val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+    val isRu = appLang == com.anongram.app.core.i18n.AppLanguage.RU
+    val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(contact.publicIdHex) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(contact.fingerprint) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(contact.id) in deletedIds
 
     Row(
         modifier = modifier
@@ -63,55 +71,62 @@ internal fun ContactListItem(
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(46.dp)
-                .clip(CircleShape)
-                .background(scheme.accent.copy(alpha = 0.16f))
-                .border(1.dp, scheme.accent.copy(alpha = 0.75f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            if (!contact.avatarUri.isNullOrBlank()) {
-                val parsedAvatar = com.anongram.app.features.profile.avatar.ProfileAvatarStore
-                    .parseContactAvatarSpec(contact.avatarUri)
-                com.anongram.app.features.profile.avatar.ProfileAvatarView(
-                    avatar = parsedAvatar,
-                    displayName = contact.name,
-                    monogramFontSize = 15.sp,
-                    emojiFontSize = 20.sp,
-                    playVideo = false,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (contact.avatarResId != null) {
-                Image(
-                    painter = painterResource(id = contact.avatarResId),
-                    contentDescription = contact.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = contact.monogram,
-                    fontWeight = FontWeight.Bold,
-                    color = scheme.textPrimary,
-                    fontSize = 15.sp
-                )
+        if (isPeerDeleted) {
+            com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
+                modifier = Modifier.size(46.dp)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(scheme.accent.copy(alpha = 0.16f))
+                    .border(1.dp, scheme.accent.copy(alpha = 0.75f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (!contact.avatarUri.isNullOrBlank()) {
+                    val parsedAvatar = com.anongram.app.features.profile.avatar.ProfileAvatarStore
+                        .parseContactAvatarSpec(contact.avatarUri)
+                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                        avatar = parsedAvatar,
+                        displayName = contact.name,
+                        monogramFontSize = 15.sp,
+                        emojiFontSize = 20.sp,
+                        playVideo = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (contact.avatarResId != null) {
+                    Image(
+                        painter = painterResource(id = contact.avatarResId),
+                        contentDescription = contact.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = contact.monogram,
+                        fontWeight = FontWeight.Bold,
+                        color = scheme.textPrimary,
+                        fontSize = 15.sp
+                    )
+                }
             }
         }
 
         Spacer(modifier = Modifier.width(14.dp))
 
+        val displayName = if (isPeerDeleted) com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel else contact.name
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = contact.name,
+                    text = displayName,
                     fontWeight = FontWeight.Bold,
-                    color = scheme.textPrimary,
+                    color = if (isPeerDeleted) scheme.textSecondary else scheme.textPrimary,
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (contact.isSasVerified) {
+                if (!isPeerDeleted && contact.isSasVerified) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Icon(
                         imageVector = Icons.Outlined.Verified,
@@ -121,7 +136,7 @@ internal fun ContactListItem(
                     )
                 }
             }
-            if (contact.note.isNotBlank()) {
+            if (!isPeerDeleted && contact.note.isNotBlank()) {
                 Spacer(modifier = Modifier.size(2.dp))
                 Text(
                     text = contact.note,
@@ -132,11 +147,19 @@ internal fun ContactListItem(
                 )
             }
             Spacer(modifier = Modifier.size(3.dp))
-            Text(
-                text = listOfNotNull(
+            val subtitleText = if (isPeerDeleted) {
+                listOf(
+                    if (isRu) "был(а) давно" else "last seen a long time ago",
+                    contact.fingerprint.takeIf { it.isNotBlank() }
+                ).filterNotNull().joinToString(" • ")
+            } else {
+                listOfNotNull(
                     contact.handle?.takeIf { it.isNotBlank() },
                     contact.fingerprint.takeIf { it.isNotBlank() }
-                ).joinToString(" • ").ifBlank { contact.fingerprint },
+                ).joinToString(" • ").ifBlank { contact.fingerprint }
+            }
+            Text(
+                text = subtitleText,
                 color = scheme.textSecondary,
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,

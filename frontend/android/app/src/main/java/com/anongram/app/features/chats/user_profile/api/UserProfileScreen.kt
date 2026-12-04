@@ -174,12 +174,17 @@ fun UserProfileScreen(
     }
     val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()
     val isBlocked = session.id in blockedIds
+    val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
     val peerStatesMap by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
     val remotePeerState = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
         rawPeerId = session.id,
         fallbackFingerprint = session.fingerprint,
         snapshot = peerStatesMap
     )
+    val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+        (remotePeerState.publicId.isNotBlank() && remotePeerState.publicId in deletedIds) ||
+        remotePeerState.isDeleted
 
     var isExpandedHero by remember(session.id) { mutableStateOf(false) }
     val pullProgress = remember(session.id) { Animatable(0f) }
@@ -353,7 +358,7 @@ fun UserProfileScreen(
                             UserProfileActionsRow(
                                 isMuted = isMutedLocal,
                                 isSoundMuted = isSoundMutedLocal,
-                                allowCalls = !isBlocked && !remotePeerState.isBlockedByPeer && remotePeerState.allowCalls,
+                                allowCalls = !isPeerDeleted && !isBlocked && !remotePeerState.isBlockedByPeer && remotePeerState.allowCalls,
                                 strings = strings,
                                 hazeState = actionHaze,
                                 isMuteMenuExpanded = isMuteMenuOpen,
@@ -396,18 +401,18 @@ fun UserProfileScreen(
                         snapshot = peerStates
                     )
                     val hasLiveSnapshot = remotePrivacy.publicId.isNotBlank()
-                    val effectiveUsername = if (hasLiveSnapshot) {
-                        remotePrivacy.handle.takeIf { it.isNotBlank() && !it.equals("null", true) }?.removePrefix("@")
-                    } else {
-                        realUsername
+                    val effectiveUsername = when {
+                        isPeerDeleted -> null
+                        hasLiveSnapshot -> remotePrivacy.handle.takeIf { it.isNotBlank() && !it.equals("null", true) }?.removePrefix("@")
+                        else -> realUsername
                     }
                     val effectiveBio = when {
-                        remotePrivacy.peerHidesBio -> null
+                        isPeerDeleted || remotePrivacy.peerHidesBio -> null
                         hasLiveSnapshot -> remotePrivacy.bio.takeIf { it.isNotBlank() }
                         else -> bio
                     }
                     val effectiveBirthday = when {
-                        remotePrivacy.peerHidesBirthday -> null
+                        isPeerDeleted || remotePrivacy.peerHidesBirthday -> null
                         hasLiveSnapshot -> remotePrivacy.birthday.takeIf { it.isNotBlank() }
                         else -> birthday
                     }
@@ -460,7 +465,7 @@ fun UserProfileScreen(
                     }
                 }
 
-                if (!addedToContactsLocal) {
+                if (!addedToContactsLocal && !isPeerDeleted) {
                     item(key = "add_to_contacts") {
                         Spacer(modifier = Modifier.height(10.dp))
                         AddToContactsCard(

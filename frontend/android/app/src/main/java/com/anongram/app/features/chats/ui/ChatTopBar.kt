@@ -211,6 +211,17 @@ internal fun ChatTopBar(
                         }
                         val isPeerInContacts = savedContact != null
                         val resolvedStatus = when {
+                            isPeerDeleted -> com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
+                                rawPeerId = session.id,
+                                isOnlineFallback = false,
+                                lastMessageEpochMs = 0L,
+                                isPeerInContacts = isPeerInContacts,
+                                myPolicy = myPrivacy,
+                                snapshot = peerStates,
+                                fallbackFingerprint = session.fingerprint,
+                                isRu = isRu,
+                                isDeleted = true
+                            )
                             isSyncingChat -> transferStrings.chatSyncingSubtitle
                             peerActivity != null -> peerActivity
                             isPeerTyping -> if (isRu) "печатает…" else "typing…"
@@ -222,11 +233,12 @@ internal fun ChatTopBar(
                                 myPolicy = myPrivacy,
                                 snapshot = peerStates,
                                 fallbackFingerprint = session.fingerprint,
-                                isRu = isRu
+                                isRu = isRu,
+                                isDeleted = false
                             )
                         }
                         val isOnlineHighlight = resolvedStatus == "в сети" || resolvedStatus == "online"
-                        val showTypingDots = !isSyncingChat && (isPeerTyping || peerActivity != null)
+                        val showTypingDots = !isSyncingChat && !isPeerDeleted && (isPeerTyping || peerActivity != null)
                         if (showTypingDots) {
                             val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "typingDots")
                             val p1 by inf.animateFloat(
@@ -259,26 +271,28 @@ internal fun ChatTopBar(
                                 ),
                                 label = "d3"
                             )
+                            val typingLabel = resolvedStatus.trimEnd('…', '.')
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.5.dp)
                             ) {
+                                Text(
+                                    text = typingLabel,
+                                    color = scheme.accent.copy(alpha = 0.9f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
                                 listOf(p1, p2, p3).forEach { a ->
                                     Box(
                                         modifier = Modifier
-                                            .size(4.dp)
+                                            .size(3.5.dp)
                                             .clip(CircleShape)
                                             .background(scheme.accent.copy(alpha = a))
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = resolvedStatus,
-                                    color = scheme.accent.copy(alpha = 0.9f),
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
                             }
                         } else {
                             Text(

@@ -331,6 +331,47 @@ object ChatsDbDao {
         }
     }
 
+    /**
+     * Физически удаляет сохранённый аватар и профильное имя удалённого собеседника в таблице `chats`,
+     * оставляя лишь сам чат/переписку и криптографический ключ (`fingerprint` / `chat_id`).
+     */
+    fun purgeDeletedPeerData(publicId: String, masterVkHex: String = "") {
+        val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        if (cleanPid.isBlank() && cleanVk.isBlank()) return
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        val fallbackKeyTitle = cleanPid.ifBlank { cleanVk }
+        runCatching {
+            val cv = ContentValues().apply {
+                putNull("avatar_ref")
+                put("title", fallbackKeyTitle)
+                put("updated_at", System.currentTimeMillis())
+            }
+            val updated = if (cleanVk.isNotBlank() && cleanVk != cleanPid) {
+                db.update(
+                    "chats",
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                    cv,
+                    "chat_id IN (?, ?) OR LOWER(fingerprint) IN (?, ?)",
+                    arrayOf("dm_$cleanPid", "dm_$cleanVk", cleanPid, cleanVk)
+                )
+            } else {
+                db.update(
+                    "chats",
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                    cv,
+                    "chat_id = ? OR LOWER(fingerprint) = ?",
+                    arrayOf("dm_$cleanPid", cleanPid)
+                )
+            }
+            if (updated > 0) {
+                if (cleanPid.isNotBlank()) _chatUpdatesFlow.tryEmit("dm_$cleanPid")
+                if (cleanVk.isNotBlank() && cleanVk != cleanPid) _chatUpdatesFlow.tryEmit("dm_$cleanVk")
+                _chatMetaUpdatesFlow.tryEmit(Unit)
+            }
+        }
+    }
+
     fun loadAllChatMeta(): Map<String, PersistedChatMeta> {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyMap()
         return runCatching {

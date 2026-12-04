@@ -189,6 +189,39 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
+        /** Физически очищает аватар, биографию и @username удалённого аккаунта (оставляя только публичный ключ/ID). */
+        fun wipeDeletedPeerByPublicId(publicId: String, masterVkHex: String = "") {
+            val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+            val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+            if (cleanPid.isBlank() && cleanVk.isBlank()) return
+            ensureLoaded()
+            synchronized(sharedLock) {
+                var changed = false
+                for (i in sharedContacts.indices) {
+                    val c = sharedContacts[i]
+                    val cp = c.publicIdHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+                    val cf = c.fingerprint.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+                    val cid = c.id.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+                    val matches = (cleanPid.isNotBlank() && (cp == cleanPid || cf == cleanPid || cid == cleanPid)) ||
+                        (cleanVk.isNotBlank() && (cp == cleanVk || cf == cleanVk || cid == cleanVk))
+                    if (matches && (c.avatarUri != null || c.avatarResId != null || c.bio != null || c.handle != null || c.isOnline)) {
+                        sharedContacts[i] = c.copy(
+                            avatarUri = null,
+                            avatarResId = null,
+                            bio = null,
+                            handle = null,
+                            isOnline = false
+                        )
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    persistLocked()
+                    _contactsFlow.value = sharedContacts.toList()
+                }
+            }
+        }
+
         fun findByKeyOrId(key: String): Contact? {
             ensureLoaded()
             val clean = key.trim()

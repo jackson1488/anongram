@@ -141,12 +141,29 @@ object ProfileAppearanceStore {
     }
 
     fun applyRemotePeerAppearance(publicId: String, rawJson: String) {
-        val cleanPid = publicId.trim().removePrefix("0x").lowercase()
-        if (cleanPid.isBlank()) return
         val parsed = decodeAppearanceJson(rawJson) ?: ProfileAppearanceState()
+        applyRemotePeerAppearanceState(publicId, parsed)
+    }
+
+    fun applyRemotePeerAppearanceState(publicId: String, state: ProfileAppearanceState) {
+        val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        if (cleanPid.isBlank()) return
         _peerAppearances.value = _peerAppearances.value +
-            (cleanPid to parsed) +
-            ("dm_$cleanPid" to parsed)
+            (cleanPid to state) +
+            ("dm_$cleanPid" to state)
+    }
+
+    fun clearPeerAppearance(publicId: String, masterVkHex: String = "") {
+        val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        val keys = listOfNotNull(
+            cleanPid.takeIf { it.isNotBlank() },
+            cleanPid.takeIf { it.isNotBlank() }?.let { "dm_$it" },
+            cleanVk.takeIf { it.isNotBlank() },
+            cleanVk.takeIf { it.isNotBlank() }?.let { "dm_$it" }
+        )
+        if (keys.isEmpty()) return
+        _peerAppearances.value = _peerAppearances.value - keys.toSet()
     }
 
     fun resetMyAppearance(context: Context) {

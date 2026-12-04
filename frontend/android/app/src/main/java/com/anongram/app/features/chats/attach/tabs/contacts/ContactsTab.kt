@@ -45,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -315,6 +316,10 @@ private fun ContactListItemRow(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = LocalAttachStrings.current
+    val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+    val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(contact.publicIdHex) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(contact.fingerprint) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(contact.id) in deletedIds
 
     Row(
         modifier = modifier
@@ -328,33 +333,39 @@ private fun ContactListItemRow(
             .padding(horizontal = 8.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Аватар-монограмма с онлайн-индикатором
-        Box(modifier = Modifier.size(44.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape)
-                    .background(scheme.accent.copy(alpha = 0.16f))
-                    .border(1.dp, scheme.accent.copy(alpha = 0.65f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = contact.monogram,
-                    color = scheme.textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            if (contact.isOnline) {
+        // Аватар-монограмма с онлайн-индикатором (или призрак удалённого аккаунта)
+        if (isPeerDeleted) {
+            com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
+                modifier = Modifier.size(44.dp)
+            )
+        } else {
+            Box(modifier = Modifier.size(44.dp)) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .size(11.dp)
+                        .fillMaxSize()
                         .clip(CircleShape)
-                        .background(NeonEmerald)
-                        .border(1.5.dp, scheme.surface, CircleShape)
-                )
+                        .background(scheme.accent.copy(alpha = 0.16f))
+                        .border(1.dp, scheme.accent.copy(alpha = 0.65f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = contact.monogram,
+                        color = scheme.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (contact.isOnline) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .size(11.dp)
+                            .clip(CircleShape)
+                            .background(NeonEmerald)
+                            .border(1.5.dp, scheme.surface, CircleShape)
+                    )
+                }
             }
         }
 
@@ -364,14 +375,14 @@ private fun ContactListItemRow(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = contact.name,
-                    color = scheme.textPrimary,
+                    text = if (isPeerDeleted) com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel else contact.name,
+                    color = if (isPeerDeleted) scheme.textSecondary else scheme.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (contact.isSasVerified) {
+                if (!isPeerDeleted && contact.isSasVerified) {
                     Spacer(modifier = Modifier.width(5.dp))
                     Icon(
                         imageVector = Icons.Filled.Verified,

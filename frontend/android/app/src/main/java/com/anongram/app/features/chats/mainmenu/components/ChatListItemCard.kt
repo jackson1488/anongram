@@ -375,12 +375,15 @@ internal fun ChatListItemCard(
                     null -> ""
                 }
 
+                val deletedIdsBottom by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+                val isPeerDeletedRow = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIdsBottom ||
+                    com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIdsBottom
                 val typingPeers by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.typingPeers.collectAsState()
                 val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
                 val isRu = appLang == com.anongram.app.core.i18n.AppLanguage.RU
                 val cleanPeerPid = session.id.removePrefix("dm_").trim().lowercase()
                 val fpPeerPid = session.fingerprint.removePrefix("0x").trim().lowercase()
-                val isPeerTyping = typingPeers[cleanPeerPid] != null || (fpPeerPid.isNotBlank() && typingPeers[fpPeerPid] != null)
+                val isPeerTyping = !isPeerDeletedRow && (typingPeers[cleanPeerPid] != null || (fpPeerPid.isNotBlank() && typingPeers[fpPeerPid] != null))
 
                 val hasMediaThumb = !isPeerTyping && draftText.isNullOrBlank() && (
                     att is com.anongram.app.features.chats.messages.domain.MessageAttachment.Photo ||
@@ -472,15 +475,6 @@ internal fun ChatListItemCard(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
-                                    listOf(d1, d2, d3).forEach { alphaDot ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(5.dp)
-                                                .clip(CircleShape)
-                                                .background(scheme.accent.copy(alpha = alphaDot))
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(3.dp))
                                     Text(
                                         text = if (isRu) "печатает" else "typing",
                                         color = scheme.accent,
@@ -489,6 +483,15 @@ internal fun ChatListItemCard(
                                         lineHeight = 16.5.sp,
                                         maxLines = 1
                                     )
+                                    Spacer(modifier = Modifier.width(1.dp))
+                                    listOf(d1, d2, d3).forEach { alphaDot ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(4.5.dp)
+                                                .clip(CircleShape)
+                                                .background(scheme.accent.copy(alpha = alphaDot))
+                                        )
+                                    }
                                 }
                                 Text(text = "", fontSize = 12.5.sp, lineHeight = 16.5.sp)
                             }

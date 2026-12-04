@@ -75,27 +75,16 @@ fun QrCodeCard(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
-    val hasPalette = qrColor != Color.Unspecified
-    val cardSurface = if (hasPalette) qrColor else scheme.card
-    val padSurface = if (hasPalette) qrColor else if (scheme.isDark) scheme.surface else scheme.card
-    val isDarkPad = padSurface.luminance() < 0.16f
-    val moduleColor = if (isDarkPad) Color(0xFFF5F7FA) else Color(0xFF0A0A0C)
-    val badgeAccent = if (hasPalette) moduleColor else scheme.accent
-    val cardForeground = if (hasPalette) {
-        if (cardSurface.luminance() < 0.18f) Color.White else Color(0xFF0A0A0C)
-    } else {
-        scheme.textPrimary
+    val accentColor = if (qrColor != Color.Unspecified) qrColor else scheme.accent
+    val moduleColor = remember(accentColor) {
+        if (accentColor.luminance() > 0.50f) {
+            lerp(accentColor, Color(0xFF18181B), 0.42f)
+        } else {
+            accentColor
+        }
     }
-    val cardSubForeground = if (hasPalette) {
-        cardForeground.copy(alpha = 0.72f)
-    } else {
-        scheme.textSecondary
-    }
-    val cardBorderColor = if (hasPalette) {
-        cardForeground.copy(alpha = 0.24f)
-    } else {
-        scheme.islandBorder
-    }
+    val cardSubForeground = Color(0xFF6B7280)
+    val cardBorderColor = moduleColor.copy(alpha = 0.16f)
     val normalizedHandle = remember(handleText) {
         val raw = handleText.trim().removePrefix("@")
         if (raw.isBlank() ||
@@ -130,7 +119,7 @@ fun QrCodeCard(
             .fillMaxWidth(0.95f)
             .shadow(22.dp, RoundedCornerShape(32.dp))
             .clip(RoundedCornerShape(32.dp))
-            .background(cardSurface)
+            .background(QrOpticalLightPad)
             .border(1.2.dp, cardBorderColor, RoundedCornerShape(32.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 16.dp),
@@ -141,15 +130,15 @@ fun QrCodeCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(22.dp))
-                .background(padSurface)
-                .padding(10.dp),
+                .background(QrOpticalLightPad)
+                .padding(14.dp),
             contentAlignment = Alignment.Center
         ) {
             QrMatrixWithLogo(
                 bitMatrix = bitMatrix,
                 moduleColor = moduleColor,
-                badgeColor = badgeAccent,
-                badgeIconTint = padSurface,
+                badgeColor = moduleColor,
+                badgeIconTint = QrOpticalLightPad,
                 badgeSize = 48.dp,
                 modifier = Modifier.fillMaxSize()
             )
@@ -160,7 +149,7 @@ fun QrCodeCard(
         if (normalizedHandle.isNotBlank()) {
             Text(
                 text = normalizedHandle,
-                color = cardForeground,
+                color = moduleColor,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = 0.4.sp,
@@ -180,7 +169,7 @@ fun QrCodeCard(
         } else {
             Text(
                 text = pkBadge.ifBlank { "ANONGRAM KEY" },
-                color = cardForeground,
+                color = moduleColor,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Black,
@@ -204,27 +193,16 @@ fun FullscreenQrCodeDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
-    val hasPalette = qrColor != Color.Unspecified
-    val cardSurface = if (hasPalette) qrColor else scheme.card
-    val padSurface = if (hasPalette) qrColor else if (scheme.isDark) scheme.surface else scheme.card
-    val isDarkPad = padSurface.luminance() < 0.16f
-    val moduleColor = if (isDarkPad) Color(0xFFF5F7FA) else Color(0xFF0A0A0C)
-    val badgeAccent = if (hasPalette) moduleColor else scheme.accent
-    val cardForeground = if (hasPalette) {
-        if (cardSurface.luminance() < 0.18f) Color.White else Color(0xFF0A0A0C)
-    } else {
-        scheme.textPrimary
+    val accentColor = if (qrColor != Color.Unspecified) qrColor else scheme.accent
+    val moduleColor = remember(accentColor) {
+        if (accentColor.luminance() > 0.50f) {
+            lerp(accentColor, Color(0xFF18181B), 0.42f)
+        } else {
+            accentColor
+        }
     }
-    val cardSubForeground = if (hasPalette) {
-        cardForeground.copy(alpha = 0.72f)
-    } else {
-        scheme.textSecondary
-    }
-    val cardBorderColor = if (hasPalette) {
-        cardForeground.copy(alpha = 0.24f)
-    } else {
-        scheme.islandBorder
-    }
+    val cardSubForeground = Color(0xFF6B7280)
+    val cardBorderColor = moduleColor.copy(alpha = 0.16f)
     val bitMatrix = rememberEncodedQrMatrix(qrPayload)
 
     BackHandler(onBack = onDismiss)
@@ -277,7 +255,7 @@ fun FullscreenQrCodeDialog(
                         .size(side)
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(28.dp))
-                        .background(padSurface)
+                        .background(QrOpticalLightPad)
                         .border(1.2.dp, cardBorderColor, RoundedCornerShape(28.dp))
                         .padding(14.dp),
                     contentAlignment = Alignment.Center
@@ -285,8 +263,8 @@ fun FullscreenQrCodeDialog(
                     QrMatrixWithLogo(
                         bitMatrix = bitMatrix,
                         moduleColor = moduleColor,
-                        badgeColor = badgeAccent,
-                        badgeIconTint = padSurface,
+                        badgeColor = moduleColor,
+                        badgeIconTint = QrOpticalLightPad,
                         badgeSize = (side * 0.16f).coerceIn(46.dp, 64.dp),
                         modifier = Modifier.fillMaxSize()
                     )
