@@ -68,9 +68,10 @@ fun NewContactScreen(
     val lang by LanguageSettingsStore.language.collectAsState()
     val isRu = lang == AppLanguage.RU
 
+    val maxNoteLength = com.anongram.app.features.contacts.data.ContactNotesStore.MAX_NOTE_LENGTH
     var firstName by remember(initialFirstName) { mutableStateOf(initialFirstName) }
     var lastName by remember(initialLastName) { mutableStateOf(initialLastName) }
-    var note by remember(initialNote) { mutableStateOf(initialNote) }
+    var note by remember(initialNote) { mutableStateOf(initialNote.take(maxNoteLength)) }
 
     BackHandler(onBack = onBack)
 
@@ -89,8 +90,8 @@ fun NewContactScreen(
     val defaultStatus = statusText ?: if (isRu) "был(а) недавно" else "last seen recently"
     val firstNamePlaceholder = if (isRu) "Имя (обязательно)" else "First name (required)"
     val lastNamePlaceholder = if (isRu) "Фамилия (необязательно)" else "Last name (optional)"
-    val notePlaceholder = if (isRu) "Заметка" else "Notes"
-    val noteHint = if (isRu) "Заметку видите только Вы." else "Only you can see this note."
+    val notePlaceholder = if (isRu) "Заметка о контакте" else "Contact note"
+    val noteHint = if (isRu) "Заметку видите только Вы (до 99 символов)." else "Only you can see this note (up to 99 characters)."
 
     val canSubmit = firstName.trim().isNotEmpty()
     val monogram = remember(firstName, lastName) {
@@ -228,7 +229,7 @@ fun NewContactScreen(
                     )
                 }
 
-                // Поле «Заметка»
+                // Поле «Заметка» (ограничение до 99 символов)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -238,18 +239,32 @@ fun NewContactScreen(
                 ) {
                     ContactFieldRow(
                         value = note,
-                        onValueChange = { note = it },
+                        onValueChange = { note = it.take(maxNoteLength) },
                         placeholder = notePlaceholder,
                         singleLine = false
                     )
                 }
 
-                Text(
-                    text = noteHint,
-                    color = scheme.textMuted,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 8.dp)
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = noteHint,
+                        color = scheme.textMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${note.length} / $maxNoteLength",
+                        color = if (note.length >= maxNoteLength) scheme.accent else scheme.textMuted,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(24.dp))
             }

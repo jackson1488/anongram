@@ -83,6 +83,7 @@ fun QrContactPreviewSheet(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val strings = QrCenterI18n.current
     val lang by LanguageSettingsStore.language.collectAsState()
     val isRu = lang == AppLanguage.RU
@@ -94,7 +95,13 @@ fun QrContactPreviewSheet(
         mutableStateOf(initiallyInContacts || existingContact != null)
     }
     var noteText by remember(profile.publicIdHex, existingContact) {
-        mutableStateOf(existingContact?.note ?: profile.note)
+        mutableStateOf(
+            com.anongram.app.features.contacts.data.ContactNotesStore.resolveNote(
+                primaryId = profile.publicIdHex,
+                fallbackId = profile.fingerprintHex,
+                savedContactNote = existingContact?.note ?: profile.note
+            )
+        )
     }
     val effectiveAvatarResId = existingContact?.avatarResId ?: profile.avatarResId
 
@@ -274,7 +281,8 @@ fun QrContactPreviewSheet(
                 }
             }
 
-            // Приватная заметка о контакте (локально, без номера телефона)
+            // Приватная заметка о контакте (локально, до 99 символов)
+            val maxNoteLen = com.anongram.app.features.contacts.data.ContactNotesStore.MAX_NOTE_LENGTH
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -283,11 +291,23 @@ fun QrContactPreviewSheet(
                     .border(1.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = if (isRu) "Заметка (видите только вы)" else "Private note",
-                    color = scheme.textMuted,
-                    fontSize = 11.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isRu) "Заметка (видите только вы)" else "Private note",
+                        color = scheme.textMuted,
+                        fontSize = 11.sp
+                    )
+                    Text(
+                        text = "${noteText.length} / $maxNoteLen",
+                        color = if (noteText.length >= maxNoteLen) scheme.accent else scheme.textMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Spacer(modifier = Modifier.height(4.dp))
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (noteText.isEmpty()) {
@@ -299,7 +319,7 @@ fun QrContactPreviewSheet(
                     }
                     BasicTextField(
                         value = noteText,
-                        onValueChange = { noteText = it },
+                        onValueChange = { noteText = it.take(maxNoteLen) },
                         textStyle = TextStyle(color = scheme.textPrimary, fontSize = 13.5.sp),
                         cursorBrush = SolidColor(scheme.accent),
                         modifier = Modifier.fillMaxWidth()
@@ -310,7 +330,13 @@ fun QrContactPreviewSheet(
             // Кнопка Добавить / Обновить контакт (опциональна — можно писать без добавления!)
             OutlinedButton(
                 onClick = {
-                    val contact = profile.toContact(overrideNote = noteText.trim()).copy(
+                    val savedNote = com.anongram.app.features.contacts.data.ContactNotesStore.saveNote(
+                        context = context,
+                        primaryId = profile.publicIdHex,
+                        fallbackId = profile.fingerprintHex,
+                        rawNote = noteText
+                    )
+                    val contact = profile.toContact(overrideNote = savedNote).copy(
                         avatarResId = effectiveAvatarResId
                     )
                     InMemoryContactRepository.upsertSavedContact(contact)

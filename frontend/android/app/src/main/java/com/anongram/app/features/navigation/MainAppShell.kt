@@ -1017,10 +1017,12 @@ fun MainAppShell(
                         .filter { it.isNotEmpty() }
                         .joinToString(" ")
                         .ifEmpty { "Anon" }
+                    val cleanNote = com.anongram.app.features.contacts.data.ContactNotesStore.clampNote(note.trim())
                     val newContact = Contact(
                         id = "c_${System.currentTimeMillis()}",
                         name = fullName,
-                        fingerprint = note.ifBlank { "0x" + System.currentTimeMillis().toString(16).takeLast(8).uppercase() },
+                        fingerprint = "0x" + System.currentTimeMillis().toString(16).takeLast(8).uppercase(),
+                        note = cleanNote,
                         isOnline = false
                     )
                     contactsViewModel.saveContact(newContact)

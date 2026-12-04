@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -161,6 +162,7 @@ fun UserProfileScreen(
 
     LaunchedEffect(Unit) {
         com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(context)
+        com.anongram.app.features.contacts.data.ContactNotesStore.ensureLoaded(context)
     }
     LaunchedEffect(session.id, session.fingerprint) {
         val candidatePid = when {
@@ -202,6 +204,7 @@ fun UserProfileScreen(
     var isQrScannerOpen by remember { mutableStateOf(false) }
     var isEncryptionVerificationOpen by remember { mutableStateOf(false) }
     var isDirectP2pOpen by remember { mutableStateOf(false) }
+    var isNoteEditorOpen by remember { mutableStateOf(false) }
     var isMutedLocal by remember(session.id, session.isMuted) { mutableStateOf(session.isMuted) }
     var isSoundMutedLocal by remember(session.id) { mutableStateOf(false) }
     val savedContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
@@ -217,6 +220,15 @@ fun UserProfileScreen(
     }
     var addedToContactsLocal by remember(session.id, isContact, savedContactMatch) {
         mutableStateOf(isContact || savedContactMatch != null)
+    }
+    val contactNotesMap by com.anongram.app.features.contacts.data.ContactNotesStore.notes.collectAsState()
+    val resolvedContactNote = remember(contactNotesMap, session.id, session.fingerprint, savedContactMatch?.note) {
+        com.anongram.app.features.contacts.data.ContactNotesStore.resolveNote(
+            primaryId = session.id,
+            fallbackId = session.fingerprint,
+            savedContactNote = savedContactMatch?.note,
+            snapshot = contactNotesMap
+        )
     }
     var gridColumns by remember { mutableIntStateOf(3) }
     var selectedKeys by remember(session.id) { mutableStateOf(emptySet<String>()) }
@@ -257,7 +269,7 @@ fun UserProfileScreen(
 
     val hasInnerModal = isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
         isQrOverlayOpen || isEncryptionVerificationOpen || isDirectP2pOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
-        isNewContactSheetOpen || isShareContactPickerOpen
+        isNewContactSheetOpen || isShareContactPickerOpen || isNoteEditorOpen
 
     LaunchedEffect(hasInnerModal) {
         onInnerModalOpenChange(hasInnerModal)
@@ -267,6 +279,7 @@ fun UserProfileScreen(
         when {
             isAvatarFullscreenOpen -> isAvatarFullscreenOpen = false
             selectedKeys.isNotEmpty() -> selectedKeys = emptySet()
+            isNoteEditorOpen -> isNoteEditorOpen = false
             isDirectP2pOpen -> isDirectP2pOpen = false
             isEncryptionVerificationOpen -> isEncryptionVerificationOpen = false
             isShareContactPickerOpen -> isShareContactPickerOpen = false
@@ -421,11 +434,14 @@ fun UserProfileScreen(
                             anonIdOrFingerprint = session.fingerprint,
                             username = effectiveUsername,
                             bio = effectiveBio,
+                            contactNote = if (isPeerDeleted) null else resolvedContactNote,
+                            canEditNote = !isPeerDeleted,
                             birthday = effectiveBirthday,
                             securityLabel = session.securityLabel,
                             strings = strings,
                             onOpenQr = { isQrOverlayOpen = true },
                             onOpenEncryption = { isEncryptionVerificationOpen = true },
+                            onEditNote = { isNoteEditorOpen = true },
                             onShowBanner = { showBanner(Icons.Outlined.ContentCopy, it) }
                         )
                     }
@@ -1029,12 +1045,18 @@ fun UserProfileScreen(
                     }
                     com.anongram.app.features.contacts.ui.NewContactScreen(
                         initialFirstName = savedExisting?.name ?: session.title,
-                        initialNote = savedExisting?.note.orEmpty(),
+                        initialNote = resolvedContactNote,
                         avatarResId = session.avatarResId,
                         statusText = if (session.isOnline) strings.online else strings.lastSeenRecently,
                         isEditMode = isEditContactMode,
                         onBack = { isNewContactSheetOpen = false },
                         onCreate = { firstName, lastName, note ->
+                            val cleanNote = com.anongram.app.features.contacts.data.ContactNotesStore.saveNote(
+                                context = context,
+                                primaryId = session.id,
+                                fallbackId = session.fingerprint,
+                                rawNote = note
+                            )
                             val fullName = listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
                             val cleanPid = when {
                                 session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
@@ -1050,7 +1072,7 @@ fun UserProfileScreen(
                                     handle = username?.takeIf { it.isNotBlank() },
                                     bio = bio?.takeIf { it.isNotBlank() },
                                     publicIdHex = cleanPid,
-                                    note = note,
+                                    note = cleanNote,
                                     avatarUri = session.avatarUri ?: savedExisting?.avatarUri,
                                     avatarResId = session.avatarResId
                                 )
@@ -1100,6 +1122,159 @@ fun UserProfileScreen(
                             showBanner(Icons.Outlined.Share, strings.shareContactToast)
                         }
                     )
+                }
+            }
+
+            if (isNoteEditorOpen) {
+                val noteScheme = LocalAnonGramScheme.current
+                val maxNoteLen = com.anongram.app.features.contacts.data.ContactNotesStore.MAX_NOTE_LENGTH
+                var draftNote by remember(resolvedContactNote) {
+                    mutableStateOf(resolvedContactNote.take(maxNoteLen))
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(55f)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .imePadding()
+                        .clickable { isNoteEditorOpen = false }
+                        .padding(horizontal = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.foundation.layout.Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(noteScheme.surface)
+                            .border(0.8.dp, noteScheme.islandBorder, RoundedCornerShape(24.dp))
+                            .clickable(enabled = false) {}
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.editContactNoteTitle,
+                                color = noteScheme.textPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${draftNote.length} / $maxNoteLen",
+                                color = if (draftNote.length >= maxNoteLen) noteScheme.accent else noteScheme.textSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(noteScheme.card)
+                                .border(0.8.dp, noteScheme.islandBorder, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            if (draftNote.isEmpty()) {
+                                Text(
+                                    text = strings.addContactNotePlaceholder,
+                                    color = noteScheme.textMuted,
+                                    fontSize = 14.5.sp
+                                )
+                            }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = draftNote,
+                                onValueChange = { draftNote = it.take(maxNoteLen) },
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    color = noteScheme.textPrimary,
+                                    fontSize = 14.5.sp
+                                ),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(noteScheme.accent),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        Text(
+                            text = strings.contactNoteHint,
+                            color = noteScheme.textMuted,
+                            fontSize = 12.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (resolvedContactNote.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(noteScheme.card)
+                                        .border(0.6.dp, noteScheme.islandBorder, RoundedCornerShape(20.dp))
+                                        .clickable {
+                                            com.anongram.app.features.contacts.data.ContactNotesStore.saveNote(
+                                                context = context,
+                                                primaryId = session.id,
+                                                fallbackId = session.fingerprint,
+                                                rawNote = ""
+                                            )
+                                            isNoteEditorOpen = false
+                                            showBanner(Icons.Outlined.CheckCircleOutline, strings.noteClearedToast)
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = strings.noteClearAction,
+                                        color = noteScheme.textSecondary,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(noteScheme.card)
+                                    .border(0.6.dp, noteScheme.islandBorder, RoundedCornerShape(20.dp))
+                                    .clickable { isNoteEditorOpen = false }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = strings.muteCancel,
+                                    color = noteScheme.textSecondary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(noteScheme.accent)
+                                    .clickable {
+                                        val saved = com.anongram.app.features.contacts.data.ContactNotesStore.saveNote(
+                                            context = context,
+                                            primaryId = session.id,
+                                            fallbackId = session.fingerprint,
+                                            rawNote = draftNote
+                                        )
+                                        isNoteEditorOpen = false
+                                        showBanner(
+                                            Icons.Outlined.CheckCircleOutline,
+                                            if (saved.isBlank()) strings.noteClearedToast else strings.noteSavedToast
+                                        )
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = strings.muteApply,
+                                    color = noteScheme.onAccent,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

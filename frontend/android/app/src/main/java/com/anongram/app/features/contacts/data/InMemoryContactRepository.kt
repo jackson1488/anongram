@@ -189,6 +189,33 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
+        fun updateNoteByPublicId(publicId: String, rawNote: String, fallbackId: String = "") {
+            val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+            val cleanFb = fallbackId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+            if (cleanPid.isBlank() && cleanFb.isBlank()) return
+            ensureLoaded()
+            val cleanNote = ContactNotesStore.clampNote(rawNote.trim())
+            synchronized(sharedLock) {
+                var changed = false
+                for (i in sharedContacts.indices) {
+                    val c = sharedContacts[i]
+                    val cp = c.publicIdHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+                    val cf = c.fingerprint.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+                    val cid = c.id.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+                    val matches = (cleanPid.isNotBlank() && (cp == cleanPid || cf == cleanPid || cid == cleanPid)) ||
+                        (cleanFb.isNotBlank() && (cp == cleanFb || cf == cleanFb || cid == cleanFb))
+                    if (matches && c.note != cleanNote) {
+                        sharedContacts[i] = c.copy(note = cleanNote)
+                        changed = true
+                    }
+                }
+                if (changed) {
+                    persistLocked()
+                    _contactsFlow.value = sharedContacts.toList()
+                }
+            }
+        }
+
         /** Физически очищает аватар, биографию и @username удалённого аккаунта (оставляя только публичный ключ/ID). */
         fun wipeDeletedPeerByPublicId(publicId: String, masterVkHex: String = "") {
             val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()

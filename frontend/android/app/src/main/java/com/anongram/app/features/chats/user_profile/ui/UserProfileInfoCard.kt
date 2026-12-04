@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.HorizontalDivider
@@ -40,11 +41,14 @@ internal fun UserProfileInfoCard(
     anonIdOrFingerprint: String,
     username: String?,
     bio: String?,
+    contactNote: String? = null,
+    canEditNote: Boolean = false,
     birthday: String?,
     securityLabel: String,
     strings: UserProfileStrings,
     onOpenQr: () -> Unit,
     onOpenEncryption: (() -> Unit)? = null,
+    onEditNote: (() -> Unit)? = null,
     onShowBanner: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -62,22 +66,37 @@ internal fun UserProfileInfoCard(
         }
     }
 
+    val cleanNote = contactNote?.trim()?.takeIf { it.isNotBlank() }
+
+    data class InfoRow(
+        val value: String,
+        val label: String,
+        val hasQr: Boolean = false,
+        val isNote: Boolean = false,
+        val isPlaceholder: Boolean = false
+    )
+
     val rows = buildList {
         if (anonIdOrFingerprint.isNotBlank()) {
-            add(Triple(anonIdOrFingerprint, strings.labelAnonId, false))
+            add(InfoRow(anonIdOrFingerprint, strings.labelAnonId))
         }
         if (!bio.isNullOrBlank()) {
-            add(Triple(bio, strings.labelBio, false))
+            add(InfoRow(bio, strings.labelBio))
+        }
+        if (cleanNote != null) {
+            add(InfoRow(cleanNote, strings.labelContactNote, isNote = true))
+        } else if (canEditNote && onEditNote != null) {
+            add(InfoRow(strings.addContactNotePlaceholder, strings.labelContactNote, isNote = true, isPlaceholder = true))
         }
         if (!username.isNullOrBlank()) {
             val formatted = if (username.startsWith("@")) username else "@$username"
-            add(Triple(formatted, strings.labelUsername, true))
+            add(InfoRow(formatted, strings.labelUsername, hasQr = true))
         }
         if (!birthday.isNullOrBlank()) {
-            add(Triple(birthday, strings.labelBirthday, false))
+            add(InfoRow(birthday, strings.labelBirthday))
         }
         if (securityLabel.isNotBlank()) {
-            add(Triple(securityLabel, strings.labelEncryption, false))
+            add(InfoRow(securityLabel, strings.labelEncryption))
         }
     }
 
@@ -91,16 +110,16 @@ internal fun UserProfileInfoCard(
             .background(scheme.card)
             .border(0.6.dp, scheme.islandBorder, shape)
     ) {
-        rows.forEachIndexed { idx, (value, label, hasQr) ->
-            val isEncryptionRow = label == strings.labelEncryption && onOpenEncryption != null
+        rows.forEachIndexed { idx, row ->
+            val isEncryptionRow = row.label == strings.labelEncryption && onOpenEncryption != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        if (isEncryptionRow) {
-                            onOpenEncryption?.invoke()
-                        } else {
-                            copyText(value)
+                        when {
+                            row.isNote && onEditNote != null -> onEditNote()
+                            isEncryptionRow -> onOpenEncryption?.invoke()
+                            else -> copyText(row.value)
                         }
                     }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -108,21 +127,21 @@ internal fun UserProfileInfoCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = value,
-                        color = scheme.textPrimary,
+                        text = row.value,
+                        color = if (row.isPlaceholder) scheme.textMuted else scheme.textPrimary,
                         fontSize = 15.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 2,
+                        fontWeight = if (row.isPlaceholder) FontWeight.Normal else FontWeight.Medium,
+                        maxLines = if (row.isNote) 3 else 2,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = label,
+                        text = row.label,
                         color = scheme.textSecondary,
                         fontSize = 12.sp
                     )
                 }
-                if (hasQr) {
+                if (row.hasQr) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
@@ -135,6 +154,21 @@ internal fun UserProfileInfoCard(
                             contentDescription = "QR",
                             tint = scheme.textPrimary,
                             modifier = Modifier.size(22.dp)
+                        )
+                    }
+                } else if (row.isNote && onEditNote != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onEditNote),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = strings.editContactNoteTitle,
+                            tint = scheme.accent,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
