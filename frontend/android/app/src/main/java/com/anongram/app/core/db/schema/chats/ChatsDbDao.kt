@@ -213,7 +213,8 @@ object ChatsDbDao {
             }
             for (meta in targets) {
                 val toMark = loadMessages(meta.chatId, 500).filter {
-                    it.direction == MessageDirection.OUTGOING && it.status == MessageStatus.SENT
+                    it.direction == MessageDirection.OUTGOING &&
+                        (it.status == MessageStatus.SENT || it.status == MessageStatus.SENDING)
                 }
                 if (toMark.isNotEmpty()) {
                     upsertMessagesBatch(meta.chatId, toMark.map { it.copy(status = MessageStatus.READ) })

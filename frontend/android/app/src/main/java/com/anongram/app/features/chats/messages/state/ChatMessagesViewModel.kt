@@ -139,7 +139,9 @@ class ChatMessagesViewModel(
                     com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
                 ) {
                     val updated = _uiState.value.messages.map { m ->
-                        if (m.direction == MessageDirection.OUTGOING && m.status == MessageStatus.SENT) {
+                        if (m.direction == MessageDirection.OUTGOING &&
+                            (m.status == MessageStatus.SENT || m.status == MessageStatus.SENDING)
+                        ) {
                             m.copy(status = MessageStatus.READ)
                         } else m
                     }

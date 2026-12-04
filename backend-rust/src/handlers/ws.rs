@@ -252,6 +252,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         );
 
                         flush_offline_envelopes(&state, &public_id, &device_id, &tx);
+                        flush_pending_read_receipts(&state, &public_id, &tx);
                     }
                     Err(err_code) => {
                         let _ = tx.send(
@@ -338,7 +339,21 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         "readAt": read_at
                     })
                     .to_string();
-                    state.ws_hub.send_to_account_devices(&target_id, &frame);
+                    let delivered = state.ws_hub.send_to_account_devices(&target_id, &frame);
+                    if delivered.is_empty() {
+                        let _ = state.db.with_conn(|conn| {
+                            conn.execute(
+                                "INSERT INTO pending_read_receipts(target_id, from_id, from_master_vk_hex, last_read_id, read_at)
+                                 VALUES(?1, ?2, ?3, ?4, ?5)
+                                 ON CONFLICT(target_id, from_id) DO UPDATE SET
+                                    from_master_vk_hex = excluded.from_master_vk_hex,
+                                    last_read_id = excluded.last_read_id,
+                                    read_at = excluded.read_at",
+                                params![target_id, sess.public_id, master_vk_hex, last_read_id, read_at],
+                            )?;
+                            Ok(())
+                        });
+                    }
                 }
             }
 
@@ -1371,6 +1386,46 @@ fn handle_presence_query(
         })
         .to_string(),
     );
+}
+
+fn flush_pending_read_receipts(
+    state: &AppState,
+    public_id: &str,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let rows: Vec<(String, String, String, i64)> = state
+        .db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT from_id, from_master_vk_hex, last_read_id, read_at
+                 FROM pending_read_receipts
+                 WHERE target_id = ?1",
+            )?;
+            let mapped = stmt
+                .query_map(params![public_id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            let _ = conn.execute(
+                "DELETE FROM pending_read_receipts WHERE target_id = ?1",
+                params![public_id],
+            );
+            Ok(mapped)
+        })
+        .unwrap_or_default();
+
+    for (from_id, vk, last_read_id, read_at) in rows {
+        let frame = json!({
+            "type": "read_receipt",
+            "from": from_id,
+            "fromMasterVkHex": vk,
+            "lastReadId": last_read_id,
+            "readAt": read_at
+        })
+        .to_string();
+        let _ = tx.send(frame);
+    }
 }
 
 fn handle_peer_acl_sync(state: &AppState, owner_id: &str, val: &Value) {

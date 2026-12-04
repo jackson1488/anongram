@@ -443,12 +443,22 @@ fun UserProfileScreen(
                         fallbackFingerprint = session.fingerprint,
                         snapshot = peerStates
                     )
-                    val effectiveUsername = remotePrivacy.handle
-                        .takeIf { it.isNotBlank() && !it.equals("null", true) }
-                        ?.removePrefix("@")
-                        ?: realUsername
-                    val effectiveBio = if (remotePrivacy.peerHidesBio) null else (remotePrivacy.bio.takeIf { it.isNotBlank() } ?: bio)
-                    val effectiveBirthday = if (remotePrivacy.peerHidesBirthday) null else (remotePrivacy.birthday.takeIf { it.isNotBlank() } ?: birthday)
+                    val hasLiveSnapshot = remotePrivacy.publicId.isNotBlank()
+                    val effectiveUsername = if (hasLiveSnapshot) {
+                        remotePrivacy.handle.takeIf { it.isNotBlank() && !it.equals("null", true) }?.removePrefix("@")
+                    } else {
+                        realUsername
+                    }
+                    val effectiveBio = when {
+                        remotePrivacy.peerHidesBio -> null
+                        hasLiveSnapshot -> remotePrivacy.bio.takeIf { it.isNotBlank() }
+                        else -> bio
+                    }
+                    val effectiveBirthday = when {
+                        remotePrivacy.peerHidesBirthday -> null
+                        hasLiveSnapshot -> remotePrivacy.birthday.takeIf { it.isNotBlank() }
+                        else -> birthday
+                    }
                     Box(modifier = Modifier.hazeSource(state = hazeState)) {
                         UserProfileInfoCard(
                             anonIdOrFingerprint = session.fingerprint,

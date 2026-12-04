@@ -171,6 +171,15 @@ impl Db {
                 updated_at INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(owner_id, target_id)
             );
+
+            CREATE TABLE IF NOT EXISTS pending_read_receipts (
+                target_id TEXT NOT NULL,
+                from_id TEXT NOT NULL,
+                from_master_vk_hex TEXT NOT NULL DEFAULT '',
+                last_read_id TEXT NOT NULL DEFAULT '',
+                read_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(target_id, from_id)
+            );
             ",
         )?;
 

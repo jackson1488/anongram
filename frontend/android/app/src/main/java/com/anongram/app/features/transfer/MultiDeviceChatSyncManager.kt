@@ -115,7 +115,7 @@ object MultiDeviceChatSyncManager {
     val peerReadFlow: kotlinx.coroutines.flow.SharedFlow<Pair<String, String>> = _peerReadFlow
 
     fun sendPeerTyping(targetPublicId: String, isTyping: Boolean, activity: String = "") {
-        val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
         if (cleanId.isBlank() || cleanId == "0") return
         val client = clientRef.get() ?: return
         client.enqueueJson(
@@ -132,7 +132,7 @@ object MultiDeviceChatSyncManager {
         if (!com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
             return
         }
-        val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
         if (cleanId.isBlank() || cleanId == "0") return
         val client = clientRef.get() ?: return
         client.enqueueJson(
@@ -285,8 +285,8 @@ object MultiDeviceChatSyncManager {
                 put("type", "profile_full_sync")
                 put("displayName", rawName)
                 put("handle", rawHandle)
-                put("bio", if (hideBio) "" else rawBio)
-                put("birthday", if (hideBirthday) "" else rawBirthday)
+                put("bio", rawBio)
+                put("birthday", rawBirthday)
                 put("hideLastSeen", hideLastSeen)
                 put("hideAvatar", hideAvatar)
                 put("hideBio", hideBio)
@@ -1022,6 +1022,40 @@ object MultiDeviceChatSyncManager {
                         ChatsDbDao.updatePeerAvatar(pid, null, vk)
                     }
                 }
+            } else {
+                syncScope.launch {
+                    val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+                    val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid).getOrNull()
+                    if (remoteMeta != null) {
+                        val canonicalPid = remoteMeta.publicId.ifBlank { pid }
+                        com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                            publicId = canonicalPid,
+                            masterVkHex = remoteMeta.masterVkHex,
+                            displayName = remoteMeta.displayName,
+                            handle = remoteMeta.handle,
+                            bio = remoteMeta.bio,
+                            birthday = remoteMeta.birthday,
+                            avatarSpec = remoteMeta.avatarSpec,
+                            online = remoteMeta.online,
+                            lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
+                            hideLastSeen = remoteMeta.hideLastSeen,
+                            hideAvatar = remoteMeta.hideAvatar,
+                            hideBio = remoteMeta.hideBio,
+                            hideBirthday = remoteMeta.hideBirthday,
+                            allowVoice = remoteMeta.allowVoice,
+                            allowVideo = remoteMeta.allowVideo,
+                            allowCalls = remoteMeta.allowCalls,
+                            allowTyping = remoteMeta.allowTyping,
+                            isBlockedByPeer = remoteMeta.blocked
+                        )
+                        val spec = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+                        InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, spec)
+                        InMemoryContactRepository.updateHandleByPublicId(canonicalPid, remoteMeta.handle)
+                        if (AnonGramEncryptedDb.isUnlocked()) {
+                            ChatsDbDao.updatePeerAvatar(canonicalPid, spec, remoteMeta.masterVkHex)
+                        }
+                    }
+                }
             }
             return
         }
@@ -1121,7 +1155,11 @@ object MultiDeviceChatSyncManager {
                     hideBirthday = hideBirthday,
                     lastSeenMs = if (lastSec > 0L) lastSec * 1000L else 0L,
                     masterVkHex = vk,
-                    online = online
+                    online = online,
+                    allowVoice = if (envelope.has("allowVoice")) envelope.optBoolean("allowVoice", true) else null,
+                    allowVideo = if (envelope.has("allowVideo")) envelope.optBoolean("allowVideo", true) else null,
+                    allowCalls = if (envelope.has("allowCalls")) envelope.optBoolean("allowCalls", true) else null,
+                    allowTyping = if (envelope.has("allowTyping")) envelope.optBoolean("allowTyping", true) else null
                 )
                 if (hideAvatar) {
                     syncScope.launch {

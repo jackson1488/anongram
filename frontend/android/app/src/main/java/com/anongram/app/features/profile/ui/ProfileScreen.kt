@@ -820,6 +820,7 @@ fun ProfileScreen(
                                                 .remove("birthday")
                                                 .apply()
                                             com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
+                                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                                             birthday = strings.defaultBirthday
                                         }
                                     )
