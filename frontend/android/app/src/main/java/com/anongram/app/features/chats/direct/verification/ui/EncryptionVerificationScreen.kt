@@ -265,14 +265,12 @@ fun EncryptionVerificationScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeStatusBarPadding()
-                    .safeNavigationBarPadding()
             ) {
-                // Шапка экрана
+                // Шапка экрана (без двойного отступа)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onBack) {
@@ -612,22 +610,19 @@ fun EncryptionVerificationScreen(
                         Spacer(modifier = Modifier.height(18.dp))
 
                         if (showQrInSheet) {
-                            val qrBmp = remember(myPublicId, safetyNumber60) {
-                                val payload = SafetyNumberGenerator.buildVerifyQrUri(
+                            val payload = remember(myPublicId, myMasterVk, safetyNumber60) {
+                                SafetyNumberGenerator.buildVerifyQrUri(
                                     myPublicId.ifBlank { myMasterVk },
                                     safetyNumber60
                                 )
-                                SafetyNumberGenerator.renderVerificationQrBitmap(payload, 512)
                             }
-                            if (qrBmp != null) {
-                                Image(
-                                    bitmap = qrBmp.asImageBitmap(),
-                                    contentDescription = "QR",
-                                    modifier = Modifier
-                                        .size(200.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                )
-                            }
+                            com.anongram.app.features.settings.qr.ui.components.QrCodeCard(
+                                handleText = peerName,
+                                qrPayload = payload,
+                                qrColor = scheme.accent,
+                                publicKeyHex = myPublicId.ifBlank { myMasterVk },
+                                modifier = Modifier.width(230.dp)
+                            )
                         } else {
                             val rows = remember(safetyNumber60) {
                                 SafetyNumberGenerator.formatRows(safetyNumber60)
@@ -726,31 +721,28 @@ fun EncryptionVerificationScreen(
                 }
             }
 
-            // Подэкран «Показать мой QR-код» (в стиле приложения)
+            // Подэкран «Показать мой QR-код» (общий генератор QrCodeCard, по теме, без двойного отступа)
             AnimatedVisibility(
                 visible = showMyQrScreen,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(240)) { it / 6 },
                 exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 6 },
                 modifier = Modifier.fillMaxSize().zIndex(18f)
             ) {
-                val qrBmp = remember(myPublicId, myMasterVk, safetyNumber60) {
-                    val payload = SafetyNumberGenerator.buildVerifyQrUri(
+                val qrPayload = remember(myPublicId, myMasterVk, safetyNumber60) {
+                    SafetyNumberGenerator.buildVerifyQrUri(
                         myPublicId.ifBlank { myMasterVk },
                         safetyNumber60
                     )
-                    SafetyNumberGenerator.renderVerificationQrBitmap(payload, 768)
                 }
                 AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .safeStatusBarPadding()
-                            .safeNavigationBarPadding()
-                            .padding(horizontal = 20.dp),
+                            .padding(horizontal = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = { showMyQrScreen = false }) {
@@ -790,25 +782,15 @@ fun EncryptionVerificationScreen(
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        if (qrBmp != null) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(scheme.card)
-                                    .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(24.dp))
-                                    .padding(16.dp)
-                            ) {
-                                Image(
-                                    bitmap = qrBmp.asImageBitmap(),
-                                    contentDescription = "QR",
-                                    modifier = Modifier
-                                        .size(250.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                )
-                            }
-                        }
+                        com.anongram.app.features.settings.qr.ui.components.QrCodeCard(
+                            handleText = peerName,
+                            qrPayload = qrPayload,
+                            qrColor = scheme.accent,
+                            publicKeyHex = myPublicId.ifBlank { myMasterVk },
+                            modifier = Modifier.fillMaxWidth(0.82f)
+                        )
 
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = strings.subtitleYouAndPeer(peerName),
                             color = scheme.textPrimary,

@@ -130,6 +130,42 @@ object MultiDeviceChatSyncManager {
         )
     }
 
+    fun publishChatActionForPeer(context: Context, chatId: String, kind: String) {
+        val appCtx = context.applicationContext
+        val client = clientRef.get() ?: return
+        syncScope.launch {
+            val vault = KeystoreVault(appCtx)
+            val myPublicId = vault.loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+            val myDeviceId = vault.loadDeviceIdHex()?.trim()?.lowercase().orEmpty()
+            if (myPublicId.isBlank() || myDeviceId.isBlank()) return@launch
+            val peerPublicId = resolvePeerPublicId(chatId, ChatsDbDao.loadAllChatMeta()[chatId], myPublicId) ?: return@launch
+            val peerTargets = getPeerTargets(appCtx, peerPublicId)
+            if (peerTargets.isEmpty()) return@launch
+            val bodyJson = JSONObject().apply {
+                put("kind", kind) // "chat_clear" | "chat_delete"
+                put("chatId", chatId)
+            }.toString().toByteArray(StandardCharsets.UTF_8)
+            val aad = "$myPublicId|$myDeviceId|$peerPublicId".toByteArray(StandardCharsets.UTF_8)
+            val sealed = MultiDeviceWsCipher.sealForDevices(bodyJson, aad, peerTargets) ?: return@launch
+            val wrapsArr = JSONArray().apply {
+                sealed.wraps.forEach { w ->
+                    put(JSONObject().apply {
+                        put("targetDeviceId", w.targetDeviceId)
+                        put("wrappedCekB64", w.wrappedCekB64)
+                    })
+                }
+            }
+            client.enqueueJson(
+                JSONObject().apply {
+                    put("type", "multi_envelope")
+                    put("targetPublicId", peerPublicId)
+                    put("ciphertextB64", sealed.ciphertextB64)
+                    put("wraps", wrapsArr)
+                }
+            )
+        }
+    }
+
     fun stop() {
         clientRef.getAndSet(null)?.stop()
         cachedSiblings = emptyList()
@@ -683,11 +719,36 @@ object MultiDeviceChatSyncManager {
                         ChatsDbDao.notifyChatUpdated(chatId)
                     }
                 }
-                "chat_clear" -> if (isSelfSync) {
-                    val chatId = body.optString("chatId", "")
-                    if (chatId.isNotBlank()) {
-                        ChatsDbDao.clearChatMessages(chatId)
-                        ChatsDbDao.notifyChatUpdated(chatId)
+                "chat_clear" -> {
+                    val rawChatId = body.optString("chatId", "")
+                    val targetChatId = if (isSelfSync) {
+                        rawChatId
+                    } else {
+                        val existingChats = ChatsDbDao.loadAllChatMeta()
+                        existingChats.values.firstOrNull {
+                            it.chatId == "dm_$senderId" ||
+                                it.fingerprint.removePrefix("0x").equals(senderId, ignoreCase = true)
+                        }?.chatId ?: "dm_$senderId"
+                    }
+                    if (targetChatId.isNotBlank()) {
+                        ChatsDbDao.clearChatMessages(targetChatId)
+                        ChatsDbDao.notifyChatUpdated(targetChatId)
+                    }
+                }
+                "chat_delete" -> {
+                    val rawChatId = body.optString("chatId", "")
+                    val targetChatId = if (isSelfSync) {
+                        rawChatId
+                    } else {
+                        val existingChats = ChatsDbDao.loadAllChatMeta()
+                        existingChats.values.firstOrNull {
+                            it.chatId == "dm_$senderId" ||
+                                it.fingerprint.removePrefix("0x").equals(senderId, ignoreCase = true)
+                        }?.chatId ?: "dm_$senderId"
+                    }
+                    if (targetChatId.isNotBlank()) {
+                        ChatsDbDao.deleteChatMeta(targetChatId)
+                        ChatsDbDao.notifyChatUpdated(targetChatId)
                     }
                 }
             }
@@ -795,6 +856,25 @@ object MultiDeviceChatSyncManager {
                 status = MessageStatus.READ,
                 isUnread = true
             )
+        }
+
+        // Zero-Knowledge клиентская проверка приватности для входящих ГС и видеокружочков
+        if (!isSelfSync && peerSenderPublicId.isNotBlank()) {
+            val isContact = InMemoryContactRepository.contactsFlow.value.any {
+                it.publicIdHex.equals(peerSenderPublicId, ignoreCase = true) ||
+                    it.id.equals(peerSenderPublicId, ignoreCase = true)
+            }
+            val att = cleanMsg.attachment
+            if (att is com.anongram.app.features.chats.messages.domain.MessageAttachment.Voice &&
+                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.shouldDeclineIncomingVoice(peerSenderPublicId, isContact)
+            ) {
+                return
+            }
+            if (att is com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle &&
+                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.shouldDeclineIncomingVideo(peerSenderPublicId, isContact)
+            ) {
+                return
+            }
         }
 
         val dedupKey = "${chatId}|${cleanMsg.id}|${cleanMsg.isEdited}|${cleanMsg.text.hashCode()}|${cleanMsg.attachment?.hashCode() ?: 0}"

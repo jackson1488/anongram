@@ -151,8 +151,6 @@ fun DirectP2pOverlayScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeStatusBarPadding()
-                    .safeNavigationBarPadding()
                     .imePadding()
             ) {
                 // Шапка Direct P2P с явным бейджем `P2P`

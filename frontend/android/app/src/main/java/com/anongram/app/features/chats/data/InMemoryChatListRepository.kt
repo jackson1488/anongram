@@ -109,6 +109,9 @@ class InMemoryChatListRepository(
         if (dbMeta.isEmpty()) return
         var changed = false
         synchronized(sessions) {
+            if (sessions.removeAll { it.id != "0" && !DevAiChatEngine.isDevSession(it.id) && it.id !in dbMeta }) {
+                changed = true
+            }
             for ((cid, meta) in dbMeta) {
                 if (meta.isDeleted) {
                     if (cid != "0" && sessions.removeAll { it.id == cid }) changed = true
@@ -354,6 +357,20 @@ class InMemoryChatListRepository(
     ): List<IChatSession> {
         synchronized(sessions) {
             mutateAll(sessionIds) { it.withHistoryCleared().also(::persistSessionMeta) }
+            if (AnonGramEncryptedDb.isUnlocked()) {
+                sessionIds.forEach { cid -> ChatsDbDao.clearChatMessages(cid) }
+            }
+        }
+        if (forEveryone) {
+            DevModeStore.getAppContextOrNull()?.let { ctx ->
+                sessionIds.filter { it != "0" }.forEach { cid ->
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
+                        ctx,
+                        cid,
+                        "chat_clear"
+                    )
+                }
+            }
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
@@ -363,6 +380,17 @@ class InMemoryChatListRepository(
         sessionIds: Collection<String>,
         alsoForPeer: Boolean
     ): List<IChatSession> {
+        if (alsoForPeer) {
+            DevModeStore.getAppContextOrNull()?.let { ctx ->
+                sessionIds.filter { it != "0" }.forEach { cid ->
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
+                        ctx,
+                        cid,
+                        "chat_delete"
+                    )
+                }
+            }
+        }
         synchronized(sessions) {
             sessions.removeAll { it.id in sessionIds && it.id != "0" }
             if (AnonGramEncryptedDb.isUnlocked()) {

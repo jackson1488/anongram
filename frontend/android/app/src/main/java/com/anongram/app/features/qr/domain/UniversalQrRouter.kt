@@ -87,6 +87,12 @@ data class VerifiedContactProfile(
 sealed interface ResolvedQrTarget {
     data class DeviceLink(val session: VerifiedDeviceSession) : ResolvedQrTarget
     data class ContactProfile(val profile: VerifiedContactProfile) : ResolvedQrTarget
+    data class EncryptionVerification(
+        val peerPublicId: String,
+        val peerName: String,
+        val safetyNumber60: String,
+        val isMatched: Boolean
+    ) : ResolvedQrTarget
     data class Error(val message: String) : ResolvedQrTarget
 }
 
@@ -181,9 +187,7 @@ object UniversalQrRouter {
             when (val parsed = parse(rawQr)) {
                 is QrScanPayload.DeviceLink -> resolveDeviceLink(context, parsed.parsed)
                 is QrScanPayload.ContactUser -> resolveContactUser(context, parsed)
-                is QrScanPayload.EncryptionVerify -> ResolvedQrTarget.Error(
-                    "QR проверки шифрования (${parsed.safetyNumber60.take(10)}…) — откройте «Проверка шифрования» в чате или профиле."
-                )
+                is QrScanPayload.EncryptionVerify -> resolveEncryptionVerify(context, parsed)
                 is QrScanPayload.DirectP2pOffer -> ResolvedQrTarget.Error(
                     "QR подключения Direct P2P (${parsed.host}:${parsed.port}) — откройте Direct P2P в чате."
                 )
@@ -192,6 +196,58 @@ object UniversalQrRouter {
                 )
             }
         }
+
+    private suspend fun resolveEncryptionVerify(
+        context: Context,
+        payload: QrScanPayload.EncryptionVerify
+    ): ResolvedQrTarget {
+        val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context)
+        val myIdentity = vault.loadIdentity()
+        val myPublicId = myIdentity?.publicId?.trim()?.lowercase().orEmpty()
+        val myMasterVk = (myIdentity?.masterVkHex?.takeIf { it.isNotBlank() } ?: myPublicId).trim().lowercase()
+        val peerId = payload.publicIdHex.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        val scannedSn = payload.safetyNumber60.filter { it.isDigit() }
+        if (peerId.isBlank() || scannedSn.length < 30) {
+            return ResolvedQrTarget.Error("Некорректный QR проверки шифрования")
+        }
+
+        val serverVk = AuthRemoteApi.fetchKeyProof(context, peerId).getOrNull()
+            ?.optString("masterVkHex", "")?.trim()?.lowercase().orEmpty()
+        val expectedSn = if (serverVk.length >= 64 && myMasterVk.length >= 64) {
+            com.anongram.app.features.chats.direct.verification.SafetyNumberGenerator.compute60Digits(myMasterVk, serverVk)
+        } else {
+            com.anongram.app.features.chats.direct.verification.SafetyNumberGenerator.compute60Digits(
+                myPublicId.ifBlank { myMasterVk },
+                peerId
+            )
+        }
+        val matched = scannedSn == expectedSn
+        if (matched) {
+            val now = System.currentTimeMillis()
+            com.anongram.app.core.db.schema.verification.VerificationDbDao.upsertRecord(
+                com.anongram.app.core.db.schema.verification.KeyVerificationRecord(
+                    peerPublicId = peerId,
+                    verifiedMasterVk = serverVk.ifBlank { peerId },
+                    safetyNumber60 = expectedSn,
+                    serverProofHash = "",
+                    autoVerifiedAt = now,
+                    qrVerifiedAt = now,
+                    keyVersion = 1,
+                    updatedAt = now
+                )
+            )
+        }
+        val contactName = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value
+            .firstOrNull { it.publicIdHex.equals(peerId, ignoreCase = true) || it.id.equals(peerId, ignoreCase = true) }
+            ?.name
+            ?: peerId.take(12)
+        return ResolvedQrTarget.EncryptionVerification(
+            peerPublicId = peerId,
+            peerName = contactName,
+            safetyNumber60 = scannedSn,
+            isMatched = matched
+        )
+    }
 
     private suspend fun resolveDeviceLink(
         context: Context,

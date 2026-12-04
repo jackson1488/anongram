@@ -1,11 +1,16 @@
 package com.anongram.app.features.chats.mainmenu.components
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -67,7 +72,28 @@ internal fun DeleteSessionsDialog(
         onDismissRequest = onDismiss,
         containerColor = scheme.card,
         title = {
-            Text(text = title, color = scheme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (single != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                    ) {
+                        com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
+                            title = single.title,
+                            avatarUri = single.avatarUri,
+                            avatarResId = single.avatarResId,
+                            monogram = single.avatarMonogram,
+                            monogramFontSize = 14.sp,
+                            emojiFontSize = 20.sp,
+                            textColor = scheme.textPrimary,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                }
+                Text(text = title, color = scheme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
         },
         text = {
             androidx.compose.foundation.layout.Column {

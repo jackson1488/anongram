@@ -176,6 +176,22 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
+        fun deleteContacts(ids: Set<String>) {
+            if (ids.isEmpty()) return
+            ensureLoaded()
+            val normIds = ids.map { it.trim().lowercase() }.toSet()
+            synchronized(sharedLock) {
+                val removed = sharedContacts.removeAll { c ->
+                    c.id.trim().lowercase() in normIds ||
+                        (c.publicIdHex.isNotBlank() && c.publicIdHex.trim().lowercase() in normIds)
+                }
+                if (removed) {
+                    persistLocked()
+                    _contactsFlow.value = sharedContacts.toList()
+                }
+            }
+        }
+
         fun getAllForExport(): List<Contact> {
             ensureLoaded()
             return synchronized(sharedLock) { sharedContacts.toList() }

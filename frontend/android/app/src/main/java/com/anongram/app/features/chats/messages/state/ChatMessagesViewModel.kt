@@ -91,10 +91,58 @@ class ChatMessagesViewModel(
                     _uiState.update { s ->
                         if (s.messages != refreshed) s.copy(messages = refreshed) else s
                     }
+                    refreshed.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+                    }
+                }
+            }
+        }
+        // Живой статус «печатает…» по WebSocket
+        viewModelScope.launch {
+            val peerNorm = sessionId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+            var clearTypingJob: Job? = null
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerTypingFlow.collect { (from, isTyping, activity) ->
+                if (from == peerNorm) {
+                    clearTypingJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            isPeerTyping = isTyping,
+                            peerActivity = if (isTyping) (activity?.takeIf { a -> a.isNotBlank() && a != "typing" } ?: "печатает…") else null
+                        )
+                    }
+                    if (isTyping) {
+                        clearTypingJob = viewModelScope.launch {
+                            delay(4500L)
+                            _uiState.update { it.copy(isPeerTyping = false, peerActivity = null) }
+                        }
+                    }
+                }
+            }
+        }
+        // Живой статус прочтения (2 галочки только если readReceiptsEnabled == true)
+        viewModelScope.launch {
+            val peerNorm = sessionId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerReadFlow.collect { (from, _) ->
+                if (from == peerNorm &&
+                    com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
+                ) {
+                    val updated = _uiState.value.messages.map { m ->
+                        if (m.direction == MessageDirection.OUTGOING && m.status == MessageStatus.SENT) {
+                            m.copy(status = MessageStatus.READ)
+                        } else m
+                    }
+                    _uiState.update { it.copy(messages = updated) }
+                    updated.forEach { m ->
+                        if (m.direction == MessageDirection.OUTGOING && m.status == MessageStatus.READ) {
+                            repository.updateMessage(sessionId, m)
+                        }
+                    }
                 }
             }
         }
     }
+
+    private var lastTypingSentMs: Long = 0L
 
     fun markVoiceListened(messageId: String) {
         viewModelScope.launch {
@@ -114,6 +162,9 @@ class ChatMessagesViewModel(
             val loaded = repository.loadMessages(sessionId)
             if (loaded != _uiState.value.messages) {
                 _uiState.update { it.copy(messages = loaded) }
+            }
+            loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
             }
         }
     }
@@ -141,6 +192,23 @@ class ChatMessagesViewModel(
 
     fun onInputChange(value: String) {
         _uiState.update { it.copy(input = value) }
+        val now = System.currentTimeMillis()
+        val peerNorm = sessionId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        val isContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value
+            .any { it.publicIdHex.equals(peerNorm, ignoreCase = true) || it.id.equals(peerNorm, ignoreCase = true) }
+        val allowPresence = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
+            .isAllowedForPeer(
+                com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN,
+                peerNorm,
+                isContact
+            )
+        if (allowPresence && (value.isBlank() || now - lastTypingSentMs > 2200L)) {
+            lastTypingSentMs = now
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+                targetPublicId = sessionId,
+                isTyping = value.isNotBlank()
+            )
+        }
         draftJob?.cancel()
         draftJob = viewModelScope.launch {
             delay(400)

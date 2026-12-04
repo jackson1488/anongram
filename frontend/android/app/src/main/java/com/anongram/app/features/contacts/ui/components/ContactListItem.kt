@@ -44,6 +44,7 @@ internal fun ContactListItem(
     contact: Contact,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -52,8 +53,12 @@ internal fun ContactListItem(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(scheme.card)
-            .border(1.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+            .background(if (isSelected) scheme.accent.copy(alpha = 0.14f) else scheme.card)
+            .border(
+                width = if (isSelected) 1.4.dp else 1.dp,
+                color = if (isSelected) scheme.accent else scheme.cardBorder,
+                shape = RoundedCornerShape(20.dp)
+            )
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically

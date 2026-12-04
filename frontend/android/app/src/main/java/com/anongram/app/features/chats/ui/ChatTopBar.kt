@@ -426,24 +426,41 @@ private fun ChatMenu(
     }
 
     // Диалог подтверждения очистки истории
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     if (showClearHistoryDialog) {
         ClearHistoryDialog(
             peerName = session.title,
-            onConfirm = { _ ->
+            onConfirm = { alsoForPeer ->
                 showClearHistoryDialog = false
+                if (alsoForPeer) {
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
+                        ctx,
+                        session.id,
+                        "chat_clear"
+                    )
+                }
                 onClearHistory()
             },
             onDismiss = { showClearHistoryDialog = false }
         )
     }
 
-    // Диалог подтверждения удаления чата с аватаркой сверху
+    // Диалог подтверждения удаления чата с реальной аватаркой сверху
     if (showDeleteChatDialog) {
         DeleteChatDialog(
             peerName = session.title,
             accent = accent,
-            onConfirm = { _ ->
+            avatarResId = session.avatarResId,
+            avatarUri = session.avatarUri,
+            onConfirm = { alsoForPeer ->
                 showDeleteChatDialog = false
+                if (alsoForPeer) {
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
+                        ctx,
+                        session.id,
+                        "chat_delete"
+                    )
+                }
                 onDeleteChat()
             },
             onDismiss = { showDeleteChatDialog = false }
@@ -533,6 +550,8 @@ private fun ClearHistoryDialog(
 private fun DeleteChatDialog(
     peerName: String,
     accent: Color,
+    avatarResId: Int? = null,
+    avatarUri: String? = null,
     onConfirm: (alsoDeleteForPeer: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -548,7 +567,13 @@ private fun DeleteChatDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                PeerAvatar(title = peerName, accent = accent, size = 48.dp)
+                PeerAvatar(
+                    title = peerName,
+                    accent = accent,
+                    avatarResId = avatarResId,
+                    avatarUri = avatarUri,
+                    size = 52.dp
+                )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = "Удалить чат",

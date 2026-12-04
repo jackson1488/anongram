@@ -99,6 +99,14 @@ fun PrivacySecuritySettingsScreen(
 
     fun syncZeroKnowledgePassportIfNeeded(key: PrivacyRuleKey, audience: PrivacyAudience) {
         if (audience != PrivacyAudience.NOBODY) return
+        if (key == PrivacyRuleKey.BIO) {
+            com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, bio = "")
+            return
+        }
+        if (key == PrivacyRuleKey.BIRTHDAY) {
+            com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
+            return
+        }
         if (key != PrivacyRuleKey.PROFILE_PHOTOS) return
         scope.launch(Dispatchers.IO) {
             runCatching {

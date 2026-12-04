@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.QrCode2
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
@@ -134,8 +137,9 @@ fun ContactsScreen(
         }
     }
 
-    var longPressedContact by remember { mutableStateOf<Contact?>(null) }
+    var selectedContactIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var activeP2pContact by remember { mutableStateOf<Contact?>(null) }
+    val contactsHazeState = remember { dev.chrisbanes.haze.HazeState() }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -144,6 +148,90 @@ fun ContactsScreen(
                 .background(scheme.background)
                 .safeStatusBarPadding()
         ) {
+            if (selectedContactIds.isNotEmpty()) {
+                // Панель выделения контактов с матовым блюром: слева скруглённый крестик, справа P2P + корзина (без красного)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .settingsGlassPill(
+                                hazeState = contactsHazeState,
+                                shape = CircleShape
+                            )
+                            .clickable { selectedContactIds = emptySet() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Отмена",
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = "${selectedContactIds.size}",
+                        color = scheme.textPrimary,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (selectedContactIds.size == 1) {
+                        val targetContact = filteredLocalContacts.firstOrNull { it.id in selectedContactIds }
+                        if (targetContact != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .settingsGlassPill(
+                                        hazeState = contactsHazeState,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        selectedContactIds = emptySet()
+                                        activeP2pContact = targetContact
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.WifiTethering,
+                                    contentDescription = "Peer-to-Peer",
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .settingsGlassPill(
+                                hazeState = contactsHazeState,
+                                shape = CircleShape
+                            )
+                            .clickable {
+                                com.anongram.app.features.contacts.data.InMemoryContactRepository.deleteContacts(selectedContactIds)
+                                selectedContactIds = emptySet()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Удалить",
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            } else {
             // Шапка с кнопкой «Назад» и встроенным поиском (возврат всегда обратно в Контакты)
             Row(
                 modifier = Modifier
@@ -245,6 +333,7 @@ fun ContactsScreen(
                         )
                     }
                 }
+            }
             }
 
             LazyColumn(
@@ -359,10 +448,20 @@ fun ContactsScreen(
                 }
 
                 items(filteredLocalContacts, key = { it.id }) { contact ->
+                    val isSel = contact.id in selectedContactIds
                     ContactListItem(
                         contact = contact,
-                        onClick = { onContactClick(contact) },
-                        onLongClick = { longPressedContact = contact }
+                        isSelected = isSel,
+                        onClick = {
+                            if (selectedContactIds.isNotEmpty()) {
+                                selectedContactIds = if (isSel) selectedContactIds - contact.id else selectedContactIds + contact.id
+                            } else {
+                                onContactClick(contact)
+                            }
+                        },
+                        onLongClick = {
+                            selectedContactIds = if (isSel) selectedContactIds - contact.id else selectedContactIds + contact.id
+                        }
                     )
                 }
             }
@@ -457,55 +556,5 @@ fun ContactsScreen(
                 )
             }
         }
-    }
-
-    longPressedContact?.let { contact ->
-        val p2pStrings = com.anongram.app.features.chats.direct.p2p.i18n.DirectP2pI18n.current
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { longPressedContact = null },
-            containerColor = scheme.surface,
-            title = {
-                Text(
-                    text = contact.name,
-                    color = scheme.textPrimary,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(scheme.card)
-                            .clickable {
-                                longPressedContact = null
-                                activeP2pContact = contact
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WifiTethering,
-                            contentDescription = null,
-                            tint = scheme.accent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = p2pStrings.menuStartP2p,
-                            color = scheme.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { longPressedContact = null }) {
-                    Text(p2pStrings.close, color = scheme.accent)
-                }
-            }
-        )
     }
 }
