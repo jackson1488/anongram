@@ -1,5 +1,6 @@
 package com.anongram.app.features.settings.account.ui
 
+import androidx.compose.material.icons.filled.Close
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -132,12 +133,16 @@ fun AccountSettingsScreen(
         mutableStateOf((prefs.getString("handle", null) ?: vaultHandle ?: initialHandle).removePrefix("@"))
     }
     var bio by remember {
-        mutableStateOf(prefs.getString("bio", null) ?: initialBio ?: "")
+        val rawBio = prefs.getString("bio", null) ?: initialBio ?: ""
+        mutableStateOf(if (rawBio == strings.bioLabel || rawBio == "О себе" || rawBio == "Bio") "" else rawBio)
     }
 
-    var bDay by remember { mutableStateOf(prefs.getInt("birthday_day", 0).takeIf { it > 0 }) }
-    var bMonth by remember { mutableStateOf(prefs.getInt("birthday_month", 0).takeIf { it > 0 }) }
-    var bYear by remember { mutableStateOf(prefs.getInt("birthday_year", 0).takeIf { it > 0 }) }
+    val parsedFallbackBd = remember {
+        com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(prefs.getString("birthday", null))
+    }
+    var bDay by remember { mutableStateOf(prefs.getInt("birthday_day", 0).takeIf { it > 0 } ?: parsedFallbackBd?.first) }
+    var bMonth by remember { mutableStateOf(prefs.getInt("birthday_month", 0).takeIf { it > 0 } ?: parsedFallbackBd?.second) }
+    var bYear by remember { mutableStateOf(prefs.getInt("birthday_year", 0).takeIf { it > 0 } ?: parsedFallbackBd?.third) }
 
     var showUsernameEditor by remember { mutableStateOf(false) }
     var showBirthdaySheet by remember { mutableStateOf(false) }
@@ -325,6 +330,17 @@ fun AccountSettingsScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
+                            if (bio.isNotEmpty()) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Default.Close,
+                                    contentDescription = null,
+                                    tint = scheme.textMuted,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .clickable { bio = "" }
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Text(
                                 text = (70 - bio.length).toString(),
                                 color = scheme.textMuted,

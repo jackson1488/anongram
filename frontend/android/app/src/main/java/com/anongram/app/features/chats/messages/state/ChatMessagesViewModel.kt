@@ -85,6 +85,7 @@ class ChatMessagesViewModel(
                 )
             }
             loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                lastAckedIncomingId = lastIn.id
                 com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
             }
             if (initialFirstUnreadId != null) {
@@ -102,10 +103,17 @@ class ChatMessagesViewModel(
                     if (refreshed.any { it.isUnread }) {
                         repository.markAllRead(sessionId)
                     }
+                    val lastIn = refreshed.lastOrNull { it.direction == MessageDirection.INCOMING }
+                    val hasNewIncoming = lastIn != null && lastIn.id != lastAckedIncomingId
                     _uiState.update { s ->
-                        if (s.messages != refreshed) s.copy(messages = refreshed) else s
+                        var next = if (s.messages != refreshed) s.copy(messages = refreshed) else s
+                        if (hasNewIncoming) {
+                            next = next.copy(isPeerTyping = false, peerActivity = null)
+                        }
+                        next
                     }
-                    refreshed.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                    if (hasNewIncoming && lastIn != null) {
+                        lastAckedIncomingId = lastIn.id
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
                     }
                 }
@@ -138,6 +146,9 @@ class ChatMessagesViewModel(
                 if (com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(from, sessionId) &&
                     com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
                 ) {
+                    val toReadIds = _uiState.value.messages
+                        .filter { it.direction == MessageDirection.OUTGOING && (it.status == MessageStatus.SENT || it.status == MessageStatus.SENDING) }
+                        .map { it.id }
                     val updated = _uiState.value.messages.map { m ->
                         if (m.direction == MessageDirection.OUTGOING &&
                             (m.status == MessageStatus.SENT || m.status == MessageStatus.SENDING)
@@ -146,10 +157,8 @@ class ChatMessagesViewModel(
                         } else m
                     }
                     _uiState.update { it.copy(messages = updated) }
-                    updated.forEach { m ->
-                        if (m.direction == MessageDirection.OUTGOING && m.status == MessageStatus.READ) {
-                            repository.updateMessage(sessionId, m)
-                        }
+                    toReadIds.forEach { msgId ->
+                        repository.updateStatus(sessionId, msgId, MessageStatus.READ)
                     }
                 }
             }
@@ -157,6 +166,7 @@ class ChatMessagesViewModel(
     }
 
     private var lastTypingSentMs: Long = 0L
+    private var lastAckedIncomingId: String? = null
 
     fun markVoiceListened(messageId: String) {
         viewModelScope.launch {

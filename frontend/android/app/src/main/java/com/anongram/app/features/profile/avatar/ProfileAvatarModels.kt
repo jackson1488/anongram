@@ -219,7 +219,7 @@ object ProfileAvatarStore {
     }
 
     private fun compressBitmapToAvatarSpec(src: Bitmap): String? = runCatching {
-        val maxDim = 720
+        val maxDim = 512
         val w = src.width.coerceAtLeast(1)
         val h = src.height.coerceAtLeast(1)
         val scale = (maxDim.toFloat() / maxOf(w, h).toFloat()).coerceAtMost(1f)
@@ -227,7 +227,7 @@ object ProfileAvatarStore {
         val dstH = (h * scale).toInt().coerceAtLeast(1)
         val scaled = if (dstW != w || dstH != h) Bitmap.createScaledBitmap(src, dstW, dstH, true) else src
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
         if (scaled !== src) scaled.recycle()
         "img|" + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }.getOrNull()

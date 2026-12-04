@@ -1073,7 +1073,7 @@ fun ProfileScreen(
                             AccountSettingsScreen(
                                 initialDisplayName = displayName,
                                 initialHandle = handle,
-                                initialBio = prefs.getString("bio", null) ?: "",
+                                initialBio = (prefs.getString("bio", null) ?: "").takeIf { it != strings.defaultBio && it != "О себе" && it != "Bio" } ?: "",
                                 onSaveAccount = { newName, newHandle ->
                                     displayName = newName
                                     val cleanH = newHandle.removePrefix("@").trim()
@@ -1538,10 +1538,13 @@ fun ProfileScreen(
 
             // Быстрый 3D-барабан дня рождения из контекстного меню
             if (showQuickBirthdaySheet) {
+                val parsedQuickBd = remember(birthday) {
+                    com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(birthday)
+                }
                 BirthdayWheelSheet(
-                    initialDay = prefs.getInt("birthday_day", 0).takeIf { it > 0 },
-                    initialMonth = prefs.getInt("birthday_month", 0).takeIf { it > 0 },
-                    initialYear = prefs.getInt("birthday_year", 0).takeIf { it > 0 },
+                    initialDay = prefs.getInt("birthday_day", 0).takeIf { it > 0 } ?: parsedQuickBd?.first,
+                    initialMonth = prefs.getInt("birthday_month", 0).takeIf { it > 0 } ?: parsedQuickBd?.second,
+                    initialYear = prefs.getInt("birthday_year", 0).takeIf { it > 0 } ?: parsedQuickBd?.third,
                     onSave = { d, m, y ->
                         val formatted = formatBirthdayWithAge(d, m, y, isRu)
                         prefs.edit()

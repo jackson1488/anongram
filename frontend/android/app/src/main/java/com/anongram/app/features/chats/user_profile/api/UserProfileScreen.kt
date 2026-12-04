@@ -167,57 +167,9 @@ fun UserProfileScreen(
             session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
             else -> session.fingerprint.removePrefix("0x")
         }.trim().lowercase()
-        if (candidatePid.length in 16..64 && candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) {
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.queryPeerPresence(listOf(candidatePid))
-            val myPid = com.anongram.app.features.auth.data.crypto.KeystoreVault(context)
-                .loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-            val remoteMeta = com.anongram.app.features.auth.data.remote.AuthRemoteApi
-                .fetchAccountProfileMeta(context, candidatePid, myPid)
-                .getOrNull()
-            if (remoteMeta != null) {
-                val canonicalPid = remoteMeta.publicId.ifBlank { candidatePid }
-                com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
-                    publicId = canonicalPid,
-                    masterVkHex = remoteMeta.masterVkHex,
-                    displayName = remoteMeta.displayName,
-                    handle = remoteMeta.handle,
-                    bio = remoteMeta.bio,
-                    birthday = remoteMeta.birthday,
-                    avatarSpec = remoteMeta.avatarSpec,
-                    online = remoteMeta.online,
-                    lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
-                    hideLastSeen = remoteMeta.hideLastSeen,
-                    hideAvatar = remoteMeta.hideAvatar,
-                    hideBio = remoteMeta.hideBio,
-                    hideBirthday = remoteMeta.hideBirthday,
-                    allowVoice = remoteMeta.allowVoice,
-                    allowVideo = remoteMeta.allowVideo,
-                    allowCalls = remoteMeta.allowCalls,
-                    allowTyping = remoteMeta.allowTyping,
-                    isBlockedByPeer = remoteMeta.blocked
-                )
-                val normalized = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.ifBlank { null }
-                if (normalized != session.avatarUri) {
-                    com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerAvatar(canonicalPid, normalized, remoteMeta.masterVkHex)
-                    com.anongram.app.features.contacts.data.InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, normalized)
-                }
-                val bestTitle = remoteMeta.displayName.takeIf { it.isNotBlank() }
-                    ?: remoteMeta.handle.removePrefix("@").takeIf { it.isNotBlank() }
-                if (bestTitle != null) {
-                    com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
-                }
-                com.anongram.app.features.contacts.data.InMemoryContactRepository.updateHandleByPublicId(canonicalPid, remoteMeta.handle)
-                if (remoteMeta.profileAppearanceJson.isNotBlank()) {
-                    com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
-                        canonicalPid,
-                        remoteMeta.profileAppearanceJson
-                    )
-                    com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
-                        "dm_$canonicalPid",
-                        remoteMeta.profileAppearanceJson
-                    )
-                }
-            }
+        while (true) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.refreshSinglePeerProfileFromServer(context, candidatePid)
+            kotlinx.coroutines.delay(4500L)
         }
     }
     val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()

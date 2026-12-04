@@ -1,5 +1,6 @@
 package com.anongram.app.features.settings.account.ui.components
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -219,6 +220,8 @@ private fun WheelColumn(
 ) {
     val scheme = LocalAnonGramScheme.current
     val itemHeight = 42.dp
+    val itemHeightPx = with(androidx.compose.ui.platform.LocalDensity.current) { itemHeight.toPx() }
+    val wheelScope = androidx.compose.runtime.rememberCoroutineScope()
     val safeSize = items.size.coerceAtLeast(1)
     val startBase = remember(safeSize) {
         val mid = Int.MAX_VALUE / 2
@@ -230,11 +233,15 @@ private fun WheelColumn(
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = startIndex)
     val flingBehavior = rememberSnapFlingBehavior(lazyListState = listState)
 
-    val centerVirtualIndex by remember {
+    LaunchedEffect(startIndex) {
+        listState.scrollToItem(startIndex)
+    }
+
+    val centerVirtualIndex by remember(itemHeightPx) {
         derivedStateOf {
             val first = listState.firstVisibleItemIndex
             val offset = listState.firstVisibleItemScrollOffset
-            if (offset > 45) first + 1 else first
+            if (offset > (itemHeightPx / 2f)) first + 1 else first
         }
     }
 
@@ -270,6 +277,12 @@ private fun WheelColumn(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(itemHeight)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        wheelScope.launch { listState.animateScrollToItem(virtualIdx) }
+                    }
                     .graphicsLayer {
                         this.alpha = alpha
                         this.scaleX = scale
@@ -315,4 +328,36 @@ fun formatBirthdayWithAge(day: Int, month: Int, year: Int, isRu: Boolean): Strin
     } else {
         "$dayStr $mName $year"
     }
+}
+
+fun parseBirthdayParts(raw: String?): Triple<Int, Int, Int>? {
+    val text = raw?.trim().orEmpty()
+    if (text.isBlank()) return null
+    val dotMatch = Regex("""(\d{1,2})\.(\d{1,2})\.(\d{4})""").find(text)
+    if (dotMatch != null) {
+        val d = dotMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 31) ?: return null
+        val m = dotMatch.groupValues[2].toIntOrNull()?.coerceIn(1, 12) ?: return null
+        val y = dotMatch.groupValues[3].toIntOrNull()?.coerceIn(1800, 2100) ?: return null
+        return Triple(d, m, y)
+    }
+    val textMatch = Regex("""(\d{1,2})\s+([A-Za-zА-Яа-яЁё.]+)\s+(\d{4})""").find(text) ?: return null
+    val d = textMatch.groupValues[1].toIntOrNull()?.coerceIn(1, 31) ?: return null
+    val mToken = textMatch.groupValues[2].lowercase().trimEnd('.')
+    val y = textMatch.groupValues[3].toIntOrNull()?.coerceIn(1800, 2100) ?: return null
+    val monthIdx = when {
+        mToken.startsWith("янв") || mToken.startsWith("jan") -> 1
+        mToken.startsWith("фев") || mToken.startsWith("feb") -> 2
+        mToken.startsWith("мар") || mToken.startsWith("mar") -> 3
+        mToken.startsWith("апр") || mToken.startsWith("apr") -> 4
+        mToken.startsWith("мая") || mToken.startsWith("май") || mToken.startsWith("may") -> 5
+        mToken.startsWith("июн") || mToken.startsWith("jun") -> 6
+        mToken.startsWith("июл") || mToken.startsWith("jul") -> 7
+        mToken.startsWith("авг") || mToken.startsWith("aug") -> 8
+        mToken.startsWith("сен") || mToken.startsWith("sep") -> 9
+        mToken.startsWith("окт") || mToken.startsWith("oct") -> 10
+        mToken.startsWith("ноя") || mToken.startsWith("nov") -> 11
+        mToken.startsWith("дек") || mToken.startsWith("dec") -> 12
+        else -> return null
+    }
+    return Triple(d, monthIdx, y)
 }

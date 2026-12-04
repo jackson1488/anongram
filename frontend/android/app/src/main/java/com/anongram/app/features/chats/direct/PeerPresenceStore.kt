@@ -171,6 +171,8 @@ object PeerPresenceStore {
         val updated = prev.copy(
             publicId = pid.ifBlank { prev.publicId },
             masterVkHex = vk.ifBlank { prev.masterVkHex },
+            displayName = if (blocked) "" else prev.displayName,
+            handle = if (blocked) "" else prev.handle,
             isOnline = if (effHideLs) false else prev.isOnline,
             lastActiveMs = if (effHideLs) 0L else prev.lastActiveMs,
             peerHidesLastSeen = effHideLs,
@@ -233,8 +235,8 @@ object PeerPresenceStore {
         val updated = prev.copy(
             publicId = canonical.ifBlank { prev.publicId },
             masterVkHex = vk.ifBlank { prev.masterVkHex },
-            displayName = displayName?.trim()?.takeIf { !it.equals("null", true) } ?: prev.displayName,
-            handle = cleanHandle ?: prev.handle,
+            displayName = if (blocked) "" else (displayName?.trim()?.takeIf { !it.equals("null", true) } ?: prev.displayName),
+            handle = if (blocked) "" else (cleanHandle ?: prev.handle),
             bio = if (hBio) "" else (bio?.trim()?.takeIf { !it.equals("null", true) } ?: prev.bio),
             birthday = if (hBd) "" else (birthday?.trim()?.takeIf { !it.equals("null", true) } ?: prev.birthday),
             avatarSpec = if (hAv) "" else (avatarSpec?.trim()?.takeIf { !it.equals("null", true) } ?: prev.avatarSpec),

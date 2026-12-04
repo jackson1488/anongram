@@ -152,14 +152,16 @@ internal fun ChatTopBar(
                 // 3) Не сохранён в контакты -> живое displayName (или @username без @) с сервера
                 val displayTitle = when {
                     isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+                    remotePeer.isBlockedByPeer && savedContact == null -> session.fingerprint.ifBlank { session.id.removePrefix("dm_") }
                     savedContact != null && savedContact.name.isNotBlank() -> savedContact.name
                     remotePeer.displayName.isNotBlank() -> remotePeer.displayName
                     remotePeer.handle.isNotBlank() -> remotePeer.handle.removePrefix("@")
                     else -> session.title
                 }
                 val effectiveAvatarUri = when {
-                    remotePeer.peerHidesAvatar -> null
+                    isPeerDeleted || remotePeer.peerHidesAvatar -> null
                     remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
+                    remotePeer.publicId.isNotBlank() -> null
                     else -> session.avatarUri
                 }
                 if (isPeerDeleted) {

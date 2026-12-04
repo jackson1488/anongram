@@ -1403,8 +1403,8 @@ pub async fn get_account_avatar(
             Ok(Json(json!({
                 "publicId": r.public_id,
                 "masterVkHex": r.master_vk_hex,
-                "displayName": r.display_name,
-                "handle": r.handle,
+                "displayName": if is_blocked { "" } else { r.display_name.as_str() },
+                "handle": if is_blocked { "" } else { r.handle.as_deref().unwrap_or("") },
                 "bio": if hide_b { "" } else { r.bio.as_str() },
                 "birthday": if hide_bd { "" } else { r.birthday.as_str() },
                 "avatarSpec": if hide_av { "" } else { r.avatar_spec.as_str() },

@@ -168,6 +168,17 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(session.id, session.fingerprint) {
+        val rawPid = when {
+            session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
+            else -> session.fingerprint.removePrefix("0x")
+        }
+        while (true) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.refreshSinglePeerProfileFromServer(context, rawPid)
+            kotlinx.coroutines.delay(4500L)
+        }
+    }
+
     LaunchedEffect(state.isSearchOpen, state.searchQuery) {
         if (!state.isSearchOpen || state.searchQuery.isBlank()) {
             isSearchListMode = false

@@ -382,6 +382,54 @@ object MultiDeviceChatSyncManager {
         ids.forEach { publishPeerAclForPeer(appCtx, it) }
     }
 
+    suspend fun refreshSinglePeerProfileFromServer(context: Context, rawPeerId: String) {
+        val candidatePid = rawPeerId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+        if (candidatePid.length !in 16..64 || !candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) return
+        val appCtx = context.applicationContext
+        val myPid = KeystoreVault(appCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+        if (candidatePid == myPid) return
+        queryPeerPresence(listOf(candidatePid))
+        val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(appCtx, candidatePid, myPid).getOrNull() ?: return
+        val canonicalPid = remoteMeta.publicId.ifBlank { candidatePid }
+        com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+            publicId = canonicalPid,
+            masterVkHex = remoteMeta.masterVkHex,
+            displayName = remoteMeta.displayName,
+            handle = remoteMeta.handle,
+            bio = remoteMeta.bio,
+            birthday = remoteMeta.birthday,
+            avatarSpec = remoteMeta.avatarSpec,
+            online = remoteMeta.online,
+            lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
+            hideLastSeen = remoteMeta.hideLastSeen,
+            hideAvatar = remoteMeta.hideAvatar,
+            hideBio = remoteMeta.hideBio,
+            hideBirthday = remoteMeta.hideBirthday,
+            allowVoice = remoteMeta.allowVoice,
+            allowVideo = remoteMeta.allowVideo,
+            allowCalls = remoteMeta.allowCalls,
+            allowTyping = remoteMeta.allowTyping,
+            isBlockedByPeer = remoteMeta.blocked
+        )
+        val spec = if (remoteMeta.hideAvatar || remoteMeta.blocked) null else remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+        InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, spec)
+        InMemoryContactRepository.updateHandleByPublicId(canonicalPid, if (remoteMeta.blocked) "" else remoteMeta.handle)
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            ChatsDbDao.updatePeerAvatar(canonicalPid, spec, remoteMeta.masterVkHex)
+            if (!remoteMeta.blocked) {
+                val bestTitle = remoteMeta.displayName.takeIf { it.isNotBlank() }
+                    ?: remoteMeta.handle.removePrefix("@").takeIf { it.isNotBlank() }
+                if (bestTitle != null) {
+                    ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
+                }
+            }
+        }
+        if (remoteMeta.profileAppearanceJson.isNotBlank()) {
+            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(canonicalPid, remoteMeta.profileAppearanceJson)
+            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$canonicalPid", remoteMeta.profileAppearanceJson)
+        }
+    }
+
     fun queryPeerPresence(peerIds: Collection<String>) {
         val client = clientRef.get() ?: return
         val clean = peerIds.map {
@@ -1253,7 +1301,6 @@ object MultiDeviceChatSyncManager {
             val hideAvatar = envelope.optBoolean("hideAvatar", false)
             val rawSpec = envelope.optString("avatarSpec", "").trim()
             val isClearedOrHidden = hideAvatar || rawSpec.isBlank() || rawSpec.equals("null", true)
-            if (!isClearedOrHidden && !AutoDownloadPreferences.state.value.autoDownloadAvatars) return
             val spec = if (isClearedOrHidden) null else rawSpec
             com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
                 publicId = pid,
