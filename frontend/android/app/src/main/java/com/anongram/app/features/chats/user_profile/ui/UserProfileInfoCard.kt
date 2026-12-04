@@ -44,6 +44,7 @@ internal fun UserProfileInfoCard(
     securityLabel: String,
     strings: UserProfileStrings,
     onOpenQr: () -> Unit,
+    onOpenEncryption: (() -> Unit)? = null,
     onShowBanner: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -91,10 +92,17 @@ internal fun UserProfileInfoCard(
             .border(0.6.dp, scheme.islandBorder, shape)
     ) {
         rows.forEachIndexed { idx, (value, label, hasQr) ->
+            val isEncryptionRow = label == strings.labelEncryption && onOpenEncryption != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { copyText(value) }
+                    .clickable {
+                        if (isEncryptionRow) {
+                            onOpenEncryption?.invoke()
+                        } else {
+                            copyText(value)
+                        }
+                    }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

@@ -122,12 +122,13 @@ fun ChatScreen(
     var isFullEditorOpen by remember { mutableStateOf(false) }
     var isUserProfileOpen by remember { mutableStateOf(false) }
     var isChatThemeSheetOpen by remember { mutableStateOf(false) }
+    var isDirectP2pOpen by remember { mutableStateOf(false) }
     LaunchedEffect(session.id) {
         com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
         viewModel.refreshMessages()
     }
-    LaunchedEffect(isUserProfileOpen, viewingMediaMessage) {
-        onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null)
+    LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen) {
+        onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null || isDirectP2pOpen)
     }
     var fullTextMessageModal by remember { mutableStateOf<ChatMessage?>(null) }
     var actionMenuAnchorTopY by remember { mutableFloatStateOf(0f) }
@@ -561,6 +562,7 @@ fun ChatScreen(
                 audioController.openSheet()
             },
             onOpenProfile = { isUserProfileOpen = true },
+            onOpenDirectP2p = { isDirectP2pOpen = true },
             modifier = Modifier
                 .zIndex(1f)
                 .align(Alignment.TopCenter)
@@ -776,6 +778,28 @@ fun ChatScreen(
                     com.anongram.app.core.theme.PerChatThemeStore.clearChatTheme(context, session.id)
                 },
                 onDone = { isChatThemeSheetOpen = false }
+            )
+        }
+
+        // Отдельный полноэкранный Direct P2P-чат (открывается снизу-вверх, закрывается сверху-вниз)
+        AnimatedVisibility(
+            visible = isDirectP2pOpen,
+            enter = slideInVertically(
+                initialOffsetY = { it },
+                animationSpec = tween(260)
+            ) + fadeIn(tween(180)),
+            exit = slideOutVertically(
+                targetOffsetY = { it },
+                animationSpec = tween(220)
+            ) + fadeOut(tween(150)),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(45f)
+        ) {
+            com.anongram.app.features.chats.direct.p2p.ui.DirectP2pOverlayScreen(
+                peerPublicId = session.id,
+                peerName = session.title,
+                onClose = { isDirectP2pOpen = false }
             )
         }
     }

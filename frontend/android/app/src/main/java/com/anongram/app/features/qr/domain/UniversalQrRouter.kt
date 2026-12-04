@@ -31,6 +31,18 @@ sealed interface QrScanPayload {
         val avatarSpec: String? = null
     ) : QrScanPayload
 
+    data class EncryptionVerify(
+        val publicIdHex: String,
+        val safetyNumber60: String
+    ) : QrScanPayload
+
+    data class DirectP2pOffer(
+        val publicIdHex: String,
+        val host: String,
+        val port: Int,
+        val token: String = ""
+    ) : QrScanPayload
+
     data class Unsupported(val rawText: String) : QrScanPayload
 }
 
@@ -94,10 +106,36 @@ object UniversalQrRouter {
             return QrScanPayload.DeviceLink(it)
         }
 
-        // 2. Contact / User URI: anongram://user?... or anongram://contact?... or https://anongram.../u/...
+        // 2. Contact / Verify / Direct P2P URI
         val uri = runCatching { URI(trimmed) }.getOrNull()
         if (uri != null && uri.scheme.equals("anongram", ignoreCase = true)) {
             val host = uri.host.orEmpty().lowercase()
+            if (host == "verify" || host == "e2ee") {
+                val params = parseQueryParams(uri.rawQuery)
+                val pid = (params["pk"] ?: params["id"] ?: params["pid"]).orEmpty().trim().lowercase()
+                val sn = (params["sn"] ?: params["code"] ?: params["fp"]).orEmpty().filter { it.isDigit() }
+                if (sn.isNotBlank()) {
+                    return QrScanPayload.EncryptionVerify(
+                        publicIdHex = pid,
+                        safetyNumber60 = sn
+                    )
+                }
+            }
+            if (host == "direct-p2p" || host == "p2p") {
+                val params = parseQueryParams(uri.rawQuery)
+                val pid = (params["pk"] ?: params["id"] ?: params["pid"]).orEmpty().trim().lowercase()
+                val ip = (params["ip"] ?: params["host"]).orEmpty().trim()
+                val port = (params["port"] ?: params["p"])?.toIntOrNull() ?: 0
+                val tok = (params["tok"] ?: params["token"]).orEmpty().trim()
+                if (ip.isNotBlank() && port in 1..65535) {
+                    return QrScanPayload.DirectP2pOffer(
+                        publicIdHex = pid,
+                        host = ip,
+                        port = port,
+                        token = tok
+                    )
+                }
+            }
             if (host == "user" || host == "contact" || host == "u" || host == "id") {
                 val params = parseQueryParams(uri.rawQuery)
                 val pid = (params["pk"] ?: params["id"] ?: params["publicid"] ?: params["public_id"] ?: params["pid"])
@@ -143,6 +181,12 @@ object UniversalQrRouter {
             when (val parsed = parse(rawQr)) {
                 is QrScanPayload.DeviceLink -> resolveDeviceLink(context, parsed.parsed)
                 is QrScanPayload.ContactUser -> resolveContactUser(context, parsed)
+                is QrScanPayload.EncryptionVerify -> ResolvedQrTarget.Error(
+                    "QR проверки шифрования (${parsed.safetyNumber60.take(10)}…) — откройте «Проверка шифрования» в чате или профиле."
+                )
+                is QrScanPayload.DirectP2pOffer -> ResolvedQrTarget.Error(
+                    "QR подключения Direct P2P (${parsed.host}:${parsed.port}) — откройте Direct P2P в чате."
+                )
                 is QrScanPayload.Unsupported -> ResolvedQrTarget.Error(
                     "Неизвестный формат QR-кода: ${parsed.rawText.take(64)}"
                 )

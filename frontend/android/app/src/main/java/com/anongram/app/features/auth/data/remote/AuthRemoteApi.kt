@@ -511,6 +511,14 @@ object AuthRemoteApi {
         meta.avatarSpec to meta.updatedAt
     }
 
+    suspend fun fetchKeyProof(
+        context: Context,
+        publicId: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val cleanId = publicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        getJson(context, "/api/v1/account/${urlEncode(cleanId)}/key-proof")
+    }
+
     suspend fun publishAccountAvatar(
         context: Context,
         publicId: String,

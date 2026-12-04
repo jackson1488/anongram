@@ -2,6 +2,7 @@ package com.anongram.app.features.chats.ui.components
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
@@ -706,10 +707,18 @@ private fun ChatMessageActionAndSettingsOverlays(
     }
 
     if (state.isKeyCheckOpen) {
-        KeyVerificationDialog(
-            peerName = session.title,
-            onDismiss = viewModel::closeKeyCheck
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(35f)
+        ) {
+            com.anongram.app.features.chats.direct.verification.ui.EncryptionVerificationScreen(
+                peerPublicId = session.id,
+                peerName = session.title,
+                peerFingerprintFallback = session.fingerprint,
+                onBack = viewModel::closeKeyCheck
+            )
+        }
     }
 
     if (isWallpaperOpen) {

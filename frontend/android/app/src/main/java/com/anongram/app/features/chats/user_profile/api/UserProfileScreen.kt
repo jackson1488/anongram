@@ -207,6 +207,7 @@ fun UserProfileScreen(
     var isShareContactPickerOpen by remember { mutableStateOf(false) }
     var isQrOverlayOpen by remember { mutableStateOf(false) }
     var isQrScannerOpen by remember { mutableStateOf(false) }
+    var isEncryptionVerificationOpen by remember { mutableStateOf(false) }
     var isMutedLocal by remember(session.id, session.isMuted) { mutableStateOf(session.isMuted) }
     var isSoundMutedLocal by remember(session.id) { mutableStateOf(false) }
     val savedContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
@@ -261,7 +262,7 @@ fun UserProfileScreen(
     }
 
     val hasInnerModal = isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
-        isQrOverlayOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
+        isQrOverlayOpen || isEncryptionVerificationOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
         isNewContactSheetOpen || isShareContactPickerOpen
 
     LaunchedEffect(hasInnerModal) {
@@ -272,6 +273,7 @@ fun UserProfileScreen(
         when {
             isAvatarFullscreenOpen -> isAvatarFullscreenOpen = false
             selectedKeys.isNotEmpty() -> selectedKeys = emptySet()
+            isEncryptionVerificationOpen -> isEncryptionVerificationOpen = false
             isShareContactPickerOpen -> isShareContactPickerOpen = false
             isNewContactSheetOpen -> isNewContactSheetOpen = false
             isMuteMenuOpen -> isMuteMenuOpen = false
@@ -405,6 +407,7 @@ fun UserProfileScreen(
                             securityLabel = session.securityLabel,
                             strings = strings,
                             onOpenQr = { isQrOverlayOpen = true },
+                            onOpenEncryption = { isEncryptionVerificationOpen = true },
                             onShowBanner = { showBanner(Icons.Outlined.ContentCopy, it) }
                         )
                     }
@@ -836,6 +839,9 @@ fun UserProfileScreen(
                         onRestrictCopying = {
                             showBanner(Icons.Outlined.ContentCopy, strings.restrictCopyToast)
                         },
+                        onOpenEncryptionVerification = {
+                            isEncryptionVerificationOpen = true
+                        },
                         onReport = {
                             showBanner(Icons.Outlined.Report, strings.reportToast)
                         }
@@ -890,6 +896,21 @@ fun UserProfileScreen(
                     com.anongram.app.features.chats.ui.components.NotificationsSettingsDialog(
                         peerName = session.title,
                         onDismiss = { isNotificationSettingsOpen = false }
+                    )
+                }
+            }
+
+            if (isEncryptionVerificationOpen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(45f)
+                ) {
+                    com.anongram.app.features.chats.direct.verification.ui.EncryptionVerificationScreen(
+                        peerPublicId = session.id,
+                        peerName = session.title,
+                        peerFingerprintFallback = session.fingerprint,
+                        onBack = { isEncryptionVerificationOpen = false }
                     )
                 }
             }

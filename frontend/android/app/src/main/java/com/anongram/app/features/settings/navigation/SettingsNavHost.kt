@@ -431,7 +431,8 @@ fun SettingsNavHost(
             SettingsRoute.Privacy -> {
                 PrivacySecuritySettingsScreen(
                     publicKeyHex = publicKeyHex,
-                    onBack = popBack
+                    onBack = popBack,
+                    onInnerScreenActiveChange = { active -> hasInnerSubScreen = active }
                 )
             }
 

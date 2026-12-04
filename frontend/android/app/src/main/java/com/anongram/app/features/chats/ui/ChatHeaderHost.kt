@@ -66,6 +66,7 @@ internal fun ChatFloatingTopHeader(
     onStartForward: (List<String>) -> Unit,
     onOpenMusicSheet: () -> Unit,
     onOpenProfile: () -> Unit = {},
+    onOpenDirectP2p: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -198,7 +199,8 @@ internal fun ChatFloatingTopHeader(
                         onBack()
                     },
                     onOpenNotifications = viewModel::openNotifications,
-                    onOpenProfile = onOpenProfile
+                    onOpenProfile = onOpenProfile,
+                    onOpenDirectP2p = onOpenDirectP2p
                 )
             }
         }

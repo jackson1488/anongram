@@ -279,6 +279,23 @@ internal fun ChatListItemCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (session.id.startsWith("p2p_", ignoreCase = true)) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(scheme.accent.copy(alpha = 0.16f))
+                                    .border(0.6.dp, scheme.accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = "P2P",
+                                    color = scheme.accent,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         val transferState by com.anongram.app.features.transfer.TransferProgressRegistry.state.collectAsState()
                         if (transferState.isChatSyncing(session.id)) {
                             Spacer(modifier = Modifier.width(6.dp))

@@ -26,7 +26,7 @@ import java.io.File
 object AnonGramEncryptedDb {
 
     private const val DB_NAME = "anongram.db"
-    private const val DB_VERSION = 2
+    private const val DB_VERSION = 3
 
     @Volatile
     var activeAccountScope: String = "default"
@@ -100,7 +100,10 @@ object AnonGramEncryptedDb {
         MediaIndexSchema,
         ProfileSchema,
         AuthContactsSchema,
-        com.anongram.app.core.db.schema.ai.AiSchema
+        com.anongram.app.core.db.schema.ai.AiSchema,
+        com.anongram.app.core.db.schema.privacy.PrivacySchema,
+        com.anongram.app.core.db.schema.verification.VerificationSchema,
+        com.anongram.app.core.db.schema.p2p.P2pSchema
     )
 
     @Synchronized

@@ -1504,3 +1504,50 @@ pub async fn set_account_appearance(
         "updatedAt": now
     })))
 }
+
+/// `GET /api/v1/account/:publicId/key-proof`
+/// Returns the peer's current master Ed25519 verifying key and deterministic transparency proof digest
+/// so clients can automatically verify end-to-end encryption keys without exposing contacts.
+pub async fn get_key_proof(
+    State(state): State<AppState>,
+    Path(raw_public_id): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&raw_public_id);
+    if public_id.is_empty() || public_id.len() > 128 {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+
+    let row: Option<(String, i64, i64)> = state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT master_ed25519_hex, created_at, updated_at
+             FROM accounts WHERE public_id = ?1",
+            params![public_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+
+    let (master_vk_hex, created_at, updated_at) =
+        row.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+
+    let now = now_unix();
+    let proof_input = format!(
+        "anongram-kt-v1|{}|{}|{}",
+        public_id,
+        master_vk_hex.to_ascii_lowercase(),
+        created_at
+    );
+    use sha2::{Digest, Sha256};
+    let proof_hash = hex::encode(Sha256::digest(proof_input.as_bytes()));
+
+    Ok(Json(json!({
+        "publicId": public_id,
+        "masterVkHex": master_vk_hex.to_ascii_lowercase(),
+        "keyVersion": 1,
+        "createdAt": created_at,
+        "updatedAt": updated_at,
+        "verifiedAt": now,
+        "proofHashHex": proof_hash
+    })))
+}

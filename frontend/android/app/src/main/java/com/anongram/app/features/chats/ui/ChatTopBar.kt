@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.WifiTethering
 import com.anongram.app.features.chats.ui.components.MuteDurationCustomBottomSheet
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -89,6 +90,7 @@ internal fun ChatTopBar(
     onDeleteChat: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenProfile: () -> Unit = {},
+    onOpenDirectP2p: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -192,6 +194,14 @@ internal fun ChatTopBar(
                         }
                     }
                 }
+                if (session is com.anongram.app.features.chats.direct.DirectChatSession) {
+                    Spacer(modifier = Modifier.width(6.dp))
+                    com.anongram.app.features.chats.direct.verification.ui.E2eeAnimatedBadge(
+                        onClick = onOpenKeyCheck,
+                        size = 34.dp,
+                        playKey = session.id
+                    )
+                }
             }
         }
 
@@ -201,6 +211,14 @@ internal fun ChatTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 4.dp)
             ) {
+                if (session is com.anongram.app.features.chats.direct.DirectChatSession) {
+                    CompactIconButton(
+                        icon = Icons.Outlined.WifiTethering,
+                        description = "Direct P2P",
+                        tint = scheme.accent,
+                        onClick = onOpenDirectP2p
+                    )
+                }
                 CompactIconButton(
                     painter = painterResource(id = R.drawable.ic_phone),
                     description = "Аудиозвонок",

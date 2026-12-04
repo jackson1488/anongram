@@ -70,6 +70,7 @@ internal fun UserProfileOverflowMenu(
     onEditContact: () -> Unit,
     onDeleteContact: () -> Unit,
     onRestrictCopying: () -> Unit,
+    onOpenEncryptionVerification: () -> Unit = {},
     onReport: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -107,6 +108,14 @@ internal fun UserProfileOverflowMenu(
                     )
                 }
             } else {
+                MenuRowItem(
+                    icon = Icons.Outlined.Lock,
+                    label = com.anongram.app.features.chats.direct.verification.i18n.VerificationI18n.current.menuVerifyEncryption,
+                    onClick = {
+                        onDismiss()
+                        onOpenEncryptionVerification()
+                    }
+                )
                 MenuRowItem(
                     icon = Icons.Outlined.Timer,
                     label = strings.menuAutoDelete,
