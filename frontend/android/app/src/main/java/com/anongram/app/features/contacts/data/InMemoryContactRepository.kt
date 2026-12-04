@@ -147,6 +147,7 @@ class InMemoryContactRepository : ContactRepository {
                 for (i in sharedContacts.indices) {
                     val c = sharedContacts[i]
                     if (c.publicIdHex.trim().removePrefix("0x").equals(cleanPid, ignoreCase = true) ||
+                        c.fingerprint.trim().removePrefix("0x").equals(cleanPid, ignoreCase = true) ||
                         c.id.trim().removePrefix("dm_").equals(cleanPid, ignoreCase = true)
                     ) {
                         if (c.handle != normalized) {

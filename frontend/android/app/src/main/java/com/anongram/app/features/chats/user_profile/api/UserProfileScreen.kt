@@ -952,8 +952,13 @@ fun UserProfileScreen(
                         .fillMaxSize()
                         .zIndex(40f)
                 ) {
+                    val qrHandle = if (remotePeerState.publicId.isNotBlank()) {
+                        if (remotePeerState.isBlockedByPeer) "" else remotePeerState.handle
+                    } else {
+                        realUsername.orEmpty()
+                    }
                     MyQrCodeScreen(
-                        handle = realUsername.orEmpty(),
+                        handle = qrHandle,
                         publicKeyHex = session.fingerprint,
                         onClose = { isQrOverlayOpen = false },
                         onOpenScanner = { isQrScannerOpen = true }

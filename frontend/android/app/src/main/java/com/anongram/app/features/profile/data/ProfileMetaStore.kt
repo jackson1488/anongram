@@ -26,6 +26,9 @@ object ProfileMetaStore {
     @Volatile
     private var appContext: Context? = null
 
+    @Volatile
+    private var dbMigrated = false
+
     init {
         ioScope.launch {
             var wasUnlocked = false
@@ -35,6 +38,7 @@ object ProfileMetaStore {
                     appContext?.let { syncAndMigrate(it) }
                 } else if (wasUnlocked) {
                     wasUnlocked = false
+                    dbMigrated = false
                     _profileFlow.value = null
                 }
             }
@@ -61,7 +65,7 @@ object ProfileMetaStore {
                 )
             }
         }
-        if (AnonGramEncryptedDb.isUnlocked()) {
+        if (AnonGramEncryptedDb.isUnlocked() && !dbMigrated) {
             ioScope.launch { syncAndMigrate(context.applicationContext) }
         }
     }
@@ -103,6 +107,7 @@ object ProfileMetaStore {
     }
 
     private fun syncAndMigrate(context: Context) {
+        if (dbMigrated) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val fromDb = UserProfileDao.get("self")
         val legacyName = prefs.getString("display_name", null)
@@ -132,5 +137,6 @@ object ProfileMetaStore {
                 putString("birthday", fromDb.birthday)
             }.apply()
         }
+        dbMigrated = true
     }
 }

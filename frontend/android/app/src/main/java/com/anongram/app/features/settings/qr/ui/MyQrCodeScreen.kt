@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Share
@@ -98,6 +99,7 @@ fun MyQrCodeScreen(
     onOpenScanner: () -> Unit
 ) {
     val context = LocalContext.current
+    val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val strings = remember(currentLanguage) { QrI18n.forLanguage(currentLanguage) }
 
@@ -148,11 +150,23 @@ fun MyQrCodeScreen(
     // Загрузка сохранённого пользователем цвета из хранилища (не сбрасывается при перезаходе)
     var selectedTheme by remember { mutableStateOf<QrThemeItem>(QrThemePalette.getSavedTheme(context)) }
 
-    // По умолчанию палитра скрыта!
+    // По умолчанию палитра скрыта! (На чужом QR палитры вообще нет)
     var isPaletteVisible by remember { mutableStateOf(false) }
 
+    val activeGradient = if (isOwnQr) {
+        selectedTheme.gradient
+    } else {
+        listOf(
+            scheme.surface,
+            scheme.background,
+            scheme.accent.copy(alpha = 0.24f)
+        )
+    }
+    val activeQrColor = if (isOwnQr) selectedTheme.color else scheme.accent
+    val pillForeground = if (isOwnQr) Color.White else scheme.textPrimary
+
     // При системном жесте "Назад" — закрываем палитру, не выходя из экрана
-    BackHandler(enabled = isPaletteVisible) {
+    BackHandler(enabled = isOwnQr && isPaletteVisible) {
         isPaletteVisible = false
     }
 
@@ -204,7 +218,7 @@ fun MyQrCodeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .hazeSource(state = hazeState)
-                .background(brush = Brush.verticalGradient(selectedTheme.gradient))
+                .background(brush = Brush.verticalGradient(activeGradient))
         )
 
         Column(
@@ -286,13 +300,13 @@ fun MyQrCodeScreen(
                         handleText = if (cleanHandle.isNotBlank()) "@$cleanHandle" else "",
                         publicKeyHex = publicKeyHex,
                         qrPayload = qrPayload,
-                        qrColor = selectedTheme.color,
+                        qrColor = activeQrColor,
                         onClick = { isFullscreenQr = true },
                         modifier = Modifier.scale(cardScale)
                     )
                 }
 
-                // 3. Нижняя панель действий (iPhone Glass): Поделиться, Кисточка (по центру), Скачать
+                // 3. Нижняя панель действий (iPhone Glass): для чужого QR — без палитры (только Поделиться, Копировать PK, Скачать)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -301,7 +315,7 @@ fun MyQrCodeScreen(
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = if (isOwnQr) Arrangement.SpaceBetween else Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 1. Кнопка «Поделиться» (ТОЛЬКО ЧИСТЫЙ PNG-ФАЙЛ БЕЗ ТЕКСТА)
@@ -313,8 +327,8 @@ fun MyQrCodeScreen(
                                 QrImageRenderer.shareQrImage(
                                     context = context,
                                     handle = cleanHandle,
-                                    qrColor = selectedTheme.color,
-                                    gradientColors = selectedTheme.gradient,
+                                    qrColor = activeQrColor,
+                                    gradientColors = activeGradient,
                                     qrPayload = qrPayload,
                                     chooserTitle = strings.shareChooserTitle
                                 )
@@ -324,27 +338,50 @@ fun MyQrCodeScreen(
                             Icon(
                                 imageVector = Icons.Default.Share,
                                 contentDescription = strings.shareQrDescription,
-                                tint = Color.White,
+                                tint = pillForeground,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
 
-                        // 2. В ЦЕНТРЕ — ЕДИНАЯ КНОПКА «КИСТОЧКА» (открытие палитры)
-                        Box(
-                            modifier = Modifier
-                                .size(52.dp)
-                                .qrGlassPill(CircleShape)
-                                .clickable {
-                                    isPaletteVisible = true
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Brush,
-                                contentDescription = strings.changeStyle,
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
+                        if (isOwnQr) {
+                            // 2. В ЦЕНТРЕ — ЕДИНАЯ КНОПКА «КИСТОЧКА» (открытие палитры, только для своего QR)
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .qrGlassPill(CircleShape)
+                                    .clickable {
+                                        isPaletteVisible = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Brush,
+                                    contentDescription = strings.changeStyle,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                        } else {
+                            // Для чужого QR — копирование ключа/юзернейма без палитры
+                            Box(
+                                modifier = Modifier
+                                    .size(52.dp)
+                                    .qrGlassPill(CircleShape)
+                                    .clickable {
+                                        val copyVal = if (cleanHandle.isNotBlank()) "@$cleanHandle" else effectivePublicId
+                                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cm.setPrimaryClip(android.content.ClipData.newPlainText("AnonGram", copyVal))
+                                        Toast.makeText(context, copyVal, Toast.LENGTH_SHORT).show()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Default.ContentCopy,
+                                    contentDescription = null,
+                                    tint = pillForeground,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
 
                         // 3. Кнопка «Скачать» (сохранение HD PNG в Галерею)
@@ -356,8 +393,8 @@ fun MyQrCodeScreen(
                                 val saved = QrImageRenderer.saveQrImageToGallery(
                                     context = context,
                                     handle = cleanHandle,
-                                    qrColor = selectedTheme.color,
-                                    gradientColors = selectedTheme.gradient,
+                                    qrColor = activeQrColor,
+                                    gradientColors = activeGradient,
                                     qrPayload = qrPayload
                                 )
                                 val message = if (saved) {
@@ -372,7 +409,7 @@ fun MyQrCodeScreen(
                             Icon(
                                 imageVector = Icons.Default.Download,
                                 contentDescription = strings.downloadQrDescription,
-                                tint = Color.White,
+                                tint = pillForeground,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -424,7 +461,7 @@ fun MyQrCodeScreen(
                 qrPayload = qrPayload,
                 primaryLabel = if (cleanHandle.isNotBlank()) "@$cleanHandle" else UniversalQrRouter.formatShortFingerprint(publicKeyHex),
                 secondaryLabel = if (cleanHandle.isNotBlank()) "PK ${UniversalQrRouter.formatShortFingerprint(publicKeyHex)}" else "",
-                qrColor = selectedTheme.color,
+                qrColor = activeQrColor,
                 onDismiss = { isFullscreenQr = false }
             )
         }

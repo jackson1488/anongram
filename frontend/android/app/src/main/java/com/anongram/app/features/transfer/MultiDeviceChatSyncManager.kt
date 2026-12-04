@@ -1255,7 +1255,7 @@ object MultiDeviceChatSyncManager {
                         if (vk.isNotBlank()) put(vk, label)
                     }
                     typingClearJobs[from] = syncScope.launch {
-                        kotlinx.coroutines.delay(4500L)
+                        kotlinx.coroutines.delay(2200L)
                         _typingPeers.value = _typingPeers.value.toMutableMap().apply {
                             remove(from)
                             if (vk.isNotBlank()) remove(vk)

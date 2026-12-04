@@ -104,14 +104,14 @@ fun QrCodeCard(
 
     Column(
         modifier = modifier
-            .widthIn(max = 356.dp)
-            .fillMaxWidth(0.92f)
-            .shadow(22.dp, RoundedCornerShape(34.dp))
-            .clip(RoundedCornerShape(34.dp))
+            .widthIn(max = 392.dp)
+            .fillMaxWidth(0.95f)
+            .shadow(22.dp, RoundedCornerShape(32.dp))
+            .clip(RoundedCornerShape(32.dp))
             .background(scheme.card)
-            .border(1.2.dp, scheme.islandBorder, RoundedCornerShape(34.dp))
+            .border(1.2.dp, scheme.islandBorder, RoundedCornerShape(32.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 18.dp, vertical = 18.dp),
+            .padding(horizontal = 16.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Оптическое окно QR с обязательной светлой quiet zone и 100% контрастными чёрными точками
@@ -119,15 +119,15 @@ fun QrCodeCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(22.dp))
                 .background(QrOpticalLightPad)
-                .padding(16.dp),
+                .padding(14.dp),
             contentAlignment = Alignment.Center
         ) {
             QrMatrixWithLogo(
                 bitMatrix = bitMatrix,
                 badgeColor = badgeAccent,
-                badgeSize = 46.dp,
+                badgeSize = 48.dp,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -308,14 +308,14 @@ private fun QrMatrixWithLogo(
                     color = QrOpticalDarkModule,
                     topLeft = Offset(x + cellSize * 0.5f, y + cellSize * 0.5f),
                     size = Size(outerSize - cellSize, outerSize - cellSize),
-                    cornerRadius = CornerRadius(cellSize * 1.4f, cellSize * 1.4f),
+                    cornerRadius = CornerRadius(cellSize * 1.65f, cellSize * 1.65f),
                     style = Stroke(width = cellSize)
                 )
                 drawRoundRect(
                     color = QrOpticalDarkModule,
                     topLeft = Offset(x + cellSize * 2f, y + cellSize * 2f),
                     size = Size(cellSize * 3f, cellSize * 3f),
-                    cornerRadius = CornerRadius(cellSize * 0.7f, cellSize * 0.7f)
+                    cornerRadius = CornerRadius(cellSize * 0.85f, cellSize * 0.85f)
                 )
             }
 
@@ -338,12 +338,12 @@ private fun QrMatrixWithLogo(
 
                     if (!inTopLeft && !inTopRight && !inBottomLeft && !inCenterBadge) {
                         if (bitMatrix?.get(col, row) == true) {
-                            val pad = cellSize * 0.04f
+                            val pad = cellSize * 0.035f
                             drawRoundRect(
                                 color = QrOpticalDarkModule,
                                 topLeft = Offset(col * cellSize + pad, row * cellSize + pad),
                                 size = Size(cellSize - pad * 2f, cellSize - pad * 2f),
-                                cornerRadius = CornerRadius(cellSize * 0.24f, cellSize * 0.24f)
+                                cornerRadius = CornerRadius(cellSize * 0.32f, cellSize * 0.32f)
                             )
                         }
                     }

@@ -54,6 +54,7 @@ class ChatMessagesViewModel(
     private var selfDestructJob: Job? = null
     private var highlightJob: Job? = null
     private var clearUnreadBannerJob: Job? = null
+    private var typingIdleJob: Job? = null
     @Volatile
     private var isScreenActive: Boolean = false
     private val voiceRecorder = VoiceRecorder()
@@ -141,7 +142,7 @@ class ChatMessagesViewModel(
                     }
                     if (isTyping) {
                         clearTypingJob = viewModelScope.launch {
-                            delay(4500L)
+                            delay(2200L)
                             _uiState.update { it.copy(isPeerTyping = false, peerActivity = null) }
                         }
                     }
@@ -258,22 +259,37 @@ class ChatMessagesViewModel(
     fun onInputChange(value: String) {
         _uiState.update { it.copy(input = value) }
         val now = System.currentTimeMillis()
-        if (value.isBlank() || now - lastTypingSentMs > 2000L) {
-            lastTypingSentMs = now
-            val peerNorm = sessionId.removePrefix("dm_").trim().lowercase()
-            val isContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value.any {
-                it.publicIdHex.equals(peerNorm, ignoreCase = true) ||
-                    it.fingerprint.removePrefix("0x").equals(peerNorm, ignoreCase = true)
-            }
-            val allowTyping = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-                com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING,
-                peerNorm,
-                isContact
+        val peerNorm = sessionId.removePrefix("dm_").trim().lowercase()
+        val isContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value.any {
+            it.publicIdHex.equals(peerNorm, ignoreCase = true) ||
+                it.fingerprint.removePrefix("0x").equals(peerNorm, ignoreCase = true)
+        }
+        val allowTyping = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING,
+            peerNorm,
+            isContact
+        )
+        typingIdleJob?.cancel()
+        if (value.isBlank()) {
+            lastTypingSentMs = 0L
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+                targetPublicId = sessionId,
+                isTyping = false
             )
-            if (allowTyping || value.isBlank()) {
+        } else if (allowTyping) {
+            if (now - lastTypingSentMs > 1200L) {
+                lastTypingSentMs = now
                 com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
                     targetPublicId = sessionId,
-                    isTyping = if (allowTyping) value.isNotBlank() else false
+                    isTyping = true
+                )
+            }
+            typingIdleJob = viewModelScope.launch {
+                delay(1200L)
+                lastTypingSentMs = 0L
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+                    targetPublicId = sessionId,
+                    isTyping = false
                 )
             }
         }
@@ -298,6 +314,12 @@ class ChatMessagesViewModel(
             return
         }
         if (text.isEmpty()) return
+        typingIdleJob?.cancel()
+        lastTypingSentMs = 0L
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+            targetPublicId = sessionId,
+            isTyping = false
+        )
         val message = ChatMessage(
             id = "out_${System.nanoTime()}",
             direction = MessageDirection.OUTGOING,
@@ -321,6 +343,12 @@ class ChatMessagesViewModel(
     }
 
     fun sendAttachment(attachment: MessageAttachment, caption: String = "") {
+        typingIdleJob?.cancel()
+        lastTypingSentMs = 0L
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+            targetPublicId = sessionId,
+            isTyping = false
+        )
         val state = _uiState.value
         val message = ChatMessage(
             id = "out_${System.nanoTime()}",
