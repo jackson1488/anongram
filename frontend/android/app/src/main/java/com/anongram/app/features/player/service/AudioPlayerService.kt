@@ -43,9 +43,12 @@ class AudioPlayerService : Service() {
     private var mediaSession: MediaSessionCompat? = null
     private val serviceScope = CoroutineScope(Dispatchers.Main + Job())
     private var syncJob: Job? = null
+    private var iconLoadJob: Job? = null
+    private val circleAvatarCache = android.util.LruCache<String, Bitmap>(16)
 
     private var lastTrackId: String? = null
     private var lastIsPlaying: Boolean? = null
+    private var lastAvatarKey: String? = null
 
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -167,15 +170,41 @@ class AudioPlayerService : Service() {
             track.artist.ifBlank { "AnonGram Player" }
         }
 
-        val largeIcon: Bitmap? = if (isVoice || track.isVideoCircle) {
-            val liveAvatarBmp = resolveLiveAvatarBitmap(isOut = isOut, chatId = track.chatId, fallbackUri = identity?.avatarUri)
-            val baseBmp = liveAvatarBmp ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
-            baseBmp?.let { cropBitmapToCircle(it) }
+        val avatarCacheKey = if (isVoice || track.isVideoCircle) {
+            "v|${isOut}|${track.chatId}|${track.id}"
         } else {
-            track.albumArtBitmap
-                ?: AudioMetadataHelper.getCachedArt(track.uri.toString())
-                ?: resolveLiveAvatarBitmap(isOut = false, chatId = track.chatId, fallbackUri = null)?.let { cropBitmapToCircle(it) }
-                ?: AudioMetadataHelper.generateFallbackArt(title, artist)
+            "m|${track.chatId}|${track.uri}"
+        }
+
+        val cachedIcon = circleAvatarCache.get(avatarCacheKey)
+        if (cachedIcon == null && iconLoadJob?.isActive != true) {
+            // Декодируем и обрезаем аватарку до 192x192 круга в фоне (без лагов на Main thread!)
+            val fallbackUri = identity?.avatarUri
+            iconLoadJob = serviceScope.launch(Dispatchers.IO) {
+                val decoded: Bitmap? = if (isVoice || track.isVideoCircle) {
+                    val live = resolveLiveAvatarBitmap(isOut = isOut, chatId = track.chatId, fallbackUri = fallbackUri)
+                    val base = live ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
+                    base?.let { cropBitmapToCircle(it, targetPx = 192) }
+                } else {
+                    val base = track.albumArtBitmap
+                        ?: AudioMetadataHelper.getCachedArt(track.uri.toString())
+                        ?: resolveLiveAvatarBitmap(isOut = false, chatId = track.chatId, fallbackUri = null)
+                    base?.let { if (track.albumArtBitmap == null) cropBitmapToCircle(it, targetPx = 192) else it }
+                        ?: AudioMetadataHelper.generateFallbackArt(title, artist)
+                }
+                if (decoded != null) {
+                    circleAvatarCache.put(avatarCacheKey, decoded)
+                    kotlinx.coroutines.withContext(Dispatchers.Main) {
+                        syncState(ChatAudioController.getInstance(this@AudioPlayerService).state.value, forceNotify = true)
+                    }
+                }
+            }
+        }
+
+        val largeIcon: Bitmap? = cachedIcon ?: if (isVoice || track.isVideoCircle) {
+            AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)?.let { cropBitmapToCircle(it, targetPx = 192) }
+        } else {
+            track.albumArtBitmap ?: AudioMetadataHelper.getCachedArt(track.uri.toString())
         }
 
         val actualDuration = if (state.durationMs > 0) state.durationMs else 180_000L
@@ -205,10 +234,15 @@ class AudioPlayerService : Service() {
         }
         mediaSession?.setMetadata(metadataBuilder.build())
 
-        val needsNotify = forceNotify || track.id != lastTrackId || state.isPlaying != lastIsPlaying
+        val hasCachedNow = cachedIcon != null
+        val needsNotify = forceNotify ||
+            track.id != lastTrackId ||
+            state.isPlaying != lastIsPlaying ||
+            (hasCachedNow && lastAvatarKey != avatarCacheKey)
         if (needsNotify) {
             lastTrackId = track.id
             lastIsPlaying = state.isPlaying
+            if (hasCachedNow) lastAvatarKey = avatarCacheKey
             val notification = buildNotification(state, title, artist, largeIcon)
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -248,18 +282,21 @@ class AudioPlayerService : Service() {
         null
     }.getOrNull()
 
-    private fun cropBitmapToCircle(src: Bitmap): Bitmap = runCatching {
-        val size = minOf(src.width, src.height).coerceAtLeast(1)
-        val xOff = (src.width - size) / 2
-        val yOff = (src.height - size) / 2
-        val squared = Bitmap.createBitmap(src, xOff, yOff, size, size)
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    private fun cropBitmapToCircle(src: Bitmap, targetPx: Int = 192): Bitmap = runCatching {
+        val minDim = minOf(src.width, src.height).coerceAtLeast(1)
+        val xOff = (src.width - minDim) / 2
+        val yOff = (src.height - minDim) / 2
+        val squared = Bitmap.createBitmap(src, xOff, yOff, minDim, minDim)
+        val dstSize = targetPx.coerceAtMost(minDim).coerceAtLeast(64)
+        val scaled = if (dstSize != minDim) Bitmap.createScaledBitmap(squared, dstSize, dstSize, true) else squared
+        val out = Bitmap.createBitmap(dstSize, dstSize, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(out)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        val radius = size / 2f
+        val radius = dstSize / 2f
         canvas.drawCircle(radius, radius, radius, paint)
         paint.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
-        canvas.drawBitmap(squared, 0f, 0f, paint)
+        canvas.drawBitmap(scaled, 0f, 0f, paint)
+        if (scaled !== squared && scaled !== src) scaled.recycle()
         if (squared !== src) squared.recycle()
         out
     }.getOrDefault(src)
