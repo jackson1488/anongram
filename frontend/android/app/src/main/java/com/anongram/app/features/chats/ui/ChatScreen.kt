@@ -123,9 +123,12 @@ fun ChatScreen(
     var isUserProfileOpen by remember { mutableStateOf(false) }
     var isChatThemeSheetOpen by remember { mutableStateOf(false) }
     var isDirectP2pOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(session.id) {
+    LaunchedEffect(session.id, session.fingerprint) {
         com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
         viewModel.refreshMessages()
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.queryPeerPresence(
+            listOf(session.id, session.fingerprint)
+        )
     }
     LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen) {
         onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null || isDirectP2pOpen)
@@ -588,17 +591,6 @@ fun ChatScreen(
                 enter = androidx.compose.animation.slideInHorizontally { it } + androidx.compose.animation.fadeIn(),
                 exit = androidx.compose.animation.slideOutHorizontally { it } + androidx.compose.animation.fadeOut()
             ) {
-                val demoBio = when (session.id) {
-                    "2" -> "Криптография, Tor и приватность"
-                    "6" -> "Сетевая безопасность и P2P-узлы"
-                    "8" -> "В пути • связь только по E2EE"
-                    else -> null
-                }
-                val demoBirthday = when (session.id) {
-                    "2" -> "14 мая 2002 (24 года)"
-                    "6" -> "22 нояб. 1999 (26 лет)"
-                    else -> null
-                }
                 val screenWidthPx = with(density) {
                     androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp.toPx()
                 }.coerceAtLeast(1f)
@@ -629,8 +621,8 @@ fun ChatScreen(
                         session = session,
                         messages = state.messages,
                         selfDestruct = state.selfDestruct,
-                        bio = demoBio,
-                        birthday = demoBirthday,
+                        bio = null,
+                        birthday = null,
                         onBack = { isUserProfileOpen = false },
                         onToggleMute = viewModel::openNotifications,
                         onSetSelfDestruct = viewModel::setSelfDestruct,

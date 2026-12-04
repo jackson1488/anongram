@@ -81,6 +81,13 @@ object MultiDeviceChatSyncManager {
             onRevoked = { reason ->
                 stop()
                 onDeviceRevokedCallback?.invoke(reason)
+            },
+            onConnected = {
+                syncScope.launch {
+                    sendPresencePingNow(isAppForeground)
+                    publishFullProfileSync(appCtx)
+                    queryKnownPeersPresence(appCtx)
+                }
             }
         )
         if (clientRef.compareAndSet(null, client)) {
@@ -90,7 +97,7 @@ object MultiDeviceChatSyncManager {
                 restoreOwnProfileFromServerIfEmpty(appCtx)
                 publishOwnAvatarUpdate(appCtx, onlyIfChanged = true)
                 publishOwnAppearanceUpdate(appCtx, onlyIfChanged = true)
-                publishPrivacySync(appCtx)
+                publishFullProfileSync(appCtx)
                 syncPeerProfilesFromServer(appCtx)
             }
         }
@@ -206,7 +213,7 @@ object MultiDeviceChatSyncManager {
         val clean = rawHandle.trim().removePrefix("@")
             .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
             .take(32)
-        if (clean.length < 3) return
+        if (clean.length < 2) return
         val formatted = "@$clean"
         runCatching { KeystoreVault(context).updateHandle(formatted) }
         com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, username = formatted)
@@ -216,6 +223,95 @@ object MultiDeviceChatSyncManager {
                 put("handle", formatted)
             }
         )
+        publishFullProfileSync(context)
+    }
+
+    fun publishFullProfileSync(context: Context) {
+        val appCtx = context.applicationContext
+        val client = clientRef.get() ?: return
+        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
+        ProfileMetaStore.ensureLoaded(appCtx)
+        val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
+        val hideLastSeen = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val hideAvatar = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val hideBio = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val hideBirthday = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+
+        val vault = KeystoreVault(appCtx)
+        val identity = vault.loadIdentity()
+        val stored = ProfileMetaStore.profileFlow.value
+        val prefs = appCtx.getSharedPreferences("anongram_profile_meta", Context.MODE_PRIVATE)
+
+        val rawHandle = stored?.username?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("handle", null)?.takeIf { it.isNotBlank() }
+            ?: identity?.handle?.takeIf { it.isNotBlank() }
+            ?: vault.loadHandle()?.takeIf { it.isNotBlank() }
+            ?: ""
+        val rawName = stored?.displayName?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("display_name", null)?.takeIf { it.isNotBlank() }
+            ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("Anonymous", true) }
+            ?: rawHandle.removePrefix("@")
+        val rawBio = stored?.bio ?: prefs.getString("bio", null).orEmpty()
+        val rawBirthday = stored?.birthday ?: prefs.getString("birthday", null).orEmpty()
+
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "profile_full_sync")
+                put("displayName", rawName)
+                if (rawHandle.isNotBlank()) put("handle", rawHandle)
+                put("bio", if (hideBio) "" else rawBio)
+                put("birthday", if (hideBirthday) "" else rawBirthday)
+                put("hideLastSeen", hideLastSeen)
+                put("hideAvatar", hideAvatar)
+                put("hideBio", hideBio)
+                put("hideBirthday", hideBirthday)
+                put("online", isAppForeground)
+            }
+        )
+    }
+
+    fun queryPeerPresence(peerIds: Collection<String>) {
+        val client = clientRef.get() ?: return
+        val clean = peerIds.map {
+            it.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+        }.filter { it.length in 16..64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }.distinct()
+        if (clean.isEmpty()) return
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "presence_query")
+                put("peers", JSONArray(clean))
+            }
+        )
+    }
+
+    private fun queryKnownPeersPresence(context: Context) {
+        val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+        val ids = linkedSetOf<String>()
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            ChatsDbDao.loadAllChatMeta().values.forEach { m ->
+                listOf(m.chatId, m.fingerprint).forEach { raw ->
+                    val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+                    if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
+                        ids += c
+                    }
+                }
+            }
+        }
+        InMemoryContactRepository.contactsFlow.value.forEach { contact ->
+            listOf(contact.publicIdHex, contact.fingerprint, contact.id).forEach { raw ->
+                val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+                if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
+                    ids += c
+                }
+            }
+        }
+        if (ids.isNotEmpty()) {
+            queryPeerPresence(ids)
+        }
     }
 
     fun publishPrivacySync(context: Context) {
@@ -284,15 +380,34 @@ object MultiDeviceChatSyncManager {
             }
         }
         for (pid in peerPids) {
-            val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, pid).getOrNull() ?: continue
-            val spec = remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-            if (spec != null) {
-                InMemoryContactRepository.updateAvatarByPublicId(pid, spec)
-                ChatsDbDao.updatePeerAvatar(pid, spec)
+            val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid).getOrNull() ?: continue
+            val canonicalPid = remoteMeta.publicId.ifBlank { pid }
+            com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                publicId = canonicalPid,
+                masterVkHex = remoteMeta.masterVkHex,
+                displayName = remoteMeta.displayName,
+                handle = remoteMeta.handle,
+                bio = remoteMeta.bio,
+                birthday = remoteMeta.birthday,
+                avatarSpec = remoteMeta.avatarSpec,
+                online = remoteMeta.online,
+                lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
+                hideLastSeen = remoteMeta.hideLastSeen,
+                hideAvatar = remoteMeta.hideAvatar,
+                hideBio = remoteMeta.hideBio,
+                hideBirthday = remoteMeta.hideBirthday
+            )
+            val spec = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+            InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, spec)
+            ChatsDbDao.updatePeerAvatar(canonicalPid, spec, remoteMeta.masterVkHex)
+            val bestTitle = remoteMeta.displayName.takeIf { it.isNotBlank() }
+                ?: remoteMeta.handle.removePrefix("@").takeIf { it.isNotBlank() }
+            if (bestTitle != null) {
+                ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
             }
             if (remoteMeta.profileAppearanceJson.isNotBlank()) {
-                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(pid, remoteMeta.profileAppearanceJson)
-                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$pid", remoteMeta.profileAppearanceJson)
+                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(canonicalPid, remoteMeta.profileAppearanceJson)
+                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$canonicalPid", remoteMeta.profileAppearanceJson)
             }
         }
     }
@@ -695,36 +810,146 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
-        if (envelope.optString("type") == "peer_handle_updated") {
+        val msgType = envelope.optString("type")
+        if (msgType == "presence_snapshot") {
+            val items = envelope.optJSONArray("items") ?: return
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val pid = item.optString("publicId", "").trim().lowercase()
+                val vk = item.optString("masterVkHex", "").trim().lowercase()
+                if (pid.isBlank()) continue
+                if (vk.isNotBlank()) {
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
+                }
+                if (item.optBoolean("deleted", false)) {
+                    com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
+                    if (vk.isNotBlank()) {
+                        com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, vk)
+                    }
+                    continue
+                }
+                val hideAvatar = item.optBoolean("hideAvatar", false)
+                val avatarSpec = if (hideAvatar) "" else item.optString("avatarSpec", "").trim()
+                val displayName = item.optString("displayName", "").trim()
+                val handle = item.optString("handle", "").trim()
+                val lastSec = item.optLong("lastSeenSec", 0L)
+                com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                    publicId = pid,
+                    masterVkHex = vk,
+                    displayName = displayName,
+                    handle = handle,
+                    bio = item.optString("bio", ""),
+                    birthday = item.optString("birthday", ""),
+                    avatarSpec = avatarSpec,
+                    online = item.optBoolean("online", false),
+                    lastSeenMs = if (lastSec > 0L) lastSec * 1000L else 0L,
+                    hideLastSeen = item.optBoolean("hideLastSeen", false),
+                    hideAvatar = hideAvatar,
+                    hideBio = item.optBoolean("hideBio", false),
+                    hideBirthday = item.optBoolean("hideBirthday", false)
+                )
+                syncScope.launch {
+                    val cleanSpec = avatarSpec.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    InMemoryContactRepository.updateAvatarByPublicId(pid, cleanSpec)
+                    if (handle.isNotBlank()) {
+                        InMemoryContactRepository.updateHandleByPublicId(pid, handle)
+                    }
+                    if (AnonGramEncryptedDb.isUnlocked()) {
+                        ChatsDbDao.updatePeerAvatar(pid, cleanSpec, vk)
+                        val title = displayName.takeIf { it.isNotBlank() } ?: handle.removePrefix("@").takeIf { it.isNotBlank() }
+                        if (title != null) {
+                            ChatsDbDao.updatePeerTitleIfNotContact(pid, vk, title)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (msgType == "peer_profile_updated") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
+            if (pid.isBlank()) return
+            if (vk.isNotBlank()) {
+                com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
+            }
+            val hideAvatar = envelope.optBoolean("hideAvatar", false)
+            val avatarSpec = if (hideAvatar) "" else envelope.optString("avatarSpec", "").trim()
+            val displayName = envelope.optString("displayName", "").trim()
+            val handle = envelope.optString("handle", "").trim()
+            val lastSec = envelope.optLong("lastSeenSec", 0L)
+            com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                publicId = pid,
+                masterVkHex = vk,
+                displayName = displayName,
+                handle = handle,
+                bio = envelope.optString("bio", ""),
+                birthday = envelope.optString("birthday", ""),
+                avatarSpec = avatarSpec,
+                online = envelope.optBoolean("online", false),
+                lastSeenMs = if (lastSec > 0L) lastSec * 1000L else 0L,
+                hideLastSeen = envelope.optBoolean("hideLastSeen", false),
+                hideAvatar = hideAvatar,
+                hideBio = envelope.optBoolean("hideBio", false),
+                hideBirthday = envelope.optBoolean("hideBirthday", false)
+            )
+            syncScope.launch {
+                val cleanSpec = avatarSpec.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                InMemoryContactRepository.updateAvatarByPublicId(pid, cleanSpec)
+                if (handle.isNotBlank()) {
+                    InMemoryContactRepository.updateHandleByPublicId(pid, handle)
+                }
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    ChatsDbDao.updatePeerAvatar(pid, cleanSpec, vk)
+                    val title = displayName.takeIf { it.isNotBlank() } ?: handle.removePrefix("@").takeIf { it.isNotBlank() }
+                    if (title != null) {
+                        ChatsDbDao.updatePeerTitleIfNotContact(pid, vk, title)
+                    }
+                }
+            }
+            return
+        }
+        if (msgType == "peer_handle_updated") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             val newHandle = envelope.optString("handle", "").trim()
             if (pid.isNotBlank() && newHandle.isNotBlank()) {
+                com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                    publicId = pid,
+                    masterVkHex = vk,
+                    handle = newHandle
+                )
                 syncScope.launch {
                     InMemoryContactRepository.updateHandleByPublicId(pid, newHandle)
                 }
             }
             return
         }
-        if (envelope.optString("type") == "peer_presence") {
+        if (msgType == "peer_presence") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             if (pid.isNotBlank()) {
                 val isOnline = envelope.optBoolean("online", false)
                 val lastSec = envelope.optLong("lastSeenSec", 0L)
+                val hideLs = if (envelope.has("hideLastSeen")) envelope.optBoolean("hideLastSeen", false) else null
                 com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(
                     rawPeerId = pid,
                     epochMs = if (lastSec > 0L) lastSec * 1000L else System.currentTimeMillis(),
-                    online = isOnline
+                    online = isOnline,
+                    masterVkHex = vk,
+                    hideLastSeen = hideLs
                 )
             }
             return
         }
-        if (envelope.optString("type") == "peer_privacy_updated") {
+        if (msgType == "peer_privacy_updated") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             if (pid.isNotBlank()) {
                 val hideLastSeen = envelope.optBoolean("hideLastSeen", false)
                 val hideAvatar = envelope.optBoolean("hideAvatar", false)
                 val hideBio = envelope.optBoolean("hideBio", false)
                 val hideBirthday = envelope.optBoolean("hideBirthday", false)
+                val online = if (envelope.has("online")) envelope.optBoolean("online", false) else null
                 val lastSec = envelope.optLong("lastSeenSec", 0L)
                 com.anongram.app.features.chats.direct.PeerPresenceStore.applyPeerPrivacy(
                     rawPeerId = pid,
@@ -732,40 +957,54 @@ object MultiDeviceChatSyncManager {
                     hideAvatar = hideAvatar,
                     hideBio = hideBio,
                     hideBirthday = hideBirthday,
-                    lastSeenMs = if (lastSec > 0L) lastSec * 1000L else 0L
+                    lastSeenMs = if (lastSec > 0L) lastSec * 1000L else 0L,
+                    masterVkHex = vk,
+                    online = online
                 )
                 if (hideAvatar) {
                     syncScope.launch {
                         InMemoryContactRepository.updateAvatarByPublicId(pid, null)
                         if (AnonGramEncryptedDb.isUnlocked()) {
-                            ChatsDbDao.updatePeerAvatar(pid, null)
+                            ChatsDbDao.updatePeerAvatar(pid, null, vk)
                         }
                     }
                 }
             }
             return
         }
-        if (envelope.optString("type") == "account_deleted") {
+        if (msgType == "account_deleted") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             if (pid.isNotBlank()) {
                 com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
             }
+            if (vk.isNotBlank()) {
+                com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, vk)
+            }
             return
         }
-        if (envelope.optString("type") == "typing") {
+        if (msgType == "typing") {
             val from = envelope.optString("from", "").trim().lowercase()
+            val vk = envelope.optString("fromMasterVkHex", "").trim().lowercase()
             if (from.isNotBlank()) {
-                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from)
+                if (vk.isNotBlank()) {
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(from, vk)
+                }
+                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from, masterVkHex = vk)
                 val isTyping = envelope.optBoolean("isTyping", true)
                 val activity = envelope.optString("activity", "").ifBlank { null }
                 _peerTypingFlow.tryEmit(Triple(from, isTyping, activity))
             }
             return
         }
-        if (envelope.optString("type") == "read_receipt") {
+        if (msgType == "read_receipt") {
             val from = envelope.optString("from", "").trim().lowercase()
+            val vk = envelope.optString("fromMasterVkHex", "").trim().lowercase()
             if (from.isNotBlank()) {
-                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from)
+                if (vk.isNotBlank()) {
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(from, vk)
+                }
+                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from, masterVkHex = vk)
                 if (com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
                     val lastReadId = envelope.optString("lastReadId", "")
                     _peerReadFlow.tryEmit(from to lastReadId)
@@ -773,7 +1012,7 @@ object MultiDeviceChatSyncManager {
             }
             return
         }
-        if (envelope.optString("type") == "profile_appearance_updated") {
+        if (msgType == "profile_appearance_updated") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             if (pid.isBlank()) return
             val appearanceJson = envelope.optString("profileAppearanceJson", "").trim()
@@ -781,17 +1020,25 @@ object MultiDeviceChatSyncManager {
             com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$pid", appearanceJson)
             return
         }
-        if (envelope.optString("type") == "profile_avatar_updated") {
+        if (msgType == "profile_avatar_updated") {
             AutoDownloadPreferences.ensureLoaded(context)
             if (!AutoDownloadPreferences.state.value.autoDownloadAvatars) return
             val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             if (pid.isBlank()) return
-            val spec = envelope.optString("avatarSpec", "").trim()
+            val hideAvatar = envelope.optBoolean("hideAvatar", false)
+            val spec = if (hideAvatar) null else envelope.optString("avatarSpec", "").trim()
                 .takeIf { it.isNotBlank() && !it.equals("null", true) }
+            com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                publicId = pid,
+                masterVkHex = vk,
+                avatarSpec = spec.orEmpty(),
+                hideAvatar = hideAvatar
+            )
             syncScope.launch {
                 InMemoryContactRepository.updateAvatarByPublicId(pid, spec)
                 if (AnonGramEncryptedDb.isUnlocked()) {
-                    ChatsDbDao.updatePeerAvatar(pid, spec)
+                    ChatsDbDao.updatePeerAvatar(pid, spec, vk)
                 }
             }
             return

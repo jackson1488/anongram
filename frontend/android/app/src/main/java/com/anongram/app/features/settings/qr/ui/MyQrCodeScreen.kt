@@ -101,9 +101,23 @@ fun MyQrCodeScreen(
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val strings = remember(currentLanguage) { QrI18n.forLanguage(currentLanguage) }
 
+    val myIdentity = remember { com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity() }
+    val isOwnQr = remember(myIdentity, publicKeyHex) {
+        val raw = publicKeyHex.trim().removePrefix("dm_").removePrefix("0x")
+        myIdentity != null && (
+            raw.equals(myIdentity.publicId, ignoreCase = true) ||
+                raw.equals(myIdentity.masterVkHex, ignoreCase = true)
+            )
+    }
+    val effectivePublicId = remember(myIdentity, publicKeyHex, isOwnQr) {
+        if (isOwnQr && !myIdentity?.publicId.isNullOrBlank()) {
+            myIdentity!!.publicId
+        } else {
+            publicKeyHex.trim().removePrefix("dm_").removePrefix("0x")
+        }
+    }
     val cleanHandle = handle.removePrefix("@").trim()
         .takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) && !it.equals("ПОЛЬЗОВАТЕЛЬ", true) }
-        ?.uppercase()
         .orEmpty()
     var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
     LaunchedEffect(Unit) {
@@ -113,16 +127,20 @@ fun MyQrCodeScreen(
             if (next != rotSlot) rotSlot = next
         }
     }
-    val activeAvatarSpec = com.anongram.app.features.profile.avatar.ProfileAvatarStore
-        .encodeContactAvatarSpec(
-            com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
-        )
-    val qrPayload = remember(publicKeyHex, cleanHandle, rotSlot, activeAvatarSpec) {
+    val activeAvatarSpec = if (isOwnQr) {
+        com.anongram.app.features.profile.avatar.ProfileAvatarStore
+            .encodeContactAvatarSpec(
+                com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
+            )
+    } else null
+    val ownDisplayName = if (isOwnQr) myIdentity?.nickname?.trim()?.takeIf { it.isNotBlank() } else null
+    val qrPayload = remember(effectivePublicId, cleanHandle, ownDisplayName, rotSlot, activeAvatarSpec) {
         UniversalQrRouter.buildUserQrPayload(
-            publicKeyHex = publicKeyHex,
+            publicKeyHex = effectivePublicId,
             handle = cleanHandle.takeIf { it.isNotBlank() },
             slot10s = rotSlot,
-            avatarSpec = activeAvatarSpec
+            avatarSpec = activeAvatarSpec,
+            displayName = ownDisplayName
         )
     }
     var isFullscreenQr by remember { mutableStateOf(false) }

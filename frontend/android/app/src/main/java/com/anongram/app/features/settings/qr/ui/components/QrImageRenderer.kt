@@ -107,14 +107,19 @@ object QrImageRenderer {
 
         val qrPaint = Paint().apply {
             isAntiAlias = true
-            color = effectiveQrColorInt
+            color = android.graphics.Color.BLACK
             style = Paint.Style.FILL
         }
         val qrStrokePaint = Paint().apply {
             isAntiAlias = true
-            color = effectiveQrColorInt
+            color = android.graphics.Color.BLACK
             style = Paint.Style.STROKE
-            strokeWidth = (qrSize / gridSize) * 0.95f
+            strokeWidth = (qrSize / gridSize) * 1.0f
+        }
+        val badgeAccentPaint = Paint().apply {
+            isAntiAlias = true
+            color = effectiveQrColorInt
+            style = Paint.Style.FILL
         }
 
         // Поисковые маркеры (Finder patterns)
@@ -146,7 +151,7 @@ object QrImageRenderer {
         // Модули данных
         val centerCol = gridSize / 2f
         val centerRow = gridSize / 2f
-        val centerCutoutRadius = gridSize * 0.20f
+        val centerCutoutRadius = gridSize * 0.15f
 
         for (row in 0 until gridSize) {
             for (col in 0 until gridSize) {
@@ -161,10 +166,11 @@ object QrImageRenderer {
                 if (!inTopLeft && !inTopRight && !inBottomLeft && !inCenterBadge) {
                     val isModule = bitMatrix?.get(col, row) ?: false
                     if (isModule) {
-                        val mx = qrLeft + col * cellSize + 1.2f
-                        val my = qrTop + row * cellSize + 1.2f
-                        val modRect = RectF(mx, my, mx + cellSize - 2.4f, my + cellSize - 2.4f)
-                        canvas.drawRoundRect(modRect, cellSize * 0.35f, cellSize * 0.35f, qrPaint)
+                        val pad = cellSize * 0.05f
+                        val mx = qrLeft + col * cellSize + pad
+                        val my = qrTop + row * cellSize + pad
+                        val modRect = RectF(mx, my, mx + cellSize - pad * 2f, my + cellSize - pad * 2f)
+                        canvas.drawRoundRect(modRect, cellSize * 0.24f, cellSize * 0.24f, qrPaint)
                     }
                 }
             }
@@ -173,7 +179,7 @@ object QrImageRenderer {
         // 4. Фирменный центральный значок со стелс-иконкой приложения
         val cx = qrLeft + qrSize / 2f
         val cy = qrTop + qrSize / 2f
-        val badgeRadius = cellSize * 2.8f
+        val badgeRadius = cellSize * 2.3f
 
         // Белая обводка значка
         val borderPaint = Paint().apply {
@@ -184,7 +190,7 @@ object QrImageRenderer {
         canvas.drawCircle(cx, cy, badgeRadius + 6f, borderPaint)
 
         // Цветной круг
-        canvas.drawCircle(cx, cy, badgeRadius, qrPaint)
+        canvas.drawCircle(cx, cy, badgeRadius, badgeAccentPaint)
 
         // Стелс-иконка приложения (Cryptographic Shield + Stealth Plane)
         val stealthIcon = ContextCompat.getDrawable(context, R.drawable.ic_stat_anongram)

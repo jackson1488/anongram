@@ -100,7 +100,9 @@ fun ContactExchangeHubSheet(
                 ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) })
             .orEmpty()
     }
-    val publicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val publicKeyHex = identity?.publicId?.takeIf { it.isNotBlank() }
+        ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
+        ?: "8f91c2a0b47d12e8903fa12b94c8e391"
     val qrTheme = remember { QrThemePalette.getSavedTheme(context) }
 
     var activeTab by remember(initialTab) { mutableStateOf(initialTab) }

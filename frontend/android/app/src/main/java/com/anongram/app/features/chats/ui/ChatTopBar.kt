@@ -126,12 +126,41 @@ internal fun ChatTopBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+                val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+                val myPrivacy by com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.collectAsState()
+                val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+                val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+                val isRu = appLang == com.anongram.app.core.i18n.AppLanguage.RU
+
+                val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+                    rawPeerId = session.id,
+                    fallbackFingerprint = session.fingerprint,
+                    snapshot = peerStates
+                )
+                val savedContact = contacts.firstOrNull { c ->
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.id }, session.id) ||
+                        (session.fingerprint.isNotBlank() &&
+                            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.fingerprint }, session.fingerprint))
+                }
                 val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
-                    com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds
-                val displayTitle = if (isPeerDeleted) {
-                    com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
-                } else {
-                    session.title
+                    com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+                    (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
+
+                // 3-слойное правило имени:
+                // 1) Удалённый аккаунт -> "Удалённый аккаунт"
+                // 2) Локальный контакт -> имя, заданное пользователем
+                // 3) Не сохранён в контакты -> живое displayName (или @username без @) с сервера
+                val displayTitle = when {
+                    isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+                    savedContact != null && savedContact.name.isNotBlank() -> savedContact.name
+                    remotePeer.displayName.isNotBlank() -> remotePeer.displayName
+                    remotePeer.handle.isNotBlank() -> remotePeer.handle.removePrefix("@")
+                    else -> session.title
+                }
+                val effectiveAvatarUri = when {
+                    remotePeer.peerHidesAvatar -> null
+                    remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
+                    else -> session.avatarUri
                 }
                 if (isPeerDeleted) {
                     com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
@@ -139,10 +168,10 @@ internal fun ChatTopBar(
                     )
                 } else {
                     PeerAvatar(
-                        title = session.title,
+                        title = displayTitle,
                         accent = scheme.accent,
                         avatarResId = session.avatarResId,
-                        avatarUri = session.avatarUri
+                        avatarUri = effectiveAvatarUri
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
@@ -177,29 +206,26 @@ internal fun ChatTopBar(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                         }
-                        val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
-                        val myPrivacy by com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.collectAsState()
-                        val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
-                        val peerKey = session.id.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
-                        val isPeerInContacts = contacts.any {
-                            it.publicIdHex.equals(peerKey, ignoreCase = true) || it.id.equals(peerKey, ignoreCase = true)
-                        }
+                        val isPeerInContacts = savedContact != null
                         val resolvedStatus = when {
                             isSyncingChat -> transferStrings.chatSyncingSubtitle
                             peerActivity != null -> peerActivity
-                            isPeerTyping -> "печатает…"
+                            isPeerTyping -> if (isRu) "печатает…" else "typing…"
                             else -> com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
                                 rawPeerId = session.id,
                                 isOnlineFallback = session.isOnline,
                                 lastMessageEpochMs = session.lastMessageEpochMs,
                                 isPeerInContacts = isPeerInContacts,
                                 myPolicy = myPrivacy,
-                                snapshot = peerStates
+                                snapshot = peerStates,
+                                fallbackFingerprint = session.fingerprint,
+                                isRu = isRu
                             )
                         }
+                        val isOnlineHighlight = resolvedStatus == "в сети" || resolvedStatus == "online"
                         Text(
                             text = resolvedStatus,
-                            color = if (isSyncingChat || isPeerTyping || peerActivity != null || resolvedStatus == "в сети") {
+                            color = if (isSyncingChat || isPeerTyping || peerActivity != null || isOnlineHighlight) {
                                 scheme.accent.copy(alpha = 0.85f)
                             } else {
                                 scheme.textMuted

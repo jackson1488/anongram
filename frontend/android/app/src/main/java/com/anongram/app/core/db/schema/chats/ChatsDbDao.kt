@@ -223,9 +223,10 @@ object ChatsDbDao {
         }
     }
 
-    fun updatePeerAvatar(publicId: String, avatarSpec: String?) {
-        val cleanPid = publicId.trim().removePrefix("0x").lowercase()
-        if (cleanPid.isBlank()) return
+    fun updatePeerAvatar(publicId: String, avatarSpec: String?, masterVkHex: String = "") {
+        val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+        val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+        if (cleanPid.isBlank() && cleanVk.isBlank()) return
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             val cleanSpec = avatarSpec?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
@@ -233,15 +234,71 @@ object ChatsDbDao {
                 if (cleanSpec != null) put("avatar_ref", cleanSpec) else putNull("avatar_ref")
                 put("updated_at", System.currentTimeMillis())
             }
-            val updated = db.update(
-                "chats",
-                SQLiteDatabase.CONFLICT_REPLACE,
-                cv,
-                "chat_id = ? OR LOWER(fingerprint) = ?",
-                arrayOf("dm_$cleanPid", cleanPid)
-            )
+            val updated = if (cleanVk.isNotBlank() && cleanVk != cleanPid) {
+                db.update(
+                    "chats",
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                    cv,
+                    "chat_id IN (?, ?) OR LOWER(fingerprint) IN (?, ?)",
+                    arrayOf("dm_$cleanPid", "dm_$cleanVk", cleanPid, cleanVk)
+                )
+            } else {
+                db.update(
+                    "chats",
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                    cv,
+                    "chat_id = ? OR LOWER(fingerprint) = ?",
+                    arrayOf("dm_$cleanPid", cleanPid)
+                )
+            }
             if (updated > 0) {
-                _chatUpdatesFlow.tryEmit("dm_$cleanPid")
+                if (cleanPid.isNotBlank()) _chatUpdatesFlow.tryEmit("dm_$cleanPid")
+                if (cleanVk.isNotBlank() && cleanVk != cleanPid) _chatUpdatesFlow.tryEmit("dm_$cleanVk")
+                _chatMetaUpdatesFlow.tryEmit(Unit)
+            }
+        }
+    }
+
+    fun updatePeerTitleIfNotContact(publicId: String, masterVkHex: String, newTitle: String) {
+        val cleanTitle = newTitle.trim()
+        if (cleanTitle.isBlank()) return
+        val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+        val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+        if (cleanPid.isBlank() && cleanVk.isBlank()) return
+        val isContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value.any { c ->
+            val cp = c.publicIdHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+            val cf = c.fingerprint.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+            val cid = c.id.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+            (cleanPid.isNotBlank() && (cp == cleanPid || cf == cleanPid || cid == cleanPid)) ||
+                (cleanVk.isNotBlank() && (cp == cleanVk || cf == cleanVk || cid == cleanVk))
+        }
+        if (isContact) return
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            val cv = ContentValues().apply {
+                put("title", cleanTitle)
+                put("updated_at", System.currentTimeMillis())
+            }
+            val updated = if (cleanVk.isNotBlank() && cleanVk != cleanPid) {
+                db.update(
+                    "chats",
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                    cv,
+                    "chat_id IN (?, ?) OR LOWER(fingerprint) IN (?, ?)",
+                    arrayOf("dm_$cleanPid", "dm_$cleanVk", cleanPid, cleanVk)
+                )
+            } else {
+                db.update(
+                    "chats",
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                    cv,
+                    "chat_id = ? OR LOWER(fingerprint) = ?",
+                    arrayOf("dm_$cleanPid", cleanPid)
+                )
+            }
+            if (updated > 0) {
+                if (cleanPid.isNotBlank()) _chatUpdatesFlow.tryEmit("dm_$cleanPid")
+                if (cleanVk.isNotBlank() && cleanVk != cleanPid) _chatUpdatesFlow.tryEmit("dm_$cleanVk")
                 _chatMetaUpdatesFlow.tryEmit(Unit)
             }
         }

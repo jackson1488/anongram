@@ -168,10 +168,39 @@ impl WsHub {
         }
     }
 
+    /// Returns true if at least one device for `public_id` currently holds an active WS session.
+    pub fn is_account_online(&self, public_id: &str) -> bool {
+        if let Ok(guard) = self.devices.lock() {
+            guard.keys().any(|(pid, _)| pid == public_id)
+        } else {
+            false
+        }
+    }
+
     /// Broadcasts a payload to every connected device on the relay.
     pub fn broadcast_all(&self, payload: &str) -> usize {
         let senders: Vec<mpsc::UnboundedSender<String>> = if let Ok(guard) = self.devices.lock() {
             guard.values().map(|s| s.tx.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let mut count = 0;
+        for tx in senders {
+            if tx.send(payload.to_string()).is_ok() {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Broadcasts a payload to every connected device except a single originating `conn_id`.
+    pub fn broadcast_except_conn(&self, exclude_conn_id: u64, payload: &str) -> usize {
+        let senders: Vec<mpsc::UnboundedSender<String>> = if let Ok(guard) = self.devices.lock() {
+            guard
+                .values()
+                .filter(|s| s.conn_id != exclude_conn_id)
+                .map(|s| s.tx.clone())
+                .collect()
         } else {
             Vec::new()
         };

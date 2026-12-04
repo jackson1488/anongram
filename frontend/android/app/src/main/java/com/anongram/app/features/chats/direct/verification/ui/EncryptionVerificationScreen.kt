@@ -178,6 +178,8 @@ fun EncryptionVerificationScreen(
     var showQrInSheet by remember { mutableStateOf(false) }
     var showLearnMore by remember { mutableStateOf(false) }
     var qrScanResultMatched by remember { mutableStateOf<Boolean?>(null) }
+    var isUniversalResolving by remember { mutableStateOf(false) }
+    var universalQrTarget by remember { mutableStateOf<com.anongram.app.features.qr.domain.ResolvedQrTarget?>(null) }
 
     LaunchedEffect(cleanPeerId, retryTrigger) {
         status = VerificationUiStatus.VERIFYING
@@ -255,11 +257,14 @@ fun EncryptionVerificationScreen(
         }
     }
 
-    BackHandler(enabled = showScanner || showMyQrScreen || show60Sheet || qrScanResultMatched != null) {
-        if (qrScanResultMatched != null) qrScanResultMatched = null
-        else if (showScanner) showScanner = false
-        else if (showMyQrScreen) showMyQrScreen = false
-        else if (show60Sheet) show60Sheet = false
+    BackHandler(enabled = showScanner || showMyQrScreen || show60Sheet || qrScanResultMatched != null || universalQrTarget != null) {
+        when {
+            universalQrTarget != null -> universalQrTarget = null
+            qrScanResultMatched != null -> qrScanResultMatched = null
+            showScanner -> showScanner = false
+            showMyQrScreen -> showMyQrScreen = false
+            show60Sheet -> show60Sheet = false
+        }
     }
 
     AnonGramScreenSurface(
@@ -852,46 +857,90 @@ fun EncryptionVerificationScreen(
                 }
             }
 
-            // Универсальный QR-сканер (камера + галерея)
+            // Универсальный QR-сканер (поддерживает И проверку шифрования, И контакты, И привязку устройств!)
             if (showScanner) {
                 Box(modifier = Modifier.fillMaxSize().zIndex(20f)) {
                     QrCameraScannerScreen(
                         onBack = { showScanner = false },
+                        isScanningPaused = isUniversalResolving || universalQrTarget != null,
                         showGalleryButton = true,
                         onQrDetected = { rawQr ->
-                            showScanner = false
                             val parsed = UniversalQrRouter.parse(rawQr)
-                            val scannedSn = when (parsed) {
-                                is QrScanPayload.EncryptionVerify -> parsed.safetyNumber60.filter { it.isDigit() }
-                                else -> rawQr.filter { it.isDigit() }.takeIf { it.length == 60 }.orEmpty()
-                            }
-                            val expectedSn = safetyNumber60.filter { it.isDigit() }
-                            if (scannedSn.isNotBlank() && scannedSn == expectedSn) {
-                                val now = System.currentTimeMillis()
-                                verifiedAtMs = now
-                                status = VerificationUiStatus.VERIFIED
-                                scope.launch(Dispatchers.IO) {
-                                    VerificationDbDao.upsertRecord(
-                                        KeyVerificationRecord(
-                                            peerPublicId = cleanPeerId,
-                                            verifiedMasterVk = resolvedPeerVk,
-                                            safetyNumber60 = expectedSn,
-                                            serverProofHash = "",
-                                            autoVerifiedAt = now,
-                                            qrVerifiedAt = now,
-                                            keyVersion = 1,
-                                            updatedAt = now
-                                        )
-                                    )
+                            val rawDigits = rawQr.filter { it.isDigit() }
+                            if (parsed is QrScanPayload.EncryptionVerify || rawDigits.length == 60) {
+                                showScanner = false
+                                val scannedSn = when (parsed) {
+                                    is QrScanPayload.EncryptionVerify -> parsed.safetyNumber60.filter { it.isDigit() }
+                                    else -> rawDigits
                                 }
-                                qrScanResultMatched = true
+                                val expectedSn = safetyNumber60.filter { it.isDigit() }
+                                if (scannedSn.isNotBlank() && scannedSn == expectedSn) {
+                                    val now = System.currentTimeMillis()
+                                    verifiedAtMs = now
+                                    status = VerificationUiStatus.VERIFIED
+                                    scope.launch(Dispatchers.IO) {
+                                        VerificationDbDao.upsertRecord(
+                                            KeyVerificationRecord(
+                                                peerPublicId = cleanPeerId,
+                                                verifiedMasterVk = resolvedPeerVk,
+                                                safetyNumber60 = expectedSn,
+                                                serverProofHash = "",
+                                                autoVerifiedAt = now,
+                                                qrVerifiedAt = now,
+                                                keyVersion = 1,
+                                                updatedAt = now
+                                            )
+                                        )
+                                    }
+                                    qrScanResultMatched = true
+                                } else {
+                                    qrScanResultMatched = false
+                                }
                             } else {
-                                qrScanResultMatched = false
+                                // Любой другой QR (Контакт / Привязка устройства / @username) идёт через единый UniversalQrRouter!
+                                if (!isUniversalResolving) {
+                                    showScanner = false
+                                    isUniversalResolving = true
+                                    scope.launch {
+                                        val res = UniversalQrRouter.verifyAndResolve(context, rawQr)
+                                        isUniversalResolving = false
+                                        when (res) {
+                                            is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
+                                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                            }
+                                            else -> universalQrTarget = res
+                                        }
+                                    }
+                                }
                             }
                         }
                     )
                 }
             }
+
+            com.anongram.app.features.qr.ui.UniversalQrResultHost(
+                isResolving = isUniversalResolving,
+                resolvedTarget = universalQrTarget,
+                onDismissTarget = { universalQrTarget = null },
+                onAddContact = { contact ->
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.upsertSavedContact(contact)
+                },
+                onOpenChatWithContact = { profile ->
+                    scope.launch(Dispatchers.IO) {
+                        com.anongram.app.features.chats.data.InMemoryChatListRepository().findOrCreateDirectChat(
+                            name = profile.displayName,
+                            fingerprint = profile.publicIdHex.ifBlank { profile.fingerprintHex }
+                        )
+                    }
+                    universalQrTarget = null
+                    onBack()
+                },
+                onShowContactQr = {
+                    universalQrTarget = null
+                    showMyQrScreen = true
+                },
+                modifier = Modifier.zIndex(30f)
+            )
 
             // Нижняя 50% пружинная карточка результата сканирования QR с аватаркой и анимацией
             AnimatedVisibility(

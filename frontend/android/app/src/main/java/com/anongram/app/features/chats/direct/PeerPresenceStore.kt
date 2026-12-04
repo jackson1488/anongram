@@ -12,6 +12,14 @@ import java.util.Date
 import java.util.Locale
 
 data class PeerRemoteState(
+    val publicId: String = "",
+    val masterVkHex: String = "",
+    val displayName: String = "",
+    val handle: String = "",
+    val bio: String = "",
+    val birthday: String = "",
+    val avatarSpec: String = "",
+    val hasServerPresence: Boolean = false,
     val isOnline: Boolean = false,
     val lastActiveMs: Long = 0L,
     val peerHidesLastSeen: Boolean = false,
@@ -21,27 +29,76 @@ data class PeerRemoteState(
 )
 
 /**
- * Реестр реальной сетевой активности и флагов приватности собеседников (WS `peer_presence` / `peer_privacy_updated`).
- * - Если оба разрешают «Время захода» → показывает точное «в сети» / «был(а) в HH:mm» / «был(а) dd.MM в HH:mm».
- * - Если скрыто у себя ИЛИ у собеседника → показывает «был(а) недавно».
- * - Также хранит флаги скрытия `bio`, `birthday` и `avatar` для мгновенного применения в UI.
+ * Реестр реальной сетевой активности, живого профиля и флагов приватности собеседников
+ * (`presence_snapshot`, `peer_presence`, `peer_profile_updated`, `peer_privacy_updated`).
+ * Автоматически связывает `publicId` и `masterVkHex` (чтобы старые и новые чаты матчились 1:1).
  */
 object PeerPresenceStore {
 
     private val _peerStates = MutableStateFlow<Map<String, PeerRemoteState>>(emptyMap())
     val peerStates: StateFlow<Map<String, PeerRemoteState>> = _peerStates.asStateFlow()
 
-    fun markActive(rawPeerId: String, epochMs: Long = System.currentTimeMillis(), online: Boolean = true) {
-        val key = normalize(rawPeerId)
-        if (key.isBlank()) return
+    private val aliasLock = Any()
+    private val aliasMap = HashMap<String, String>()
+
+    fun registerAlias(publicId: String, masterVkHex: String) {
+        val pid = normalize(publicId)
+        val vk = normalize(masterVkHex)
+        if (pid.isBlank() || vk.isBlank() || pid == vk) return
+        synchronized(aliasLock) {
+            aliasMap[vk] = pid
+            aliasMap[pid] = pid
+        }
+    }
+
+    fun resolveCanonicalId(rawPeerId: String): String {
+        val norm = normalize(rawPeerId)
+        if (norm.isBlank()) return ""
+        return synchronized(aliasLock) { aliasMap[norm] ?: norm }
+    }
+
+    fun matchesPeer(candidateA: String, candidateB: String): Boolean {
+        val a = normalize(candidateA)
+        val b = normalize(candidateB)
+        if (a.isBlank() || b.isBlank()) return false
+        if (a == b) return true
+        return resolveCanonicalId(a) == resolveCanonicalId(b)
+    }
+
+    private fun putForAllKeys(publicId: String, masterVkHex: String, updated: PeerRemoteState) {
+        val pid = normalize(publicId)
+        val vk = normalize(masterVkHex)
+        if (pid.isNotBlank() && vk.isNotBlank()) {
+            registerAlias(pid, vk)
+        }
+        val next = LinkedHashMap(_peerStates.value)
+        if (pid.isNotBlank()) next[pid] = updated
+        if (vk.isNotBlank()) next[vk] = updated
+        _peerStates.value = next
+    }
+
+    fun markActive(
+        rawPeerId: String,
+        epochMs: Long = System.currentTimeMillis(),
+        online: Boolean = true,
+        masterVkHex: String = "",
+        hideLastSeen: Boolean? = null
+    ) {
+        val pid = resolveCanonicalId(rawPeerId).ifBlank { normalize(rawPeerId) }
+        val vk = normalize(masterVkHex)
+        if (pid.isBlank() && vk.isBlank()) return
         val cur = _peerStates.value
-        val prev = cur[key] ?: PeerRemoteState()
-        _peerStates.value = cur + (
-            key to prev.copy(
-                isOnline = online,
-                lastActiveMs = maxOf(prev.lastActiveMs, epochMs)
-            )
+        val prev = cur[pid] ?: cur[vk] ?: PeerRemoteState()
+        val effectiveHideLs = hideLastSeen ?: prev.peerHidesLastSeen
+        val updated = prev.copy(
+            publicId = pid.ifBlank { prev.publicId },
+            masterVkHex = vk.ifBlank { prev.masterVkHex },
+            hasServerPresence = true,
+            isOnline = if (effectiveHideLs) false else online,
+            lastActiveMs = if (effectiveHideLs) 0L else maxOf(prev.lastActiveMs, epochMs),
+            peerHidesLastSeen = effectiveHideLs
         )
+        putForAllKeys(updated.publicId.ifBlank { pid }, updated.masterVkHex.ifBlank { vk }, updated)
     }
 
     fun applyPeerPrivacy(
@@ -50,26 +107,101 @@ object PeerPresenceStore {
         hideAvatar: Boolean,
         hideBio: Boolean,
         hideBirthday: Boolean,
-        lastSeenMs: Long
+        lastSeenMs: Long,
+        masterVkHex: String = "",
+        online: Boolean? = null
     ) {
-        val key = normalize(rawPeerId)
-        if (key.isBlank()) return
+        val pid = resolveCanonicalId(rawPeerId).ifBlank { normalize(rawPeerId) }
+        val vk = normalize(masterVkHex)
+        if (pid.isBlank() && vk.isBlank()) return
         val cur = _peerStates.value
-        val prev = cur[key] ?: PeerRemoteState()
-        _peerStates.value = cur + (
-            key to prev.copy(
-                isOnline = if (hideLastSeen) false else prev.isOnline,
-                lastActiveMs = if (hideLastSeen) 0L else maxOf(prev.lastActiveMs, lastSeenMs),
-                peerHidesLastSeen = hideLastSeen,
-                peerHidesAvatar = hideAvatar,
-                peerHidesBio = hideBio,
-                peerHidesBirthday = hideBirthday
-            )
+        val prev = cur[pid] ?: cur[vk] ?: PeerRemoteState()
+        val updated = prev.copy(
+            publicId = pid.ifBlank { prev.publicId },
+            masterVkHex = vk.ifBlank { prev.masterVkHex },
+            hasServerPresence = true,
+            isOnline = if (hideLastSeen) false else (online ?: prev.isOnline),
+            lastActiveMs = if (hideLastSeen) 0L else maxOf(prev.lastActiveMs, lastSeenMs),
+            peerHidesLastSeen = hideLastSeen,
+            peerHidesAvatar = hideAvatar,
+            peerHidesBio = hideBio,
+            peerHidesBirthday = hideBirthday,
+            bio = if (hideBio) "" else prev.bio,
+            birthday = if (hideBirthday) "" else prev.birthday,
+            avatarSpec = if (hideAvatar) "" else prev.avatarSpec
         )
+        putForAllKeys(updated.publicId.ifBlank { pid }, updated.masterVkHex.ifBlank { vk }, updated)
     }
 
-    fun getPeerState(rawPeerId: String, snapshot: Map<String, PeerRemoteState> = _peerStates.value): PeerRemoteState =
-        snapshot[normalize(rawPeerId)] ?: PeerRemoteState()
+    fun applyFullPeerSnapshot(
+        publicId: String,
+        masterVkHex: String = "",
+        displayName: String? = null,
+        handle: String? = null,
+        bio: String? = null,
+        birthday: String? = null,
+        avatarSpec: String? = null,
+        online: Boolean? = null,
+        lastSeenMs: Long? = null,
+        hideLastSeen: Boolean? = null,
+        hideAvatar: Boolean? = null,
+        hideBio: Boolean? = null,
+        hideBirthday: Boolean? = null
+    ) {
+        val pid = normalize(publicId)
+        val vk = normalize(masterVkHex)
+        if (pid.isBlank() && vk.isBlank()) return
+        if (pid.isNotBlank() && vk.isNotBlank()) registerAlias(pid, vk)
+        val canonical = pid.ifBlank { resolveCanonicalId(vk) }
+        val cur = _peerStates.value
+        val prev = cur[canonical] ?: cur[vk] ?: PeerRemoteState()
+
+        val hLs = hideLastSeen ?: prev.peerHidesLastSeen
+        val hAv = hideAvatar ?: prev.peerHidesAvatar
+        val hBio = hideBio ?: prev.peerHidesBio
+        val hBd = hideBirthday ?: prev.peerHidesBirthday
+        val cleanHandle = handle?.trim()?.let {
+            when {
+                it.isBlank() || it.equals("null", true) || it.equals("@null", true) -> ""
+                it.startsWith("@") -> it
+                else -> "@$it"
+            }
+        }
+
+        val updated = prev.copy(
+            publicId = canonical.ifBlank { prev.publicId },
+            masterVkHex = vk.ifBlank { prev.masterVkHex },
+            displayName = displayName?.trim()?.takeIf { !it.equals("null", true) } ?: prev.displayName,
+            handle = cleanHandle ?: prev.handle,
+            bio = if (hBio) "" else (bio?.trim()?.takeIf { !it.equals("null", true) } ?: prev.bio),
+            birthday = if (hBd) "" else (birthday?.trim()?.takeIf { !it.equals("null", true) } ?: prev.birthday),
+            avatarSpec = if (hAv) "" else (avatarSpec?.trim()?.takeIf { !it.equals("null", true) } ?: prev.avatarSpec),
+            hasServerPresence = online != null || lastSeenMs != null || prev.hasServerPresence,
+            isOnline = if (hLs) false else (online ?: prev.isOnline),
+            lastActiveMs = if (hLs) 0L else maxOf(prev.lastActiveMs, lastSeenMs ?: 0L),
+            peerHidesLastSeen = hLs,
+            peerHidesAvatar = hAv,
+            peerHidesBio = hBio,
+            peerHidesBirthday = hBd
+        )
+        putForAllKeys(updated.publicId.ifBlank { canonical }, updated.masterVkHex.ifBlank { vk }, updated)
+    }
+
+    fun getPeerState(
+        rawPeerId: String,
+        fallbackFingerprint: String = "",
+        snapshot: Map<String, PeerRemoteState> = _peerStates.value
+    ): PeerRemoteState {
+        val k1 = normalize(rawPeerId)
+        val c1 = resolveCanonicalId(k1)
+        val k2 = normalize(fallbackFingerprint)
+        val c2 = resolveCanonicalId(k2)
+        return snapshot[k1]
+            ?: snapshot[c1]
+            ?: (if (k2.isNotBlank()) snapshot[k2] else null)
+            ?: (if (c2.isNotBlank()) snapshot[c2] else null)
+            ?: PeerRemoteState()
+    }
 
     fun formatStatusLine(
         rawPeerId: String,
@@ -77,26 +209,32 @@ object PeerPresenceStore {
         lastMessageEpochMs: Long,
         isPeerInContacts: Boolean,
         myPolicy: PrivacyPolicyState = PrivacyPolicyStore.state.value,
-        snapshot: Map<String, PeerRemoteState> = _peerStates.value
+        snapshot: Map<String, PeerRemoteState> = _peerStates.value,
+        fallbackFingerprint: String = "",
+        isRu: Boolean = true
     ): String {
-        val key = normalize(rawPeerId)
-        val remote = snapshot[key] ?: PeerRemoteState()
+        val remote = getPeerState(rawPeerId, fallbackFingerprint, snapshot)
+        val canonicalKey = remote.publicId.ifBlank { resolveCanonicalId(rawPeerId) }
         val allowByMyPolicy = PrivacyPolicyStore.isAllowedForPeer(
             PrivacyRuleKey.LAST_SEEN,
-            key,
+            canonicalKey,
             isPeerInContacts
         )
+        val recentlyLabel = if (isRu) "был(а) недавно" else "last seen recently"
+        val onlineLabel = if (isRu) "в сети" else "online"
+
         if (!allowByMyPolicy || remote.peerHidesLastSeen) {
-            return "был(а) недавно"
+            return recentlyLabel
+        }
+
+        val effectiveOnline = if (remote.hasServerPresence) remote.isOnline else isOnlineFallback
+        if (effectiveOnline) {
+            return onlineLabel
         }
 
         val lastSeenMs = maxOf(remote.lastActiveMs, lastMessageEpochMs)
-        val now = System.currentTimeMillis()
-        if (remote.isOnline || isOnlineFallback || (lastSeenMs > 0L && (now - lastSeenMs) in 0..90_000L)) {
-            return "в сети"
-        }
         if (lastSeenMs <= 0L) {
-            return "был(а) недавно"
+            return recentlyLabel
         }
 
         val calNow = Calendar.getInstance()
@@ -105,13 +243,13 @@ object PeerPresenceStore {
             calNow.get(Calendar.DAY_OF_YEAR) == calSeen.get(Calendar.DAY_OF_YEAR)
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(lastSeenMs))
         return if (sameDay) {
-            "был(а) в $timeFmt"
+            if (isRu) "был(а) в $timeFmt" else "last seen at $timeFmt"
         } else {
             val dateFmt = SimpleDateFormat("dd.MM", Locale.getDefault()).format(Date(lastSeenMs))
-            "был(а) $dateFmt в $timeFmt"
+            if (isRu) "был(а) $dateFmt в $timeFmt" else "last seen $dateFmt at $timeFmt"
         }
     }
 
     fun normalize(raw: String): String =
-        raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
 }

@@ -54,7 +54,7 @@ fun UsernameEditorScreen(
         mutableStateOf(initialUsername.removePrefix("@"))
     }
     val sanitized = rawInput.filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }.take(32)
-    val isValid = sanitized.length >= 3
+    val isValid = sanitized.length >= 2
 
     BackHandler(onBack = onBack)
 
@@ -104,7 +104,7 @@ fun UsernameEditorScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(if (isValid) scheme.accent else scheme.accent.copy(alpha = 0.35f))
                         .clickable(enabled = isValid) {
-                            onSave(sanitized.uppercase())
+                            onSave(sanitized)
                         }
                         .padding(horizontal = 16.dp, vertical = 9.dp),
                     contentAlignment = Alignment.Center

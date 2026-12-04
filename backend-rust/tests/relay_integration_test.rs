@@ -1608,3 +1608,253 @@ async fn test_avatar_realtime_ws_and_ephemeral_media_ack_delete() {
     assert_eq!(ws_read["from"], a_pid);
     assert_eq!(ws_read["lastReadId"], "msg_999");
 }
+
+#[tokio::test]
+async fn test_live_presence_profile_privacy_and_master_vk_routing() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (a_seed, a_dev_sk, a_dev_id, a_pid, _ap, _ab64) =
+        register_identity(&client, &srv.base_url, Some("alice_init"), "tok_live_a").await;
+    let (b_seed, b_dev_sk, b_dev_id, b_pid, _bp, _bb64) =
+        register_identity(&client, &srv.base_url, Some("bob_init"), "tok_live_b").await;
+
+    let a_master_vk = hex::encode(a_seed.master_signing_key().verifying_key().ed25519);
+    let b_master_vk = hex::encode(b_seed.master_signing_key().verifying_key().ed25519);
+
+    // 1. Account registered without explicit displayName seeds displayName from handle without '@'
+    let init_meta: Value = client
+        .get(format!("{}/api/v1/account/{a_master_vk}/avatar", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(init_meta["publicId"], a_pid);
+    assert_eq!(init_meta["masterVkHex"], a_master_vk);
+    assert_eq!(init_meta["displayName"], "alice_init");
+
+    // 2. Connect Alice & Bob over WS
+    let (mut a_sink, mut a_source) = ws_connect_and_auth(
+        &srv.ws_url,
+        &a_pid,
+        &hex::encode(a_dev_id),
+        &a_dev_sk,
+        false,
+    )
+    .await;
+    let (mut b_sink, mut b_source) = ws_connect_and_auth(
+        &srv.ws_url,
+        &b_pid,
+        &hex::encode(b_dev_id),
+        &b_dev_sk,
+        false,
+    )
+    .await;
+
+    // 3. Alice sends presence_ping(online=true) -> Bob receives peer_presence with publicId + masterVkHex
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "presence_ping",
+                "online": true,
+                "hideLastSeen": false
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let pres_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "peer_presence" && v["publicId"] == a_pid {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting peer_presence");
+    assert_eq!(pres_ev["masterVkHex"], a_master_vk);
+    assert_eq!(pres_ev["online"], true);
+
+    // 4. Bob queries presence using Alice's masterVkHex -> gets live snapshot
+    b_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "presence_query",
+                "peers": [a_master_vk]
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let snap_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "presence_snapshot" {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting presence_snapshot");
+    assert_eq!(snap_ev["items"][0]["publicId"], a_pid);
+    assert_eq!(snap_ev["items"][0]["online"], true);
+    assert_eq!(snap_ev["items"][0]["displayName"], "alice_init");
+
+    // 5. Alice syncs full profile (separate displayName + Unicode handle + bio + birthday)
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "profile_full_sync",
+                "displayName": "Алиса К.",
+                "handle": "АкЖол_777",
+                "bio": "Живу в Алматы",
+                "birthday": "12.05.2001",
+                "hideLastSeen": false,
+                "hideAvatar": false,
+                "hideBio": false,
+                "hideBirthday": false
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let prof_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "peer_profile_updated" && v["publicId"] == a_pid {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting peer_profile_updated");
+    assert_eq!(prof_ev["displayName"], "Алиса К.");
+    assert_eq!(prof_ev["handle"], "@АкЖол_777");
+    assert_eq!(prof_ev["bio"], "Живу в Алматы");
+    assert_eq!(prof_ev["birthday"], "12.05.2001");
+
+    // 6. Alice hides bio, birthday, avatar, and lastSeen -> Bob immediately receives empty masked fields
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "privacy_sync",
+                "hideLastSeen": true,
+                "hideAvatar": true,
+                "hideBio": true,
+                "hideBirthday": true
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let masked_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "peer_profile_updated" && v["publicId"] == a_pid {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting masked peer_profile_updated");
+    assert_eq!(masked_ev["bio"], "");
+    assert_eq!(masked_ev["birthday"], "");
+    assert_eq!(masked_ev["online"], false);
+    assert_eq!(masked_ev["lastSeenSec"], 0);
+    assert_eq!(masked_ev["hideLastSeen"], true);
+
+    // 7. Bob sends typing addressed to Alice's masterVkHex -> routed to Alice with Bob's publicId + masterVkHex
+    b_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "typing",
+                "to": a_master_vk,
+                "isTyping": true,
+                "activity": "typing"
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let a_typing: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match a_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "typing" {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting typing routed via masterVkHex");
+    assert_eq!(a_typing["from"], b_pid);
+    assert_eq!(a_typing["fromMasterVkHex"], b_master_vk);
+
+    // 8. Alice restores LAST_SEEN = EVERYBODY and disconnects -> Bob receives automatic offline peer_presence
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "privacy_sync",
+                "hideLastSeen": false,
+                "hideAvatar": false,
+                "hideBio": false,
+                "hideBirthday": false
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    drop(a_sink);
+    drop(a_source);
+
+    let off_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "peer_presence" && v["publicId"] == a_pid && v["online"] == false {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting disconnect peer_presence(online=false)");
+    assert_eq!(off_ev["masterVkHex"], a_master_vk);
+    assert!(off_ev["lastSeenSec"].as_i64().unwrap_or(0) > 0);
+}

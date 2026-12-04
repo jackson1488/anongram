@@ -46,6 +46,12 @@ pub struct ResolveKeyQuery {
     pub key: String,
 }
 
+#[derive(Deserialize, Default)]
+pub struct AvatarViewerQuery {
+    #[serde(default)]
+    pub viewer: String,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterAccountRequest {
@@ -56,6 +62,8 @@ pub struct RegisterAccountRequest {
     pub ed25519_hex: Option<String>,
     pub mldsa_base64: Option<String>,
     pub handle: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub lite_auth_token_hex: Option<String>,
     pub device_id_hex: Option<String>,
@@ -121,6 +129,7 @@ pub struct RegisterPushTokenRequest {
 pub struct SearchResultItem {
     pub public_id: String,
     pub handle: Option<String>,
+    pub display_name: String,
     pub master_ed25519_hex: String,
     pub passport_blob_base64: String,
     pub avatar_spec: String,
@@ -255,8 +264,8 @@ pub async fn search_directory(
         // 1. Exact handle match first
         if let Some(item) = conn
             .query_row(
-                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64,
-                        a.avatar_spec, a.avatar_updated_at
+                "SELECT a.public_id, h.handle_display, a.display_name, a.master_ed25519_hex, a.passport_blob_b64,
+                        CASE WHEN a.hide_avatar != 0 THEN '' ELSE a.avatar_spec END, a.avatar_updated_at
                  FROM accounts a
                  JOIN handles h ON h.public_id = a.public_id
                  WHERE a.status = 'active' AND h.handle_norm = ?1",
@@ -265,10 +274,11 @@ pub async fn search_directory(
                     Ok(SearchResultItem {
                         public_id: r.get(0)?,
                         handle: r.get(1)?,
-                        master_ed25519_hex: r.get(2)?,
-                        passport_blob_base64: r.get(3)?,
-                        avatar_spec: r.get(4)?,
-                        avatar_updated_at: r.get(5)?,
+                        display_name: r.get(2)?,
+                        master_ed25519_hex: r.get(3)?,
+                        passport_blob_base64: r.get(4)?,
+                        avatar_spec: r.get(5)?,
+                        avatar_updated_at: r.get(6)?,
                     })
                 },
             )
@@ -282,8 +292,8 @@ pub async fn search_directory(
         // 2. Handle prefix match
         let handle_like = format!("{}%", escape_like(&handle_query));
         let mut stmt = conn.prepare(
-            "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64,
-                    a.avatar_spec, a.avatar_updated_at
+            "SELECT a.public_id, h.handle_display, a.display_name, a.master_ed25519_hex, a.passport_blob_b64,
+                    CASE WHEN a.hide_avatar != 0 THEN '' ELSE a.avatar_spec END, a.avatar_updated_at
              FROM handles h
              JOIN accounts a ON a.public_id = h.public_id
              WHERE a.status = 'active' AND h.handle_norm LIKE ?1 ESCAPE '\\'
@@ -294,10 +304,11 @@ pub async fn search_directory(
             Ok(SearchResultItem {
                 public_id: r.get(0)?,
                 handle: r.get(1)?,
-                master_ed25519_hex: r.get(2)?,
-                passport_blob_base64: r.get(3)?,
-                avatar_spec: r.get(4)?,
-                avatar_updated_at: r.get(5)?,
+                display_name: r.get(2)?,
+                master_ed25519_hex: r.get(3)?,
+                passport_blob_base64: r.get(4)?,
+                avatar_spec: r.get(5)?,
+                avatar_updated_at: r.get(6)?,
             })
         })?;
         for row in rows {
@@ -315,8 +326,8 @@ pub async fn search_directory(
         if is_hex_prefix {
             let hex_like = format!("{}%", escape_like(&hex_query));
             let mut stmt = conn.prepare(
-                "SELECT a.public_id, h.handle_display, a.master_ed25519_hex, a.passport_blob_b64,
-                        a.avatar_spec, a.avatar_updated_at
+                "SELECT a.public_id, h.handle_display, a.display_name, a.master_ed25519_hex, a.passport_blob_b64,
+                        CASE WHEN a.hide_avatar != 0 THEN '' ELSE a.avatar_spec END, a.avatar_updated_at
                  FROM accounts a
                  LEFT JOIN handles h ON h.public_id = a.public_id
                  WHERE a.status = 'active'
@@ -327,10 +338,11 @@ pub async fn search_directory(
                 Ok(SearchResultItem {
                     public_id: r.get(0)?,
                     handle: r.get(1)?,
-                    master_ed25519_hex: r.get(2)?,
-                    passport_blob_base64: r.get(3)?,
-                    avatar_spec: r.get(4)?,
-                    avatar_updated_at: r.get(5)?,
+                    display_name: r.get(2)?,
+                    master_ed25519_hex: r.get(3)?,
+                    passport_blob_base64: r.get(4)?,
+                    avatar_spec: r.get(5)?,
+                    avatar_updated_at: r.get(6)?,
                 })
             })?;
             for row in rows {
@@ -367,12 +379,15 @@ pub async fn resolve_key(
     }
 
     let found = state.db.with_conn(|conn| {
-        let row: Option<(String, String)> = conn
+        let row: Option<(String, String, String, String, Option<String>)> = conn
             .query_row(
-                "SELECT public_id, status FROM accounts
-                 WHERE public_id = ?1 OR master_ed25519_hex = ?1",
+                "SELECT a.public_id, a.master_ed25519_hex, a.status, a.display_name, h.handle_display
+                 FROM accounts a
+                 LEFT JOIN handles h ON h.public_id = a.public_id
+                 WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
+                 LIMIT 1",
                 params![key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
         Ok(row)
@@ -380,11 +395,14 @@ pub async fn resolve_key(
 
     match found {
         None => Err(AppError::NotFound("account_not_found".to_string())),
-        Some((_, status)) if status == "burned" => {
+        Some((_, _, status, _, _)) if status == "burned" => {
             Err(AppError::Gone("account_burned".to_string()))
         }
-        Some((public_id, _)) => Ok(Json(json!({
+        Some((public_id, master_vk_hex, _, display_name, handle)) => Ok(Json(json!({
             "publicId": public_id,
+            "masterVkHex": master_vk_hex,
+            "displayName": display_name,
+            "handle": handle,
             "exists": true
         }))),
     }
@@ -511,12 +529,25 @@ pub async fn register_account(
             }
         }
 
+        let initial_display_name: String = req
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(64).collect::<String>())
+            .or_else(|| {
+                normalized_handle
+                    .as_ref()
+                    .map(|h| h.display.trim_start_matches('@').to_string())
+            })
+            .unwrap_or_default();
+
         tx.execute(
             "INSERT INTO accounts(
                 public_id, master_ed25519_hex, master_mldsa_b64,
                 passport_version, passport_blob_b64, lite_recovery_verifier,
-                lite_failed_attempts, lite_locked_until, status, created_at, updated_at, burned_at
-             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 'active', ?7, ?7, NULL)",
+                lite_failed_attempts, lite_locked_until, status, display_name, last_active_at, created_at, updated_at, burned_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 'active', ?7, ?8, ?8, ?8, NULL)",
             params![
                 public_id,
                 master_ed_hex,
@@ -524,6 +555,7 @@ pub async fn register_account(
                 passport_version,
                 req.passport_blob_base64.trim(),
                 lite_verifier,
+                initial_display_name,
                 now
             ],
         )?;
@@ -1004,6 +1036,9 @@ pub async fn burn_account(
                  avatar_spec = '',
                  avatars_json = '[]',
                  profile_appearance_json = '',
+                 display_name = '',
+                 bio = '',
+                 birthday = '',
                  burned_at = ?1,
                  updated_at = ?1
              WHERE public_id = ?2",
@@ -1038,6 +1073,7 @@ pub async fn burn_account(
     let deleted_broadcast = json!({
         "type": "account_deleted",
         "publicId": public_id,
+        "masterVkHex": meta.master_ed25519_hex,
         "deletedAt": now
     })
     .to_string();
@@ -1240,35 +1276,105 @@ pub async fn get_server_config(State(state): State<AppState>) -> Result<Json<Val
 }
 
 /// `GET /api/v1/account/:publicId/avatar`
+/// Returns avatar & live profile metadata (accepts either `publicId` or `masterVkHex`).
 pub async fn get_account_avatar(
     State(state): State<AppState>,
     Path(raw_public_id): Path<String>,
+    Query(viewer_query): Query<AvatarViewerQuery>,
 ) -> Result<Json<Value>, AppError> {
-    let public_id = normalize_hex_id(&raw_public_id);
-    if public_id.is_empty() {
+    let lookup_id = normalize_hex_id(&raw_public_id);
+    if lookup_id.is_empty() {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
-    let row: Option<(String, String, String, String, i64)> = state.db.with_conn(|conn| {
+    let viewer_id = normalize_hex_id(&viewer_query.viewer);
+
+    struct ProfileMetaRow {
+        public_id: String,
+        master_vk_hex: String,
+        status: String,
+        avatar_spec: String,
+        avatars_json: String,
+        appearance_json: String,
+        avatar_updated_at: i64,
+        display_name: String,
+        bio: String,
+        birthday: String,
+        hide_last_seen: i64,
+        hide_avatar: i64,
+        hide_bio: i64,
+        hide_birthday: i64,
+        last_active_at: i64,
+        handle: Option<String>,
+    }
+
+    let row: Option<ProfileMetaRow> = state.db.with_conn(|conn| {
         conn.query_row(
-            "SELECT status, avatar_spec, avatars_json, profile_appearance_json, avatar_updated_at FROM accounts WHERE public_id = ?1",
-            params![public_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            "SELECT a.public_id, a.master_ed25519_hex, a.status, a.avatar_spec, a.avatars_json,
+                    a.profile_appearance_json, a.avatar_updated_at, a.display_name, a.bio, a.birthday,
+                    a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday, a.last_active_at,
+                    h.handle_display
+             FROM accounts a
+             LEFT JOIN handles h ON h.public_id = a.public_id
+             WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
+             LIMIT 1",
+            params![lookup_id],
+            |r| {
+                Ok(ProfileMetaRow {
+                    public_id: r.get(0)?,
+                    master_vk_hex: r.get(1)?,
+                    status: r.get(2)?,
+                    avatar_spec: r.get(3)?,
+                    avatars_json: r.get(4)?,
+                    appearance_json: r.get(5)?,
+                    avatar_updated_at: r.get(6)?,
+                    display_name: r.get(7)?,
+                    bio: r.get(8)?,
+                    birthday: r.get(9)?,
+                    hide_last_seen: r.get(10)?,
+                    hide_avatar: r.get(11)?,
+                    hide_bio: r.get(12)?,
+                    hide_birthday: r.get(13)?,
+                    last_active_at: r.get(14)?,
+                    handle: r.get(15)?,
+                })
+            },
         )
         .optional()
         .map_err(Into::into)
     })?;
+
     match row {
         None => Err(AppError::NotFound("account_not_found".to_string())),
-        Some((status, _, _, _, _)) if status == "burned" => {
-            Err(AppError::Gone("account_burned".to_string()))
+        Some(r) if r.status == "burned" => Err(AppError::Gone("account_burned".to_string())),
+        Some(r) => {
+            let is_self = !viewer_id.is_empty()
+                && (viewer_id == r.public_id || viewer_id == r.master_vk_hex);
+            let hide_ls = !is_self && r.hide_last_seen != 0;
+            let hide_av = !is_self && r.hide_avatar != 0;
+            let hide_b = !is_self && r.hide_bio != 0;
+            let hide_bd = !is_self && r.hide_birthday != 0;
+            let is_online = !hide_ls && state.ws_hub.is_account_online(&r.public_id);
+            let effective_last_seen = if hide_ls { 0 } else { r.last_active_at };
+
+            Ok(Json(json!({
+                "publicId": r.public_id,
+                "masterVkHex": r.master_vk_hex,
+                "displayName": r.display_name,
+                "handle": r.handle,
+                "bio": if hide_b { "" } else { r.bio.as_str() },
+                "birthday": if hide_bd { "" } else { r.birthday.as_str() },
+                "avatarSpec": if hide_av { "" } else { r.avatar_spec.as_str() },
+                "avatarsJson": if hide_av { "[]" } else { r.avatars_json.as_str() },
+                "profileAppearanceJson": r.appearance_json,
+                "avatarUpdatedAt": r.avatar_updated_at,
+                "online": is_online,
+                "lastSeenSec": effective_last_seen,
+                "hideLastSeen": r.hide_last_seen != 0,
+                "hideAvatar": r.hide_avatar != 0,
+                "hideBio": r.hide_bio != 0,
+                "hideBirthday": r.hide_birthday != 0
+            })))
         }
-        Some((_, avatar_spec, avatars_json, appearance_json, avatar_updated_at)) => Ok(Json(json!({
-            "publicId": public_id,
-            "avatarSpec": avatar_spec,
-            "avatarsJson": avatars_json,
-            "profileAppearanceJson": appearance_json,
-            "avatarUpdatedAt": avatar_updated_at
-        }))),
     }
 }
 
@@ -1372,26 +1478,37 @@ pub async fn set_account_avatar(
         return Err(AppError::PayloadTooLarge("avatars_json_too_large".to_string()));
     }
 
-    state.db.with_conn(|conn| {
-        if avatars_json.is_empty() {
-            conn.execute(
-                "UPDATE accounts SET avatar_spec = ?1, avatar_updated_at = ?2, updated_at = ?2 WHERE public_id = ?3",
-                params![spec, now, public_id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE accounts SET avatar_spec = ?1, avatars_json = ?2, avatar_updated_at = ?3, updated_at = ?3 WHERE public_id = ?4",
-                params![spec, avatars_json, now, public_id],
-            )?;
-        }
-        Ok(())
-    })?;
+    let hide_avatar: bool = state
+        .db
+        .with_conn(|conn| {
+            if avatars_json.is_empty() {
+                conn.execute(
+                    "UPDATE accounts SET avatar_spec = ?1, avatar_updated_at = ?2, updated_at = ?2 WHERE public_id = ?3",
+                    params![spec, now, public_id],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE accounts SET avatar_spec = ?1, avatars_json = ?2, avatar_updated_at = ?3, updated_at = ?3 WHERE public_id = ?4",
+                    params![spec, avatars_json, now, public_id],
+                )?;
+            }
+            let h: i64 = conn
+                .query_row(
+                    "SELECT hide_avatar FROM accounts WHERE public_id = ?1",
+                    params![public_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            Ok(h != 0)
+        })?;
 
     let frame = json!({
         "type": "profile_avatar_updated",
         "publicId": public_id,
-        "avatarSpec": spec,
-        "avatarsJson": avatars_json,
+        "masterVkHex": meta.master_ed25519_hex,
+        "avatarSpec": if hide_avatar { "" } else { spec },
+        "avatarsJson": if hide_avatar { "[]" } else { avatars_json },
+        "hideAvatar": hide_avatar,
         "updatedAt": now
     })
     .to_string();
@@ -1523,23 +1640,25 @@ pub async fn get_key_proof(
     State(state): State<AppState>,
     Path(raw_public_id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
-    let public_id = normalize_hex_id(&raw_public_id);
-    if public_id.is_empty() || public_id.len() > 128 {
+    let lookup_id = normalize_hex_id(&raw_public_id);
+    if lookup_id.is_empty() || lookup_id.len() > 128 {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
 
-    let row: Option<(String, String, i64, i64)> = state.db.with_conn(|conn| {
+    let row: Option<(String, String, String, i64, i64)> = state.db.with_conn(|conn| {
         conn.query_row(
-            "SELECT master_ed25519_hex, status, created_at, updated_at
-             FROM accounts WHERE public_id = ?1",
-            params![public_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            "SELECT public_id, master_ed25519_hex, status, created_at, updated_at
+             FROM accounts
+             WHERE public_id = ?1 OR master_ed25519_hex = ?1
+             LIMIT 1",
+            params![lookup_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
         .optional()
         .map_err(Into::into)
     })?;
 
-    let (master_vk_hex, status, created_at, updated_at) =
+    let (public_id, master_vk_hex, status, created_at, updated_at) =
         row.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
 
     let now = now_unix();

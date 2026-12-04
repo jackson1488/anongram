@@ -115,6 +115,7 @@ fun SettingsNavHost(
         )
     }
     val publicKeyHex = identity?.masterVkHex ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val canonicalPublicId = identity?.publicId?.takeIf { it.isNotBlank() } ?: publicKeyHex
 
     var isResolvingQr by remember { mutableStateOf(false) }
     var resolvedQrTarget by remember { mutableStateOf<com.anongram.app.features.qr.domain.ResolvedQrTarget?>(null) }
@@ -331,7 +332,7 @@ fun SettingsNavHost(
             SettingsRoute.MyQr -> {
                 MyQrCodeScreen(
                     handle = customHandle,
-                    publicKeyHex = publicKeyHex,
+                    publicKeyHex = canonicalPublicId,
                     onClose = popBack,
                     onOpenScanner = { navigateTo(SettingsRoute.QrScanner) }
                 )

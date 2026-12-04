@@ -483,23 +483,56 @@ object AuthRemoteApi {
     }
 
     data class RemoteAccountProfileMeta(
+        val publicId: String = "",
+        val masterVkHex: String = "",
+        val displayName: String = "",
+        val handle: String = "",
+        val bio: String = "",
+        val birthday: String = "",
         val avatarSpec: String,
         val avatarsJson: String,
         val profileAppearanceJson: String,
-        val updatedAt: Long
+        val updatedAt: Long,
+        val online: Boolean = false,
+        val lastSeenSec: Long = 0L,
+        val hideLastSeen: Boolean = false,
+        val hideAvatar: Boolean = false,
+        val hideBio: Boolean = false,
+        val hideBirthday: Boolean = false
     )
+
+    private fun JSONObject.optNonNullString(key: String): String {
+        if (isNull(key)) return ""
+        val v = optString(key, "").trim()
+        return if (v.equals("null", ignoreCase = true)) "" else v
+    }
 
     suspend fun fetchAccountProfileMeta(
         context: Context,
-        publicId: String
+        publicId: String,
+        viewerPublicId: String = ""
     ): Result<RemoteAccountProfileMeta> = withContext(Dispatchers.IO) {
-        val clean = publicId.trim().removePrefix("0x").lowercase()
-        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar").map { json ->
+        val clean = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
+        val cleanViewer = viewerPublicId.trim().removePrefix("0x").lowercase()
+        val suffix = if (cleanViewer.isNotBlank()) "?viewer=${urlEncode(cleanViewer)}" else ""
+        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar$suffix").map { json ->
             RemoteAccountProfileMeta(
-                avatarSpec = json.optString("avatarSpec", "").trim(),
-                avatarsJson = json.optString("avatarsJson", "").trim(),
-                profileAppearanceJson = json.optString("profileAppearanceJson", "").trim(),
-                updatedAt = json.optLong("avatarUpdatedAt", 0L)
+                publicId = json.optNonNullString("publicId").ifBlank { clean },
+                masterVkHex = json.optNonNullString("masterVkHex"),
+                displayName = json.optNonNullString("displayName"),
+                handle = json.optNonNullString("handle"),
+                bio = json.optNonNullString("bio"),
+                birthday = json.optNonNullString("birthday"),
+                avatarSpec = json.optNonNullString("avatarSpec"),
+                avatarsJson = json.optNonNullString("avatarsJson"),
+                profileAppearanceJson = json.optNonNullString("profileAppearanceJson"),
+                updatedAt = json.optLong("avatarUpdatedAt", 0L),
+                online = json.optBoolean("online", false),
+                lastSeenSec = json.optLong("lastSeenSec", 0L),
+                hideLastSeen = json.optBoolean("hideLastSeen", false),
+                hideAvatar = json.optBoolean("hideAvatar", false),
+                hideBio = json.optBoolean("hideBio", false),
+                hideBirthday = json.optBoolean("hideBirthday", false)
             )
         }
     }

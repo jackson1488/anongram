@@ -42,14 +42,14 @@ data class PrivacyPolicyState(
 
     companion object {
         fun defaultRules(): Map<PrivacyRuleKey, PrivacyRuleConfig> = mapOf(
-            PrivacyRuleKey.LAST_SEEN to PrivacyRuleConfig(PrivacyAudience.NOBODY),
+            PrivacyRuleKey.LAST_SEEN to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.PROFILE_PHOTOS to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.CALLS to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.VOICE_MESSAGES to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.VIDEO_MESSAGES to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
-            PrivacyRuleKey.BIRTHDAY to PrivacyRuleConfig(PrivacyAudience.NOBODY),
-            PrivacyRuleKey.BIO to PrivacyRuleConfig(PrivacyAudience.NOBODY),
-            PrivacyRuleKey.INVITES to PrivacyRuleConfig(PrivacyAudience.NOBODY)
+            PrivacyRuleKey.BIRTHDAY to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
+            PrivacyRuleKey.BIO to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
+            PrivacyRuleKey.INVITES to PrivacyRuleConfig(PrivacyAudience.EVERYBODY)
         )
     }
 }

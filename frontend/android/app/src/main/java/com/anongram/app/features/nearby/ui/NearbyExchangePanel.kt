@@ -95,7 +95,9 @@ fun NearbyExchangePanel(
     val vault = remember { KeystoreVault(context) }
     val identity = remember { vault.loadIdentity() }
     val sessionNonce = remember { NearbyContactPacket.randomNonce() }
-    val localPkHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val localPkHex = identity?.publicId?.takeIf { it.isNotBlank() }
+        ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
+        ?: "8f91c2a0b47d12e8903fa12b94c8e391"
     val cleanHandle = identity?.handle?.removePrefix("@")?.trim()?.takeIf {
         it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true)
     }

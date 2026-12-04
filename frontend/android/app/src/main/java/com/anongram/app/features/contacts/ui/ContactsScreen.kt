@@ -113,7 +113,9 @@ fun ContactsScreen(
                 ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) })
             .orEmpty()
     }
-    val myPublicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val myPublicKeyHex = identity?.publicId?.takeIf { it.isNotBlank() }
+        ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
+        ?: "8f91c2a0b47d12e8903fa12b94c8e391"
 
     BackHandler(enabled = isMyQrOpen || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null) {
         when {

@@ -167,23 +167,50 @@ fun UserProfileScreen(
             session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
             else -> session.fingerprint.removePrefix("0x")
         }.trim().lowercase()
-        if (candidatePid.length in 32..64 && candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) {
+        if (candidatePid.length in 16..64 && candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.queryPeerPresence(listOf(candidatePid))
+            val myPid = com.anongram.app.features.auth.data.crypto.KeystoreVault(context)
+                .loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
             val remoteMeta = com.anongram.app.features.auth.data.remote.AuthRemoteApi
-                .fetchAccountProfileMeta(context, candidatePid)
+                .fetchAccountProfileMeta(context, candidatePid, myPid)
                 .getOrNull()
             if (remoteMeta != null) {
-                val normalized = remoteMeta.avatarSpec.ifBlank { null }
+                val canonicalPid = remoteMeta.publicId.ifBlank { candidatePid }
+                com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                    publicId = canonicalPid,
+                    masterVkHex = remoteMeta.masterVkHex,
+                    displayName = remoteMeta.displayName,
+                    handle = remoteMeta.handle,
+                    bio = remoteMeta.bio,
+                    birthday = remoteMeta.birthday,
+                    avatarSpec = remoteMeta.avatarSpec,
+                    online = remoteMeta.online,
+                    lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
+                    hideLastSeen = remoteMeta.hideLastSeen,
+                    hideAvatar = remoteMeta.hideAvatar,
+                    hideBio = remoteMeta.hideBio,
+                    hideBirthday = remoteMeta.hideBirthday
+                )
+                val normalized = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.ifBlank { null }
                 if (normalized != session.avatarUri) {
-                    com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerAvatar(candidatePid, normalized)
-                    com.anongram.app.features.contacts.data.InMemoryContactRepository.updateAvatarByPublicId(candidatePid, normalized)
+                    com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerAvatar(canonicalPid, normalized, remoteMeta.masterVkHex)
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, normalized)
+                }
+                val bestTitle = remoteMeta.displayName.takeIf { it.isNotBlank() }
+                    ?: remoteMeta.handle.removePrefix("@").takeIf { it.isNotBlank() }
+                if (bestTitle != null) {
+                    com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
+                }
+                if (remoteMeta.handle.isNotBlank()) {
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.updateHandleByPublicId(canonicalPid, remoteMeta.handle)
                 }
                 if (remoteMeta.profileAppearanceJson.isNotBlank()) {
                     com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
-                        candidatePid,
+                        canonicalPid,
                         remoteMeta.profileAppearanceJson
                     )
                     com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
-                        "dm_$candidatePid",
+                        "dm_$canonicalPid",
                         remoteMeta.profileAppearanceJson
                     )
                 }
@@ -401,13 +428,23 @@ fun UserProfileScreen(
 
                 item(key = "info_card") {
                     val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
-                    val remotePrivacy = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(session.id, peerStates)
+                    val remotePrivacy = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+                        rawPeerId = session.id,
+                        fallbackFingerprint = session.fingerprint,
+                        snapshot = peerStates
+                    )
+                    val effectiveUsername = remotePrivacy.handle
+                        .takeIf { it.isNotBlank() && !it.equals("null", true) }
+                        ?.removePrefix("@")
+                        ?: realUsername
+                    val effectiveBio = if (remotePrivacy.peerHidesBio) null else (remotePrivacy.bio.takeIf { it.isNotBlank() } ?: bio)
+                    val effectiveBirthday = if (remotePrivacy.peerHidesBirthday) null else (remotePrivacy.birthday.takeIf { it.isNotBlank() } ?: birthday)
                     Box(modifier = Modifier.hazeSource(state = hazeState)) {
                         UserProfileInfoCard(
                             anonIdOrFingerprint = session.fingerprint,
-                            username = realUsername,
-                            bio = if (remotePrivacy.peerHidesBio) null else bio,
-                            birthday = if (remotePrivacy.peerHidesBirthday) null else birthday,
+                            username = effectiveUsername,
+                            bio = effectiveBio,
+                            birthday = effectiveBirthday,
                             securityLabel = session.securityLabel,
                             strings = strings,
                             onOpenQr = { isQrOverlayOpen = true },
@@ -952,6 +989,9 @@ fun UserProfileScreen(
                 }
             }
 
+            var isProfileQrResolving by remember { mutableStateOf(false) }
+            var profileQrTarget by remember { mutableStateOf<com.anongram.app.features.qr.domain.ResolvedQrTarget?>(null) }
+
             if (isQrScannerOpen) {
                 Box(
                     modifier = Modifier
@@ -959,10 +999,41 @@ fun UserProfileScreen(
                         .zIndex(45f)
                 ) {
                     QrCameraScannerScreen(
-                        onBack = { isQrScannerOpen = false }
+                        onBack = { isQrScannerOpen = false },
+                        isScanningPaused = isProfileQrResolving || profileQrTarget != null,
+                        showGalleryButton = true,
+                        onQrDetected = { rawQr ->
+                            if (isProfileQrResolving) return@QrCameraScannerScreen
+                            isQrScannerOpen = false
+                            isProfileQrResolving = true
+                            scope.launch {
+                                val res = com.anongram.app.features.qr.domain.UniversalQrRouter.verifyAndResolve(context, rawQr)
+                                isProfileQrResolving = false
+                                when (res) {
+                                    is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
+                                        android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                    else -> profileQrTarget = res
+                                }
+                            }
+                        }
                     )
                 }
             }
+
+            com.anongram.app.features.qr.ui.UniversalQrResultHost(
+                isResolving = isProfileQrResolving,
+                resolvedTarget = profileQrTarget,
+                onDismissTarget = { profileQrTarget = null },
+                onAddContact = { contact ->
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.upsertSavedContact(contact)
+                },
+                onShowContactQr = {
+                    profileQrTarget = null
+                    isQrOverlayOpen = true
+                },
+                modifier = Modifier.zIndex(48f)
+            )
 
             if (isNewContactSheetOpen) {
                 Box(

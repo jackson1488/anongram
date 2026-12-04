@@ -109,6 +109,12 @@ class KeystoreVault(private val context: Context) {
         prefs.edit().putString(KEY_HANDLE, handle).apply()
     }
 
+    fun updateNickname(nickname: String) {
+        if (nickname.isNotBlank()) {
+            prefs.edit().putString(KEY_NICKNAME, nickname.trim()).apply()
+        }
+    }
+
     fun loadIdentity(): UserIdentity? {
         val publicId = prefs.getString(KEY_PUBLIC_ID, null) ?: return null
         val nickname = prefs.getString(KEY_NICKNAME, "Anonymous") ?: "Anonymous"

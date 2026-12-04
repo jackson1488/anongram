@@ -97,7 +97,12 @@ fun QrHubOverlay(
                 ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) })
             .orEmpty()
     }
-    val publicKeyHex = identity?.masterVkHex ?: identity?.publicId ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val publicKeyHex = identity?.publicId?.takeIf { it.isNotBlank() }
+        ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
+        ?: "8f91c2a0b47d12e8903fa12b94c8e391"
+    val myDisplayName = remember(identity) {
+        identity?.nickname?.trim()?.takeIf { it.isNotBlank() }.orEmpty()
+    }
     val qrTheme = remember { QrThemePalette.getSavedTheme(context) }
 
     var showScanner by remember { mutableStateOf(false) }
@@ -194,7 +199,7 @@ fun QrHubOverlay(
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    val pid = identity?.publicId ?: publicKeyHex
+                    val pid = publicKeyHex
                     val activeAvatarSpec = com.anongram.app.features.profile.avatar.ProfileAvatarStore
                         .encodeContactAvatarSpec(
                             com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
@@ -207,16 +212,17 @@ fun QrHubOverlay(
                             if (next != rotSlot) rotSlot = next
                         }
                     }
-                    val currentPayload = remember(pid, handle, rotSlot, activeAvatarSpec) {
+                    val currentPayload = remember(pid, handle, myDisplayName, rotSlot, activeAvatarSpec) {
                         UniversalQrRouter.buildUserQrPayload(
                             publicKeyHex = pid,
                             handle = handle.takeIf { it.isNotBlank() },
                             slot10s = rotSlot,
-                            avatarSpec = activeAvatarSpec
+                            avatarSpec = activeAvatarSpec,
+                            displayName = myDisplayName.takeIf { it.isNotBlank() }
                         )
                     }
                     QrCodeCard(
-                        handleText = if (handle.isNotBlank()) "@${handle.uppercase()}" else "",
+                        handleText = if (handle.isNotBlank()) "@$handle" else "",
                         publicKeyHex = pid,
                         qrPayload = currentPayload,
                         qrColor = qrTheme.color,

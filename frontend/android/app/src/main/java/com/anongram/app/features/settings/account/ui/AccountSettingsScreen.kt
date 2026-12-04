@@ -219,7 +219,7 @@ fun AccountSettingsScreen(
                                     strings.defaultBirthday
                                 }
 
-                                val normalizedHandle = "@${cleanHandle.uppercase()}"
+                                val normalizedHandle = "@$cleanHandle"
                                 val storedBirthday = if (bDay != null && bMonth != null && bYear != null) birthdayFormatted else ""
                                 com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(
                                     context = context,
@@ -228,6 +228,8 @@ fun AccountSettingsScreen(
                                     bio = cleanBio,
                                     birthday = storedBirthday
                                 )
+                                vault.updateNickname(combinedName)
+                                vault.updateHandle(normalizedHandle)
 
                                 prefs.edit().apply {
                                     putString("first_name", cleanFirst)
@@ -244,6 +246,7 @@ fun AccountSettingsScreen(
                                     apply()
                                 }
 
+                                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                                 onSaveAccount(combinedName, cleanHandle)
                                 onProfileMetaSaved?.invoke()
                                 onBack()
@@ -522,6 +525,7 @@ fun AccountSettingsScreen(
                     initialUsername = handle,
                     onSave = { newHandle ->
                         handle = newHandle
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, newHandle)
                         showUsernameEditor = false
                     },
                     onBack = { showUsernameEditor = false }

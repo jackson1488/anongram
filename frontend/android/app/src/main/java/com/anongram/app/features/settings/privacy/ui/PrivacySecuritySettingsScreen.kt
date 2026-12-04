@@ -314,6 +314,7 @@ fun PrivacySecuritySettingsScreen(
                         callsP2pAudience = callsP2p
                     )
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPrivacySync(context)
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                     syncZeroKnowledgePassportIfNeeded(ruleKey, audience)
                     Toast.makeText(context, strings.savedBanner, Toast.LENGTH_SHORT).show()
                     activeRule = null

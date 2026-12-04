@@ -67,12 +67,13 @@ data class VerifiedContactProfile(
     val mitmStatus: MitmStatus,
     val note: String = "",
     val avatarUri: String? = null,
-    val avatarResId: Int? = null
+    val avatarResId: Int? = null,
+    val masterVkHex: String = ""
 ) {
     fun toContact(overrideNote: String? = null): Contact = Contact(
-        id = publicIdHex.ifBlank { handle ?: "c_${System.currentTimeMillis()}" },
+        id = if (publicIdHex.isNotBlank()) "dm_$publicIdHex" else (handle ?: "c_${System.currentTimeMillis()}"),
         name = displayName,
-        fingerprint = fingerprintHex,
+        fingerprint = masterVkHex.ifBlank { publicIdHex.ifBlank { fingerprintHex } },
         isOnline = false,
         isSasVerified = mitmStatus == MitmStatus.VERIFIED,
         handle = handle,
@@ -212,14 +213,15 @@ object UniversalQrRouter {
             return ResolvedQrTarget.Error("Некорректный QR проверки шифрования")
         }
 
-        val serverVk = AuthRemoteApi.fetchKeyProof(context, peerId).getOrNull()
-            ?.optString("masterVkHex", "")?.trim()?.lowercase().orEmpty()
+        val serverProof = AuthRemoteApi.fetchKeyProof(context, peerId).getOrNull()
+        val canonicalPeerId = serverProof?.optString("publicId", "")?.trim()?.lowercase()?.ifBlank { peerId } ?: peerId
+        val serverVk = serverProof?.optString("masterVkHex", "")?.trim()?.lowercase().orEmpty()
         val expectedSn = if (serverVk.length >= 64 && myMasterVk.length >= 64) {
             com.anongram.app.features.chats.direct.verification.SafetyNumberGenerator.compute60Digits(myMasterVk, serverVk)
         } else {
             com.anongram.app.features.chats.direct.verification.SafetyNumberGenerator.compute60Digits(
                 myPublicId.ifBlank { myMasterVk },
-                peerId
+                canonicalPeerId
             )
         }
         val matched = scannedSn == expectedSn
@@ -227,8 +229,8 @@ object UniversalQrRouter {
             val now = System.currentTimeMillis()
             com.anongram.app.core.db.schema.verification.VerificationDbDao.upsertRecord(
                 com.anongram.app.core.db.schema.verification.KeyVerificationRecord(
-                    peerPublicId = peerId,
-                    verifiedMasterVk = serverVk.ifBlank { peerId },
+                    peerPublicId = canonicalPeerId,
+                    verifiedMasterVk = serverVk.ifBlank { canonicalPeerId },
                     safetyNumber60 = expectedSn,
                     serverProofHash = "",
                     autoVerifiedAt = now,
@@ -238,13 +240,24 @@ object UniversalQrRouter {
                 )
             )
         }
+        val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(context, canonicalPeerId).getOrNull()
         val matchedContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value
-            .firstOrNull { it.publicIdHex.equals(peerId, ignoreCase = true) || it.id.equals(peerId, ignoreCase = true) }
-        val contactName = matchedContact?.name ?: peerId.take(12)
+            .firstOrNull {
+                it.publicIdHex.equals(canonicalPeerId, ignoreCase = true) ||
+                    it.publicIdHex.equals(peerId, ignoreCase = true) ||
+                    it.fingerprint.equals(serverVk, ignoreCase = true) ||
+                    it.id.removePrefix("dm_").equals(canonicalPeerId, ignoreCase = true)
+            }
+        val contactName = matchedContact?.name?.takeIf { it.isNotBlank() }
+            ?: remoteMeta?.displayName?.takeIf { it.isNotBlank() }
+            ?: remoteMeta?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
+            ?: canonicalPeerId.take(12)
+        val liveAvatar = remoteMeta?.avatarSpec?.takeIf { it.isNotBlank() }
+            ?: matchedContact?.avatarUri
         return ResolvedQrTarget.EncryptionVerification(
-            peerPublicId = peerId,
+            peerPublicId = canonicalPeerId,
             peerName = contactName,
-            peerAvatarUri = matchedContact?.avatarUri,
+            peerAvatarUri = liveAvatar,
             safetyNumber60 = scannedSn,
             isMatched = matched
         )
@@ -297,14 +310,15 @@ object UniversalQrRouter {
     }
 
     /**
-     * Канонический URI пользователя AnonGram строится СТРОГО вокруг публичного ключа (`pk`).
-     * Никнейм (`@handle`) — необязательная опция: добавляется только если пользователь реально его задал.
+     * Канонический URI пользователя AnonGram строится СТРОГО вокруг `publicId` (`pk`).
+     * Никнейм (`@handle`) и `displayName` (`name`) передаются раздельно для мгновенного обмена контактами.
      */
     fun buildUserQrPayload(
         publicKeyHex: String,
         handle: String? = null,
         slot10s: Long = System.currentTimeMillis() / 10_000L,
-        avatarSpec: String? = null
+        avatarSpec: String? = null,
+        displayName: String? = null
     ): String {
         val cleanPk = publicKeyHex.removePrefix("0x").removePrefix("0X").trim().lowercase()
         val rotHash = sha256Hex("$cleanPk:$slot10s").take(10)
@@ -316,6 +330,12 @@ object UniversalQrRouter {
                     !it.equals("ANON", ignoreCase = true) &&
                     !it.equals("ПОЛЬЗОВАТЕЛЬ", ignoreCase = true)
             }
+        val cleanName = displayName?.trim()?.takeIf {
+            it.isNotBlank() &&
+                !it.equals("null", ignoreCase = true) &&
+                !it.equals("Пользователь", ignoreCase = true) &&
+                !it.equals("User", ignoreCase = true)
+        }
         val sb = StringBuilder("anongram://user?pk=")
             .append(cleanPk)
             .append("&ts=")
@@ -325,8 +345,11 @@ object UniversalQrRouter {
         if (!cleanHandle.isNullOrBlank()) {
             sb.append("&handle=").append(java.net.URLEncoder.encode(cleanHandle, "UTF-8"))
         }
+        if (!cleanName.isNullOrBlank()) {
+            sb.append("&name=").append(java.net.URLEncoder.encode(cleanName.take(64), "UTF-8"))
+        }
         val cleanAv = avatarSpec?.trim()?.takeIf {
-            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it.length <= 512
+            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it.length <= 256
         }
         if (!cleanAv.isNullOrBlank()) {
             sb.append("&av=").append(java.net.URLEncoder.encode(cleanAv, "UTF-8"))
@@ -343,35 +366,75 @@ object UniversalQrRouter {
             ?: payload.fingerprintHex.takeIf { it.isNotBlank() }
             ?: return ResolvedQrTarget.Error("Пустые данные контакта в QR")
 
-        val searchRes = AuthRemoteApi.searchDirectory(context, query)
-        val hits = searchRes.getOrNull()
-        var matchedPublicId = payload.publicIdHex
+        var matchedPublicId = payload.publicIdHex.removePrefix("0x").trim().lowercase()
         var matchedHandle = payload.handle
+        var matchedDisplayName = payload.displayName
+        var matchedBio = payload.bio
         var matchedKeyHex = ""
         var matchedAvatar = payload.avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        var serverReached = false
 
+        // 1. Fast canonical profile lookup if we have a hex publicId or masterVkHex
+        val hexCandidate = matchedPublicId.ifBlank {
+            payload.fingerprintHex.removePrefix("0x").trim().lowercase()
+                .takeIf { it.length >= 16 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }.orEmpty()
+        }
+        if (hexCandidate.isNotBlank()) {
+            val metaRes = AuthRemoteApi.fetchAccountProfileMeta(context, hexCandidate)
+            metaRes.getOrNull()?.let { meta ->
+                serverReached = true
+                if (meta.publicId.isNotBlank()) matchedPublicId = meta.publicId
+                if (meta.masterVkHex.isNotBlank()) matchedKeyHex = meta.masterVkHex
+                if (meta.handle.isNotBlank()) matchedHandle = meta.handle
+                if (meta.displayName.isNotBlank()) matchedDisplayName = meta.displayName
+                matchedBio = if (meta.hideBio) null else meta.bio.takeIf { it.isNotBlank() }
+                matchedAvatar = if (meta.hideAvatar) null else meta.avatarSpec.takeIf { it.isNotBlank() }
+            }
+        }
+
+        // 2. Directory search fallback (for @handle or prefix search)
+        val searchRes = if (!serverReached || matchedPublicId.isBlank()) {
+            AuthRemoteApi.searchDirectory(context, query)
+        } else {
+            Result.success(null)
+        }
+        val hits = searchRes.getOrNull()
         if (hits != null && hits.length() > 0) {
+            serverReached = true
             for (i in 0 until hits.length()) {
                 val obj = hits.optJSONObject(i) ?: continue
                 val pid = obj.optCleanString("publicId")
                 val h = obj.optCleanString("handle").takeIf { it.isNotBlank() }
+                val dn = obj.optCleanString("displayName").takeIf { it.isNotBlank() }
                 val mk = obj.optCleanString("masterEd25519Hex", obj.optCleanString("masterVkHex"))
                 val av = obj.optCleanString("avatarSpec").takeIf { it.isNotBlank() }
-                val pidMatch = payload.publicIdHex.isNotBlank() && pid.equals(payload.publicIdHex, ignoreCase = true)
+                val pidMatch = payload.publicIdHex.isNotBlank() && (
+                    pid.equals(payload.publicIdHex, ignoreCase = true) ||
+                        mk.equals(payload.publicIdHex, ignoreCase = true)
+                    )
                 val handleMatch = !payload.handle.isNullOrBlank() &&
                     h?.removePrefix("@").equals(payload.handle.removePrefix("@"), ignoreCase = true)
                 if (pidMatch || handleMatch || i == 0) {
                     matchedPublicId = pid.ifBlank { matchedPublicId }
                     matchedHandle = h ?: matchedHandle
-                    matchedKeyHex = mk
+                    if (dn != null) matchedDisplayName = dn
+                    matchedKeyHex = mk.ifBlank { matchedKeyHex }
                     if (av != null) matchedAvatar = av
                     if (pidMatch || handleMatch) break
                 }
             }
         }
-        if (matchedAvatar == null && matchedPublicId.isNotBlank()) {
-            matchedAvatar = AuthRemoteApi.fetchAccountAvatar(context, matchedPublicId)
-                .getOrNull()?.first?.takeIf { it.isNotBlank() }
+
+        if (matchedPublicId.isNotBlank() && !serverReached) {
+            AuthRemoteApi.fetchAccountProfileMeta(context, matchedPublicId).getOrNull()?.let { meta ->
+                serverReached = true
+                if (meta.publicId.isNotBlank()) matchedPublicId = meta.publicId
+                if (meta.masterVkHex.isNotBlank()) matchedKeyHex = meta.masterVkHex
+                if (meta.displayName.isNotBlank()) matchedDisplayName = meta.displayName
+                if (meta.handle.isNotBlank()) matchedHandle = meta.handle
+                matchedBio = if (meta.hideBio) null else meta.bio.takeIf { it.isNotBlank() }
+                matchedAvatar = if (meta.hideAvatar) null else meta.avatarSpec.takeIf { it.isNotBlank() }
+            }
         }
 
         // Вычисляем локальный отпечаток для анти-MITM сверки
@@ -384,27 +447,30 @@ object UniversalQrRouter {
         val suppliedFpRaw = payload.fingerprintHex.removePrefix("0x").lowercase()
         val suppliedPidRaw = payload.publicIdHex.removePrefix("0x").lowercase()
         val keyCheckRaw = (matchedKeyHex.ifBlank { matchedPublicId }).lowercase()
-        val pidMatchesServer = matchedPublicId.isNotBlank() && suppliedPidRaw.isNotBlank() &&
-            matchedPublicId.equals(suppliedPidRaw, ignoreCase = true)
+        val pidMatchesServer = matchedPublicId.isNotBlank() && suppliedPidRaw.isNotBlank() && (
+            matchedPublicId.equals(suppliedPidRaw, ignoreCase = true) ||
+                matchedKeyHex.equals(suppliedPidRaw, ignoreCase = true)
+            )
         val fpMatchesServer = suppliedFpRaw.isNotBlank() && (
             matchedPublicId.equals(suppliedFpRaw, ignoreCase = true) ||
+                matchedKeyHex.equals(suppliedFpRaw, ignoreCase = true) ||
                 keyCheckRaw.startsWith(suppliedFpRaw) ||
                 suppliedFpRaw.startsWith(keyCheckRaw) ||
                 sha256Hex(keyCheckRaw).startsWith(suppliedFpRaw) ||
                 computedFp.removePrefix("0x").equals(suppliedFpRaw, ignoreCase = true)
             )
         val mitm = when {
-            searchRes.isFailure -> MitmStatus.UNVERIFIED_OFFLINE
+            !serverReached && searchRes.isFailure -> MitmStatus.UNVERIFIED_OFFLINE
             pidMatchesServer || fpMatchesServer -> MitmStatus.VERIFIED
             suppliedFpRaw.isBlank() && matchedPublicId.isNotBlank() -> MitmStatus.VERIFIED
             matchedPublicId.isBlank() -> MitmStatus.UNVERIFIED_OFFLINE
             else -> MitmStatus.MISMATCH
         }
 
-        val cleanDisplay = payload.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val cleanDisplay = matchedDisplayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         val cleanHandle = matchedHandle?.takeIf { it.isNotBlank() && !it.equals("null", true) && !it.equals("@null", true) }
         val resolvedName = cleanDisplay
-            ?: cleanHandle?.removePrefix("@")?.replaceFirstChar { it.uppercase() }
+            ?: cleanHandle?.removePrefix("@")
             ?: "Anon ${matchedPublicId.take(6).uppercase()}"
 
         return ResolvedQrTarget.ContactProfile(
@@ -412,10 +478,11 @@ object UniversalQrRouter {
                 publicIdHex = matchedPublicId,
                 displayName = resolvedName,
                 handle = cleanHandle?.let { if (it.startsWith("@")) it else "@$it" },
-                bio = payload.bio?.takeIf { it.isNotBlank() && !it.equals("null", true) },
+                bio = matchedBio?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                 fingerprintHex = computedFp,
                 mitmStatus = mitm,
-                avatarUri = matchedAvatar
+                avatarUri = matchedAvatar,
+                masterVkHex = matchedKeyHex
             )
         )
     }

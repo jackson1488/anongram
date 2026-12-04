@@ -1075,7 +1075,7 @@ fun ProfileScreen(
                                 initialBio = prefs.getString("bio", null) ?: "",
                                 onSaveAccount = { newName, newHandle ->
                                     displayName = newName
-                                    handle = "@${newHandle.removePrefix("@").uppercase()}"
+                                    handle = "@${newHandle.removePrefix("@")}"
                                 },
                                 onProfileMetaSaved = {
                                     bio = prefs.getString("bio", null) ?: strings.defaultBio
@@ -1521,7 +1521,7 @@ fun ProfileScreen(
                         val clean = newHandle.trim().removePrefix("@")
                             .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
                             .take(32)
-                        if (clean.length >= 3) {
+                        if (clean.length >= 2) {
                             handle = "@$clean"
                             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, handle)
                         }
@@ -1545,6 +1545,7 @@ fun ProfileScreen(
                             .putInt("birthday_year", y)
                             .apply()
                         com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = formatted)
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                         birthday = formatted
                         showQuickBirthdaySheet = false
                     },
@@ -1557,6 +1558,7 @@ fun ProfileScreen(
                                 .remove("birthday")
                                 .apply()
                             com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
+                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                             birthday = strings.defaultBirthday
                             showQuickBirthdaySheet = false
                         }

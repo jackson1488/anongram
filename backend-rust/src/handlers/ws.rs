@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::crypto_auth::{
-    decode_master_vk, normalize_hex_id, random_hex, validate_session_id,
-    verify_device_ed25519_auth, verify_hybrid_auth_signature,
+    decode_master_vk, normalize_hex_id, random_hex, validate_and_normalize_handle,
+    validate_session_id, verify_device_ed25519_auth, verify_hybrid_auth_signature,
 };
 use crate::db::now_unix;
 use crate::error::AppError;
@@ -44,6 +44,7 @@ struct AuthSession {
     public_id: String,
     device_id: String,
     conn_id: u64,
+    presence_active: bool,
 }
 
 /// `GET /ws` WebSocket upgrade entrypoint.
@@ -230,6 +231,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             public_id: public_id.clone(),
                             device_id: device_id.clone(),
                             conn_id,
+                            presence_active: false,
                         });
 
                         let _ = state.db.with_conn(|conn| {
@@ -288,18 +290,21 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
                     continue;
                 };
-                let target_id = val
+                let raw_target = val
                     .get("to")
                     .or_else(|| val.get("targetPublicId"))
                     .and_then(Value::as_str)
                     .map(normalize_hex_id)
                     .unwrap_or_default();
+                let target_id = resolve_canonical_account_id(&state, &raw_target);
                 if !target_id.is_empty() {
+                    let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                     let is_typing = val.get("isTyping").and_then(Value::as_bool).unwrap_or(true);
                     let activity = val.get("activity").and_then(Value::as_str).unwrap_or("");
                     let frame = json!({
                         "type": "typing",
                         "from": sess.public_id,
+                        "fromMasterVkHex": master_vk_hex,
                         "isTyping": is_typing,
                         "activity": activity,
                         "ts": now_unix()
@@ -314,18 +319,21 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
                     continue;
                 };
-                let target_id = val
+                let raw_target = val
                     .get("to")
                     .or_else(|| val.get("targetPublicId"))
                     .and_then(Value::as_str)
                     .map(normalize_hex_id)
                     .unwrap_or_default();
+                let target_id = resolve_canonical_account_id(&state, &raw_target);
                 if !target_id.is_empty() {
+                    let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                     let last_read_id = val.get("lastReadId").and_then(Value::as_str).unwrap_or("");
                     let read_at = val.get("readAt").and_then(Value::as_i64).unwrap_or_else(now_unix);
                     let frame = json!({
                         "type": "read_receipt",
                         "from": sess.public_id,
+                        "fromMasterVkHex": master_vk_hex,
                         "lastReadId": last_read_id,
                         "readAt": read_at
                     })
@@ -335,74 +343,120 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             }
 
             "privacy_sync" => {
-                let Some(ref sess) = authed else {
+                let Some(ref mut sess) = authed else {
                     let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
                     continue;
                 };
+                sess.presence_active = true;
                 let hide_last_seen = val.get("hideLastSeen").and_then(Value::as_bool).unwrap_or(false);
                 let hide_avatar = val.get("hideAvatar").and_then(Value::as_bool).unwrap_or(false);
                 let hide_bio = val.get("hideBio").and_then(Value::as_bool).unwrap_or(false);
                 let hide_birthday = val.get("hideBirthday").and_then(Value::as_bool).unwrap_or(false);
+                let now = now_unix();
+                let _ = state.db.with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE accounts
+                         SET hide_last_seen = ?1, hide_avatar = ?2, hide_bio = ?3, hide_birthday = ?4,
+                             last_active_at = ?5, updated_at = ?5
+                         WHERE public_id = ?6",
+                        params![
+                            hide_last_seen as i64,
+                            hide_avatar as i64,
+                            hide_bio as i64,
+                            hide_birthday as i64,
+                            now,
+                            sess.public_id
+                        ],
+                    )?;
+                    Ok(())
+                });
+                if let Some(profile_frame) = build_peer_profile_broadcast(&state, &sess.public_id, true, now) {
+                    state.ws_hub.broadcast_except_conn(sess.conn_id, &profile_frame);
+                }
+                let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                 let frame = json!({
                     "type": "peer_privacy_updated",
                     "publicId": sess.public_id,
+                    "masterVkHex": master_vk_hex,
                     "online": !hide_last_seen,
                     "hideLastSeen": hide_last_seen,
                     "hideAvatar": hide_avatar,
                     "hideBio": hide_bio,
                     "hideBirthday": hide_birthday,
-                    "lastSeenSec": if hide_last_seen { 0 } else { now_unix() }
-                })
-                .to_string();
-                state.ws_hub.broadcast_all(&frame);
-            }
-
-            "presence_ping" => {
-                let Some(ref sess) = authed else {
-                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
-                    continue;
-                };
-                let online = val.get("online").and_then(Value::as_bool).unwrap_or(true);
-                let hide_last_seen = val.get("hideLastSeen").and_then(Value::as_bool).unwrap_or(false);
-                let now = now_unix();
-                let _ = state.db.with_conn(|conn| {
-                    conn.execute(
-                        "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
-                        params![now, sess.public_id],
-                    )?;
-                    Ok(())
-                });
-                let frame = json!({
-                    "type": "peer_presence",
-                    "publicId": sess.public_id,
-                    "online": online && !hide_last_seen,
                     "lastSeenSec": if hide_last_seen { 0 } else { now }
                 })
                 .to_string();
-                state.ws_hub.broadcast_all(&frame);
+                state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
             }
 
-            "profile_handle_sync" => {
+            "presence_ping" => {
+                let Some(ref mut sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                sess.presence_active = true;
+                let online = val.get("online").and_then(Value::as_bool).unwrap_or(true);
+                let explicit_hide_ls = val.get("hideLastSeen").and_then(Value::as_bool);
+                let now = now_unix();
+                let _ = state.db.with_conn(|conn| {
+                    if let Some(hls) = explicit_hide_ls {
+                        conn.execute(
+                            "UPDATE accounts SET last_active_at = ?1, hide_last_seen = ?2 WHERE public_id = ?3",
+                            params![now, hls as i64, sess.public_id],
+                        )?;
+                    } else {
+                        conn.execute(
+                            "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
+                            params![now, sess.public_id],
+                        )?;
+                    }
+                    Ok(())
+                });
+                let (master_vk_hex, db_hide_ls) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
+                let hide_last_seen = explicit_hide_ls.unwrap_or(db_hide_ls);
+                let frame = json!({
+                    "type": "peer_presence",
+                    "publicId": sess.public_id,
+                    "masterVkHex": master_vk_hex,
+                    "online": online && !hide_last_seen,
+                    "hideLastSeen": hide_last_seen,
+                    "lastSeenSec": if hide_last_seen { 0 } else { now }
+                })
+                .to_string();
+                state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
+            }
+
+            "presence_query" => {
                 let Some(ref sess) = authed else {
                     let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
                     continue;
                 };
+                handle_presence_query(&state, &sess.public_id, &val, &tx);
+            }
+
+            "profile_full_sync" => {
+                let Some(ref mut sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                sess.presence_active = true;
+                handle_profile_full_sync(&state, sess.conn_id, &sess.public_id, &val, &tx);
+            }
+
+            "profile_handle_sync" => {
+                let Some(ref mut sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                sess.presence_active = true;
                 let raw_handle = val.get("handle").and_then(Value::as_str).unwrap_or("").trim();
-                let clean: String = raw_handle
-                    .trim_start_matches('@')
-                    .chars()
-                    .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
-                    .take(32)
-                    .collect();
-                if clean.chars().count() >= 3 {
-                    let norm = clean.to_lowercase();
-                    let display = format!("@{}", clean);
+                if let Ok(norm_h) = validate_and_normalize_handle(raw_handle) {
                     let now = now_unix();
                     let saved = state.db.with_conn(|conn| {
                         let owner: Option<String> = conn
                             .query_row(
                                 "SELECT public_id FROM handles WHERE handle_norm = ?1",
-                                params![norm],
+                                params![norm_h.norm],
                                 |r| r.get(0),
                             )
                             .optional()?;
@@ -415,19 +469,24 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         conn.execute(
                             "INSERT INTO handles(handle_norm, handle_display, public_id, updated_at)
                              VALUES(?1, ?2, ?3, ?4)",
-                            params![norm, display, sess.public_id, now],
+                            params![norm_h.norm, norm_h.display, sess.public_id, now],
                         )?;
                         Ok(true)
                     });
                     if matches!(saved, Ok(true)) {
+                        let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                         let frame = json!({
                             "type": "peer_handle_updated",
                             "publicId": sess.public_id,
-                            "handle": display,
+                            "masterVkHex": master_vk_hex,
+                            "handle": format!("@{}", norm_h.display),
                             "updatedAt": now
                         })
                         .to_string();
-                        state.ws_hub.broadcast_all(&frame);
+                        state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
+                        if let Some(profile_frame) = build_peer_profile_broadcast(&state, &sess.public_id, true, now) {
+                            state.ws_hub.broadcast_except_conn(sess.conn_id, &profile_frame);
+                        }
                     }
                 }
             }
@@ -442,6 +501,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         state
             .ws_hub
             .unregister_device(&sess.public_id, &sess.device_id, sess.conn_id);
+        if sess.presence_active && !state.ws_hub.is_account_online(&sess.public_id) {
+            let now = now_unix();
+            let _ = state.db.with_conn(|conn| {
+                conn.execute(
+                    "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
+                    params![now, sess.public_id],
+                )?;
+                Ok(())
+            });
+            let (master_vk_hex, hide_ls) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
+            let frame = json!({
+                "type": "peer_presence",
+                "publicId": sess.public_id,
+                "masterVkHex": master_vk_hex,
+                "online": false,
+                "hideLastSeen": hide_ls,
+                "lastSeenSec": if hide_ls { 0 } else { now }
+            })
+            .to_string();
+            state.ws_hub.broadcast_all(&frame);
+        }
     }
     drop(tx);
     let _ = write_task.await;
@@ -676,11 +756,12 @@ fn handle_multi_envelope(
     val: &Value,
     tx: &mpsc::UnboundedSender<String>,
 ) {
-    let recipient_id = val
+    let raw_recipient_id = val
         .get("recipientId")
         .and_then(Value::as_str)
         .map(normalize_hex_id)
         .unwrap_or_default();
+    let recipient_id = resolve_canonical_account_id(state, &raw_recipient_id);
     let shield_level = val
         .get("shieldLevel")
         .and_then(Value::as_str)
@@ -780,11 +861,12 @@ fn handle_legacy_envelope(
     val: &Value,
     tx: &mpsc::UnboundedSender<String>,
 ) {
-    let recipient_id = val
+    let raw_recipient_id = val
         .get("recipientId")
         .and_then(Value::as_str)
         .map(normalize_hex_id)
         .unwrap_or_default();
+    let recipient_id = resolve_canonical_account_id(state, &raw_recipient_id);
     let target_device_opt = val
         .get("targetDeviceId")
         .and_then(Value::as_str)
@@ -887,11 +969,12 @@ fn handle_call_signal(
     tx: &mpsc::UnboundedSender<String>,
 ) {
     let call_id = val.get("callId").and_then(Value::as_str).unwrap_or("");
-    let recipient_id = val
+    let raw_recipient_id = val
         .get("recipientId")
         .and_then(Value::as_str)
         .map(normalize_hex_id)
         .unwrap_or_default();
+    let recipient_id = resolve_canonical_account_id(state, &raw_recipient_id);
     let target_device_opt = val
         .get("targetDeviceId")
         .and_then(Value::as_str)
@@ -936,6 +1019,378 @@ fn handle_call_signal(
             "type": "call_ack",
             "callId": call_id,
             "delivered": delivered
+        })
+        .to_string(),
+    );
+}
+
+fn resolve_canonical_account_id(state: &AppState, raw_id: &str) -> String {
+    if raw_id.is_empty() {
+        return String::new();
+    }
+    state
+        .db
+        .with_conn(|conn| {
+            let pid: Option<String> = conn
+                .query_row(
+                    "SELECT public_id FROM accounts
+                     WHERE public_id = ?1 OR master_ed25519_hex = ?1
+                     LIMIT 1",
+                    params![raw_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(pid.unwrap_or_else(|| raw_id.to_string()))
+        })
+        .unwrap_or_else(|_| raw_id.to_string())
+}
+
+fn get_account_master_vk_and_hide_ls(state: &AppState, public_id: &str) -> (String, bool) {
+    state
+        .db
+        .with_conn(|conn| {
+            let row: Option<(String, i64)> = conn
+                .query_row(
+                    "SELECT master_ed25519_hex, hide_last_seen FROM accounts WHERE public_id = ?1",
+                    params![public_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            Ok(row.map(|(vk, h)| (vk, h != 0)).unwrap_or_default())
+        })
+        .unwrap_or_default()
+}
+
+fn build_peer_profile_broadcast(
+    state: &AppState,
+    public_id: &str,
+    online_hint: bool,
+    now: i64,
+) -> Option<String> {
+    struct Row {
+        master_vk_hex: String,
+        display_name: String,
+        bio: String,
+        birthday: String,
+        avatar_spec: String,
+        hide_last_seen: i64,
+        hide_avatar: i64,
+        hide_bio: i64,
+        hide_birthday: i64,
+        last_active_at: i64,
+        handle: Option<String>,
+    }
+
+    let row = state
+        .db
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT a.master_ed25519_hex, a.display_name, a.bio, a.birthday, a.avatar_spec,
+                        a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday, a.last_active_at,
+                        h.handle_display
+                 FROM accounts a
+                 LEFT JOIN handles h ON h.public_id = a.public_id
+                 WHERE a.public_id = ?1",
+                params![public_id],
+                |r| {
+                    Ok(Row {
+                        master_vk_hex: r.get(0)?,
+                        display_name: r.get(1)?,
+                        bio: r.get(2)?,
+                        birthday: r.get(3)?,
+                        avatar_spec: r.get(4)?,
+                        hide_last_seen: r.get(5)?,
+                        hide_avatar: r.get(6)?,
+                        hide_bio: r.get(7)?,
+                        hide_birthday: r.get(8)?,
+                        last_active_at: r.get(9)?,
+                        handle: r.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+        })
+        .ok()
+        .flatten()?;
+
+    let hide_ls = row.hide_last_seen != 0;
+    let hide_av = row.hide_avatar != 0;
+    let hide_b = row.hide_bio != 0;
+    let hide_bd = row.hide_birthday != 0;
+    let is_online = !hide_ls && online_hint && state.ws_hub.is_account_online(public_id);
+    let handle_str = row
+        .handle
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(|s| if s.starts_with('@') { s.to_string() } else { format!("@{s}") })
+        .unwrap_or_default();
+
+    Some(
+        json!({
+            "type": "peer_profile_updated",
+            "publicId": public_id,
+            "masterVkHex": row.master_vk_hex,
+            "displayName": row.display_name,
+            "handle": handle_str,
+            "bio": if hide_b { "" } else { row.bio.as_str() },
+            "birthday": if hide_bd { "" } else { row.birthday.as_str() },
+            "avatarSpec": if hide_av { "" } else { row.avatar_spec.as_str() },
+            "online": is_online,
+            "lastSeenSec": if hide_ls { 0 } else { row.last_active_at.max(now) },
+            "hideLastSeen": hide_ls,
+            "hideAvatar": hide_av,
+            "hideBio": hide_b,
+            "hideBirthday": hide_bd,
+            "updatedAt": now
+        })
+        .to_string(),
+    )
+}
+
+fn handle_presence_query(
+    state: &AppState,
+    _requester_id: &str,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let raw_peers: Vec<String> = val
+        .get("peers")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(normalize_hex_id)
+                .filter(|s| !s.is_empty())
+                .take(200)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+
+    for key in raw_peers {
+        let row_opt = state
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+                    "SELECT a.public_id, a.master_ed25519_hex, a.status, a.display_name, a.bio, a.birthday,
+                            a.avatar_spec, a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
+                            a.last_active_at, h.handle_display
+                     FROM accounts a
+                     LEFT JOIN handles h ON h.public_id = a.public_id
+                     WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
+                     LIMIT 1",
+                    params![key],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, String>(5)?,
+                            r.get::<_, String>(6)?,
+                            r.get::<_, i64>(7)?,
+                            r.get::<_, i64>(8)?,
+                            r.get::<_, i64>(9)?,
+                            r.get::<_, i64>(10)?,
+                            r.get::<_, i64>(11)?,
+                            r.get::<_, Option<String>>(12)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(Into::into)
+            })
+            .ok()
+            .flatten();
+
+        if let Some((
+            pid,
+            master_vk,
+            status,
+            display_name,
+            bio,
+            birthday,
+            avatar_spec,
+            hide_ls_i,
+            hide_av_i,
+            hide_b_i,
+            hide_bd_i,
+            last_active_at,
+            handle_opt,
+        )) = row_opt
+        {
+            if !seen.insert(pid.clone()) {
+                continue;
+            }
+            if status == "burned" {
+                items.push(json!({
+                    "publicId": pid,
+                    "masterVkHex": master_vk,
+                    "deleted": true
+                }));
+                continue;
+            }
+            let hide_ls = hide_ls_i != 0;
+            let hide_av = hide_av_i != 0;
+            let hide_b = hide_b_i != 0;
+            let hide_bd = hide_bd_i != 0;
+            let online = !hide_ls && state.ws_hub.is_account_online(&pid);
+            let handle_str = handle_opt
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| if s.starts_with('@') { s.to_string() } else { format!("@{s}") })
+                .unwrap_or_default();
+
+            items.push(json!({
+                "publicId": pid,
+                "masterVkHex": master_vk,
+                "online": online,
+                "lastSeenSec": if hide_ls { 0 } else { last_active_at },
+                "hideLastSeen": hide_ls,
+                "hideAvatar": hide_av,
+                "hideBio": hide_b,
+                "hideBirthday": hide_bd,
+                "displayName": display_name,
+                "handle": handle_str,
+                "bio": if hide_b { "" } else { bio.as_str() },
+                "birthday": if hide_bd { "" } else { birthday.as_str() },
+                "avatarSpec": if hide_av { "" } else { avatar_spec.as_str() }
+            }));
+        }
+    }
+
+    let _ = tx.send(
+        json!({
+            "type": "presence_snapshot",
+            "items": items
+        })
+        .to_string(),
+    );
+}
+
+fn handle_profile_full_sync(
+    state: &AppState,
+    conn_id: u64,
+    public_id: &str,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let now = now_unix();
+    let opt_display_name = val
+        .get("displayName")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().chars().take(64).collect::<String>());
+    let opt_bio = val
+        .get("bio")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().chars().take(280).collect::<String>());
+    let opt_birthday = val
+        .get("birthday")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().chars().take(32).collect::<String>());
+    let opt_hide_ls = val.get("hideLastSeen").and_then(Value::as_bool);
+    let opt_hide_av = val.get("hideAvatar").and_then(Value::as_bool);
+    let opt_hide_bio = val.get("hideBio").and_then(Value::as_bool);
+    let opt_hide_bd = val.get("hideBirthday").and_then(Value::as_bool);
+    let online_hint = val.get("online").and_then(Value::as_bool).unwrap_or(true);
+    let opt_handle_raw = val.get("handle").and_then(Value::as_str).map(str::trim);
+
+    let mut handle_accepted = true;
+
+    let _ = state.db.with_conn(|conn| {
+        if let Some(ref dn) = opt_display_name {
+            conn.execute(
+                "UPDATE accounts SET display_name = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![dn, now, public_id],
+            )?;
+        }
+        if let Some(ref b) = opt_bio {
+            conn.execute(
+                "UPDATE accounts SET bio = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![b, now, public_id],
+            )?;
+        }
+        if let Some(ref bd) = opt_birthday {
+            conn.execute(
+                "UPDATE accounts SET birthday = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![bd, now, public_id],
+            )?;
+        }
+        if let Some(hls) = opt_hide_ls {
+            conn.execute(
+                "UPDATE accounts SET hide_last_seen = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hls as i64, now, public_id],
+            )?;
+        }
+        if let Some(hav) = opt_hide_av {
+            conn.execute(
+                "UPDATE accounts SET hide_avatar = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hav as i64, now, public_id],
+            )?;
+        }
+        if let Some(hb) = opt_hide_bio {
+            conn.execute(
+                "UPDATE accounts SET hide_bio = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hb as i64, now, public_id],
+            )?;
+        }
+        if let Some(hbd) = opt_hide_bd {
+            conn.execute(
+                "UPDATE accounts SET hide_birthday = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hbd as i64, now, public_id],
+            )?;
+        }
+        conn.execute(
+            "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
+            params![now, public_id],
+        )?;
+
+        if let Some(raw_h) = opt_handle_raw {
+            let stripped = raw_h.trim_start_matches('@').trim();
+            if stripped.is_empty() {
+                conn.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+            } else if let Ok(norm_h) = validate_and_normalize_handle(stripped) {
+                let owner: Option<String> = conn
+                    .query_row(
+                        "SELECT public_id FROM handles WHERE handle_norm = ?1",
+                        params![norm_h.norm],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(ref existing_owner) = owner {
+                    if existing_owner != public_id {
+                        handle_accepted = false;
+                    }
+                }
+                if handle_accepted {
+                    conn.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+                    conn.execute(
+                        "INSERT INTO handles(handle_norm, handle_display, public_id, updated_at)
+                         VALUES(?1, ?2, ?3, ?4)",
+                        params![norm_h.norm, norm_h.display, public_id, now],
+                    )?;
+                }
+            } else {
+                handle_accepted = false;
+            }
+        }
+        Ok(())
+    });
+
+    if let Some(profile_frame) = build_peer_profile_broadcast(state, public_id, online_hint, now) {
+        state.ws_hub.broadcast_except_conn(conn_id, &profile_frame);
+    }
+
+    let _ = tx.send(
+        json!({
+            "type": "profile_sync_ack",
+            "publicId": public_id,
+            "handleAccepted": handle_accepted,
+            "updatedAt": now
         })
         .to_string(),
     );

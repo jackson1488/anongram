@@ -169,7 +169,8 @@ internal class RelayWsSyncClient(
     private val credentialsProvider: () -> Credentials?,
     private val challengeSigner: (Credentials, String) -> AuthSignature?,
     private val onEnvelope: (JSONObject) -> Unit,
-    private val onRevoked: (String) -> Unit
+    private val onRevoked: (String) -> Unit,
+    private val onConnected: () -> Unit = {}
 ) {
 
     data class Credentials(
@@ -427,6 +428,7 @@ internal class RelayWsSyncClient(
             "auth_ack" -> {
                 _isAuthed.value = true
                 flushOutbox()
+                onConnected()
             }
             "device_revoked" -> {
                 val targetId = obj.optString("deviceId", "")
@@ -446,7 +448,8 @@ internal class RelayWsSyncClient(
             }
             "envelope", "profile_avatar_updated", "profile_appearance_updated",
             "typing", "read_receipt", "account_deleted",
-            "peer_presence", "peer_privacy_updated", "peer_handle_updated" -> onEnvelope(obj)
+            "peer_presence", "peer_privacy_updated", "peer_handle_updated",
+            "peer_profile_updated", "presence_snapshot", "profile_sync_ack" -> onEnvelope(obj)
         }
     }
 
