@@ -1858,3 +1858,113 @@ async fn test_live_presence_profile_privacy_and_master_vk_routing() {
     assert_eq!(off_ev["masterVkHex"], a_master_vk);
     assert!(off_ev["lastSeenSec"].as_i64().unwrap_or(0) > 0);
 }
+
+#[tokio::test]
+async fn test_peer_acl_sync_voice_video_calls_block_and_handle_removal() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (_a_seed, a_dev_sk, a_dev_id, a_pid, _ap, _ab64) =
+        register_identity(&client, &srv.base_url, Some("acl_alice"), "tok_acl_a").await;
+    let (_b_seed, b_dev_sk, b_dev_id, b_pid, _bp, _bb64) =
+        register_identity(&client, &srv.base_url, Some("acl_bob"), "tok_acl_b").await;
+
+    let (mut a_sink, _a_src) = ws_connect_and_auth(
+        &srv.ws_url,
+        &a_pid,
+        &hex::encode(a_dev_id),
+        &a_dev_sk,
+        false,
+    )
+    .await;
+    let (_b_sink, mut b_src) = ws_connect_and_auth(
+        &srv.ws_url,
+        &b_pid,
+        &hex::encode(b_dev_id),
+        &b_dev_sk,
+        false,
+    )
+    .await;
+
+    // 1. Alice sends peer_acl_sync restricting video & calls specifically for Bob
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "peer_acl_sync",
+                "targetPublicId": b_pid,
+                "allowVoice": true,
+                "allowVideo": false,
+                "allowCalls": false,
+                "allowTyping": true,
+                "hideLastSeen": false,
+                "hideAvatar": false,
+                "hideBio": false,
+                "hideBirthday": false,
+                "blocked": false
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let acl_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_src.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "peer_acl_updated" && v["publicId"] == a_pid {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting peer_acl_updated");
+    assert_eq!(acl_ev["allowVoice"], true);
+    assert_eq!(acl_ev["allowVideo"], false);
+    assert_eq!(acl_ev["allowCalls"], false);
+
+    // 2. GET /avatar?viewer=b_pid reflects Bob's personalized ACL
+    let meta: Value = client
+        .get(format!("{}/api/v1/account/{a_pid}/avatar?viewer={b_pid}", srv.base_url))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(meta["allowVideo"], false);
+    assert_eq!(meta["allowCalls"], false);
+    assert_eq!(meta["allowVoice"], true);
+
+    // 3. Alice removes her @username via profile_handle_sync(handle="") -> Bob gets empty handle
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "profile_handle_sync",
+                "handle": ""
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let handle_ev: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_src.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "peer_handle_updated" && v["publicId"] == a_pid {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting handle removal");
+    assert_eq!(handle_ev["handle"], "");
+}

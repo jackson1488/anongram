@@ -77,6 +77,7 @@ object ProfileStringsEn : ProfileI18nStrings {
     override val tapToChangeBirthday: String = "Birthday"
     override val usernameScreenTitle: String = "Username"
     override val usernameFieldTitle: String = "Set username"
-    override val usernameHelper: String = "You can choose a public username on AnonGram. Other people will be able to find you by this username without knowing your ID.\n\nYou can use a-z, 0-9 and underscores. Minimum length is 5 characters."
+    override val usernameHelper: String = "You can choose a public username on AnonGram. Other people will be able to find you by this username without knowing your ID.\n\nYou can use a-z, 0-9 and underscores. Minimum length is 3 characters."
+    override val removeUsernameAction: String = "Remove username"
     override val birthdaySheetTitle: String = "Birthday"
 }

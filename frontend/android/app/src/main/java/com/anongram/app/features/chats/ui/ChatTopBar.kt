@@ -263,17 +263,30 @@ internal fun ChatTopBar(
         }
 
         // Таблетка 3: Аудиозвонок и Три точки ВМЕСТЕ (высота 50dp)
+        val topBarDeletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+        val topBarPeerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+        val topBarRemotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+            rawPeerId = session.id,
+            fallbackFingerprint = session.fingerprint,
+            snapshot = topBarPeerStates
+        )
+        val topBarPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in topBarDeletedIds ||
+            com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in topBarDeletedIds ||
+            (topBarRemotePeer.publicId.isNotBlank() && topBarRemotePeer.publicId in topBarDeletedIds)
+        val canCallPeer = !topBarPeerDeleted && !topBarRemotePeer.isBlockedByPeer && topBarRemotePeer.allowCalls
         TopPill(modifier = Modifier.height(50.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 4.dp)
             ) {
-                CompactIconButton(
-                    painter = painterResource(id = R.drawable.ic_phone),
-                    description = "Аудиозвонок",
-                    tint = scheme.textSecondary,
-                    onClick = { /* Аудиозвонок */ }
-                )
+                if (canCallPeer) {
+                    CompactIconButton(
+                        painter = painterResource(id = R.drawable.ic_phone),
+                        description = "Аудиозвонок",
+                        tint = scheme.textSecondary,
+                        onClick = { /* Аудиозвонок */ }
+                    )
+                }
                 ChatMenu(
                     session = session,
                     accent = scheme.accent,

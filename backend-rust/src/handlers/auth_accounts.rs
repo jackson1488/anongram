@@ -1045,6 +1045,7 @@ pub async fn burn_account(
             params![now, public_id],
         )?;
         tx.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+        tx.execute("DELETE FROM peer_acl WHERE owner_id = ?1 OR target_id = ?1", params![public_id])?;
         tx.execute("DELETE FROM devices WHERE public_id = ?1", params![public_id])?;
         tx.execute("DELETE FROM prekeys WHERE public_id = ?1", params![public_id])?;
         tx.execute(
@@ -1303,44 +1304,82 @@ pub async fn get_account_avatar(
         hide_avatar: i64,
         hide_bio: i64,
         hide_birthday: i64,
+        allow_voice: i64,
+        allow_video: i64,
+        allow_calls: i64,
+        allow_typing: i64,
         last_active_at: i64,
         handle: Option<String>,
     }
 
-    let row: Option<ProfileMetaRow> = state.db.with_conn(|conn| {
-        conn.query_row(
-            "SELECT a.public_id, a.master_ed25519_hex, a.status, a.avatar_spec, a.avatars_json,
-                    a.profile_appearance_json, a.avatar_updated_at, a.display_name, a.bio, a.birthday,
-                    a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday, a.last_active_at,
-                    h.handle_display
-             FROM accounts a
-             LEFT JOIN handles h ON h.public_id = a.public_id
-             WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
-             LIMIT 1",
-            params![lookup_id],
-            |r| {
-                Ok(ProfileMetaRow {
-                    public_id: r.get(0)?,
-                    master_vk_hex: r.get(1)?,
-                    status: r.get(2)?,
-                    avatar_spec: r.get(3)?,
-                    avatars_json: r.get(4)?,
-                    appearance_json: r.get(5)?,
-                    avatar_updated_at: r.get(6)?,
-                    display_name: r.get(7)?,
-                    bio: r.get(8)?,
-                    birthday: r.get(9)?,
-                    hide_last_seen: r.get(10)?,
-                    hide_avatar: r.get(11)?,
-                    hide_bio: r.get(12)?,
-                    hide_birthday: r.get(13)?,
-                    last_active_at: r.get(14)?,
-                    handle: r.get(15)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(Into::into)
+    let (row, acl_opt) = state.db.with_conn(|conn| {
+        let acc = conn
+            .query_row(
+                "SELECT a.public_id, a.master_ed25519_hex, a.status, a.avatar_spec, a.avatars_json,
+                        a.profile_appearance_json, a.avatar_updated_at, a.display_name, a.bio, a.birthday,
+                        a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
+                        a.allow_voice, a.allow_video, a.allow_calls, a.allow_typing,
+                        a.last_active_at, h.handle_display
+                 FROM accounts a
+                 LEFT JOIN handles h ON h.public_id = a.public_id
+                 WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
+                 LIMIT 1",
+                params![lookup_id],
+                |r| {
+                    Ok(ProfileMetaRow {
+                        public_id: r.get(0)?,
+                        master_vk_hex: r.get(1)?,
+                        status: r.get(2)?,
+                        avatar_spec: r.get(3)?,
+                        avatars_json: r.get(4)?,
+                        appearance_json: r.get(5)?,
+                        avatar_updated_at: r.get(6)?,
+                        display_name: r.get(7)?,
+                        bio: r.get(8)?,
+                        birthday: r.get(9)?,
+                        hide_last_seen: r.get(10)?,
+                        hide_avatar: r.get(11)?,
+                        hide_bio: r.get(12)?,
+                        hide_birthday: r.get(13)?,
+                        allow_voice: r.get(14)?,
+                        allow_video: r.get(15)?,
+                        allow_calls: r.get(16)?,
+                        allow_typing: r.get(17)?,
+                        last_active_at: r.get(18)?,
+                        handle: r.get(19)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        let acl = if let (Some(ref acc_row), false) = (&acc, viewer_id.is_empty()) {
+            conn.query_row(
+                "SELECT allow_voice, allow_video, allow_calls, allow_typing,
+                        hide_last_seen, hide_avatar, hide_bio, hide_birthday, blocked
+                 FROM peer_acl
+                 WHERE owner_id = ?1 AND target_id = ?2
+                 LIMIT 1",
+                params![acc_row.public_id, viewer_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, i64>(7)?,
+                        r.get::<_, i64>(8)?,
+                    ))
+                },
+            )
+            .optional()?
+        } else {
+            None
+        };
+
+        Ok((acc, acl))
     })?;
 
     match row {
@@ -1349,10 +1388,15 @@ pub async fn get_account_avatar(
         Some(r) => {
             let is_self = !viewer_id.is_empty()
                 && (viewer_id == r.public_id || viewer_id == r.master_vk_hex);
-            let hide_ls = !is_self && r.hide_last_seen != 0;
-            let hide_av = !is_self && r.hide_avatar != 0;
-            let hide_b = !is_self && r.hide_bio != 0;
-            let hide_bd = !is_self && r.hide_birthday != 0;
+            let is_blocked = !is_self && acl_opt.map(|a| a.8 != 0).unwrap_or(false);
+            let hide_ls = !is_self && (is_blocked || acl_opt.map(|a| a.4 != 0).unwrap_or(r.hide_last_seen != 0));
+            let hide_av = !is_self && (is_blocked || acl_opt.map(|a| a.5 != 0).unwrap_or(r.hide_avatar != 0));
+            let hide_b = !is_self && (is_blocked || acl_opt.map(|a| a.6 != 0).unwrap_or(r.hide_bio != 0));
+            let hide_bd = !is_self && (is_blocked || acl_opt.map(|a| a.7 != 0).unwrap_or(r.hide_birthday != 0));
+            let allow_voice = is_self || (!is_blocked && acl_opt.map(|a| a.0 != 0).unwrap_or(r.allow_voice != 0));
+            let allow_video = is_self || (!is_blocked && acl_opt.map(|a| a.1 != 0).unwrap_or(r.allow_video != 0));
+            let allow_calls = is_self || (!is_blocked && acl_opt.map(|a| a.2 != 0).unwrap_or(r.allow_calls != 0));
+            let allow_typing = is_self || (!is_blocked && acl_opt.map(|a| a.3 != 0).unwrap_or(r.allow_typing != 0));
             let is_online = !hide_ls && state.ws_hub.is_account_online(&r.public_id);
             let effective_last_seen = if hide_ls { 0 } else { r.last_active_at };
 
@@ -1369,10 +1413,15 @@ pub async fn get_account_avatar(
                 "avatarUpdatedAt": r.avatar_updated_at,
                 "online": is_online,
                 "lastSeenSec": effective_last_seen,
-                "hideLastSeen": r.hide_last_seen != 0,
-                "hideAvatar": r.hide_avatar != 0,
-                "hideBio": r.hide_bio != 0,
-                "hideBirthday": r.hide_birthday != 0
+                "hideLastSeen": hide_ls,
+                "hideAvatar": hide_av,
+                "hideBio": hide_b,
+                "hideBirthday": hide_bd,
+                "allowVoice": allow_voice,
+                "allowVideo": allow_video,
+                "allowCalls": allow_calls,
+                "allowTyping": allow_typing,
+                "blocked": is_blocked
             })))
         }
     }

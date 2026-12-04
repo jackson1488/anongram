@@ -62,6 +62,7 @@ object BlockedUsersStore {
         } else {
             savePrefs(context, next)
         }
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPeerAclForPeer(context, peerId)
     }
 
     fun unblock(context: Context, peerId: String) {
@@ -73,6 +74,7 @@ object BlockedUsersStore {
         } else {
             savePrefs(context, next)
         }
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPeerAclForPeer(context, peerId)
     }
 
     fun toggle(context: Context, peerId: String): Boolean {

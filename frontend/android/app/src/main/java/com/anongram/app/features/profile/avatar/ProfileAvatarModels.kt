@@ -343,11 +343,15 @@ object ProfileAvatarStore {
                 val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 cleanupPlaintextAvatarStorage(appCtx, encryptedList, p)
                 MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx)
+                MultiDeviceChatSyncManager.publishFullProfileSync(appCtx)
             }
         } else {
             val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             p.edit().putString(KEY_AVATARS_JSON, encodeList(list)).apply()
-            ioScope.launch { MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx) }
+            ioScope.launch {
+                MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx)
+                MultiDeviceChatSyncManager.publishFullProfileSync(appCtx)
+            }
         }
     }
 

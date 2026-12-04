@@ -393,6 +393,13 @@ fun ChatScreen(
         }
         val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()
         val isPeerBlocked = session.id in blockedIds
+        val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+        val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+            rawPeerId = session.id,
+            fallbackFingerprint = session.fingerprint,
+            snapshot = peerStates
+        )
+        val isBlockedByPeer = remotePeer.isBlockedByPeer
 
         if (isPeerBlocked) {
             val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
@@ -424,6 +431,38 @@ fun ChatScreen(
                         color = scheme.accent,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (isBlockedByPeer) {
+            val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+            val restrictedLabel = if (lang == com.anongram.app.core.i18n.AppLanguage.RU) {
+                "Пользователь ограничил получение сообщений"
+            } else {
+                "User restricted messages"
+            }
+            Box(
+                modifier = Modifier
+                    .zIndex(3f)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .safeNavigationBarPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(scheme.card.copy(alpha = 0.78f))
+                        .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(26.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = restrictedLabel,
+                        color = scheme.textSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
                     )
                 }
             }
@@ -503,6 +542,8 @@ fun ChatScreen(
                         viewModel.sendForwardedMessages(msgs)
                     }
                 },
+                allowVoice = remotePeer.allowVoice,
+                allowVideo = remotePeer.allowVideo,
                 modifier = Modifier
                     .zIndex(3f)
                     .align(Alignment.BottomCenter)

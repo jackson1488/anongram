@@ -175,6 +175,12 @@ fun PrivacySecuritySettingsScreen(
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
+                        label = strings.typingStatus,
+                        value = audienceLabel(policy.ruleOf(PrivacyRuleKey.TYPING).audience),
+                        onClick = { activeRule = PrivacyRuleKey.TYPING }
+                    )
+                    PrivacyDivider()
+                    PrivacyItemRow(
                         label = strings.profilePhotos,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.PROFILE_PHOTOS).audience),
                         onClick = { activeRule = PrivacyRuleKey.PROFILE_PHOTOS }
@@ -315,6 +321,7 @@ fun PrivacySecuritySettingsScreen(
                     )
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPrivacySync(context)
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPeerAclForKnownPeers(context)
                     syncZeroKnowledgePassportIfNeeded(ruleKey, audience)
                     Toast.makeText(context, strings.savedBanner, Toast.LENGTH_SHORT).show()
                     activeRule = null
@@ -449,6 +456,7 @@ private fun PrivacyRuleDetailScreen(
 
     val title = when (ruleKey) {
         PrivacyRuleKey.LAST_SEEN -> strings.lastSeen
+        PrivacyRuleKey.TYPING -> strings.typingStatus
         PrivacyRuleKey.PROFILE_PHOTOS -> strings.profilePhotos
         PrivacyRuleKey.CALLS -> strings.calls
         PrivacyRuleKey.VOICE_MESSAGES -> strings.voiceMessages
@@ -460,6 +468,7 @@ private fun PrivacyRuleDetailScreen(
 
     val question = when (ruleKey) {
         PrivacyRuleKey.LAST_SEEN -> strings.questionLastSeen
+        PrivacyRuleKey.TYPING -> strings.questionTyping
         PrivacyRuleKey.PROFILE_PHOTOS -> strings.questionProfilePhotos
         PrivacyRuleKey.CALLS -> strings.questionCalls
         PrivacyRuleKey.VOICE_MESSAGES -> strings.questionVoiceMessages
@@ -471,6 +480,7 @@ private fun PrivacyRuleDetailScreen(
 
     val description = when (ruleKey) {
         PrivacyRuleKey.LAST_SEEN -> strings.descLastSeen
+        PrivacyRuleKey.TYPING -> strings.descTyping
         PrivacyRuleKey.PROFILE_PHOTOS -> strings.descProfilePhotos
         PrivacyRuleKey.CALLS -> strings.descCalls
         PrivacyRuleKey.VOICE_MESSAGES -> strings.descVoiceMessages
@@ -488,6 +498,7 @@ private fun PrivacyRuleDetailScreen(
 
     val isVisibilityRule = ruleKey in setOf(
         PrivacyRuleKey.LAST_SEEN,
+        PrivacyRuleKey.TYPING,
         PrivacyRuleKey.PROFILE_PHOTOS,
         PrivacyRuleKey.BIRTHDAY,
         PrivacyRuleKey.BIO

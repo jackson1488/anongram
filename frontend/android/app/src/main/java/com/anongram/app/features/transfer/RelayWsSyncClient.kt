@@ -449,7 +449,8 @@ internal class RelayWsSyncClient(
             "envelope", "profile_avatar_updated", "profile_appearance_updated",
             "typing", "read_receipt", "account_deleted",
             "peer_presence", "peer_privacy_updated", "peer_handle_updated",
-            "peer_profile_updated", "presence_snapshot", "profile_sync_ack" -> onEnvelope(obj)
+            "peer_profile_updated", "presence_snapshot", "profile_sync_ack",
+            "peer_acl_updated" -> onEnvelope(obj)
         }
     }
 

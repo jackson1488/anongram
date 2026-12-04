@@ -54,7 +54,8 @@ fun UsernameEditorScreen(
         mutableStateOf(initialUsername.removePrefix("@"))
     }
     val sanitized = rawInput.filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }.take(32)
-    val isValid = sanitized.length >= 2
+    val isValid = sanitized.isEmpty() || sanitized.length >= 2
+    val hasInitialUsername = initialUsername.removePrefix("@").isNotBlank()
 
     BackHandler(onBack = onBack)
 
@@ -171,6 +172,27 @@ fun UsernameEditorScreen(
                 lineHeight = 19.sp,
                 modifier = Modifier.padding(horizontal = 6.dp)
             )
+
+            if (hasInitialUsername) {
+                Spacer(modifier = Modifier.height(18.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(scheme.card)
+                        .border(0.8.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                        .clickable { onSave("") }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = strings.removeUsernameAction,
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
         }
     }
 }

@@ -1075,7 +1075,8 @@ fun ProfileScreen(
                                 initialBio = prefs.getString("bio", null) ?: "",
                                 onSaveAccount = { newName, newHandle ->
                                     displayName = newName
-                                    handle = "@${newHandle.removePrefix("@")}"
+                                    val cleanH = newHandle.removePrefix("@").trim()
+                                    handle = if (cleanH.isBlank()) "" else "@$cleanH"
                                 },
                                 onProfileMetaSaved = {
                                     bio = prefs.getString("bio", null) ?: strings.defaultBio
@@ -1521,7 +1522,10 @@ fun ProfileScreen(
                         val clean = newHandle.trim().removePrefix("@")
                             .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
                             .take(32)
-                        if (clean.length >= 2) {
+                        if (clean.isEmpty()) {
+                            handle = ""
+                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, "")
+                        } else if (clean.length >= 2) {
                             handle = "@$clean"
                             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, handle)
                         }

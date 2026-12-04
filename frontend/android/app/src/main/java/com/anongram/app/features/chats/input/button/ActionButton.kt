@@ -72,6 +72,8 @@ fun ActionButton(
     isRecording: Boolean,
     isLockedRecording: Boolean,
     isCameraMode: Boolean,
+    allowVoice: Boolean = true,
+    allowVideo: Boolean = true,
     onSend: () -> Unit,
     onToggleCameraMode: () -> Unit,
     onStartRecording: (RecordMode) -> Unit,
@@ -81,13 +83,23 @@ fun ActionButton(
     onCancelRecording: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (!canSend && !isRecording && !isLockedRecording && !allowVoice && !allowVideo) {
+        return
+    }
+    val effectiveCameraMode = when {
+        !allowVoice && allowVideo -> true
+        allowVoice && !allowVideo -> false
+        else -> isCameraMode
+    }
+    val canToggleMode = allowVoice && allowVideo
     val scheme = LocalAnonGramScheme.current
     val strings = LocalInputStrings.current
 
     val currentCanSend by rememberUpdatedState(canSend)
     val currentIsRecording by rememberUpdatedState(isRecording)
     val currentIsLocked by rememberUpdatedState(isLockedRecording)
-    val currentIsCameraMode by rememberUpdatedState(isCameraMode)
+    val currentIsCameraMode by rememberUpdatedState(effectiveCameraMode)
+    val currentCanToggleMode by rememberUpdatedState(canToggleMode)
     val currentOnSend by rememberUpdatedState(onSend)
     val currentOnToggleCameraMode by rememberUpdatedState(onToggleCameraMode)
     val currentOnStartRecording by rememberUpdatedState(onStartRecording)
@@ -204,7 +216,7 @@ fun ActionButton(
                                     if (!isRecordingStarted && duration < 200) {
                                         if (currentIsRecording) {
                                             currentOnStopLockedRecording()
-                                        } else {
+                                        } else if (currentCanToggleMode) {
                                             currentOnToggleCameraMode()
                                         }
                                     } else if (isRecordingStarted) {
@@ -312,7 +324,7 @@ fun ActionButton(
                         modifier = Modifier.size(20.dp)
                     )
                 } else if (isRecording) {
-                    if (isCameraMode) {
+                    if (effectiveCameraMode) {
                         TelegramVideoNoteIcon(
                             tint = scheme.onAccent,
                             modifier = Modifier.size(22.dp)
@@ -325,7 +337,7 @@ fun ActionButton(
                             modifier = Modifier.size(24.dp)
                         )
                     }
-                } else if (isCameraMode) {
+                } else if (effectiveCameraMode) {
                     TelegramVideoNoteIcon(
                         tint = scheme.accent,
                         modifier = Modifier.size(21.dp)

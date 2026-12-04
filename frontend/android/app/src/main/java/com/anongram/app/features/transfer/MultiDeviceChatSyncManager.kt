@@ -86,6 +86,7 @@ object MultiDeviceChatSyncManager {
                 syncScope.launch {
                     sendPresencePingNow(isAppForeground)
                     publishFullProfileSync(appCtx)
+                    publishPeerAclForKnownPeers(appCtx)
                     queryKnownPeersPresence(appCtx)
                 }
             }
@@ -105,6 +106,10 @@ object MultiDeviceChatSyncManager {
 
     private val _peerTypingFlow = kotlinx.coroutines.flow.MutableSharedFlow<Triple<String, Boolean, String?>>(extraBufferCapacity = 32)
     val peerTypingFlow: kotlinx.coroutines.flow.SharedFlow<Triple<String, Boolean, String?>> = _peerTypingFlow
+
+    private val _typingPeers = kotlinx.coroutines.flow.MutableStateFlow<Map<String, String>>(emptyMap())
+    val typingPeers: kotlinx.coroutines.flow.StateFlow<Map<String, String>> = _typingPeers
+    private val typingClearJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
     private val _peerReadFlow = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
     val peerReadFlow: kotlinx.coroutines.flow.SharedFlow<Pair<String, String>> = _peerReadFlow
@@ -213,6 +218,18 @@ object MultiDeviceChatSyncManager {
         val clean = rawHandle.trim().removePrefix("@")
             .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
             .take(32)
+        if (clean.isEmpty()) {
+            runCatching { KeystoreVault(context).updateHandle(null) }
+            com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, username = "")
+            clientRef.get()?.enqueueJson(
+                JSONObject().apply {
+                    put("type", "profile_handle_sync")
+                    put("handle", "")
+                }
+            )
+            publishFullProfileSync(context)
+            return
+        }
         if (clean.length < 2) return
         val formatted = "@$clean"
         runCatching { KeystoreVault(context).updateHandle(formatted) }
@@ -240,17 +257,22 @@ object MultiDeviceChatSyncManager {
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
         val hideBirthday = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowVoice = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VOICE_MESSAGES).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowVideo = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VIDEO_MESSAGES).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowCalls = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.CALLS).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowTyping = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
 
         val vault = KeystoreVault(appCtx)
         val identity = vault.loadIdentity()
         val stored = ProfileMetaStore.profileFlow.value
         val prefs = appCtx.getSharedPreferences("anongram_profile_meta", Context.MODE_PRIVATE)
 
-        val rawHandle = stored?.username?.takeIf { it.isNotBlank() }
-            ?: prefs.getString("handle", null)?.takeIf { it.isNotBlank() }
-            ?: identity?.handle?.takeIf { it.isNotBlank() }
-            ?: vault.loadHandle()?.takeIf { it.isNotBlank() }
-            ?: ""
+        val rawHandle = stored?.username ?: prefs.getString("handle", null)
+            ?: identity?.handle ?: vault.loadHandle() ?: ""
         val rawName = stored?.displayName?.takeIf { it.isNotBlank() }
             ?: prefs.getString("display_name", null)?.takeIf { it.isNotBlank() }
             ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("Anonymous", true) }
@@ -262,16 +284,102 @@ object MultiDeviceChatSyncManager {
             JSONObject().apply {
                 put("type", "profile_full_sync")
                 put("displayName", rawName)
-                if (rawHandle.isNotBlank()) put("handle", rawHandle)
+                put("handle", rawHandle)
                 put("bio", if (hideBio) "" else rawBio)
                 put("birthday", if (hideBirthday) "" else rawBirthday)
                 put("hideLastSeen", hideLastSeen)
                 put("hideAvatar", hideAvatar)
                 put("hideBio", hideBio)
                 put("hideBirthday", hideBirthday)
+                put("allowVoice", allowVoice)
+                put("allowVideo", allowVideo)
+                put("allowCalls", allowCalls)
+                put("allowTyping", allowTyping)
                 put("online", isAppForeground)
             }
         )
+    }
+
+    fun publishPeerAclForPeer(context: Context, rawPeerId: String) {
+        val appCtx = context.applicationContext
+        val client = clientRef.get() ?: return
+        val clean = rawPeerId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+        if (clean.length < 16 || !clean.all { it in '0'..'9' || it in 'a'..'f' }) return
+        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
+        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
+        val isContact = InMemoryContactRepository.contactsFlow.value.any {
+            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(
+                it.publicIdHex.ifBlank { it.id },
+                clean
+            )
+        }
+        val blocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.value.any {
+            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, clean)
+        }
+        val allowVoice = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VOICE_MESSAGES, clean, isContact
+        )
+        val allowVideo = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VIDEO_MESSAGES, clean, isContact
+        )
+        val allowCalls = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.CALLS, clean, isContact
+        )
+        val allowTyping = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING, clean, isContact
+        )
+        val hideLastSeen = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN, clean, isContact
+        )
+        val hideAvatar = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS, clean, isContact
+        )
+        val hideBio = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO, clean, isContact
+        )
+        val hideBirthday = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY, clean, isContact
+        )
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "peer_acl_sync")
+                put("targetPublicId", clean)
+                put("allowVoice", allowVoice)
+                put("allowVideo", allowVideo)
+                put("allowCalls", allowCalls)
+                put("allowTyping", allowTyping)
+                put("hideLastSeen", hideLastSeen)
+                put("hideAvatar", hideAvatar)
+                put("hideBio", hideBio)
+                put("hideBirthday", hideBirthday)
+                put("blocked", blocked)
+            }
+        )
+    }
+
+    fun publishPeerAclForKnownPeers(context: Context) {
+        val appCtx = context.applicationContext
+        val myPid = KeystoreVault(appCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+        val ids = linkedSetOf<String>()
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            ChatsDbDao.loadAllChatMeta().values.forEach { m ->
+                listOf(m.chatId, m.fingerprint).forEach { raw ->
+                    val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+                    if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
+                        ids += c
+                    }
+                }
+            }
+        }
+        InMemoryContactRepository.contactsFlow.value.forEach { contact ->
+            listOf(contact.publicIdHex, contact.fingerprint, contact.id).forEach { raw ->
+                val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
+                if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
+                    ids += c
+                }
+            }
+        }
+        ids.forEach { publishPeerAclForPeer(appCtx, it) }
     }
 
     fun queryPeerPresence(peerIds: Collection<String>) {
@@ -326,6 +434,14 @@ object MultiDeviceChatSyncManager {
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
         val hideBirthday = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowVoice = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VOICE_MESSAGES).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowVideo = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VIDEO_MESSAGES).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowCalls = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.CALLS).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val allowTyping = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING).audience !=
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
         client.enqueueJson(
             JSONObject().apply {
                 put("type", "privacy_sync")
@@ -333,6 +449,10 @@ object MultiDeviceChatSyncManager {
                 put("hideAvatar", hideAvatar)
                 put("hideBio", hideBio)
                 put("hideBirthday", hideBirthday)
+                put("allowVoice", allowVoice)
+                put("allowVideo", allowVideo)
+                put("allowCalls", allowCalls)
+                put("allowTyping", allowTyping)
             }
         )
     }
@@ -395,7 +515,12 @@ object MultiDeviceChatSyncManager {
                 hideLastSeen = remoteMeta.hideLastSeen,
                 hideAvatar = remoteMeta.hideAvatar,
                 hideBio = remoteMeta.hideBio,
-                hideBirthday = remoteMeta.hideBirthday
+                hideBirthday = remoteMeta.hideBirthday,
+                allowVoice = remoteMeta.allowVoice,
+                allowVideo = remoteMeta.allowVideo,
+                allowCalls = remoteMeta.allowCalls,
+                allowTyping = remoteMeta.allowTyping,
+                isBlockedByPeer = remoteMeta.blocked
             )
             val spec = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
             InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, spec)
@@ -846,20 +971,55 @@ object MultiDeviceChatSyncManager {
                     hideLastSeen = item.optBoolean("hideLastSeen", false),
                     hideAvatar = hideAvatar,
                     hideBio = item.optBoolean("hideBio", false),
-                    hideBirthday = item.optBoolean("hideBirthday", false)
+                    hideBirthday = item.optBoolean("hideBirthday", false),
+                    allowVoice = item.optBoolean("allowVoice", true),
+                    allowVideo = item.optBoolean("allowVideo", true),
+                    allowCalls = item.optBoolean("allowCalls", true),
+                    allowTyping = item.optBoolean("allowTyping", true),
+                    isBlockedByPeer = item.optBoolean("blocked", false)
                 )
                 syncScope.launch {
                     val cleanSpec = avatarSpec.takeIf { it.isNotBlank() && !it.equals("null", true) }
                     InMemoryContactRepository.updateAvatarByPublicId(pid, cleanSpec)
-                    if (handle.isNotBlank()) {
-                        InMemoryContactRepository.updateHandleByPublicId(pid, handle)
-                    }
+                    InMemoryContactRepository.updateHandleByPublicId(pid, handle)
                     if (AnonGramEncryptedDb.isUnlocked()) {
                         ChatsDbDao.updatePeerAvatar(pid, cleanSpec, vk)
                         val title = displayName.takeIf { it.isNotBlank() } ?: handle.removePrefix("@").takeIf { it.isNotBlank() }
                         if (title != null) {
                             ChatsDbDao.updatePeerTitleIfNotContact(pid, vk, title)
                         }
+                    }
+                }
+            }
+            return
+        }
+        if (msgType == "peer_acl_updated") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            val vk = envelope.optString("masterVkHex", "").trim().lowercase()
+            if (pid.isBlank()) return
+            if (vk.isNotBlank()) {
+                com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
+            }
+            val hideAvatar = envelope.optBoolean("hideAvatar", false)
+            val blocked = envelope.optBoolean("blocked", false)
+            com.anongram.app.features.chats.direct.PeerPresenceStore.applyPeerAcl(
+                rawPeerId = pid,
+                masterVkHex = vk,
+                allowVoice = envelope.optBoolean("allowVoice", true),
+                allowVideo = envelope.optBoolean("allowVideo", true),
+                allowCalls = envelope.optBoolean("allowCalls", true),
+                allowTyping = envelope.optBoolean("allowTyping", true),
+                hideLastSeen = envelope.optBoolean("hideLastSeen", false),
+                hideAvatar = hideAvatar,
+                hideBio = envelope.optBoolean("hideBio", false),
+                hideBirthday = envelope.optBoolean("hideBirthday", false),
+                blocked = blocked
+            )
+            if (hideAvatar || blocked) {
+                syncScope.launch {
+                    InMemoryContactRepository.updateAvatarByPublicId(pid, null)
+                    if (AnonGramEncryptedDb.isUnlocked()) {
+                        ChatsDbDao.updatePeerAvatar(pid, null, vk)
                     }
                 }
             }
@@ -890,14 +1050,16 @@ object MultiDeviceChatSyncManager {
                 hideLastSeen = envelope.optBoolean("hideLastSeen", false),
                 hideAvatar = hideAvatar,
                 hideBio = envelope.optBoolean("hideBio", false),
-                hideBirthday = envelope.optBoolean("hideBirthday", false)
+                hideBirthday = envelope.optBoolean("hideBirthday", false),
+                allowVoice = if (envelope.has("allowVoice")) envelope.optBoolean("allowVoice", true) else null,
+                allowVideo = if (envelope.has("allowVideo")) envelope.optBoolean("allowVideo", true) else null,
+                allowCalls = if (envelope.has("allowCalls")) envelope.optBoolean("allowCalls", true) else null,
+                allowTyping = if (envelope.has("allowTyping")) envelope.optBoolean("allowTyping", true) else null
             )
             syncScope.launch {
                 val cleanSpec = avatarSpec.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 InMemoryContactRepository.updateAvatarByPublicId(pid, cleanSpec)
-                if (handle.isNotBlank()) {
-                    InMemoryContactRepository.updateHandleByPublicId(pid, handle)
-                }
+                InMemoryContactRepository.updateHandleByPublicId(pid, handle)
                 if (AnonGramEncryptedDb.isUnlocked()) {
                     ChatsDbDao.updatePeerAvatar(pid, cleanSpec, vk)
                     val title = displayName.takeIf { it.isNotBlank() } ?: handle.removePrefix("@").takeIf { it.isNotBlank() }
@@ -912,7 +1074,7 @@ object MultiDeviceChatSyncManager {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             val newHandle = envelope.optString("handle", "").trim()
-            if (pid.isNotBlank() && newHandle.isNotBlank()) {
+            if (pid.isNotBlank()) {
                 com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
                     publicId = pid,
                     masterVkHex = vk,
@@ -993,6 +1155,26 @@ object MultiDeviceChatSyncManager {
                 com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from, masterVkHex = vk)
                 val isTyping = envelope.optBoolean("isTyping", true)
                 val activity = envelope.optString("activity", "").ifBlank { null }
+                typingClearJobs.remove(from)?.cancel()
+                if (isTyping) {
+                    val label = activity ?: "typing"
+                    _typingPeers.value = _typingPeers.value.toMutableMap().apply {
+                        put(from, label)
+                        if (vk.isNotBlank()) put(vk, label)
+                    }
+                    typingClearJobs[from] = syncScope.launch {
+                        kotlinx.coroutines.delay(4500L)
+                        _typingPeers.value = _typingPeers.value.toMutableMap().apply {
+                            remove(from)
+                            if (vk.isNotBlank()) remove(vk)
+                        }
+                    }
+                } else {
+                    _typingPeers.value = _typingPeers.value.toMutableMap().apply {
+                        remove(from)
+                        if (vk.isNotBlank()) remove(vk)
+                    }
+                }
                 _peerTypingFlow.tryEmit(Triple(from, isTyping, activity))
             }
             return
@@ -1008,6 +1190,11 @@ object MultiDeviceChatSyncManager {
                 if (com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
                     val lastReadId = envelope.optString("lastReadId", "")
                     _peerReadFlow.tryEmit(from to lastReadId)
+                    syncScope.launch {
+                        if (AnonGramEncryptedDb.isUnlocked()) {
+                            ChatsDbDao.markOutgoingMessagesReadByPeer(from, vk)
+                        }
+                    }
                 }
             }
             return
@@ -1022,13 +1209,14 @@ object MultiDeviceChatSyncManager {
         }
         if (msgType == "profile_avatar_updated") {
             AutoDownloadPreferences.ensureLoaded(context)
-            if (!AutoDownloadPreferences.state.value.autoDownloadAvatars) return
             val pid = envelope.optString("publicId", "").trim().lowercase()
             val vk = envelope.optString("masterVkHex", "").trim().lowercase()
             if (pid.isBlank()) return
             val hideAvatar = envelope.optBoolean("hideAvatar", false)
-            val spec = if (hideAvatar) null else envelope.optString("avatarSpec", "").trim()
-                .takeIf { it.isNotBlank() && !it.equals("null", true) }
+            val rawSpec = envelope.optString("avatarSpec", "").trim()
+            val isClearedOrHidden = hideAvatar || rawSpec.isBlank() || rawSpec.equals("null", true)
+            if (!isClearedOrHidden && !AutoDownloadPreferences.state.value.autoDownloadAvatars) return
+            val spec = if (isClearedOrHidden) null else rawSpec
             com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
                 publicId = pid,
                 masterVkHex = vk,

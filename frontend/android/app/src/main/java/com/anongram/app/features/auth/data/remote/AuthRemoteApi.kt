@@ -498,7 +498,12 @@ object AuthRemoteApi {
         val hideLastSeen: Boolean = false,
         val hideAvatar: Boolean = false,
         val hideBio: Boolean = false,
-        val hideBirthday: Boolean = false
+        val hideBirthday: Boolean = false,
+        val allowVoice: Boolean = true,
+        val allowVideo: Boolean = true,
+        val allowCalls: Boolean = true,
+        val allowTyping: Boolean = true,
+        val blocked: Boolean = false
     )
 
     private fun JSONObject.optNonNullString(key: String): String {
@@ -532,7 +537,12 @@ object AuthRemoteApi {
                 hideLastSeen = json.optBoolean("hideLastSeen", false),
                 hideAvatar = json.optBoolean("hideAvatar", false),
                 hideBio = json.optBoolean("hideBio", false),
-                hideBirthday = json.optBoolean("hideBirthday", false)
+                hideBirthday = json.optBoolean("hideBirthday", false),
+                allowVoice = json.optBoolean("allowVoice", true),
+                allowVideo = json.optBoolean("allowVideo", true),
+                allowCalls = json.optBoolean("allowCalls", true),
+                allowTyping = json.optBoolean("allowTyping", true),
+                blocked = json.optBoolean("blocked", false)
             )
         }
     }

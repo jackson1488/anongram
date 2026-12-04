@@ -88,6 +88,29 @@ internal fun UserProfileTopOverlayBar(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
+    val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+    val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+    val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+    val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+        rawPeerId = session.id,
+        fallbackFingerprint = session.fingerprint,
+        snapshot = peerStates
+    )
+    val savedContact = contacts.firstOrNull { c ->
+        com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.id }, session.id) ||
+            (session.fingerprint.isNotBlank() &&
+                com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.fingerprint }, session.fingerprint))
+    }
+    val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+        (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
+    val liveTitle = when {
+        isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+        savedContact != null && savedContact.name.isNotBlank() -> savedContact.name
+        remotePeer.displayName.isNotBlank() -> remotePeer.displayName
+        remotePeer.handle.isNotBlank() -> remotePeer.handle.removePrefix("@")
+        else -> session.title
+    }
     val collapseAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (isCollapsed || selectionCount > 0) 1f else 0f,
         animationSpec = androidx.compose.animation.core.tween(durationMillis = 200),
@@ -221,7 +244,7 @@ internal fun UserProfileTopOverlayBar(
             ) {
                 if (collapseAlpha > 0.02f) {
                     Text(
-                        text = session.title,
+                        text = liveTitle,
                         color = scheme.textPrimary.copy(alpha = collapseAlpha),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
@@ -274,11 +297,58 @@ internal fun UserProfileHeroHeader(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
-    val initials = (session.avatarMonogram ?: session.title.take(2)).uppercase()
-    val statusText = if (session.isOnline) strings.online else strings.lastSeenRecently
+    val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+    val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+    val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+    val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+    val isRu = appLang == com.anongram.app.core.i18n.AppLanguage.RU
+
+    val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+        rawPeerId = session.id,
+        fallbackFingerprint = session.fingerprint,
+        snapshot = peerStates
+    )
+    val savedContact = contacts.firstOrNull { c ->
+        com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.id }, session.id) ||
+            (session.fingerprint.isNotBlank() &&
+                com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.fingerprint }, session.fingerprint))
+    }
+    val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+        (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
+    val liveTitle = when {
+        isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+        savedContact != null && savedContact.name.isNotBlank() -> savedContact.name
+        remotePeer.displayName.isNotBlank() -> remotePeer.displayName
+        remotePeer.handle.isNotBlank() -> remotePeer.handle.removePrefix("@")
+        else -> session.title
+    }
+    val liveOnline = if (isPeerDeleted) false else if (remotePeer.hasServerPresence) {
+        !remotePeer.peerHidesLastSeen && remotePeer.isOnline
+    } else session.isOnline
+    val initials = (session.avatarMonogram ?: liveTitle.take(2)).uppercase()
+    val statusText = when {
+        isPeerDeleted -> ""
+        remotePeer.publicId.isNotBlank() -> com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
+            rawPeerId = session.id,
+            isOnlineFallback = session.isOnline,
+            lastMessageEpochMs = session.lastMessageEpochMs,
+            isPeerInContacts = savedContact != null,
+            snapshot = peerStates,
+            fallbackFingerprint = session.fingerprint,
+            isRu = isRu
+        )
+        liveOnline -> strings.online
+        else -> strings.lastSeenRecently
+    }
     val avatarResIds = session.avatarResIds
     val primaryAvatar = avatarResIds.firstOrNull() ?: session.avatarResId
-    val peerAvatarUri = session.avatarUri?.takeIf { it.isNotBlank() }
+    val peerAvatarUri = when {
+        isPeerDeleted || remotePeer.peerHidesAvatar -> null
+        remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
+        remotePeer.publicId.isNotBlank() -> null
+        else -> session.avatarUri?.takeIf { it.isNotBlank() }
+    }
     val canExpandHero = primaryAvatar != null || peerAvatarUri != null
     val effectiveExpanded = canExpandHero && isExpandedHero
     val peerAppearancesMap by com.anongram.app.features.profile.appearance.ProfileAppearanceStore.peerAppearances.collectAsState()
@@ -380,7 +450,7 @@ internal fun UserProfileHeroHeader(
                     )
                 } else if (peerAvatarUri != null) {
                     com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
-                        title = session.title,
+                        title = liveTitle,
                         avatarUri = peerAvatarUri,
                         monogram = initials,
                         monogramFontSize = 32.sp,
@@ -433,12 +503,12 @@ internal fun UserProfileHeroHeader(
                 val titleColor = androidx.compose.ui.graphics.lerp(collapsedTitleColor, Color.White, expandFraction)
                 val collapsedStatusColor = when {
                     peerAppearance.preset != null -> Color.White.copy(alpha = 0.78f)
-                    session.isOnline -> scheme.accent
+                    liveOnline -> scheme.accent
                     else -> scheme.textSecondary
                 }
                 val statusColor = androidx.compose.ui.graphics.lerp(
                     collapsedStatusColor,
-                    if (session.isOnline) scheme.accent else Color.White.copy(alpha = 0.82f),
+                    if (liveOnline) scheme.accent else Color.White.copy(alpha = 0.82f),
                     expandFraction
                 )
 
@@ -447,7 +517,7 @@ internal fun UserProfileHeroHeader(
                     horizontalAlignment = if (expandFraction > 0.5f) Alignment.Start else Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = session.title,
+                        text = liveTitle,
                         color = titleColor,
                         fontSize = androidx.compose.ui.unit.lerp(21.sp, 24.sp, expandFraction),
                         fontWeight = FontWeight.Bold,
@@ -464,7 +534,7 @@ internal fun UserProfileHeroHeader(
                             color = statusColor,
                             fontSize = 13.5.sp
                         )
-                        if (!session.isOnline) {
+                        if (!liveOnline) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))

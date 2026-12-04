@@ -85,5 +85,6 @@ interface ProfileI18nStrings {
     val usernameScreenTitle: String
     val usernameFieldTitle: String
     val usernameHelper: String
+    val removeUsernameAction: String
     val birthdaySheetTitle: String
 }

@@ -189,7 +189,12 @@ fun UserProfileScreen(
                     hideLastSeen = remoteMeta.hideLastSeen,
                     hideAvatar = remoteMeta.hideAvatar,
                     hideBio = remoteMeta.hideBio,
-                    hideBirthday = remoteMeta.hideBirthday
+                    hideBirthday = remoteMeta.hideBirthday,
+                    allowVoice = remoteMeta.allowVoice,
+                    allowVideo = remoteMeta.allowVideo,
+                    allowCalls = remoteMeta.allowCalls,
+                    allowTyping = remoteMeta.allowTyping,
+                    isBlockedByPeer = remoteMeta.blocked
                 )
                 val normalized = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.ifBlank { null }
                 if (normalized != session.avatarUri) {
@@ -201,9 +206,7 @@ fun UserProfileScreen(
                 if (bestTitle != null) {
                     com.anongram.app.core.db.schema.chats.ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
                 }
-                if (remoteMeta.handle.isNotBlank()) {
-                    com.anongram.app.features.contacts.data.InMemoryContactRepository.updateHandleByPublicId(canonicalPid, remoteMeta.handle)
-                }
+                com.anongram.app.features.contacts.data.InMemoryContactRepository.updateHandleByPublicId(canonicalPid, remoteMeta.handle)
                 if (remoteMeta.profileAppearanceJson.isNotBlank()) {
                     com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(
                         canonicalPid,
@@ -219,6 +222,12 @@ fun UserProfileScreen(
     }
     val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()
     val isBlocked = session.id in blockedIds
+    val peerStatesMap by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+    val remotePeerState = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+        rawPeerId = session.id,
+        fallbackFingerprint = session.fingerprint,
+        snapshot = peerStatesMap
+    )
 
     var isExpandedHero by remember(session.id) { mutableStateOf(false) }
     val pullProgress = remember(session.id) { Animatable(0f) }
@@ -392,6 +401,7 @@ fun UserProfileScreen(
                             UserProfileActionsRow(
                                 isMuted = isMutedLocal,
                                 isSoundMuted = isSoundMutedLocal,
+                                allowCalls = !isBlocked && !remotePeerState.isBlockedByPeer && remotePeerState.allowCalls,
                                 strings = strings,
                                 hazeState = actionHaze,
                                 isMuteMenuExpanded = isMuteMenuOpen,

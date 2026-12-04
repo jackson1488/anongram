@@ -46,9 +46,7 @@ internal fun DeleteSessionsDialog(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = com.anongram.app.features.chats.mainmenu.i18n.ChatsMenuI18n.current
-    val context = androidx.compose.ui.platform.LocalContext.current
     var alsoForPeer by remember { mutableStateOf(false) }
-    var blockPeer by remember { mutableStateOf(false) }
 
     val single = sessions.singleOrNull()
     val title = when {
@@ -122,38 +120,11 @@ internal fun DeleteSessionsDialog(
                             fontSize = 13.sp
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { blockPeer = !blockPeer }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = blockPeer,
-                            onCheckedChange = { blockPeer = it },
-                            colors = CheckboxDefaults.colors(
-                                checkedColor = scheme.accent,
-                                uncheckedColor = scheme.textSecondary,
-                                checkmarkColor = scheme.onAccent
-                            )
-                        )
-                        Text(
-                            text = "${strings.blockPeer} (${single?.title.orEmpty()})",
-                            color = scheme.textPrimary,
-                            fontSize = 13.sp
-                        )
-                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (blockPeer && single is DirectChatSession) {
-                    com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.block(context, single.id)
-                }
-                onConfirm(alsoForPeer)
-            }) {
+            TextButton(onClick = { onConfirm(alsoForPeer) }) {
                 Text(text = confirmLabel, color = FlameOrange, fontWeight = FontWeight.Bold)
             }
         },

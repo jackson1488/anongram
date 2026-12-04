@@ -51,6 +51,7 @@ import dev.chrisbanes.haze.hazeEffect
 internal fun UserProfileActionsRow(
     isMuted: Boolean,
     isSoundMuted: Boolean = false,
+    allowCalls: Boolean = true,
     strings: UserProfileStrings,
     onChatClick: () -> Unit,
     onMuteToggle: () -> Unit,
@@ -99,22 +100,24 @@ internal fun UserProfileActionsRow(
                 onMuteForever = onMuteForever
             )
         }
-        ActionTile(
-            icon = Icons.Outlined.Call,
-            label = strings.actionCall,
-            isActive = false,
-            hazeState = hazeState,
-            onClick = onCallClick,
-            modifier = Modifier.weight(1f)
-        )
-        ActionTile(
-            icon = Icons.Outlined.Videocam,
-            label = strings.actionVideo,
-            isActive = false,
-            hazeState = hazeState,
-            onClick = onVideoClick,
-            modifier = Modifier.weight(1f)
-        )
+        if (allowCalls) {
+            ActionTile(
+                icon = Icons.Outlined.Call,
+                label = strings.actionCall,
+                isActive = false,
+                hazeState = hazeState,
+                onClick = onCallClick,
+                modifier = Modifier.weight(1f)
+            )
+            ActionTile(
+                icon = Icons.Outlined.Videocam,
+                label = strings.actionVideo,
+                isActive = false,
+                hazeState = hazeState,
+                onClick = onVideoClick,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 }
 

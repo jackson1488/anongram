@@ -352,18 +352,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 let hide_avatar = val.get("hideAvatar").and_then(Value::as_bool).unwrap_or(false);
                 let hide_bio = val.get("hideBio").and_then(Value::as_bool).unwrap_or(false);
                 let hide_birthday = val.get("hideBirthday").and_then(Value::as_bool).unwrap_or(false);
+                let allow_voice = val.get("allowVoice").and_then(Value::as_bool).unwrap_or(true);
+                let allow_video = val.get("allowVideo").and_then(Value::as_bool).unwrap_or(true);
+                let allow_calls = val.get("allowCalls").and_then(Value::as_bool).unwrap_or(true);
+                let allow_typing = val.get("allowTyping").and_then(Value::as_bool).unwrap_or(true);
                 let now = now_unix();
                 let _ = state.db.with_conn(|conn| {
                     conn.execute(
                         "UPDATE accounts
                          SET hide_last_seen = ?1, hide_avatar = ?2, hide_bio = ?3, hide_birthday = ?4,
-                             last_active_at = ?5, updated_at = ?5
-                         WHERE public_id = ?6",
+                             allow_voice = ?5, allow_video = ?6, allow_calls = ?7, allow_typing = ?8,
+                             last_active_at = ?9, updated_at = ?9
+                         WHERE public_id = ?10",
                         params![
                             hide_last_seen as i64,
                             hide_avatar as i64,
                             hide_bio as i64,
                             hide_birthday as i64,
+                            allow_voice as i64,
+                            allow_video as i64,
+                            allow_calls as i64,
+                            allow_typing as i64,
                             now,
                             sess.public_id
                         ],
@@ -383,10 +392,23 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     "hideAvatar": hide_avatar,
                     "hideBio": hide_bio,
                     "hideBirthday": hide_birthday,
+                    "allowVoice": allow_voice,
+                    "allowVideo": allow_video,
+                    "allowCalls": allow_calls,
+                    "allowTyping": allow_typing,
                     "lastSeenSec": if hide_last_seen { 0 } else { now }
                 })
                 .to_string();
                 state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
+            }
+
+            "peer_acl_sync" => {
+                let Some(ref mut sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                sess.presence_active = true;
+                handle_peer_acl_sync(&state, &sess.public_id, &val);
             }
 
             "presence_ping" => {
@@ -450,8 +472,27 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 };
                 sess.presence_active = true;
                 let raw_handle = val.get("handle").and_then(Value::as_str).unwrap_or("").trim();
-                if let Ok(norm_h) = validate_and_normalize_handle(raw_handle) {
-                    let now = now_unix();
+                let stripped = raw_handle.trim_start_matches('@').trim();
+                let now = now_unix();
+                if stripped.is_empty() {
+                    let _ = state.db.with_conn(|conn| {
+                        conn.execute("DELETE FROM handles WHERE public_id = ?1", params![sess.public_id])?;
+                        Ok(())
+                    });
+                    let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
+                    let frame = json!({
+                        "type": "peer_handle_updated",
+                        "publicId": sess.public_id,
+                        "masterVkHex": master_vk_hex,
+                        "handle": "",
+                        "updatedAt": now
+                    })
+                    .to_string();
+                    state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
+                    if let Some(profile_frame) = build_peer_profile_broadcast(&state, &sess.public_id, true, now) {
+                        state.ws_hub.broadcast_except_conn(sess.conn_id, &profile_frame);
+                    }
+                } else if let Ok(norm_h) = validate_and_normalize_handle(raw_handle) {
                     let saved = state.db.with_conn(|conn| {
                         let owner: Option<String> = conn
                             .query_row(
@@ -1077,6 +1118,10 @@ fn build_peer_profile_broadcast(
         hide_avatar: i64,
         hide_bio: i64,
         hide_birthday: i64,
+        allow_voice: i64,
+        allow_video: i64,
+        allow_calls: i64,
+        allow_typing: i64,
         last_active_at: i64,
         handle: Option<String>,
     }
@@ -1086,8 +1131,9 @@ fn build_peer_profile_broadcast(
         .with_conn(|conn| {
             conn.query_row(
                 "SELECT a.master_ed25519_hex, a.display_name, a.bio, a.birthday, a.avatar_spec,
-                        a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday, a.last_active_at,
-                        h.handle_display
+                        a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
+                        a.allow_voice, a.allow_video, a.allow_calls, a.allow_typing,
+                        a.last_active_at, h.handle_display
                  FROM accounts a
                  LEFT JOIN handles h ON h.public_id = a.public_id
                  WHERE a.public_id = ?1",
@@ -1103,8 +1149,12 @@ fn build_peer_profile_broadcast(
                         hide_avatar: r.get(6)?,
                         hide_bio: r.get(7)?,
                         hide_birthday: r.get(8)?,
-                        last_active_at: r.get(9)?,
-                        handle: r.get(10)?,
+                        allow_voice: r.get(9)?,
+                        allow_video: r.get(10)?,
+                        allow_calls: r.get(11)?,
+                        allow_typing: r.get(12)?,
+                        last_active_at: r.get(13)?,
+                        handle: r.get(14)?,
                     })
                 },
             )
@@ -1142,6 +1192,10 @@ fn build_peer_profile_broadcast(
             "hideAvatar": hide_av,
             "hideBio": hide_b,
             "hideBirthday": hide_bd,
+            "allowVoice": row.allow_voice != 0,
+            "allowVideo": row.allow_video != 0,
+            "allowCalls": row.allow_calls != 0,
+            "allowTyping": row.allow_typing != 0,
             "updatedAt": now
         })
         .to_string(),
@@ -1150,7 +1204,7 @@ fn build_peer_profile_broadcast(
 
 fn handle_presence_query(
     state: &AppState,
-    _requester_id: &str,
+    requester_id: &str,
     val: &Value,
     tx: &mpsc::UnboundedSender<String>,
 ) {
@@ -1174,53 +1228,90 @@ fn handle_presence_query(
         let row_opt = state
             .db
             .with_conn(|conn| {
-                conn.query_row(
-                    "SELECT a.public_id, a.master_ed25519_hex, a.status, a.display_name, a.bio, a.birthday,
-                            a.avatar_spec, a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
-                            a.last_active_at, h.handle_display
-                     FROM accounts a
-                     LEFT JOIN handles h ON h.public_id = a.public_id
-                     WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
-                     LIMIT 1",
-                    params![key],
-                    |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, String>(3)?,
-                            r.get::<_, String>(4)?,
-                            r.get::<_, String>(5)?,
-                            r.get::<_, String>(6)?,
-                            r.get::<_, i64>(7)?,
-                            r.get::<_, i64>(8)?,
-                            r.get::<_, i64>(9)?,
-                            r.get::<_, i64>(10)?,
-                            r.get::<_, i64>(11)?,
-                            r.get::<_, Option<String>>(12)?,
-                        ))
-                    },
-                )
-                .optional()
-                .map_err(Into::into)
+                let acc = conn
+                    .query_row(
+                        "SELECT a.public_id, a.master_ed25519_hex, a.status, a.display_name, a.bio, a.birthday,
+                                a.avatar_spec, a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
+                                a.allow_voice, a.allow_video, a.allow_calls, a.allow_typing,
+                                a.last_active_at, h.handle_display
+                         FROM accounts a
+                         LEFT JOIN handles h ON h.public_id = a.public_id
+                         WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
+                         LIMIT 1",
+                        params![key],
+                        |r| {
+                            Ok((
+                                r.get::<_, String>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                                r.get::<_, String>(3)?,
+                                r.get::<_, String>(4)?,
+                                r.get::<_, String>(5)?,
+                                r.get::<_, String>(6)?,
+                                r.get::<_, i64>(7)?,
+                                r.get::<_, i64>(8)?,
+                                r.get::<_, i64>(9)?,
+                                r.get::<_, i64>(10)?,
+                                r.get::<_, i64>(11)?,
+                                r.get::<_, i64>(12)?,
+                                r.get::<_, i64>(13)?,
+                                r.get::<_, i64>(14)?,
+                                r.get::<_, i64>(15)?,
+                                r.get::<_, Option<String>>(16)?,
+                            ))
+                        },
+                    )
+                    .optional()?;
+                let acl = if let Some(ref a) = acc {
+                    conn.query_row(
+                        "SELECT allow_voice, allow_video, allow_calls, allow_typing,
+                                hide_last_seen, hide_avatar, hide_bio, hide_birthday, blocked
+                         FROM peer_acl WHERE owner_id = ?1 AND target_id = ?2 LIMIT 1",
+                        params![a.0, requester_id],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, i64>(1)?,
+                                r.get::<_, i64>(2)?,
+                                r.get::<_, i64>(3)?,
+                                r.get::<_, i64>(4)?,
+                                r.get::<_, i64>(5)?,
+                                r.get::<_, i64>(6)?,
+                                r.get::<_, i64>(7)?,
+                                r.get::<_, i64>(8)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+                } else {
+                    None
+                };
+                Ok(acc.map(|a| (a, acl)))
             })
             .ok()
             .flatten();
 
         if let Some((
-            pid,
-            master_vk,
-            status,
-            display_name,
-            bio,
-            birthday,
-            avatar_spec,
-            hide_ls_i,
-            hide_av_i,
-            hide_b_i,
-            hide_bd_i,
-            last_active_at,
-            handle_opt,
+            (
+                pid,
+                master_vk,
+                status,
+                display_name,
+                bio,
+                birthday,
+                avatar_spec,
+                hide_ls_i,
+                hide_av_i,
+                hide_b_i,
+                hide_bd_i,
+                allow_voice_i,
+                allow_video_i,
+                allow_calls_i,
+                allow_typing_i,
+                last_active_at,
+                handle_opt,
+            ),
+            acl_opt,
         )) = row_opt
         {
             if !seen.insert(pid.clone()) {
@@ -1234,10 +1325,15 @@ fn handle_presence_query(
                 }));
                 continue;
             }
-            let hide_ls = hide_ls_i != 0;
-            let hide_av = hide_av_i != 0;
-            let hide_b = hide_b_i != 0;
-            let hide_bd = hide_bd_i != 0;
+            let is_blocked = acl_opt.map(|a| a.8 != 0).unwrap_or(false);
+            let hide_ls = is_blocked || acl_opt.map(|a| a.4 != 0).unwrap_or(hide_ls_i != 0);
+            let hide_av = is_blocked || acl_opt.map(|a| a.5 != 0).unwrap_or(hide_av_i != 0);
+            let hide_b = is_blocked || acl_opt.map(|a| a.6 != 0).unwrap_or(hide_b_i != 0);
+            let hide_bd = is_blocked || acl_opt.map(|a| a.7 != 0).unwrap_or(hide_bd_i != 0);
+            let allow_voice = !is_blocked && acl_opt.map(|a| a.0 != 0).unwrap_or(allow_voice_i != 0);
+            let allow_video = !is_blocked && acl_opt.map(|a| a.1 != 0).unwrap_or(allow_video_i != 0);
+            let allow_calls = !is_blocked && acl_opt.map(|a| a.2 != 0).unwrap_or(allow_calls_i != 0);
+            let allow_typing = !is_blocked && acl_opt.map(|a| a.3 != 0).unwrap_or(allow_typing_i != 0);
             let online = !hide_ls && state.ws_hub.is_account_online(&pid);
             let handle_str = handle_opt
                 .as_deref()
@@ -1254,6 +1350,11 @@ fn handle_presence_query(
                 "hideAvatar": hide_av,
                 "hideBio": hide_b,
                 "hideBirthday": hide_bd,
+                "allowVoice": allow_voice,
+                "allowVideo": allow_video,
+                "allowCalls": allow_calls,
+                "allowTyping": allow_typing,
+                "blocked": is_blocked,
                 "displayName": display_name,
                 "handle": handle_str,
                 "bio": if hide_b { "" } else { bio.as_str() },
@@ -1270,6 +1371,83 @@ fn handle_presence_query(
         })
         .to_string(),
     );
+}
+
+fn handle_peer_acl_sync(state: &AppState, owner_id: &str, val: &Value) {
+    let raw_target = val
+        .get("targetPublicId")
+        .or_else(|| val.get("to"))
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let target_id = resolve_canonical_account_id(state, &raw_target);
+    if target_id.is_empty() || target_id == owner_id {
+        return;
+    }
+    let allow_voice = val.get("allowVoice").and_then(Value::as_bool).unwrap_or(true);
+    let allow_video = val.get("allowVideo").and_then(Value::as_bool).unwrap_or(true);
+    let allow_calls = val.get("allowCalls").and_then(Value::as_bool).unwrap_or(true);
+    let allow_typing = val.get("allowTyping").and_then(Value::as_bool).unwrap_or(true);
+    let hide_ls = val.get("hideLastSeen").and_then(Value::as_bool).unwrap_or(false);
+    let hide_av = val.get("hideAvatar").and_then(Value::as_bool).unwrap_or(false);
+    let hide_b = val.get("hideBio").and_then(Value::as_bool).unwrap_or(false);
+    let hide_bd = val.get("hideBirthday").and_then(Value::as_bool).unwrap_or(false);
+    let blocked = val.get("blocked").and_then(Value::as_bool).unwrap_or(false);
+    let now = now_unix();
+
+    let _ = state.db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO peer_acl(
+                owner_id, target_id, allow_voice, allow_video, allow_calls, allow_typing,
+                hide_last_seen, hide_avatar, hide_bio, hide_birthday, blocked, updated_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(owner_id, target_id) DO UPDATE SET
+                allow_voice = excluded.allow_voice,
+                allow_video = excluded.allow_video,
+                allow_calls = excluded.allow_calls,
+                allow_typing = excluded.allow_typing,
+                hide_last_seen = excluded.hide_last_seen,
+                hide_avatar = excluded.hide_avatar,
+                hide_bio = excluded.hide_bio,
+                hide_birthday = excluded.hide_birthday,
+                blocked = excluded.blocked,
+                updated_at = excluded.updated_at",
+            params![
+                owner_id,
+                target_id,
+                allow_voice as i64,
+                allow_video as i64,
+                allow_calls as i64,
+                allow_typing as i64,
+                hide_ls as i64,
+                hide_av as i64,
+                hide_b as i64,
+                hide_bd as i64,
+                blocked as i64,
+                now
+            ],
+        )?;
+        Ok(())
+    });
+
+    let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(state, owner_id);
+    let frame = json!({
+        "type": "peer_acl_updated",
+        "publicId": owner_id,
+        "masterVkHex": master_vk_hex,
+        "allowVoice": !blocked && allow_voice,
+        "allowVideo": !blocked && allow_video,
+        "allowCalls": !blocked && allow_calls,
+        "allowTyping": !blocked && allow_typing,
+        "hideLastSeen": blocked || hide_ls,
+        "hideAvatar": blocked || hide_av,
+        "hideBio": blocked || hide_b,
+        "hideBirthday": blocked || hide_bd,
+        "blocked": blocked,
+        "updatedAt": now
+    })
+    .to_string();
+    state.ws_hub.send_to_account_devices(&target_id, &frame);
 }
 
 fn handle_profile_full_sync(
@@ -1296,6 +1474,10 @@ fn handle_profile_full_sync(
     let opt_hide_av = val.get("hideAvatar").and_then(Value::as_bool);
     let opt_hide_bio = val.get("hideBio").and_then(Value::as_bool);
     let opt_hide_bd = val.get("hideBirthday").and_then(Value::as_bool);
+    let opt_allow_voice = val.get("allowVoice").and_then(Value::as_bool);
+    let opt_allow_video = val.get("allowVideo").and_then(Value::as_bool);
+    let opt_allow_calls = val.get("allowCalls").and_then(Value::as_bool);
+    let opt_allow_typing = val.get("allowTyping").and_then(Value::as_bool);
     let online_hint = val.get("online").and_then(Value::as_bool).unwrap_or(true);
     let opt_handle_raw = val.get("handle").and_then(Value::as_str).map(str::trim);
 
@@ -1342,6 +1524,30 @@ fn handle_profile_full_sync(
             conn.execute(
                 "UPDATE accounts SET hide_birthday = ?1, updated_at = ?2 WHERE public_id = ?3",
                 params![hbd as i64, now, public_id],
+            )?;
+        }
+        if let Some(av) = opt_allow_voice {
+            conn.execute(
+                "UPDATE accounts SET allow_voice = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![av as i64, now, public_id],
+            )?;
+        }
+        if let Some(avid) = opt_allow_video {
+            conn.execute(
+                "UPDATE accounts SET allow_video = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![avid as i64, now, public_id],
+            )?;
+        }
+        if let Some(ac) = opt_allow_calls {
+            conn.execute(
+                "UPDATE accounts SET allow_calls = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![ac as i64, now, public_id],
+            )?;
+        }
+        if let Some(at) = opt_allow_typing {
+            conn.execute(
+                "UPDATE accounts SET allow_typing = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![at as i64, now, public_id],
             )?;
         }
         conn.execute(

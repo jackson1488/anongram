@@ -194,6 +194,32 @@ object ChatsDbDao {
                 upsertMessagesBatch(chatId, msgs.map { it.copy(isUnread = false) })
             }
             db.execSQL("UPDATE chats SET unread_count = 0 WHERE chat_id = ?", arrayOf(chatId))
+            _chatMetaUpdatesFlow.tryEmit(Unit)
+        }
+    }
+
+    fun markOutgoingMessagesReadByPeer(publicId: String, masterVkHex: String = "") {
+        val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+        val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
+        if (cleanPid.isBlank() && cleanVk.isBlank()) return
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            val allMeta = loadAllChatMeta()
+            val targets = allMeta.values.filter { m ->
+                val cid = m.chatId.removePrefix("dm_").removePrefix("0x").lowercase()
+                val fp = m.fingerprint.removePrefix("0x").lowercase()
+                (cleanPid.isNotBlank() && (cid == cleanPid || fp == cleanPid)) ||
+                    (cleanVk.isNotBlank() && (cid == cleanVk || fp == cleanVk))
+            }
+            for (meta in targets) {
+                val toMark = loadMessages(meta.chatId, 500).filter {
+                    it.direction == MessageDirection.OUTGOING && it.status == MessageStatus.SENT
+                }
+                if (toMark.isNotEmpty()) {
+                    upsertMessagesBatch(meta.chatId, toMark.map { it.copy(status = MessageStatus.READ) })
+                    _chatUpdatesFlow.tryEmit(meta.chatId)
+                }
+            }
         }
     }
 

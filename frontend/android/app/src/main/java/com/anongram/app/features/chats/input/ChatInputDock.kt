@@ -207,6 +207,8 @@ internal fun BoxScope.ChatInputDock(
     onPendingForwardClick: () -> Unit = {},
     onCancelPendingForward: () -> Unit = {},
     onSendPendingForward: () -> Unit = {},
+    allowVoice: Boolean = true,
+    allowVideo: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -296,6 +298,8 @@ internal fun BoxScope.ChatInputDock(
                                 isEditingVideo -> true
                                 else -> state.isCameraMode
                             },
+                            allowVoice = allowVoice,
+                            allowVideo = allowVideo,
                             isEmojiOpen = state.isEmojiOpen,
                             isHiddenByTrim = hasTrimOverlay,
                             pendingForward = pendingForward,

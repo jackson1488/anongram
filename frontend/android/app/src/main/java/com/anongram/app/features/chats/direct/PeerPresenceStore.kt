@@ -25,7 +25,12 @@ data class PeerRemoteState(
     val peerHidesLastSeen: Boolean = false,
     val peerHidesAvatar: Boolean = false,
     val peerHidesBio: Boolean = false,
-    val peerHidesBirthday: Boolean = false
+    val peerHidesBirthday: Boolean = false,
+    val allowVoice: Boolean = true,
+    val allowVideo: Boolean = true,
+    val allowCalls: Boolean = true,
+    val allowTyping: Boolean = true,
+    val isBlockedByPeer: Boolean = false
 )
 
 /**
@@ -109,7 +114,11 @@ object PeerPresenceStore {
         hideBirthday: Boolean,
         lastSeenMs: Long,
         masterVkHex: String = "",
-        online: Boolean? = null
+        online: Boolean? = null,
+        allowVoice: Boolean? = null,
+        allowVideo: Boolean? = null,
+        allowCalls: Boolean? = null,
+        allowTyping: Boolean? = null
     ) {
         val pid = resolveCanonicalId(rawPeerId).ifBlank { normalize(rawPeerId) }
         val vk = normalize(masterVkHex)
@@ -126,9 +135,56 @@ object PeerPresenceStore {
             peerHidesAvatar = hideAvatar,
             peerHidesBio = hideBio,
             peerHidesBirthday = hideBirthday,
+            allowVoice = allowVoice ?: prev.allowVoice,
+            allowVideo = allowVideo ?: prev.allowVideo,
+            allowCalls = allowCalls ?: prev.allowCalls,
+            allowTyping = allowTyping ?: prev.allowTyping,
             bio = if (hideBio) "" else prev.bio,
             birthday = if (hideBirthday) "" else prev.birthday,
             avatarSpec = if (hideAvatar) "" else prev.avatarSpec
+        )
+        putForAllKeys(updated.publicId.ifBlank { pid }, updated.masterVkHex.ifBlank { vk }, updated)
+    }
+
+    fun applyPeerAcl(
+        rawPeerId: String,
+        masterVkHex: String = "",
+        allowVoice: Boolean,
+        allowVideo: Boolean,
+        allowCalls: Boolean,
+        allowTyping: Boolean,
+        hideLastSeen: Boolean,
+        hideAvatar: Boolean,
+        hideBio: Boolean,
+        hideBirthday: Boolean,
+        blocked: Boolean
+    ) {
+        val pid = resolveCanonicalId(rawPeerId).ifBlank { normalize(rawPeerId) }
+        val vk = normalize(masterVkHex)
+        if (pid.isBlank() && vk.isBlank()) return
+        val cur = _peerStates.value
+        val prev = cur[pid] ?: cur[vk] ?: PeerRemoteState()
+        val effHideLs = blocked || hideLastSeen
+        val effHideAv = blocked || hideAvatar
+        val effHideBio = blocked || hideBio
+        val effHideBd = blocked || hideBirthday
+        val updated = prev.copy(
+            publicId = pid.ifBlank { prev.publicId },
+            masterVkHex = vk.ifBlank { prev.masterVkHex },
+            isOnline = if (effHideLs) false else prev.isOnline,
+            lastActiveMs = if (effHideLs) 0L else prev.lastActiveMs,
+            peerHidesLastSeen = effHideLs,
+            peerHidesAvatar = effHideAv,
+            peerHidesBio = effHideBio,
+            peerHidesBirthday = effHideBd,
+            allowVoice = !blocked && allowVoice,
+            allowVideo = !blocked && allowVideo,
+            allowCalls = !blocked && allowCalls,
+            allowTyping = !blocked && allowTyping,
+            isBlockedByPeer = blocked,
+            bio = if (effHideBio) "" else prev.bio,
+            birthday = if (effHideBd) "" else prev.birthday,
+            avatarSpec = if (effHideAv) "" else prev.avatarSpec
         )
         putForAllKeys(updated.publicId.ifBlank { pid }, updated.masterVkHex.ifBlank { vk }, updated)
     }
@@ -146,7 +202,12 @@ object PeerPresenceStore {
         hideLastSeen: Boolean? = null,
         hideAvatar: Boolean? = null,
         hideBio: Boolean? = null,
-        hideBirthday: Boolean? = null
+        hideBirthday: Boolean? = null,
+        allowVoice: Boolean? = null,
+        allowVideo: Boolean? = null,
+        allowCalls: Boolean? = null,
+        allowTyping: Boolean? = null,
+        isBlockedByPeer: Boolean? = null
     ) {
         val pid = normalize(publicId)
         val vk = normalize(masterVkHex)
@@ -156,10 +217,11 @@ object PeerPresenceStore {
         val cur = _peerStates.value
         val prev = cur[canonical] ?: cur[vk] ?: PeerRemoteState()
 
-        val hLs = hideLastSeen ?: prev.peerHidesLastSeen
-        val hAv = hideAvatar ?: prev.peerHidesAvatar
-        val hBio = hideBio ?: prev.peerHidesBio
-        val hBd = hideBirthday ?: prev.peerHidesBirthday
+        val blocked = isBlockedByPeer ?: prev.isBlockedByPeer
+        val hLs = blocked || (hideLastSeen ?: prev.peerHidesLastSeen)
+        val hAv = blocked || (hideAvatar ?: prev.peerHidesAvatar)
+        val hBio = blocked || (hideBio ?: prev.peerHidesBio)
+        val hBd = blocked || (hideBirthday ?: prev.peerHidesBirthday)
         val cleanHandle = handle?.trim()?.let {
             when {
                 it.isBlank() || it.equals("null", true) || it.equals("@null", true) -> ""
@@ -182,7 +244,12 @@ object PeerPresenceStore {
             peerHidesLastSeen = hLs,
             peerHidesAvatar = hAv,
             peerHidesBio = hBio,
-            peerHidesBirthday = hBd
+            peerHidesBirthday = hBd,
+            allowVoice = if (blocked) false else (allowVoice ?: prev.allowVoice),
+            allowVideo = if (blocked) false else (allowVideo ?: prev.allowVideo),
+            allowCalls = if (blocked) false else (allowCalls ?: prev.allowCalls),
+            allowTyping = if (blocked) false else (allowTyping ?: prev.allowTyping),
+            isBlockedByPeer = blocked
         )
         putForAllKeys(updated.publicId.ifBlank { canonical }, updated.masterVkHex.ifBlank { vk }, updated)
     }

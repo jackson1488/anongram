@@ -48,8 +48,18 @@ internal fun ChatAvatar(
     val scheme = LocalAnonGramScheme.current
     val strings = ChatsMenuI18n.current
     val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+    val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+    val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+        rawPeerId = session.id,
+        fallbackFingerprint = session.fingerprint,
+        snapshot = peerStates
+    )
     val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
-        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+        (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
+    val liveOnline = if (isPeerDeleted) false else if (remotePeer.hasServerPresence) {
+        !remotePeer.peerHidesLastSeen && remotePeer.isOnline
+    } else session.isOnline
 
     Box(modifier = modifier) {
         if (isPeerDeleted) {
@@ -67,7 +77,12 @@ internal fun ChatAvatar(
             contentAlignment = Alignment.Center
         ) {
             val resId = session.avatarResId
-            val avUri = session.avatarUri
+            val avUri = when {
+                remotePeer.peerHidesAvatar -> null
+                remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
+                remotePeer.publicId.isNotBlank() -> null
+                else -> session.avatarUri
+            }
             if (!avUri.isNullOrBlank()) {
                 com.anongram.app.features.profile.avatar.AnonPeerAvatarContent(
                     title = session.title,
@@ -110,7 +125,7 @@ internal fun ChatAvatar(
             }
         }
 
-        if (session.isOnline && session.avatarGlyph == SessionGlyph.MONOGRAM && !isSelected) {
+        if (liveOnline && session.avatarGlyph == SessionGlyph.MONOGRAM && !isSelected) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)

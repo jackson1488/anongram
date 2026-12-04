@@ -155,6 +155,22 @@ impl Db {
                 expires_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_media_blobs_expires ON media_blobs(expires_at);
+
+            CREATE TABLE IF NOT EXISTS peer_acl (
+                owner_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                allow_voice INTEGER NOT NULL DEFAULT 1,
+                allow_video INTEGER NOT NULL DEFAULT 1,
+                allow_calls INTEGER NOT NULL DEFAULT 1,
+                allow_typing INTEGER NOT NULL DEFAULT 1,
+                hide_last_seen INTEGER NOT NULL DEFAULT 0,
+                hide_avatar INTEGER NOT NULL DEFAULT 0,
+                hide_bio INTEGER NOT NULL DEFAULT 0,
+                hide_birthday INTEGER NOT NULL DEFAULT 0,
+                blocked INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(owner_id, target_id)
+            );
             ",
         )?;
 
@@ -174,6 +190,10 @@ impl Db {
             "ALTER TABLE accounts ADD COLUMN hide_avatar INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE accounts ADD COLUMN hide_bio INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE accounts ADD COLUMN hide_birthday INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE accounts ADD COLUMN allow_voice INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE accounts ADD COLUMN allow_video INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE accounts ADD COLUMN allow_calls INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE accounts ADD COLUMN allow_typing INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'android'",
             "ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN accept_secret_chats INTEGER NOT NULL DEFAULT 1",

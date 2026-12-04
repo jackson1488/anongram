@@ -140,7 +140,8 @@ class InMemoryContactRepository : ContactRepository {
         fun updateHandleByPublicId(publicId: String, newHandle: String) {
             ensureLoaded()
             val cleanPid = publicId.trim().removePrefix("0x").lowercase()
-            if (cleanPid.isBlank() || newHandle.isBlank()) return
+            if (cleanPid.isBlank()) return
+            val normalized = newHandle.trim().takeIf { it.isNotBlank() && !it.equals("null", true) && !it.equals("@null", true) }
             synchronized(sharedLock) {
                 var changed = false
                 for (i in sharedContacts.indices) {
@@ -148,8 +149,8 @@ class InMemoryContactRepository : ContactRepository {
                     if (c.publicIdHex.trim().removePrefix("0x").equals(cleanPid, ignoreCase = true) ||
                         c.id.trim().removePrefix("dm_").equals(cleanPid, ignoreCase = true)
                     ) {
-                        if (c.handle != newHandle) {
-                            sharedContacts[i] = c.copy(handle = newHandle)
+                        if (c.handle != normalized) {
+                            sharedContacts[i] = c.copy(handle = normalized)
                             changed = true
                         }
                     }

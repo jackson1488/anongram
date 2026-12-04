@@ -211,7 +211,7 @@ fun AccountSettingsScreen(
                                 val cleanFirst = firstName.trim().ifBlank { initialParts.first.ifBlank { "AnonUser" } }
                                 val cleanLast = lastName.trim()
                                 val combinedName = if (cleanLast.isNotBlank()) "$cleanFirst $cleanLast" else cleanFirst
-                                val cleanHandle = handle.trim().removePrefix("@").ifBlank { "ANONUSER" }
+                                val cleanHandle = handle.trim().removePrefix("@")
                                 val cleanBio = bio.trim()
                                 val birthdayFormatted = if (bDay != null && bMonth != null && bYear != null) {
                                     formatBirthdayWithAge(bDay!!, bMonth!!, bYear!!, isRu)
@@ -219,7 +219,7 @@ fun AccountSettingsScreen(
                                     strings.defaultBirthday
                                 }
 
-                                val normalizedHandle = "@$cleanHandle"
+                                val normalizedHandle = if (cleanHandle.isBlank()) "" else "@$cleanHandle"
                                 val storedBirthday = if (bDay != null && bMonth != null && bYear != null) birthdayFormatted else ""
                                 com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(
                                     context = context,

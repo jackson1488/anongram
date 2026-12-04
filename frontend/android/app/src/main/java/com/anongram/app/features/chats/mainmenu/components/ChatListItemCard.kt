@@ -272,12 +272,27 @@ internal fun ChatListItemCard(
                             Spacer(modifier = Modifier.width(5.dp))
                         }
                         val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+                        val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+                        val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+                        val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
+                            rawPeerId = session.id,
+                            fallbackFingerprint = session.fingerprint,
+                            snapshot = peerStates
+                        )
+                        val savedContact = contacts.firstOrNull { c ->
+                            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.id }, session.id) ||
+                                (session.fingerprint.isNotBlank() &&
+                                    com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(c.publicIdHex.ifBlank { c.fingerprint }, session.fingerprint))
+                        }
                         val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
-                            com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds
-                        val displayTitle = if (isPeerDeleted) {
-                            com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
-                        } else {
-                            session.title
+                            com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+                            (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
+                        val displayTitle = when {
+                            isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+                            savedContact != null && savedContact.name.isNotBlank() -> savedContact.name
+                            remotePeer.displayName.isNotBlank() -> remotePeer.displayName
+                            remotePeer.handle.isNotBlank() -> remotePeer.handle.removePrefix("@")
+                            else -> session.title
                         }
                         Text(
                             text = displayTitle,
@@ -358,13 +373,25 @@ internal fun ChatListItemCard(
                     null -> ""
                 }
 
-                val hasMediaThumb = draftText.isNullOrBlank() && (
+                val typingPeers by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.typingPeers.collectAsState()
+                val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+                val isRu = appLang == com.anongram.app.core.i18n.AppLanguage.RU
+                val cleanPeerPid = session.id.removePrefix("dm_").trim().lowercase()
+                val fpPeerPid = session.fingerprint.removePrefix("0x").trim().lowercase()
+                val isPeerTyping = typingPeers[cleanPeerPid] != null || (fpPeerPid.isNotBlank() && typingPeers[fpPeerPid] != null)
+
+                val hasMediaThumb = !isPeerTyping && draftText.isNullOrBlank() && (
                     att is com.anongram.app.features.chats.messages.domain.MessageAttachment.Photo ||
                         att is com.anongram.app.features.chats.messages.domain.MessageAttachment.MediaAlbum ||
                         att is com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle
                     )
 
                 val preview = when {
+                    isPeerTyping -> buildAnnotatedString {
+                        withStyle(SpanStyle(color = scheme.accent, fontWeight = FontWeight.Medium)) {
+                            append(if (isRu) "печатает…" else "typing…")
+                        }
+                    }
                     !draftText.isNullOrBlank() -> buildAnnotatedString {
                         withStyle(SpanStyle(color = scheme.accent, fontWeight = FontWeight.SemiBold)) {
                             append(strings.draftPrefix)

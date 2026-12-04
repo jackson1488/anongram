@@ -71,6 +71,7 @@ class ChatMessagesViewModel(
                 loaded.firstOrNull { it.id == richDraft.replyToMessageId }?.resolveSubItem(richDraft.replyToSubIndex)
             } else null
             val initialPinned = if (sessionId == "2" && loaded.size > 2) listOf(loaded[1].id, loaded[2].id) else emptyList<String>()
+            val initialFirstUnreadId = loaded.firstOrNull { message -> message.isUnread }?.id
             _uiState.update {
                 it.copy(
                     messages = loaded,
@@ -78,16 +79,29 @@ class ChatMessagesViewModel(
                     replyTo = initialReply,
                     replyToSubIndex = richDraft?.replyToSubIndex,
                     voiceReviewDraft = initialVoice,
-                    firstUnreadId = loaded.firstOrNull { message -> message.isUnread }?.id,
+                    firstUnreadId = initialFirstUnreadId,
                     pinnedIds = initialPinned,
                     pinnedId = initialPinned.lastOrNull()
                 )
+            }
+            loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+            }
+            if (initialFirstUnreadId != null) {
+                repository.markAllRead(sessionId)
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(3000L)
+                    _uiState.update { it.copy(firstUnreadId = null) }
+                }
             }
         }
         viewModelScope.launch {
             repository.updatesFlow.collect { updatedSessionId ->
                 if (updatedSessionId == sessionId) {
                     val refreshed = repository.loadMessages(sessionId)
+                    if (refreshed.any { it.isUnread }) {
+                        repository.markAllRead(sessionId)
+                    }
                     _uiState.update { s ->
                         if (s.messages != refreshed) s.copy(messages = refreshed) else s
                     }
@@ -193,10 +207,22 @@ class ChatMessagesViewModel(
         val now = System.currentTimeMillis()
         if (value.isBlank() || now - lastTypingSentMs > 2000L) {
             lastTypingSentMs = now
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
-                targetPublicId = sessionId,
-                isTyping = value.isNotBlank()
+            val peerNorm = sessionId.removePrefix("dm_").trim().lowercase()
+            val isContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value.any {
+                it.publicIdHex.equals(peerNorm, ignoreCase = true) ||
+                    it.fingerprint.removePrefix("0x").equals(peerNorm, ignoreCase = true)
+            }
+            val allowTyping = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+                com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING,
+                peerNorm,
+                isContact
             )
+            if (allowTyping || value.isBlank()) {
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+                    targetPublicId = sessionId,
+                    isTyping = if (allowTyping) value.isNotBlank() else false
+                )
+            }
         }
         draftJob?.cancel()
         draftJob = viewModelScope.launch {

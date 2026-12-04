@@ -15,6 +15,7 @@ enum class PrivacyAudience {
 
 enum class PrivacyRuleKey(val dbKey: String) {
     LAST_SEEN("last_seen"),
+    TYPING("typing_status"),
     PROFILE_PHOTOS("profile_photos"),
     CALLS("calls"),
     VOICE_MESSAGES("voice_messages"),
@@ -43,6 +44,7 @@ data class PrivacyPolicyState(
     companion object {
         fun defaultRules(): Map<PrivacyRuleKey, PrivacyRuleConfig> = mapOf(
             PrivacyRuleKey.LAST_SEEN to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
+            PrivacyRuleKey.TYPING to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.PROFILE_PHOTOS to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.CALLS to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
             PrivacyRuleKey.VOICE_MESSAGES to PrivacyRuleConfig(PrivacyAudience.EVERYBODY),
