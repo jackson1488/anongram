@@ -814,8 +814,9 @@ object MultiDeviceChatSyncManager {
                 ?: "Anon ${creds.publicId.take(6).uppercase()}"
             val senderHandle = senderIdentity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?: senderProfile?.username?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-            val senderAvatarSpec = ProfileAvatarStore.encodeContactAvatarSpec(ProfileAvatarStore.avatar.value, ctx)
-                ?.takeIf { it.isNotBlank() }
+            val senderAvatarSpec = (ProfileAvatarStore.avatar.value as? com.anongram.app.features.profile.avatar.ProfileAvatar.Emoji)?.let {
+                "emoji|${it.emoji}|${it.bgStartArgb}|${it.bgEndArgb}"
+            }
 
             val baseBody = JSONObject().apply {
                 put("kind", "chat_msg_upsert")
@@ -968,13 +969,32 @@ object MultiDeviceChatSyncManager {
         return null
     }
 
+    private val cachedPeerTargets = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<Pair<String, ByteArray>>>>()
+
     private suspend fun getPeerTargets(
         context: Context,
         peerPublicId: String
     ): List<Pair<String, ByteArray>> {
-        val devJson = AuthRemoteApi.fetchAccountDevices(context, peerPublicId).getOrNull() ?: return emptyList()
+        val key = peerPublicId.trim().lowercase()
+        val now = System.currentTimeMillis()
+        val cached = cachedPeerTargets[key]
+        if (cached != null && cached.second.isNotEmpty() && now - cached.first < 60_000L) {
+            if (now - cached.first > 20_000L) {
+                syncScope.launch { fetchAndCachePeerTargets(context, key) }
+            }
+            return cached.second
+        }
+        return fetchAndCachePeerTargets(context, key)
+    }
+
+    private suspend fun fetchAndCachePeerTargets(
+        context: Context,
+        cleanPeerKey: String
+    ): List<Pair<String, ByteArray>> {
+        val devJson = AuthRemoteApi.fetchAccountDevices(context, cleanPeerKey).getOrNull()
+            ?: return cachedPeerTargets[cleanPeerKey]?.second.orEmpty()
         val arr = devJson.optJSONArray("devices") ?: return emptyList()
-        return buildList {
+        val list = buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 if (o.optBoolean("revoked", false)) continue
@@ -986,6 +1006,10 @@ object MultiDeviceChatSyncManager {
                 }
             }
         }
+        if (list.isNotEmpty()) {
+            cachedPeerTargets[cleanPeerKey] = System.currentTimeMillis() to list
+        }
+        return list
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {

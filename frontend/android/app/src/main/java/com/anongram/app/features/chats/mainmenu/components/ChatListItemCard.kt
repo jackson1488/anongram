@@ -3,6 +3,7 @@ package com.anongram.app.features.chats.mainmenu.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -434,7 +435,64 @@ internal fun ChatListItemCard(
                                 size = 18.dp
                             )
                         }
-                        if (preview != null) {
+                        if (isPeerTyping) {
+                            val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "listTypingDots")
+                            val d1 by inf.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(450),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                                    initialStartOffset = androidx.compose.animation.core.StartOffset(0)
+                                ),
+                                label = "ld1"
+                            )
+                            val d2 by inf.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(450),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                                    initialStartOffset = androidx.compose.animation.core.StartOffset(150)
+                                ),
+                                label = "ld2"
+                            )
+                            val d3 by inf.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(450),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                                    initialStartOffset = androidx.compose.animation.core.StartOffset(300)
+                                ),
+                                label = "ld3"
+                            )
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    listOf(d1, d2, d3).forEach { alphaDot ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(5.dp)
+                                                .clip(CircleShape)
+                                                .background(scheme.accent.copy(alpha = alphaDot))
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = if (isRu) "печатает" else "typing",
+                                        color = scheme.accent,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 16.5.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                Text(text = "", fontSize = 12.5.sp, lineHeight = 16.5.sp)
+                            }
+                        } else if (preview != null) {
                             Text(
                                 text = preview,
                                 color = scheme.textSecondary,

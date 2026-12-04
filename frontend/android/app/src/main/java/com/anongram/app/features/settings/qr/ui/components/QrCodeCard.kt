@@ -33,6 +33,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
@@ -73,7 +75,27 @@ fun QrCodeCard(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
-    val badgeAccent = if (qrColor != Color.Unspecified) qrColor else scheme.accent
+    val hasPalette = qrColor != Color.Unspecified
+    val cardSurface = if (hasPalette) qrColor else scheme.card
+    val padSurface = if (hasPalette) qrColor else if (scheme.isDark) scheme.surface else scheme.card
+    val isDarkPad = padSurface.luminance() < 0.16f
+    val moduleColor = if (isDarkPad) Color(0xFFF5F7FA) else Color(0xFF0A0A0C)
+    val badgeAccent = if (hasPalette) moduleColor else scheme.accent
+    val cardForeground = if (hasPalette) {
+        if (cardSurface.luminance() < 0.18f) Color.White else Color(0xFF0A0A0C)
+    } else {
+        scheme.textPrimary
+    }
+    val cardSubForeground = if (hasPalette) {
+        cardForeground.copy(alpha = 0.72f)
+    } else {
+        scheme.textSecondary
+    }
+    val cardBorderColor = if (hasPalette) {
+        cardForeground.copy(alpha = 0.24f)
+    } else {
+        scheme.islandBorder
+    }
     val normalizedHandle = remember(handleText) {
         val raw = handleText.trim().removePrefix("@")
         if (raw.isBlank() ||
@@ -108,25 +130,26 @@ fun QrCodeCard(
             .fillMaxWidth(0.95f)
             .shadow(22.dp, RoundedCornerShape(32.dp))
             .clip(RoundedCornerShape(32.dp))
-            .background(scheme.card)
-            .border(1.2.dp, scheme.islandBorder, RoundedCornerShape(32.dp))
+            .background(cardSurface)
+            .border(1.2.dp, cardBorderColor, RoundedCornerShape(32.dp))
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(horizontal = 16.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Оптическое окно QR с обязательной светлой quiet zone и 100% контрастными чёрными точками
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .clip(RoundedCornerShape(22.dp))
-                .background(QrOpticalLightPad)
-                .padding(14.dp),
+                .background(padSurface)
+                .padding(10.dp),
             contentAlignment = Alignment.Center
         ) {
             QrMatrixWithLogo(
                 bitMatrix = bitMatrix,
+                moduleColor = moduleColor,
                 badgeColor = badgeAccent,
+                badgeIconTint = padSurface,
                 badgeSize = 48.dp,
                 modifier = Modifier.fillMaxSize()
             )
@@ -137,7 +160,7 @@ fun QrCodeCard(
         if (normalizedHandle.isNotBlank()) {
             Text(
                 text = normalizedHandle,
-                color = scheme.textPrimary,
+                color = cardForeground,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Black,
                 letterSpacing = 0.4.sp,
@@ -148,7 +171,7 @@ fun QrCodeCard(
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = "PK $pkBadge",
-                    color = scheme.textSecondary,
+                    color = cardSubForeground,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
                     maxLines = 1
@@ -157,7 +180,7 @@ fun QrCodeCard(
         } else {
             Text(
                 text = pkBadge.ifBlank { "ANONGRAM KEY" },
-                color = scheme.textPrimary,
+                color = cardForeground,
                 fontFamily = FontFamily.Monospace,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Black,
@@ -181,7 +204,27 @@ fun FullscreenQrCodeDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
-    val badgeAccent = if (qrColor != Color.Unspecified) qrColor else scheme.accent
+    val hasPalette = qrColor != Color.Unspecified
+    val cardSurface = if (hasPalette) qrColor else scheme.card
+    val padSurface = if (hasPalette) qrColor else if (scheme.isDark) scheme.surface else scheme.card
+    val isDarkPad = padSurface.luminance() < 0.16f
+    val moduleColor = if (isDarkPad) Color(0xFFF5F7FA) else Color(0xFF0A0A0C)
+    val badgeAccent = if (hasPalette) moduleColor else scheme.accent
+    val cardForeground = if (hasPalette) {
+        if (cardSurface.luminance() < 0.18f) Color.White else Color(0xFF0A0A0C)
+    } else {
+        scheme.textPrimary
+    }
+    val cardSubForeground = if (hasPalette) {
+        cardForeground.copy(alpha = 0.72f)
+    } else {
+        scheme.textSecondary
+    }
+    val cardBorderColor = if (hasPalette) {
+        cardForeground.copy(alpha = 0.24f)
+    } else {
+        scheme.islandBorder
+    }
     val bitMatrix = rememberEncodedQrMatrix(qrPayload)
 
     BackHandler(onBack = onDismiss)
@@ -234,14 +277,16 @@ fun FullscreenQrCodeDialog(
                         .size(side)
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(28.dp))
-                        .background(QrOpticalLightPad)
-                        .border(1.2.dp, scheme.islandBorder, RoundedCornerShape(28.dp))
-                        .padding(18.dp),
+                        .background(padSurface)
+                        .border(1.2.dp, cardBorderColor, RoundedCornerShape(28.dp))
+                        .padding(14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     QrMatrixWithLogo(
                         bitMatrix = bitMatrix,
+                        moduleColor = moduleColor,
                         badgeColor = badgeAccent,
+                        badgeIconTint = padSurface,
                         badgeSize = (side * 0.16f).coerceIn(46.dp, 64.dp),
                         modifier = Modifier.fillMaxSize()
                     )
@@ -290,7 +335,9 @@ private fun rememberEncodedQrMatrix(payload: String): BitMatrix? = remember(payl
 @Composable
 private fun QrMatrixWithLogo(
     bitMatrix: BitMatrix?,
+    moduleColor: Color,
     badgeColor: Color,
+    badgeIconTint: Color,
     badgeSize: Dp,
     modifier: Modifier = Modifier
 ) {
@@ -305,14 +352,14 @@ private fun QrMatrixWithLogo(
                 val outerSize = 7 * cellSize
 
                 drawRoundRect(
-                    color = QrOpticalDarkModule,
+                    color = moduleColor,
                     topLeft = Offset(x + cellSize * 0.5f, y + cellSize * 0.5f),
                     size = Size(outerSize - cellSize, outerSize - cellSize),
                     cornerRadius = CornerRadius(cellSize * 1.65f, cellSize * 1.65f),
                     style = Stroke(width = cellSize)
                 )
                 drawRoundRect(
-                    color = QrOpticalDarkModule,
+                    color = moduleColor,
                     topLeft = Offset(x + cellSize * 2f, y + cellSize * 2f),
                     size = Size(cellSize * 3f, cellSize * 3f),
                     cornerRadius = CornerRadius(cellSize * 0.85f, cellSize * 0.85f)
@@ -340,7 +387,7 @@ private fun QrMatrixWithLogo(
                         if (bitMatrix?.get(col, row) == true) {
                             val pad = cellSize * 0.035f
                             drawRoundRect(
-                                color = QrOpticalDarkModule,
+                                color = moduleColor,
                                 topLeft = Offset(col * cellSize + pad, row * cellSize + pad),
                                 size = Size(cellSize - pad * 2f, cellSize - pad * 2f),
                                 cornerRadius = CornerRadius(cellSize * 0.32f, cellSize * 0.32f)
@@ -356,13 +403,13 @@ private fun QrMatrixWithLogo(
                 .size(badgeSize)
                 .clip(CircleShape)
                 .background(badgeColor)
-                .border(2.5.dp, QrOpticalLightPad, CircleShape),
+                .border(2.5.dp, badgeIconTint, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 painter = painterResource(id = R.drawable.ic_stat_anongram),
                 contentDescription = "AnonGram Stealth Logo",
-                tint = QrOpticalLightPad,
+                tint = badgeIconTint,
                 modifier = Modifier.size(badgeSize * 0.53f)
             )
         }

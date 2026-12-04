@@ -50,8 +50,9 @@ object QrImageRenderer {
         val canvas = Canvas(bitmap)
 
         val cleanHandle = handle.removePrefix("@").uppercase()
-        val isBlackTheme = qrColor.toArgb() == android.graphics.Color.parseColor("#18181B")
-        val effectiveQrColorInt = if (isBlackTheme) android.graphics.Color.BLACK else qrColor.toArgb()
+        val effectiveQrColorInt = qrColor.toArgb()
+        val isDarkPad = androidx.core.graphics.ColorUtils.calculateLuminance(effectiveQrColorInt) < 0.16
+        val moduleColorInt = if (isDarkPad) android.graphics.Color.parseColor("#F5F7FA") else android.graphics.Color.parseColor("#0A0A0C")
         val gradientInts = gradientColors.map { it.toArgb() }.toIntArray()
 
         // 1. Фоновый градиент темы
@@ -81,17 +82,17 @@ object QrImageRenderer {
         val shadowRect = RectF(cardRect.left, cardRect.top + 18f, cardRect.right, cardRect.bottom + 18f)
         canvas.drawRoundRect(shadowRect, 68f, 68f, shadowPaint)
 
-        // Белая карточка
+        // Карточка по цвету палитры без белых рамок
         val cardPaint = Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.WHITE
+            color = effectiveQrColorInt
         }
         canvas.drawRoundRect(cardRect, 68f, 68f, cardPaint)
 
         // 3. Реальный QR-код через ZXing
-        val qrSize = cardWidth * 0.74f
+        val qrSize = cardWidth * 0.78f
         val qrLeft = cardRect.left + (cardWidth - qrSize) / 2f
-        val qrTop = cardRect.top + cardWidth * 0.11f
+        val qrTop = cardRect.top + cardWidth * 0.10f
 
         val bitMatrix = runCatching {
             val hints = mapOf(
@@ -107,18 +108,18 @@ object QrImageRenderer {
 
         val qrPaint = Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.BLACK
+            color = moduleColorInt
             style = Paint.Style.FILL
         }
         val qrStrokePaint = Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.BLACK
+            color = moduleColorInt
             style = Paint.Style.STROKE
             strokeWidth = (qrSize / gridSize) * 1.0f
         }
         val badgeAccentPaint = Paint().apply {
             isAntiAlias = true
-            color = effectiveQrColorInt
+            color = moduleColorInt
             style = Paint.Style.FILL
         }
 
@@ -181,18 +182,17 @@ object QrImageRenderer {
         val cy = qrTop + qrSize / 2f
         val badgeRadius = cellSize * 2.3f
 
-        // Белая обводка значка
         val borderPaint = Paint().apply {
             isAntiAlias = true
-            color = android.graphics.Color.WHITE
+            color = effectiveQrColorInt
             style = Paint.Style.FILL
         }
         canvas.drawCircle(cx, cy, badgeRadius + 6f, borderPaint)
 
-        // Цветной круг
+        // Круг значка
         canvas.drawCircle(cx, cy, badgeRadius, badgeAccentPaint)
 
-        // Стелс-иконка приложения (Cryptographic Shield + Stealth Plane)
+        // Стелс-иконка приложения
         val stealthIcon = ContextCompat.getDrawable(context, R.drawable.ic_stat_anongram)
         if (stealthIcon != null) {
             val iconHalf = (badgeRadius * 0.58f).toInt()
@@ -202,14 +202,14 @@ object QrImageRenderer {
                 (cx + iconHalf).toInt(),
                 (cy + iconHalf).toInt()
             )
-            stealthIcon.setTint(android.graphics.Color.WHITE)
+            stealthIcon.setTint(effectiveQrColorInt)
             stealthIcon.draw(canvas)
         }
 
         // 5. Текст @HANDLE (или ANONGRAM если handle не задан)
         val textPaint = Paint().apply {
             isAntiAlias = true
-            color = effectiveQrColorInt
+            color = moduleColorInt
             textSize = 62f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
