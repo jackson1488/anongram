@@ -53,8 +53,8 @@ fun UsernameEditorScreen(
     var rawInput by remember {
         mutableStateOf(initialUsername.removePrefix("@"))
     }
-    val sanitized = rawInput.filter { it.isLetterOrDigit() || it == '_' }
-    val isValid = sanitized.length >= 5
+    val sanitized = rawInput.filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }.take(32)
+    val isValid = sanitized.length >= 3
 
     BackHandler(onBack = onBack)
 

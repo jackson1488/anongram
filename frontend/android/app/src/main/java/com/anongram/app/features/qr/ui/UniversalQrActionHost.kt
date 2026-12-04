@@ -112,6 +112,7 @@ fun UniversalQrResultHost(
         ) {
             if (verifyTarget != null) {
                 com.anongram.app.features.chats.direct.verification.ui.QrVerificationResultSheet(
+                    peerPublicId = verifyTarget.peerPublicId,
                     peerName = verifyTarget.peerName,
                     peerAvatarUri = verifyTarget.peerAvatarUri,
                     safetyNumber60 = verifyTarget.safetyNumber60,

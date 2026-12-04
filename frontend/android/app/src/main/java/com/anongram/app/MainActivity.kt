@@ -109,12 +109,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         isInRecentsOrPaused = true
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setForegroundOnline(this, false)
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
         isInRecentsOrPaused = false
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setForegroundOnline(this, true)
     }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)

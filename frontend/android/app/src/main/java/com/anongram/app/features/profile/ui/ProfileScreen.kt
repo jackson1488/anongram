@@ -1518,8 +1518,13 @@ fun ProfileScreen(
                 UsernameEditorScreen(
                     initialUsername = handle,
                     onSave = { newHandle ->
-                        handle = "@${newHandle.removePrefix("@").uppercase()}"
-                        com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, username = handle)
+                        val clean = newHandle.trim().removePrefix("@")
+                            .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
+                            .take(32)
+                        if (clean.length >= 3) {
+                            handle = "@$clean"
+                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, handle)
+                        }
                         showQuickUsernameEditor = false
                     },
                     onBack = { showQuickUsernameEditor = false }

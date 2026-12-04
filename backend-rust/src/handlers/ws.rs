@@ -357,6 +357,81 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 state.ws_hub.broadcast_all(&frame);
             }
 
+            "presence_ping" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                let online = val.get("online").and_then(Value::as_bool).unwrap_or(true);
+                let hide_last_seen = val.get("hideLastSeen").and_then(Value::as_bool).unwrap_or(false);
+                let now = now_unix();
+                let _ = state.db.with_conn(|conn| {
+                    conn.execute(
+                        "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
+                        params![now, sess.public_id],
+                    )?;
+                    Ok(())
+                });
+                let frame = json!({
+                    "type": "peer_presence",
+                    "publicId": sess.public_id,
+                    "online": online && !hide_last_seen,
+                    "lastSeenSec": if hide_last_seen { 0 } else { now }
+                })
+                .to_string();
+                state.ws_hub.broadcast_all(&frame);
+            }
+
+            "profile_handle_sync" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                let raw_handle = val.get("handle").and_then(Value::as_str).unwrap_or("").trim();
+                let clean: String = raw_handle
+                    .trim_start_matches('@')
+                    .chars()
+                    .filter(|c| c.is_alphanumeric() || *c == '_' || *c == '-' || *c == '.')
+                    .take(32)
+                    .collect();
+                if clean.chars().count() >= 3 {
+                    let norm = clean.to_lowercase();
+                    let display = format!("@{}", clean);
+                    let now = now_unix();
+                    let saved = state.db.with_conn(|conn| {
+                        let owner: Option<String> = conn
+                            .query_row(
+                                "SELECT public_id FROM handles WHERE handle_norm = ?1",
+                                params![norm],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if let Some(ref existing_owner) = owner {
+                            if existing_owner != &sess.public_id {
+                                return Ok(false);
+                            }
+                        }
+                        conn.execute("DELETE FROM handles WHERE public_id = ?1", params![sess.public_id])?;
+                        conn.execute(
+                            "INSERT INTO handles(handle_norm, handle_display, public_id, updated_at)
+                             VALUES(?1, ?2, ?3, ?4)",
+                            params![norm, display, sess.public_id, now],
+                        )?;
+                        Ok(true)
+                    });
+                    if matches!(saved, Ok(true)) {
+                        let frame = json!({
+                            "type": "peer_handle_updated",
+                            "publicId": sess.public_id,
+                            "handle": display,
+                            "updatedAt": now
+                        })
+                        .to_string();
+                        state.ws_hub.broadcast_all(&frame);
+                    }
+                }
+            }
+
             _ => {
                 let _ = tx.send(json!({ "error": "unknown_message_type" }).to_string());
             }

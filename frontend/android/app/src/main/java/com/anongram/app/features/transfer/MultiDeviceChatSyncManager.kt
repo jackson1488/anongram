@@ -169,6 +169,55 @@ object MultiDeviceChatSyncManager {
         }
     }
 
+    @Volatile
+    private var isAppForeground: Boolean = true
+    private var presenceHeartbeatJob: kotlinx.coroutines.Job? = null
+
+    fun setForegroundOnline(context: Context, online: Boolean) {
+        isAppForeground = online
+        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(context)
+        sendPresencePingNow(online)
+        presenceHeartbeatJob?.cancel()
+        if (online) {
+            presenceHeartbeatJob = syncScope.launch {
+                while (isAppForeground) {
+                    kotlinx.coroutines.delay(25_000L)
+                    if (isAppForeground) sendPresencePingNow(true)
+                }
+            }
+        }
+    }
+
+    private fun sendPresencePingNow(online: Boolean) {
+        val client = clientRef.get() ?: return
+        val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
+        val hideLastSeen = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "presence_ping")
+                put("online", online)
+                put("hideLastSeen", hideLastSeen)
+            }
+        )
+    }
+
+    fun publishHandleUpdate(context: Context, rawHandle: String) {
+        val clean = rawHandle.trim().removePrefix("@")
+            .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
+            .take(32)
+        if (clean.length < 3) return
+        val formatted = "@$clean"
+        runCatching { KeystoreVault(context).updateHandle(formatted) }
+        com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, username = formatted)
+        clientRef.get()?.enqueueJson(
+            JSONObject().apply {
+                put("type", "profile_handle_sync")
+                put("handle", formatted)
+            }
+        )
+    }
+
     fun publishPrivacySync(context: Context) {
         val client = clientRef.get() ?: return
         com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(context)
@@ -646,6 +695,16 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
+        if (envelope.optString("type") == "peer_handle_updated") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            val newHandle = envelope.optString("handle", "").trim()
+            if (pid.isNotBlank() && newHandle.isNotBlank()) {
+                syncScope.launch {
+                    InMemoryContactRepository.updateHandleByPublicId(pid, newHandle)
+                }
+            }
+            return
+        }
         if (envelope.optString("type") == "peer_presence") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             if (pid.isNotBlank()) {

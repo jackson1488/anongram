@@ -56,6 +56,7 @@ import kotlinx.coroutines.delay
  */
 @Composable
 fun QrVerificationResultSheet(
+    peerPublicId: String = "",
     peerName: String,
     peerAvatarUri: String?,
     safetyNumber60: String,
@@ -63,13 +64,33 @@ fun QrVerificationResultSheet(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val strings = VerificationI18n.current
     var checking by remember(peerName, safetyNumber60) { mutableStateOf(true) }
+    var liveAvatarUri by remember(peerPublicId, peerAvatarUri) { mutableStateOf(peerAvatarUri) }
 
-    LaunchedEffect(peerName, safetyNumber60) {
+    LaunchedEffect(peerPublicId, peerName, safetyNumber60) {
         checking = true
-        delay(520L)
+        if (peerPublicId.isNotBlank()) {
+            // 1. Локальный кэш из БД чатов/контактов
+            val clean = peerPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+            val chatMetaAv = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.loadAllChatMeta().values
+                    .firstOrNull {
+                        it.chatId.equals("dm_$clean", ignoreCase = true) ||
+                            it.fingerprint.removePrefix("0x").equals(clean, ignoreCase = true)
+                    }?.avatarUri
+            }
+            if (!chatMetaAv.isNullOrBlank()) liveAvatarUri = chatMetaAv
+            // 2. Свежая актуальная аватарка с сервера (если есть сеть)
+            val remoteMeta = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                .fetchAccountProfileMeta(context, clean).getOrNull()
+            if (remoteMeta != null) {
+                liveAvatarUri = remoteMeta.avatarSpec.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            }
+        }
+        delay(450L)
         checking = false
     }
 
@@ -122,7 +143,7 @@ fun QrVerificationResultSheet(
                     ) {
                         AnonPeerAvatarContent(
                             title = peerName,
-                            avatarUri = peerAvatarUri,
+                            avatarUri = liveAvatarUri,
                             avatarResId = null,
                             monogram = monogram,
                             monogramFontSize = 24.sp,

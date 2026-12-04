@@ -262,11 +262,16 @@ fun EncryptionVerificationScreen(
         else if (show60Sheet) show60Sheet = false
     }
 
-    AnonGramScreenSurface(modifier = modifier.fillMaxSize()) {
+    AnonGramScreenSurface(
+        modifier = modifier.fillMaxSize(),
+        applySystemBarsPadding = false
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .safeStatusBarPadding()
+                    .safeNavigationBarPadding()
             ) {
                 // Шапка экрана (без двойного отступа)
                 Row(
@@ -743,6 +748,8 @@ fun EncryptionVerificationScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
+                            .safeStatusBarPadding()
+                            .safeNavigationBarPadding()
                             .padding(horizontal = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
@@ -907,6 +914,7 @@ fun EncryptionVerificationScreen(
                         }?.avatarUri
                 }
                 QrVerificationResultSheet(
+                    peerPublicId = cleanPeerId,
                     peerName = peerName,
                     peerAvatarUri = contactAvatar,
                     safetyNumber60 = safetyNumber60,
