@@ -177,13 +177,27 @@ internal fun ChatTopBar(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                         }
+                        val presenceMap by com.anongram.app.features.chats.direct.PeerPresenceStore.lastActiveMap.collectAsState()
+                        val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+                        val peerKey = session.id.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+                        val isPeerInContacts = contacts.any {
+                            it.publicIdHex.equals(peerKey, ignoreCase = true) || it.id.equals(peerKey, ignoreCase = true)
+                        }
+                        val resolvedStatus = when {
+                            isSyncingChat -> transferStrings.chatSyncingSubtitle
+                            peerActivity != null -> peerActivity
+                            isPeerTyping -> "печатает…"
+                            else -> com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
+                                rawPeerId = session.id,
+                                isOnlineFallback = session.isOnline,
+                                lastMessageEpochMs = session.lastMessageEpochMs,
+                                isPeerInContacts = isPeerInContacts,
+                                mapSnapshot = presenceMap
+                            )
+                        }
                         Text(
-                            text = if (isSyncingChat) {
-                                transferStrings.chatSyncingSubtitle
-                            } else {
-                                statusLine(isPeerTyping, peerActivity, session)
-                            },
-                            color = if (isSyncingChat || isPeerTyping || peerActivity != null || session.isOnline) {
+                            text = resolvedStatus,
+                            color = if (isSyncingChat || isPeerTyping || peerActivity != null || resolvedStatus == "в сети") {
                                 scheme.accent.copy(alpha = 0.85f)
                             } else {
                                 scheme.textMuted

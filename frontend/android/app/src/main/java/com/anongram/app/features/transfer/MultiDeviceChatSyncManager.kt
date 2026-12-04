@@ -630,6 +630,7 @@ object MultiDeviceChatSyncManager {
         if (envelope.optString("type") == "typing") {
             val from = envelope.optString("from", "").trim().lowercase()
             if (from.isNotBlank()) {
+                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from)
                 val isTyping = envelope.optBoolean("isTyping", true)
                 val activity = envelope.optString("activity", "").ifBlank { null }
                 _peerTypingFlow.tryEmit(Triple(from, isTyping, activity))
@@ -638,11 +639,12 @@ object MultiDeviceChatSyncManager {
         }
         if (envelope.optString("type") == "read_receipt") {
             val from = envelope.optString("from", "").trim().lowercase()
-            if (from.isNotBlank() &&
-                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
-            ) {
-                val lastReadId = envelope.optString("lastReadId", "")
-                _peerReadFlow.tryEmit(from to lastReadId)
+            if (from.isNotBlank()) {
+                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from)
+                if (com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
+                    val lastReadId = envelope.optString("lastReadId", "")
+                    _peerReadFlow.tryEmit(from to lastReadId)
+                }
             }
             return
         }
@@ -860,6 +862,7 @@ object MultiDeviceChatSyncManager {
 
         // Zero-Knowledge клиентская проверка приватности для входящих ГС и видеокружочков
         if (!isSelfSync && peerSenderPublicId.isNotBlank()) {
+            com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(peerSenderPublicId)
             val isContact = InMemoryContactRepository.contactsFlow.value.any {
                 it.publicIdHex.equals(peerSenderPublicId, ignoreCase = true) ||
                     it.id.equals(peerSenderPublicId, ignoreCase = true)

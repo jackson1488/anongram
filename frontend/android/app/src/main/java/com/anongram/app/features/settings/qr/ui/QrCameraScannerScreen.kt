@@ -594,7 +594,31 @@ private fun decodeQrFromUri(context: Context, uri: Uri): String? {
             BitmapFactory.decodeStream(stream, null, decodeOpts)
         } ?: return null
         try {
-            decodeQrFromBitmap(bitmap)
+            // 1. Полное изображение
+            decodeQrFromBitmap(bitmap)?.let { return it }
+            // 2. Кропы для высоких скриншотов телефона (центр, верх-центр, низ-центр)
+            val w = bitmap.width
+            val h = bitmap.height
+            if (w >= 200 && h >= 200) {
+                val cropSize = min(w, h)
+                val xOff = ((w - cropSize) / 2).coerceAtLeast(0)
+                val yOffsets = listOf(
+                    ((h - cropSize) / 2).coerceAtLeast(0),
+                    ((h - cropSize) * 0.25f).toInt().coerceIn(0, (h - cropSize).coerceAtLeast(0)),
+                    ((h - cropSize) * 0.75f).toInt().coerceIn(0, (h - cropSize).coerceAtLeast(0))
+                ).distinct()
+                for (yOff in yOffsets) {
+                    val crop = runCatching {
+                        Bitmap.createBitmap(bitmap, xOff, yOff, cropSize, cropSize)
+                    }.getOrNull() ?: continue
+                    try {
+                        decodeQrFromBitmap(crop)?.let { return it }
+                    } finally {
+                        crop.recycle()
+                    }
+                }
+            }
+            null
         } finally {
             bitmap.recycle()
         }

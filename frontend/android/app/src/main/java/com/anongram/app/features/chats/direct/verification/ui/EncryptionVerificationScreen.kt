@@ -177,6 +177,7 @@ fun EncryptionVerificationScreen(
     var show60Sheet by remember { mutableStateOf(false) }
     var showQrInSheet by remember { mutableStateOf(false) }
     var showLearnMore by remember { mutableStateOf(false) }
+    var qrScanResultMatched by remember { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(cleanPeerId, retryTrigger) {
         status = VerificationUiStatus.VERIFYING
@@ -254,8 +255,9 @@ fun EncryptionVerificationScreen(
         }
     }
 
-    BackHandler(enabled = showScanner || showMyQrScreen || show60Sheet) {
-        if (showScanner) showScanner = false
+    BackHandler(enabled = showScanner || showMyQrScreen || show60Sheet || qrScanResultMatched != null) {
+        if (qrScanResultMatched != null) qrScanResultMatched = null
+        else if (showScanner) showScanner = false
         else if (showMyQrScreen) showMyQrScreen = false
         else if (show60Sheet) show60Sheet = false
     }
@@ -734,7 +736,10 @@ fun EncryptionVerificationScreen(
                         safetyNumber60
                     )
                 }
-                AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
+                AnonGramScreenSurface(
+                    modifier = Modifier.fillMaxSize(),
+                    applySystemBarsPadding = false
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -785,9 +790,9 @@ fun EncryptionVerificationScreen(
                         com.anongram.app.features.settings.qr.ui.components.QrCodeCard(
                             handleText = peerName,
                             qrPayload = qrPayload,
-                            qrColor = scheme.accent,
+                            qrColor = androidx.compose.ui.graphics.Color.Black,
                             publicKeyHex = myPublicId.ifBlank { myMasterVk },
-                            modifier = Modifier.fillMaxWidth(0.82f)
+                            modifier = Modifier.fillMaxWidth(0.84f)
                         )
 
                         Spacer(modifier = Modifier.height(16.dp))
@@ -872,12 +877,99 @@ fun EncryptionVerificationScreen(
                                         )
                                     )
                                 }
-                                Toast.makeText(context, strings.qrMatchToast, Toast.LENGTH_LONG).show()
+                                qrScanResultMatched = true
                             } else {
-                                Toast.makeText(context, strings.qrMismatchToast, Toast.LENGTH_LONG).show()
+                                qrScanResultMatched = false
                             }
                         }
                     )
+                }
+            }
+
+            // Нижняя пружинная карточка результата сканирования QR
+            AnimatedVisibility(
+                visible = qrScanResultMatched != null,
+                enter = slideInVertically(
+                    animationSpec = androidx.compose.animation.core.spring(
+                        dampingRatio = 0.78f,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow
+                    )
+                ) { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter).zIndex(25f)
+            ) {
+                val matched = qrScanResultMatched == true
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(scheme.background.copy(alpha = 0.52f))
+                        .clickable { qrScanResultMatched = null },
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                            .background(scheme.card)
+                            .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                            .clickable(enabled = false) {}
+                            .padding(horizontal = 22.dp, vertical = 18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(38.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(scheme.divider)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(if (matched) scheme.accent.copy(alpha = 0.18f) else scheme.surface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (matched) Icons.Outlined.Lock else Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(30.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = if (matched) strings.qrMatchToast else strings.qrMismatchToast,
+                            color = scheme.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = strings.subtitleYouAndPeer(peerName),
+                            color = scheme.textSecondary,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.accent)
+                                .clickable { qrScanResultMatched = null }
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = strings.close,
+                                color = scheme.onAccent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
