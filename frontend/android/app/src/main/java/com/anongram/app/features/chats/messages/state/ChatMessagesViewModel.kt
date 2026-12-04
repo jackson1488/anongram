@@ -53,6 +53,9 @@ class ChatMessagesViewModel(
     private var recordingJob: Job? = null
     private var selfDestructJob: Job? = null
     private var highlightJob: Job? = null
+    private var clearUnreadBannerJob: Job? = null
+    @Volatile
+    private var isScreenActive: Boolean = false
     private val voiceRecorder = VoiceRecorder()
 
     init {
@@ -71,7 +74,7 @@ class ChatMessagesViewModel(
                 loaded.firstOrNull { it.id == richDraft.replyToMessageId }?.resolveSubItem(richDraft.replyToSubIndex)
             } else null
             val initialPinned = if (sessionId == "2" && loaded.size > 2) listOf(loaded[1].id, loaded[2].id) else emptyList<String>()
-            val initialFirstUnreadId = loaded.firstOrNull { message -> message.isUnread }?.id
+            val initialFirstUnreadId = if (isScreenActive) loaded.firstOrNull { message -> message.isUnread }?.id else null
             _uiState.update {
                 it.copy(
                     messages = loaded,
@@ -84,15 +87,19 @@ class ChatMessagesViewModel(
                     pinnedId = initialPinned.lastOrNull()
                 )
             }
-            loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
-                lastAckedIncomingId = lastIn.id
-                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
-            }
-            if (initialFirstUnreadId != null) {
-                repository.markAllRead(sessionId)
-                viewModelScope.launch {
-                    kotlinx.coroutines.delay(3000L)
-                    _uiState.update { it.copy(firstUnreadId = null) }
+            if (isScreenActive) {
+                loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                    lastAckedIncomingId = lastIn.id
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+                }
+                if (initialFirstUnreadId != null) {
+                    repository.markAllRead(sessionId)
+                    chatsRepository.markAsRead(listOf(sessionId))
+                    clearUnreadBannerJob?.cancel()
+                    clearUnreadBannerJob = viewModelScope.launch {
+                        kotlinx.coroutines.delay(3000L)
+                        _uiState.update { it.copy(firstUnreadId = null) }
+                    }
                 }
             }
         }
@@ -100,8 +107,9 @@ class ChatMessagesViewModel(
             repository.updatesFlow.collect { updatedSessionId ->
                 if (updatedSessionId == sessionId) {
                     val refreshed = repository.loadMessages(sessionId)
-                    if (refreshed.any { it.isUnread }) {
+                    if (isScreenActive && refreshed.any { it.isUnread }) {
                         repository.markAllRead(sessionId)
+                        chatsRepository.markAsRead(listOf(sessionId))
                     }
                     val lastIn = refreshed.lastOrNull { it.direction == MessageDirection.INCOMING }
                     val hasNewIncoming = lastIn != null && lastIn.id != lastAckedIncomingId
@@ -112,7 +120,7 @@ class ChatMessagesViewModel(
                         }
                         next
                     }
-                    if (hasNewIncoming && lastIn != null) {
+                    if (isScreenActive && hasNewIncoming && lastIn != null) {
                         lastAckedIncomingId = lastIn.id
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
                     }
@@ -167,6 +175,39 @@ class ChatMessagesViewModel(
 
     private var lastTypingSentMs: Long = 0L
     private var lastAckedIncomingId: String? = null
+
+    fun onChatScreenEntered() {
+        isScreenActive = true
+        viewModelScope.launch {
+            val loaded = repository.loadMessages(sessionId)
+            val firstUnread = loaded.firstOrNull { it.isUnread }?.id
+            _uiState.update { s ->
+                s.copy(
+                    messages = loaded,
+                    firstUnreadId = firstUnread
+                )
+            }
+            loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
+                lastAckedIncomingId = lastIn.id
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+            }
+            repository.markAllRead(sessionId)
+            chatsRepository.markAsRead(listOf(sessionId))
+            if (firstUnread != null) {
+                clearUnreadBannerJob?.cancel()
+                clearUnreadBannerJob = viewModelScope.launch {
+                    kotlinx.coroutines.delay(3000L)
+                    _uiState.update { it.copy(firstUnreadId = null) }
+                }
+            }
+        }
+    }
+
+    fun onChatScreenExited() {
+        isScreenActive = false
+        clearUnreadBannerJob?.cancel()
+        _uiState.update { it.copy(firstUnreadId = null) }
+    }
 
     fun markVoiceListened(messageId: String) {
         viewModelScope.launch {

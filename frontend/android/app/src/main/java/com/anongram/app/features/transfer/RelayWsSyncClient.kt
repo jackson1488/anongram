@@ -187,6 +187,7 @@ internal class RelayWsSyncClient(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outbox = ConcurrentLinkedQueue<String>()
     private val writeLock = Any()
+    private val flushLock = Any()
 
     @Volatile
     private var activeSocket: Socket? = null
@@ -236,13 +237,13 @@ internal class RelayWsSyncClient(
 
     fun enqueueJson(obj: JSONObject) {
         val raw = obj.toString()
-        if (_isAuthed.value && sendTextNow(raw)) {
-            return
-        }
-        if (outbox.size >= 64) {
+        if (outbox.size >= 128) {
             outbox.poll()
         }
         outbox.offer(raw)
+        if (_isAuthed.value) {
+            scope.launch { flushOutbox() }
+        }
     }
 
     private fun sendTextNow(raw: String): Boolean {
@@ -261,12 +262,14 @@ internal class RelayWsSyncClient(
     }
 
     private fun flushOutbox() {
-        while (_isAuthed.value) {
-            val next = outbox.peek() ?: break
-            if (sendTextNow(next)) {
-                outbox.poll()
-            } else {
-                break
+        synchronized(flushLock) {
+            while (_isAuthed.value) {
+                val next = outbox.peek() ?: break
+                if (sendTextNow(next)) {
+                    outbox.poll()
+                } else {
+                    break
+                }
             }
         }
     }

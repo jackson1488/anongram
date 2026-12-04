@@ -212,6 +212,22 @@ impl WsHub {
         }
         count
     }
+
+    /// Returns `(public_id, tx)` for every connected device except optional `exclude_conn_id`.
+    pub fn list_connected_sessions(
+        &self,
+        exclude_conn_id: Option<u64>,
+    ) -> Vec<(String, mpsc::UnboundedSender<String>)> {
+        if let Ok(guard) = self.devices.lock() {
+            guard
+                .iter()
+                .filter(|(_, s)| exclude_conn_id.map_or(true, |ex| s.conn_id != ex))
+                .map(|((pid, _), s)| (pid.clone(), s.tx.clone()))
+                .collect()
+        } else {
+            Vec::new()
+        }
+    }
 }
 
 /// Shared application state passed into Axum router handlers.

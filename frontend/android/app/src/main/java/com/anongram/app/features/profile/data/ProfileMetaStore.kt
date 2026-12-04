@@ -93,14 +93,13 @@ object ProfileMetaStore {
         _profileFlow.value = next
         if (AnonGramEncryptedDb.isUnlocked()) {
             ioScope.launch { UserProfileDao.upsert(next) }
-        } else {
-            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
-                displayName?.let { putString("display_name", it) }
-                username?.let { putString("handle", it) }
-                bio?.let { putString("bio", it) }
-                birthday?.let { putString("birthday", it) }
-            }.apply()
         }
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+            displayName?.let { putString("display_name", it) }
+            username?.let { putString("handle", it) }
+            bio?.let { putString("bio", it) }
+            birthday?.let { putString("birthday", it) }
+        }.apply()
     }
 
     private fun syncAndMigrate(context: Context) {
@@ -123,11 +122,15 @@ object ProfileMetaStore {
                 updatedAt = System.currentTimeMillis()
             )
             UserProfileDao.upsert(migrated)
-            runCatching { context.deleteSharedPreferences(PREFS_NAME) }
             _profileFlow.value = migrated
         } else if (fromDb != null) {
             _profileFlow.value = fromDb
-            runCatching { context.deleteSharedPreferences(PREFS_NAME) }
+            prefs.edit().apply {
+                putString("display_name", fromDb.displayName)
+                putString("handle", fromDb.username)
+                putString("bio", fromDb.bio)
+                putString("birthday", fromDb.birthday)
+            }.apply()
         }
     }
 }

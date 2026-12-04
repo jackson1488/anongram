@@ -1,5 +1,6 @@
 package com.anongram.app.features.chats.ui
 
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -225,17 +226,73 @@ internal fun ChatTopBar(
                             )
                         }
                         val isOnlineHighlight = resolvedStatus == "в сети" || resolvedStatus == "online"
-                        Text(
-                            text = resolvedStatus,
-                            color = if (isSyncingChat || isPeerTyping || peerActivity != null || isOnlineHighlight) {
-                                scheme.accent.copy(alpha = 0.85f)
-                            } else {
-                                scheme.textMuted
-                            },
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val showTypingDots = !isSyncingChat && (isPeerTyping || peerActivity != null)
+                        if (showTypingDots) {
+                            val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "typingDots")
+                            val p1 by inf.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(450),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                                    initialStartOffset = androidx.compose.animation.core.StartOffset(0)
+                                ),
+                                label = "d1"
+                            )
+                            val p2 by inf.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(450),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                                    initialStartOffset = androidx.compose.animation.core.StartOffset(150)
+                                ),
+                                label = "d2"
+                            )
+                            val p3 by inf.animateFloat(
+                                initialValue = 0.25f,
+                                targetValue = 1f,
+                                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                                    animation = androidx.compose.animation.core.tween(450),
+                                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                                    initialStartOffset = androidx.compose.animation.core.StartOffset(300)
+                                ),
+                                label = "d3"
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                            ) {
+                                listOf(p1, p2, p3).forEach { a ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(scheme.accent.copy(alpha = a))
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = resolvedStatus,
+                                    color = scheme.accent.copy(alpha = 0.9f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = resolvedStatus,
+                                color = if (isSyncingChat || isOnlineHighlight) {
+                                    scheme.accent.copy(alpha = 0.85f)
+                                } else {
+                                    scheme.textMuted
+                                },
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         if (selfDestruct != SelfDestruct.OFF) {
                             Spacer(modifier = Modifier.width(4.dp))
                             Icon(

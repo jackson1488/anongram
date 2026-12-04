@@ -123,6 +123,7 @@ class InMemoryChatListRepository(
                     val cur = sessions[idx]
                     if (hydrated.lastMessageEpochMs > cur.lastMessageEpochMs ||
                         (hydrated.lastMessagePreview.isNotBlank() && cur.lastMessagePreview.isBlank()) ||
+                        hydrated.unreadCount != cur.unreadCount ||
                         hydrated.isPinned != cur.isPinned ||
                         hydrated.isArchived != cur.isArchived ||
                         hydrated.avatarUri != cur.avatarUri ||

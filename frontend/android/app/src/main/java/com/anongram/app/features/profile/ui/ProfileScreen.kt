@@ -228,30 +228,30 @@ fun ProfileScreen(
     var handle by remember {
         mutableStateOf(
             storedProfile?.username?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("handle", null)
-                ?: "@${(identity?.nickname ?: "ANONUSER").uppercase().replace(" ", "")}"
+                ?: prefs.getString("handle", null)?.takeIf { it.isNotBlank() }
+                ?: ""
         )
     }
     var bio by remember {
         mutableStateOf(
             storedProfile?.bio?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("bio", null)
+                ?: prefs.getString("bio", null)?.takeIf { it.isNotBlank() }
                 ?: strings.defaultBio
         )
     }
     var birthday by remember {
         mutableStateOf(
             storedProfile?.birthday?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("birthday", null)
+                ?: prefs.getString("birthday", null)?.takeIf { it.isNotBlank() }
                 ?: strings.defaultBirthday
         )
     }
     LaunchedEffect(storedProfile) {
         storedProfile?.let { p ->
             if (p.displayName.isNotBlank()) displayName = p.displayName
-            if (p.username.isNotBlank()) handle = p.username
-            if (p.bio.isNotBlank()) bio = p.bio
-            if (p.birthday.isNotBlank()) birthday = p.birthday
+            handle = p.username
+            bio = p.bio.takeIf { it.isNotBlank() } ?: strings.defaultBio
+            birthday = p.birthday.takeIf { it.isNotBlank() } ?: strings.defaultBirthday
         }
     }
     val appLanguage by LanguageSettingsStore.language.collectAsState()
@@ -1073,15 +1073,20 @@ fun ProfileScreen(
                             AccountSettingsScreen(
                                 initialDisplayName = displayName,
                                 initialHandle = handle,
-                                initialBio = (prefs.getString("bio", null) ?: "").takeIf { it != strings.defaultBio && it != "О себе" && it != "Bio" } ?: "",
+                                initialBio = (storedProfile?.bio?.takeIf { it.isNotBlank() } ?: prefs.getString("bio", null) ?: "").takeIf { it != strings.defaultBio && it != "О себе" && it != "Bio" } ?: "",
                                 onSaveAccount = { newName, newHandle ->
                                     displayName = newName
                                     val cleanH = newHandle.removePrefix("@").trim()
                                     handle = if (cleanH.isBlank()) "" else "@$cleanH"
                                 },
                                 onProfileMetaSaved = {
-                                    bio = prefs.getString("bio", null) ?: strings.defaultBio
-                                    birthday = prefs.getString("birthday", null) ?: strings.defaultBirthday
+                                    val sp = com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.value
+                                    bio = sp?.bio?.takeIf { it.isNotBlank() }
+                                        ?: prefs.getString("bio", null)?.takeIf { it.isNotBlank() }
+                                        ?: strings.defaultBio
+                                    birthday = sp?.birthday?.takeIf { it.isNotBlank() }
+                                        ?: prefs.getString("birthday", null)?.takeIf { it.isNotBlank() }
+                                        ?: strings.defaultBirthday
                                 },
                                 onBack = { subOverlay = ProfileSubOverlay.None },
                                 onLogout = {

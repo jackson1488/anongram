@@ -106,6 +106,10 @@ fun AccountSettingsScreen(
     val prefs = remember {
         context.applicationContext.getSharedPreferences("anongram_profile_meta", Context.MODE_PRIVATE)
     }
+    LaunchedEffect(Unit) {
+        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+    }
+    val storedProfile by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
     val vault = remember { KeystoreVault(context) }
     val identity = remember { vault.loadIdentity() }
     val isMasterDevice = remember { vault.isMasterDevice() }
@@ -119,8 +123,10 @@ fun AccountSettingsScreen(
         rawPublicId
     }
 
-    val savedFullName = remember(initialDisplayName) {
-        prefs.getString("display_name", null) ?: initialDisplayName
+    val savedFullName = remember(initialDisplayName, storedProfile) {
+        storedProfile?.displayName?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("display_name", null)
+            ?: initialDisplayName
     }
     val initialParts = remember(savedFullName) {
         val parts = savedFullName.trim().split(" ", limit = 2)
@@ -130,15 +136,25 @@ fun AccountSettingsScreen(
     var firstName by remember { mutableStateOf(prefs.getString("first_name", null) ?: initialParts.first) }
     var lastName by remember { mutableStateOf(prefs.getString("last_name", null) ?: initialParts.second) }
     var handle by remember {
-        mutableStateOf((prefs.getString("handle", null) ?: vaultHandle ?: initialHandle).removePrefix("@"))
+        mutableStateOf(
+            (storedProfile?.username?.takeIf { it.isNotBlank() }
+                ?: prefs.getString("handle", null)
+                ?: vaultHandle
+                ?: initialHandle).removePrefix("@")
+        )
     }
     var bio by remember {
-        val rawBio = prefs.getString("bio", null) ?: initialBio ?: ""
+        val rawBio = storedProfile?.bio?.takeIf { it.isNotBlank() }
+            ?: prefs.getString("bio", null)
+            ?: initialBio
+            ?: ""
         mutableStateOf(if (rawBio == strings.bioLabel || rawBio == "О себе" || rawBio == "Bio") "" else rawBio)
     }
 
-    val parsedFallbackBd = remember {
-        com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(prefs.getString("birthday", null))
+    val parsedFallbackBd = remember(storedProfile) {
+        com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(
+            storedProfile?.birthday?.takeIf { it.isNotBlank() } ?: prefs.getString("birthday", null)
+        )
     }
     var bDay by remember { mutableStateOf(prefs.getInt("birthday_day", 0).takeIf { it > 0 } ?: parsedFallbackBd?.first) }
     var bMonth by remember { mutableStateOf(prefs.getInt("birthday_month", 0).takeIf { it > 0 } ?: parsedFallbackBd?.second) }

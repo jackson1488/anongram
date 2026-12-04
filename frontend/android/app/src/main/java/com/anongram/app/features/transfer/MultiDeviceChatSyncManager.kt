@@ -111,6 +111,13 @@ object MultiDeviceChatSyncManager {
     val typingPeers: kotlinx.coroutines.flow.StateFlow<Map<String, String>> = _typingPeers
     private val typingClearJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
+    @Volatile
+    private var activeOpenChatId: String? = null
+
+    fun setActiveOpenChat(chatId: String?) {
+        activeOpenChatId = chatId
+    }
+
     private val _peerReadFlow = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
     val peerReadFlow: kotlinx.coroutines.flow.SharedFlow<Pair<String, String>> = _peerReadFlow
 
@@ -388,7 +395,6 @@ object MultiDeviceChatSyncManager {
         val appCtx = context.applicationContext
         val myPid = KeystoreVault(appCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
         if (candidatePid == myPid) return
-        queryPeerPresence(listOf(candidatePid))
         val remoteMeta = AuthRemoteApi.fetchAccountProfileMeta(appCtx, candidatePid, myPid).getOrNull() ?: return
         val canonicalPid = remoteMeta.publicId.ifBlank { candidatePid }
         com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
@@ -1496,12 +1502,16 @@ object MultiDeviceChatSyncManager {
             createdAt = mObj.optLong("epochMs", System.currentTimeMillis()),
             isEdited = mObj.optBoolean("isEdited", false)
         )
+        val isTargetChatOpen = !isSelfSync && activeOpenChatId?.let {
+            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, chatId) ||
+                it.equals(chatId, ignoreCase = true)
+        } == true
         val cleanMsg = decoded.let { m ->
             val base = if (m.forwardedFrom != null) m.copy(forwardedFrom = null) else m
             if (isSelfSync) base else base.copy(
                 direction = MessageDirection.INCOMING,
                 status = MessageStatus.READ,
-                isUnread = true
+                isUnread = !isTargetChatOpen
             )
         }
 
@@ -1554,7 +1564,7 @@ object MultiDeviceChatSyncManager {
                 fingerprint = peerSenderPublicId,
                 lastPreview = cleanMsg.text.ifBlank { "Медиа" },
                 lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
-                unreadCount = (existing?.unreadCount ?: 0) + 1,
+                unreadCount = if (isTargetChatOpen) 0 else (existing?.unreadCount ?: 0) + 1,
                 isPinned = existing?.isPinned ?: false,
                 isArchived = false,
                 mutedUntilMs = existing?.mutedUntilMs,
@@ -1589,6 +1599,9 @@ object MultiDeviceChatSyncManager {
 
         ChatsDbDao.upsertMessage(chatId, cleanMsg)
         ChatsDbDao.notifyChatUpdated(chatId)
+        if (isTargetChatOpen) {
+            sendPeerReadReceipt(chatId, cleanMsg.id)
+        }
     }
 
     private suspend fun getSiblingTargets(context: Context): List<Pair<String, ByteArray>> {

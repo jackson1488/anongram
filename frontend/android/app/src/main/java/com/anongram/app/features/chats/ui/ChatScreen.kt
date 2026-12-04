@@ -1,5 +1,6 @@
 package com.anongram.app.features.chats.ui
 
+import androidx.compose.runtime.DisposableEffect
 import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -126,9 +127,6 @@ fun ChatScreen(
     LaunchedEffect(session.id, session.fingerprint) {
         com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
         viewModel.refreshMessages()
-        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.queryPeerPresence(
-            listOf(session.id, session.fingerprint)
-        )
     }
     LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen) {
         onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null || isDirectP2pOpen)
@@ -165,6 +163,15 @@ fun ChatScreen(
             else -> ChatActionBannerBus.show(Icons.Outlined.ErrorOutline, isError = true) {
                 it.bannerRecordPermissionRequired
             }
+        }
+    }
+
+    DisposableEffect(session.id) {
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setActiveOpenChat(session.id)
+        viewModel.onChatScreenEntered()
+        onDispose {
+            viewModel.onChatScreenExited()
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setActiveOpenChat(null)
         }
     }
 

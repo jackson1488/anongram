@@ -394,27 +394,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     )?;
                     Ok(())
                 });
-                if let Some(profile_frame) = build_peer_profile_broadcast(&state, &sess.public_id, true, now) {
-                    state.ws_hub.broadcast_except_conn(sess.conn_id, &profile_frame);
-                }
-                let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
-                let frame = json!({
-                    "type": "peer_privacy_updated",
-                    "publicId": sess.public_id,
-                    "masterVkHex": master_vk_hex,
-                    "online": !hide_last_seen,
-                    "hideLastSeen": hide_last_seen,
-                    "hideAvatar": hide_avatar,
-                    "hideBio": hide_bio,
-                    "hideBirthday": hide_birthday,
-                    "allowVoice": allow_voice,
-                    "allowVideo": allow_video,
-                    "allowCalls": allow_calls,
-                    "allowTyping": allow_typing,
-                    "lastSeenSec": if hide_last_seen { 0 } else { now }
-                })
-                .to_string();
-                state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
+                broadcast_peer_profile_per_viewer(
+                    &state,
+                    &sess.public_id,
+                    Some(sess.conn_id),
+                    true,
+                    now,
+                );
             }
 
             "peer_acl_sync" => {
@@ -451,16 +437,15 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 });
                 let (master_vk_hex, db_hide_ls) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                 let hide_last_seen = explicit_hide_ls.unwrap_or(db_hide_ls);
-                let frame = json!({
-                    "type": "peer_presence",
-                    "publicId": sess.public_id,
-                    "masterVkHex": master_vk_hex,
-                    "online": online && !hide_last_seen,
-                    "hideLastSeen": hide_last_seen,
-                    "lastSeenSec": if hide_last_seen { 0 } else { now }
-                })
-                .to_string();
-                state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
+                broadcast_presence_per_viewer(
+                    &state,
+                    &sess.public_id,
+                    Some(sess.conn_id),
+                    &master_vk_hex,
+                    online,
+                    hide_last_seen,
+                    now,
+                );
             }
 
             "presence_query" => {
@@ -504,9 +489,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     })
                     .to_string();
                     state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
-                    if let Some(profile_frame) = build_peer_profile_broadcast(&state, &sess.public_id, true, now) {
-                        state.ws_hub.broadcast_except_conn(sess.conn_id, &profile_frame);
-                    }
+                    broadcast_peer_profile_per_viewer(
+                        &state,
+                        &sess.public_id,
+                        Some(sess.conn_id),
+                        true,
+                        now,
+                    );
                 } else if let Ok(norm_h) = validate_and_normalize_handle(raw_handle) {
                     let saved = state.db.with_conn(|conn| {
                         let owner: Option<String> = conn
@@ -540,9 +529,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                         })
                         .to_string();
                         state.ws_hub.broadcast_except_conn(sess.conn_id, &frame);
-                        if let Some(profile_frame) = build_peer_profile_broadcast(&state, &sess.public_id, true, now) {
-                            state.ws_hub.broadcast_except_conn(sess.conn_id, &profile_frame);
-                        }
+                        broadcast_peer_profile_per_viewer(
+                            &state,
+                            &sess.public_id,
+                            Some(sess.conn_id),
+                            true,
+                            now,
+                        );
                     }
                 }
             }
@@ -567,16 +560,15 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 Ok(())
             });
             let (master_vk_hex, hide_ls) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
-            let frame = json!({
-                "type": "peer_presence",
-                "publicId": sess.public_id,
-                "masterVkHex": master_vk_hex,
-                "online": false,
-                "hideLastSeen": hide_ls,
-                "lastSeenSec": if hide_ls { 0 } else { now }
-            })
-            .to_string();
-            state.ws_hub.broadcast_all(&frame);
+            broadcast_presence_per_viewer(
+                &state,
+                &sess.public_id,
+                None,
+                &master_vk_hex,
+                false,
+                hide_ls,
+                now,
+            );
         }
     }
     drop(tx);
@@ -1117,12 +1109,126 @@ fn get_account_master_vk_and_hide_ls(state: &AppState, public_id: &str) -> (Stri
         .unwrap_or_default()
 }
 
-fn build_peer_profile_broadcast(
+#[derive(Clone, Copy)]
+struct PeerAclFlags {
+    allow_voice: bool,
+    allow_video: bool,
+    allow_calls: bool,
+    allow_typing: bool,
+    hide_ls: bool,
+    hide_av: bool,
+    hide_b: bool,
+    hide_bd: bool,
+    blocked: bool,
+}
+
+fn load_peer_acl_map(
+    state: &AppState,
+    owner_id: &str,
+) -> std::collections::HashMap<String, PeerAclFlags> {
+    let mut map = std::collections::HashMap::new();
+    let _ = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT target_id, allow_voice, allow_video, allow_calls, allow_typing,
+                    hide_last_seen, hide_avatar, hide_bio, hide_birthday, blocked
+             FROM peer_acl WHERE owner_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![owner_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                PeerAclFlags {
+                    allow_voice: r.get::<_, i64>(1)? != 0,
+                    allow_video: r.get::<_, i64>(2)? != 0,
+                    allow_calls: r.get::<_, i64>(3)? != 0,
+                    allow_typing: r.get::<_, i64>(4)? != 0,
+                    hide_ls: r.get::<_, i64>(5)? != 0,
+                    hide_av: r.get::<_, i64>(6)? != 0,
+                    hide_b: r.get::<_, i64>(7)? != 0,
+                    hide_bd: r.get::<_, i64>(8)? != 0,
+                    blocked: r.get::<_, i64>(9)? != 0,
+                },
+            ))
+        })?;
+        for item in rows.flatten() {
+            map.insert(item.0, item.1);
+        }
+        Ok(())
+    });
+    map
+}
+
+fn broadcast_presence_per_viewer(
+    state: &AppState,
+    owner_id: &str,
+    exclude_conn_id: Option<u64>,
+    master_vk_hex: &str,
+    online: bool,
+    db_hide_ls: bool,
+    now: i64,
+) {
+    let acls = load_peer_acl_map(state, owner_id);
+    for (viewer_id, tx) in state.ws_hub.list_connected_sessions(exclude_conn_id) {
+        let is_self = viewer_id == owner_id;
+        let hide_ls = if is_self {
+            false
+        } else if let Some(acl) = acls.get(&viewer_id) {
+            acl.blocked || acl.hide_ls
+        } else {
+            db_hide_ls
+        };
+        let frame = json!({
+            "type": "peer_presence",
+            "publicId": owner_id,
+            "masterVkHex": master_vk_hex,
+            "online": online && !hide_ls,
+            "hideLastSeen": hide_ls,
+            "lastSeenSec": if hide_ls { 0 } else { now }
+        })
+        .to_string();
+        let _ = tx.send(frame);
+    }
+}
+
+pub(crate) fn broadcast_avatar_per_viewer(
+    state: &AppState,
+    owner_id: &str,
+    master_vk_hex: &str,
+    spec: &str,
+    avatars_json: &str,
+    db_hide_av: bool,
+    updated_at: i64,
+) {
+    let acls = load_peer_acl_map(state, owner_id);
+    for (viewer_id, tx) in state.ws_hub.list_connected_sessions(None) {
+        let is_self = viewer_id == owner_id;
+        let hide_av = if is_self {
+            false
+        } else if let Some(acl) = acls.get(&viewer_id) {
+            acl.blocked || acl.hide_av
+        } else {
+            db_hide_av
+        };
+        let frame = json!({
+            "type": "profile_avatar_updated",
+            "publicId": owner_id,
+            "masterVkHex": master_vk_hex,
+            "avatarSpec": if hide_av { "" } else { spec },
+            "avatarsJson": if hide_av { "[]" } else { avatars_json },
+            "hideAvatar": hide_av,
+            "updatedAt": updated_at
+        })
+        .to_string();
+        let _ = tx.send(frame);
+    }
+}
+
+pub(crate) fn broadcast_peer_profile_per_viewer(
     state: &AppState,
     public_id: &str,
+    exclude_conn_id: Option<u64>,
     online_hint: bool,
     now: i64,
-) -> Option<String> {
+) {
     struct Row {
         master_vk_hex: String,
         display_name: String,
@@ -1141,7 +1247,7 @@ fn build_peer_profile_broadcast(
         handle: Option<String>,
     }
 
-    let row = state
+    let Some(row) = state
         .db
         .with_conn(|conn| {
             conn.query_row(
@@ -1177,13 +1283,13 @@ fn build_peer_profile_broadcast(
             .map_err(Into::into)
         })
         .ok()
-        .flatten()?;
+        .flatten()
+    else {
+        return;
+    };
 
-    let hide_ls = row.hide_last_seen != 0;
-    let hide_av = row.hide_avatar != 0;
-    let hide_b = row.hide_bio != 0;
-    let hide_bd = row.hide_birthday != 0;
-    let is_online = !hide_ls && online_hint && state.ws_hub.is_account_online(public_id);
+    let acls = load_peer_acl_map(state, public_id);
+    let online_account = online_hint && state.ws_hub.is_account_online(public_id);
     let handle_str = row
         .handle
         .as_deref()
@@ -1191,30 +1297,60 @@ fn build_peer_profile_broadcast(
         .map(|s| if s.starts_with('@') { s.to_string() } else { format!("@{s}") })
         .unwrap_or_default();
 
-    Some(
-        json!({
+    for (viewer_id, tx) in state.ws_hub.list_connected_sessions(exclude_conn_id) {
+        let is_self = viewer_id == public_id;
+        let acl_opt = if is_self { None } else { acls.get(&viewer_id) };
+        let is_blocked = acl_opt.map(|a| a.blocked).unwrap_or(false);
+        let hide_ls = if is_self {
+            false
+        } else {
+            is_blocked || acl_opt.map(|a| a.hide_ls).unwrap_or(row.hide_last_seen != 0)
+        };
+        let hide_av = if is_self {
+            false
+        } else {
+            is_blocked || acl_opt.map(|a| a.hide_av).unwrap_or(row.hide_avatar != 0)
+        };
+        let hide_b = if is_self {
+            false
+        } else {
+            is_blocked || acl_opt.map(|a| a.hide_b).unwrap_or(row.hide_bio != 0)
+        };
+        let hide_bd = if is_self {
+            false
+        } else {
+            is_blocked || acl_opt.map(|a| a.hide_bd).unwrap_or(row.hide_birthday != 0)
+        };
+        let allow_voice = is_self || (!is_blocked && acl_opt.map(|a| a.allow_voice).unwrap_or(row.allow_voice != 0));
+        let allow_video = is_self || (!is_blocked && acl_opt.map(|a| a.allow_video).unwrap_or(row.allow_video != 0));
+        let allow_calls = is_self || (!is_blocked && acl_opt.map(|a| a.allow_calls).unwrap_or(row.allow_calls != 0));
+        let allow_typing = is_self || (!is_blocked && acl_opt.map(|a| a.allow_typing).unwrap_or(row.allow_typing != 0));
+
+        let frame = json!({
             "type": "peer_profile_updated",
             "publicId": public_id,
             "masterVkHex": row.master_vk_hex,
-            "displayName": row.display_name,
-            "handle": handle_str,
+            "displayName": if is_blocked { "" } else { row.display_name.as_str() },
+            "handle": if is_blocked { "" } else { handle_str.as_str() },
             "bio": if hide_b { "" } else { row.bio.as_str() },
             "birthday": if hide_bd { "" } else { row.birthday.as_str() },
             "avatarSpec": if hide_av { "" } else { row.avatar_spec.as_str() },
-            "online": is_online,
+            "online": !hide_ls && online_account,
             "lastSeenSec": if hide_ls { 0 } else { row.last_active_at.max(now) },
             "hideLastSeen": hide_ls,
             "hideAvatar": hide_av,
             "hideBio": hide_b,
             "hideBirthday": hide_bd,
-            "allowVoice": row.allow_voice != 0,
-            "allowVideo": row.allow_video != 0,
-            "allowCalls": row.allow_calls != 0,
-            "allowTyping": row.allow_typing != 0,
+            "allowVoice": allow_voice,
+            "allowVideo": allow_video,
+            "allowCalls": allow_calls,
+            "allowTyping": allow_typing,
+            "blocked": is_blocked,
             "updatedAt": now
         })
-        .to_string(),
-    )
+        .to_string();
+        let _ = tx.send(frame);
+    }
 }
 
 fn handle_presence_query(
@@ -1370,8 +1506,8 @@ fn handle_presence_query(
                 "allowCalls": allow_calls,
                 "allowTyping": allow_typing,
                 "blocked": is_blocked,
-                "displayName": display_name,
-                "handle": handle_str,
+                "displayName": if is_blocked { "" } else { display_name.as_str() },
+                "handle": if is_blocked { "" } else { handle_str.as_str() },
                 "bio": if hide_b { "" } else { bio.as_str() },
                 "birthday": if hide_bd { "" } else { birthday.as_str() },
                 "avatarSpec": if hide_av { "" } else { avatar_spec.as_str() }
@@ -1642,9 +1778,7 @@ fn handle_profile_full_sync(
         Ok(())
     });
 
-    if let Some(profile_frame) = build_peer_profile_broadcast(state, public_id, online_hint, now) {
-        state.ws_hub.broadcast_except_conn(conn_id, &profile_frame);
-    }
+    broadcast_peer_profile_per_viewer(state, public_id, Some(conn_id), online_hint, now);
 
     let _ = tx.send(
         json!({

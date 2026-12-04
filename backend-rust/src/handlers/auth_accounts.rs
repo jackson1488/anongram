@@ -1551,17 +1551,15 @@ pub async fn set_account_avatar(
             Ok(h != 0)
         })?;
 
-    let frame = json!({
-        "type": "profile_avatar_updated",
-        "publicId": public_id,
-        "masterVkHex": meta.master_ed25519_hex,
-        "avatarSpec": if hide_avatar { "" } else { spec },
-        "avatarsJson": if hide_avatar { "[]" } else { avatars_json },
-        "hideAvatar": hide_avatar,
-        "updatedAt": now
-    })
-    .to_string();
-    state.ws_hub.broadcast_all(&frame);
+    crate::handlers::ws::broadcast_avatar_per_viewer(
+        &state,
+        &public_id,
+        &meta.master_ed25519_hex,
+        spec,
+        avatars_json,
+        hide_avatar,
+        now,
+    );
 
     Ok(Json(json!({
         "status": "saved",
