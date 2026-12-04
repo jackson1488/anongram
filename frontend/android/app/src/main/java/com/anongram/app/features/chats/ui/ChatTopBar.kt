@@ -177,7 +177,8 @@ internal fun ChatTopBar(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                         }
-                        val presenceMap by com.anongram.app.features.chats.direct.PeerPresenceStore.lastActiveMap.collectAsState()
+                        val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+                        val myPrivacy by com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.collectAsState()
                         val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
                         val peerKey = session.id.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
                         val isPeerInContacts = contacts.any {
@@ -192,7 +193,8 @@ internal fun ChatTopBar(
                                 isOnlineFallback = session.isOnline,
                                 lastMessageEpochMs = session.lastMessageEpochMs,
                                 isPeerInContacts = isPeerInContacts,
-                                mapSnapshot = presenceMap
+                                myPolicy = myPrivacy,
+                                snapshot = peerStates
                             )
                         }
                         Text(

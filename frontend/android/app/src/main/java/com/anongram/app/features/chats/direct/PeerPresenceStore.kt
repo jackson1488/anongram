@@ -1,5 +1,6 @@
 package com.anongram.app.features.chats.direct
 
+import com.anongram.app.features.settings.privacy.data.PrivacyPolicyState
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,46 +11,88 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+data class PeerRemoteState(
+    val isOnline: Boolean = false,
+    val lastActiveMs: Long = 0L,
+    val peerHidesLastSeen: Boolean = false,
+    val peerHidesAvatar: Boolean = false,
+    val peerHidesBio: Boolean = false,
+    val peerHidesBirthday: Boolean = false
+)
+
 /**
- * Реестр реальной сетевой активности собеседников (`lastActiveEpochMs`).
- * Если у пользователя разрешён «Время захода» (`LAST_SEEN`), показывает точное время
- * («в сети» / «был(а) в HH:mm» / «был(а) dd.MM в HH:mm»); если скрыто — «был(а) недавно».
+ * Реестр реальной сетевой активности и флагов приватности собеседников (WS `peer_presence` / `peer_privacy_updated`).
+ * - Если оба разрешают «Время захода» → показывает точное «в сети» / «был(а) в HH:mm» / «был(а) dd.MM в HH:mm».
+ * - Если скрыто у себя ИЛИ у собеседника → показывает «был(а) недавно».
+ * - Также хранит флаги скрытия `bio`, `birthday` и `avatar` для мгновенного применения в UI.
  */
 object PeerPresenceStore {
 
-    private val _lastActiveMap = MutableStateFlow<Map<String, Long>>(emptyMap())
-    val lastActiveMap: StateFlow<Map<String, Long>> = _lastActiveMap.asStateFlow()
+    private val _peerStates = MutableStateFlow<Map<String, PeerRemoteState>>(emptyMap())
+    val peerStates: StateFlow<Map<String, PeerRemoteState>> = _peerStates.asStateFlow()
 
-    fun markActive(rawPeerId: String, epochMs: Long = System.currentTimeMillis()) {
+    fun markActive(rawPeerId: String, epochMs: Long = System.currentTimeMillis(), online: Boolean = true) {
         val key = normalize(rawPeerId)
         if (key.isBlank()) return
-        val current = _lastActiveMap.value
-        val prev = current[key] ?: 0L
-        if (epochMs >= prev) {
-            _lastActiveMap.value = current + (key to epochMs)
-        }
+        val cur = _peerStates.value
+        val prev = cur[key] ?: PeerRemoteState()
+        _peerStates.value = cur + (
+            key to prev.copy(
+                isOnline = online,
+                lastActiveMs = maxOf(prev.lastActiveMs, epochMs)
+            )
+        )
     }
+
+    fun applyPeerPrivacy(
+        rawPeerId: String,
+        hideLastSeen: Boolean,
+        hideAvatar: Boolean,
+        hideBio: Boolean,
+        hideBirthday: Boolean,
+        lastSeenMs: Long
+    ) {
+        val key = normalize(rawPeerId)
+        if (key.isBlank()) return
+        val cur = _peerStates.value
+        val prev = cur[key] ?: PeerRemoteState()
+        _peerStates.value = cur + (
+            key to prev.copy(
+                isOnline = if (hideLastSeen) false else prev.isOnline,
+                lastActiveMs = if (hideLastSeen) 0L else maxOf(prev.lastActiveMs, lastSeenMs),
+                peerHidesLastSeen = hideLastSeen,
+                peerHidesAvatar = hideAvatar,
+                peerHidesBio = hideBio,
+                peerHidesBirthday = hideBirthday
+            )
+        )
+    }
+
+    fun getPeerState(rawPeerId: String, snapshot: Map<String, PeerRemoteState> = _peerStates.value): PeerRemoteState =
+        snapshot[normalize(rawPeerId)] ?: PeerRemoteState()
 
     fun formatStatusLine(
         rawPeerId: String,
         isOnlineFallback: Boolean,
         lastMessageEpochMs: Long,
         isPeerInContacts: Boolean,
-        mapSnapshot: Map<String, Long> = _lastActiveMap.value
+        myPolicy: PrivacyPolicyState = PrivacyPolicyStore.state.value,
+        snapshot: Map<String, PeerRemoteState> = _peerStates.value
     ): String {
         val key = normalize(rawPeerId)
-        val allowExact = PrivacyPolicyStore.isAllowedForPeer(
+        val remote = snapshot[key] ?: PeerRemoteState()
+        val allowByMyPolicy = PrivacyPolicyStore.isAllowedForPeer(
             PrivacyRuleKey.LAST_SEEN,
             key,
             isPeerInContacts
         )
-        if (!allowExact) {
+        if (!allowByMyPolicy || remote.peerHidesLastSeen) {
             return "был(а) недавно"
         }
 
-        val lastSeenMs = maxOf(mapSnapshot[key] ?: 0L, lastMessageEpochMs)
+        val lastSeenMs = maxOf(remote.lastActiveMs, lastMessageEpochMs)
         val now = System.currentTimeMillis()
-        if (isOnlineFallback || (lastSeenMs > 0L && (now - lastSeenMs) in 0..90_000L)) {
+        if (remote.isOnline || isOnlineFallback || (lastSeenMs > 0L && (now - lastSeenMs) in 0..90_000L)) {
             return "в сети"
         }
         if (lastSeenMs <= 0L) {
@@ -69,6 +112,6 @@ object PeerPresenceStore {
         }
     }
 
-    private fun normalize(raw: String): String =
+    fun normalize(raw: String): String =
         raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
 }

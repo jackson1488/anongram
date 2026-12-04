@@ -334,6 +334,29 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 }
             }
 
+            "privacy_sync" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                let hide_last_seen = val.get("hideLastSeen").and_then(Value::as_bool).unwrap_or(false);
+                let hide_avatar = val.get("hideAvatar").and_then(Value::as_bool).unwrap_or(false);
+                let hide_bio = val.get("hideBio").and_then(Value::as_bool).unwrap_or(false);
+                let hide_birthday = val.get("hideBirthday").and_then(Value::as_bool).unwrap_or(false);
+                let frame = json!({
+                    "type": "peer_privacy_updated",
+                    "publicId": sess.public_id,
+                    "online": !hide_last_seen,
+                    "hideLastSeen": hide_last_seen,
+                    "hideAvatar": hide_avatar,
+                    "hideBio": hide_bio,
+                    "hideBirthday": hide_birthday,
+                    "lastSeenSec": if hide_last_seen { 0 } else { now_unix() }
+                })
+                .to_string();
+                state.ws_hub.broadcast_all(&frame);
+            }
+
             _ => {
                 let _ = tx.send(json!({ "error": "unknown_message_type" }).to_string());
             }

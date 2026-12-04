@@ -790,7 +790,7 @@ fun EncryptionVerificationScreen(
                         com.anongram.app.features.settings.qr.ui.components.QrCodeCard(
                             handleText = peerName,
                             qrPayload = qrPayload,
-                            qrColor = androidx.compose.ui.graphics.Color.Black,
+                            qrColor = scheme.accent,
                             publicKeyHex = myPublicId.ifBlank { myMasterVk },
                             modifier = Modifier.fillMaxWidth(0.84f)
                         )
@@ -886,7 +886,7 @@ fun EncryptionVerificationScreen(
                 }
             }
 
-            // Нижняя пружинная карточка результата сканирования QR
+            // Нижняя 50% пружинная карточка результата сканирования QR с аватаркой и анимацией
             AnimatedVisibility(
                 visible = qrScanResultMatched != null,
                 enter = slideInVertically(
@@ -899,78 +899,20 @@ fun EncryptionVerificationScreen(
                 modifier = Modifier.align(Alignment.BottomCenter).zIndex(25f)
             ) {
                 val matched = qrScanResultMatched == true
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(scheme.background.copy(alpha = 0.52f))
-                        .clickable { qrScanResultMatched = null },
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                            .background(scheme.card)
-                            .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-                            .clickable(enabled = false) {}
-                            .padding(horizontal = 22.dp, vertical = 18.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(38.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(scheme.divider)
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(64.dp)
-                                .clip(CircleShape)
-                                .background(if (matched) scheme.accent.copy(alpha = 0.18f) else scheme.surface),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (matched) Icons.Outlined.Lock else Icons.Outlined.WarningAmber,
-                                contentDescription = null,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = if (matched) strings.qrMatchToast else strings.qrMismatchToast,
-                            color = scheme.textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = strings.subtitleYouAndPeer(peerName),
-                            color = scheme.textSecondary,
-                            fontSize = 13.sp
-                        )
-                        Spacer(modifier = Modifier.height(18.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(scheme.accent)
-                                .clickable { qrScanResultMatched = null }
-                                .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = strings.close,
-                                color = scheme.onAccent,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                val contactAvatar = remember(cleanPeerId) {
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value
+                        .firstOrNull {
+                            it.publicIdHex.equals(cleanPeerId, ignoreCase = true) ||
+                                it.id.equals(cleanPeerId, ignoreCase = true)
+                        }?.avatarUri
                 }
+                QrVerificationResultSheet(
+                    peerName = peerName,
+                    peerAvatarUri = contactAvatar,
+                    safetyNumber60 = safetyNumber60,
+                    isMatched = matched,
+                    onDismiss = { qrScanResultMatched = null }
+                )
             }
         }
     }

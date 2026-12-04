@@ -66,6 +66,8 @@ object MultiDeviceChatSyncManager {
     fun ensureStarted(context: Context, onRevoked: (String) -> Unit) {
         val appCtx = context.applicationContext
         appContext = appCtx
+        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.load(appCtx)
         onDeviceRevokedCallback = onRevoked
         AccountWipeManager.onVolatileLockHook = { stop() }
 
@@ -88,6 +90,7 @@ object MultiDeviceChatSyncManager {
                 restoreOwnProfileFromServerIfEmpty(appCtx)
                 publishOwnAvatarUpdate(appCtx, onlyIfChanged = true)
                 publishOwnAppearanceUpdate(appCtx, onlyIfChanged = true)
+                publishPrivacySync(appCtx)
                 syncPeerProfilesFromServer(appCtx)
             }
         }
@@ -164,6 +167,29 @@ object MultiDeviceChatSyncManager {
                 }
             )
         }
+    }
+
+    fun publishPrivacySync(context: Context) {
+        val client = clientRef.get() ?: return
+        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(context)
+        val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
+        val hideLastSeen = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val hideAvatar = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val hideBio = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val hideBirthday = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
+            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "privacy_sync")
+                put("hideLastSeen", hideLastSeen)
+                put("hideAvatar", hideAvatar)
+                put("hideBio", hideBio)
+                put("hideBirthday", hideBirthday)
+            }
+        )
     }
 
     fun stop() {
@@ -620,6 +646,46 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
+        if (envelope.optString("type") == "peer_presence") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            if (pid.isNotBlank()) {
+                val isOnline = envelope.optBoolean("online", false)
+                val lastSec = envelope.optLong("lastSeenSec", 0L)
+                com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(
+                    rawPeerId = pid,
+                    epochMs = if (lastSec > 0L) lastSec * 1000L else System.currentTimeMillis(),
+                    online = isOnline
+                )
+            }
+            return
+        }
+        if (envelope.optString("type") == "peer_privacy_updated") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            if (pid.isNotBlank()) {
+                val hideLastSeen = envelope.optBoolean("hideLastSeen", false)
+                val hideAvatar = envelope.optBoolean("hideAvatar", false)
+                val hideBio = envelope.optBoolean("hideBio", false)
+                val hideBirthday = envelope.optBoolean("hideBirthday", false)
+                val lastSec = envelope.optLong("lastSeenSec", 0L)
+                com.anongram.app.features.chats.direct.PeerPresenceStore.applyPeerPrivacy(
+                    rawPeerId = pid,
+                    hideLastSeen = hideLastSeen,
+                    hideAvatar = hideAvatar,
+                    hideBio = hideBio,
+                    hideBirthday = hideBirthday,
+                    lastSeenMs = if (lastSec > 0L) lastSec * 1000L else 0L
+                )
+                if (hideAvatar) {
+                    syncScope.launch {
+                        InMemoryContactRepository.updateAvatarByPublicId(pid, null)
+                        if (AnonGramEncryptedDb.isUnlocked()) {
+                            ChatsDbDao.updatePeerAvatar(pid, null)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (envelope.optString("type") == "account_deleted") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             if (pid.isNotBlank()) {

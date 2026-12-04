@@ -400,12 +400,14 @@ fun UserProfileScreen(
                 }
 
                 item(key = "info_card") {
+                    val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+                    val remotePrivacy = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(session.id, peerStates)
                     Box(modifier = Modifier.hazeSource(state = hazeState)) {
                         UserProfileInfoCard(
                             anonIdOrFingerprint = session.fingerprint,
                             username = realUsername,
-                            bio = bio,
-                            birthday = birthday,
+                            bio = if (remotePrivacy.peerHidesBio) null else bio,
+                            birthday = if (remotePrivacy.peerHidesBirthday) null else birthday,
                             securityLabel = session.securityLabel,
                             strings = strings,
                             onOpenQr = { isQrOverlayOpen = true },

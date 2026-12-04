@@ -176,14 +176,16 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
-        fun deleteContacts(ids: Set<String>) {
+        fun deleteContacts(ids: Set<String>, context: Context? = null) {
             if (ids.isEmpty()) return
+            context?.let { DevModeStore.ensureInitialized(it) }
             ensureLoaded()
             val normIds = ids.map { it.trim().lowercase() }.toSet()
             synchronized(sharedLock) {
                 val removed = sharedContacts.removeAll { c ->
                     c.id.trim().lowercase() in normIds ||
-                        (c.publicIdHex.isNotBlank() && c.publicIdHex.trim().lowercase() in normIds)
+                        (c.publicIdHex.isNotBlank() && c.publicIdHex.trim().lowercase() in normIds) ||
+                        (c.fingerprint.isNotBlank() && c.fingerprint.trim().lowercase() in normIds)
                 }
                 if (removed) {
                     persistLocked()

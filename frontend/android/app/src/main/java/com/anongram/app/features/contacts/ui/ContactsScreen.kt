@@ -138,6 +138,7 @@ fun ContactsScreen(
     }
 
     var selectedContactIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showDeleteContactsConfirm by remember { mutableStateOf(false) }
     var activeP2pContact by remember { mutableStateOf<Contact?>(null) }
     val contactsHazeState = remember { dev.chrisbanes.haze.HazeState() }
 
@@ -149,7 +150,7 @@ fun ContactsScreen(
                 .safeStatusBarPadding()
         ) {
             if (selectedContactIds.isNotEmpty()) {
-                // Панель выделения контактов с матовым блюром: слева скруглённый крестик, справа P2P + корзина (без красного)
+                // Панель выделения контактов с матовым блюром: слева скруглённый крестик, справа круглая корзина (без красного)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -183,33 +184,6 @@ fun ContactsScreen(
                         modifier = Modifier.weight(1f)
                     )
 
-                    if (selectedContactIds.size == 1) {
-                        val targetContact = filteredLocalContacts.firstOrNull { it.id in selectedContactIds }
-                        if (targetContact != null) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .settingsGlassPill(
-                                        hazeState = contactsHazeState,
-                                        shape = CircleShape
-                                    )
-                                    .clickable {
-                                        selectedContactIds = emptySet()
-                                        activeP2pContact = targetContact
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.WifiTethering,
-                                    contentDescription = "Peer-to-Peer",
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                    }
-
                     Box(
                         modifier = Modifier
                             .size(40.dp)
@@ -217,10 +191,7 @@ fun ContactsScreen(
                                 hazeState = contactsHazeState,
                                 shape = CircleShape
                             )
-                            .clickable {
-                                com.anongram.app.features.contacts.data.InMemoryContactRepository.deleteContacts(selectedContactIds)
-                                selectedContactIds = emptySet()
-                            },
+                            .clickable { showDeleteContactsConfirm = true },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -556,5 +527,53 @@ fun ContactsScreen(
                 )
             }
         }
+    }
+
+    if (showDeleteContactsConfirm && selectedContactIds.isNotEmpty()) {
+        val count = selectedContactIds.size
+        val singleName = if (count == 1) {
+            filteredLocalContacts.firstOrNull { it.id in selectedContactIds }?.name
+        } else null
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDeleteContactsConfirm = false },
+            containerColor = scheme.surface,
+            title = {
+                Text(
+                    text = if (count == 1) "Удалить контакт?" else "Удалить контакты ($count)?",
+                    color = scheme.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (singleName != null) {
+                        "Контакт «$singleName» будет удалён из вашего списка контактов."
+                    } else {
+                        "Выбранные контакты ($count) будут удалены из вашего списка."
+                    },
+                    color = scheme.textSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        com.anongram.app.features.contacts.data.InMemoryContactRepository.deleteContacts(
+                            ids = selectedContactIds,
+                            context = context
+                        )
+                        selectedContactIds = emptySet()
+                        showDeleteContactsConfirm = false
+                    }
+                ) {
+                    Text("Удалить", color = scheme.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showDeleteContactsConfirm = false }) {
+                    Text("Отмена", color = scheme.textSecondary)
+                }
+            }
+        )
     }
 }

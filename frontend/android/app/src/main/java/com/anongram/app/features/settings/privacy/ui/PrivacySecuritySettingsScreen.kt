@@ -313,6 +313,7 @@ fun PrivacySecuritySettingsScreen(
                         hideReadTime = hideRead,
                         callsP2pAudience = callsP2p
                     )
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPrivacySync(context)
                     syncZeroKnowledgePassportIfNeeded(ruleKey, audience)
                     Toast.makeText(context, strings.savedBanner, Toast.LENGTH_SHORT).show()
                     activeRule = null

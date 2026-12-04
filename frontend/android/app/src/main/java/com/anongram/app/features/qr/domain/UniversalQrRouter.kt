@@ -90,6 +90,7 @@ sealed interface ResolvedQrTarget {
     data class EncryptionVerification(
         val peerPublicId: String,
         val peerName: String,
+        val peerAvatarUri: String? = null,
         val safetyNumber60: String,
         val isMatched: Boolean
     ) : ResolvedQrTarget
@@ -237,13 +238,13 @@ object UniversalQrRouter {
                 )
             )
         }
-        val contactName = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value
+        val matchedContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value
             .firstOrNull { it.publicIdHex.equals(peerId, ignoreCase = true) || it.id.equals(peerId, ignoreCase = true) }
-            ?.name
-            ?: peerId.take(12)
+        val contactName = matchedContact?.name ?: peerId.take(12)
         return ResolvedQrTarget.EncryptionVerification(
             peerPublicId = peerId,
             peerName = contactName,
+            peerAvatarUri = matchedContact?.avatarUri,
             safetyNumber60 = scannedSn,
             isMatched = matched
         )
