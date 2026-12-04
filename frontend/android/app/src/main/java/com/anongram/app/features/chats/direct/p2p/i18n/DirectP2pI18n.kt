@@ -22,7 +22,8 @@ data class DirectP2pStrings(
     val connectedToast: String,
     val connectFailedToast: String,
     val close: String,
-    val back: String
+    val back: String,
+    val menuStartP2p: String
 )
 
 private val DirectP2pStringsRu = DirectP2pStrings(
@@ -41,7 +42,8 @@ private val DirectP2pStringsRu = DirectP2pStrings(
     connectedToast = "Прямое P2P-соединение установлено",
     connectFailedToast = "Не удалось подключиться к P2P-узлу",
     close = "Закрыть",
-    back = "Назад"
+    back = "Назад",
+    menuStartP2p = "Начать Peer-to-Peer"
 )
 
 private val DirectP2pStringsEn = DirectP2pStrings(
@@ -60,7 +62,8 @@ private val DirectP2pStringsEn = DirectP2pStrings(
     connectedToast = "Direct P2P link established",
     connectFailedToast = "Could not connect to P2P peer",
     close = "Close",
-    back = "Back"
+    back = "Back",
+    menuStartP2p = "Start Peer-to-Peer"
 )
 
 object DirectP2pI18n {

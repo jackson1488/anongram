@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Report
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.DropdownMenu
@@ -71,6 +72,7 @@ internal fun UserProfileOverflowMenu(
     onDeleteContact: () -> Unit,
     onRestrictCopying: () -> Unit,
     onOpenEncryptionVerification: () -> Unit = {},
+    onStartDirectP2p: () -> Unit = {},
     onReport: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -114,6 +116,14 @@ internal fun UserProfileOverflowMenu(
                     onClick = {
                         onDismiss()
                         onOpenEncryptionVerification()
+                    }
+                )
+                MenuRowItem(
+                    icon = Icons.Outlined.WifiTethering,
+                    label = com.anongram.app.features.chats.direct.p2p.i18n.DirectP2pI18n.current.menuStartP2p,
+                    onClick = {
+                        onDismiss()
+                        onStartDirectP2p()
                     }
                 )
                 MenuRowItem(

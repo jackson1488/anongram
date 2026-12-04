@@ -143,23 +143,37 @@ fun EncryptionVerificationScreen(
     val myMasterVk = remember(myIdentity) {
         (myIdentity?.masterVkHex?.takeIf { it.isNotBlank() } ?: myPublicId).trim().lowercase()
     }
-    val cleanPeerId = remember(peerPublicId) {
-        peerPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+    val cleanPeerId = remember(peerPublicId, peerFingerprintFallback) {
+        val rawId = peerPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        val rawFp = peerFingerprintFallback.trim().lowercase().removePrefix("dm_").removePrefix("0x")
+            .filter { it in '0'..'9' || it in 'a'..'f' }
+        val idIsHex = rawId.length >= 16 && rawId.all { it in '0'..'9' || it in 'a'..'f' }
+        when {
+            idIsHex -> rawId
+            rawFp.length >= 16 -> rawFp
+            else -> rawId
+        }
     }
 
     var resolvedPeerVk by remember(cleanPeerId) {
-        mutableStateOf(
-            peerFingerprintFallback.trim().lowercase().ifBlank { cleanPeerId }
-        )
+        mutableStateOf("")
     }
-    var safetyNumber60 by remember(myMasterVk, resolvedPeerVk) {
-        mutableStateOf(SafetyNumberGenerator.compute60Digits(myMasterVk, resolvedPeerVk))
+    // Симметричный расчёт: если есть оба 64-hex masterVk — хешируем их; иначе симметрично пару publicId!
+    var safetyNumber60 by remember(myMasterVk, myPublicId, cleanPeerId, resolvedPeerVk) {
+        mutableStateOf(
+            if (resolvedPeerVk.length >= 64 && myMasterVk.length >= 64) {
+                SafetyNumberGenerator.compute60Digits(myMasterVk, resolvedPeerVk)
+            } else {
+                SafetyNumberGenerator.compute60Digits(myPublicId.ifBlank { myMasterVk }, cleanPeerId)
+            }
+        )
     }
     var status by remember { mutableStateOf(VerificationUiStatus.VERIFYING) }
     var verifiedAtMs by remember { mutableLongStateOf(0L) }
     var retryTrigger by remember { mutableIntStateOf(0) }
 
     var showScanner by remember { mutableStateOf(false) }
+    var showMyQrScreen by remember { mutableStateOf(false) }
     var show60Sheet by remember { mutableStateOf(false) }
     var showQrInSheet by remember { mutableStateOf(false) }
     var showLearnMore by remember { mutableStateOf(false) }
@@ -167,11 +181,16 @@ fun EncryptionVerificationScreen(
     LaunchedEffect(cleanPeerId, retryTrigger) {
         status = VerificationUiStatus.VERIFYING
         val prevRecord = withContext(Dispatchers.IO) { VerificationDbDao.getRecord(cleanPeerId) }
-        delay(550) // Плавная анимация подтверждения
+        if (prevRecord != null && prevRecord.verifiedMasterVk.length >= 64) {
+            resolvedPeerVk = prevRecord.verifiedMasterVk
+            safetyNumber60 = SafetyNumberGenerator.compute60Digits(myMasterVk, prevRecord.verifiedMasterVk)
+        }
+        delay(450)
 
         if (cleanPeerId.isBlank() || cleanPeerId == myPublicId) {
-            // Самопроверка / Saved Messages: локально готово
             val now = System.currentTimeMillis()
+            resolvedPeerVk = myMasterVk
+            safetyNumber60 = SafetyNumberGenerator.compute60Digits(myMasterVk, myMasterVk)
             verifiedAtMs = now
             status = VerificationUiStatus.VERIFIED
             return@LaunchedEffect
@@ -187,6 +206,11 @@ fun EncryptionVerificationScreen(
                 VerificationUiStatus.FAILED
             }
             return@LaunchedEffect
+        }
+
+        val serverStatus = json.optString("status", "active").trim().lowercase()
+        if (serverStatus == "burned") {
+            com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, cleanPeerId)
         }
 
         val serverVk = json.optString("masterVkHex", "").trim().lowercase()
@@ -230,8 +254,9 @@ fun EncryptionVerificationScreen(
         }
     }
 
-    BackHandler(enabled = showScanner || show60Sheet) {
+    BackHandler(enabled = showScanner || showMyQrScreen || show60Sheet) {
         if (showScanner) showScanner = false
+        else if (showMyQrScreen) showMyQrScreen = false
         else if (show60Sheet) show60Sheet = false
     }
 
@@ -304,10 +329,10 @@ fun EncryptionVerificationScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(bottom = 28.dp),
+                        .padding(bottom = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
                     // Центральный анимированный блок статуса
                     AnimatedContent(
@@ -478,11 +503,34 @@ fun EncryptionVerificationScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(16.dp))
+                                .clickable { showMyQrScreen = true }
+                                .padding(vertical = 13.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCode2,
+                                contentDescription = null,
+                                tint = scheme.textSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(18.dp))
+                            Text(
+                                text = strings.showMyQrAction,
+                                color = scheme.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
                                 .clickable {
                                     showQrInSheet = false
                                     show60Sheet = true
                                 }
-                                .padding(vertical = 14.dp, horizontal = 4.dp),
+                                .padding(vertical = 13.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -672,6 +720,138 @@ fun EncryptionVerificationScreen(
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Подэкран «Показать мой QR-код» (в стиле приложения)
+            AnimatedVisibility(
+                visible = showMyQrScreen,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(240)) { it / 6 },
+                exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 6 },
+                modifier = Modifier.fillMaxSize().zIndex(18f)
+            ) {
+                val qrBmp = remember(myPublicId, myMasterVk, safetyNumber60) {
+                    val payload = SafetyNumberGenerator.buildVerifyQrUri(
+                        myPublicId.ifBlank { myMasterVk },
+                        safetyNumber60
+                    )
+                    SafetyNumberGenerator.renderVerificationQrBitmap(payload, 768)
+                }
+                AnonGramScreenSurface(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .safeStatusBarPadding()
+                            .safeNavigationBarPadding()
+                            .padding(horizontal = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { showMyQrScreen = false }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = strings.back,
+                                    tint = scheme.textPrimary
+                                )
+                            }
+                            Text(
+                                text = strings.showMyQrAction,
+                                color = scheme.textPrimary,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f).padding(start = 6.dp)
+                            )
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        SafetyNumberGenerator.shareVerificationQr(
+                                            context = context,
+                                            myPublicIdHex = myPublicId.ifBlank { myMasterVk },
+                                            peerName = peerName,
+                                            safetyNumber60 = safetyNumber60,
+                                            chooserTitle = strings.share
+                                        )
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = strings.share,
+                                    tint = scheme.textPrimary
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        if (qrBmp != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(scheme.card)
+                                    .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(24.dp))
+                                    .padding(16.dp)
+                            ) {
+                                Image(
+                                    bitmap = qrBmp.asImageBitmap(),
+                                    contentDescription = "QR",
+                                    modifier = Modifier
+                                        .size(250.dp)
+                                        .clip(RoundedCornerShape(16.dp))
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+                        Text(
+                            text = strings.subtitleYouAndPeer(peerName),
+                            color = scheme.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = strings.sheet60Title,
+                            color = scheme.textSecondary,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 18.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.accent)
+                                .clickable {
+                                    showMyQrScreen = false
+                                    showScanner = true
+                                }
+                                .padding(vertical = 13.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCodeScanner,
+                                    contentDescription = null,
+                                    tint = scheme.onAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = strings.scanQrAction,
+                                    color = scheme.onAccent,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }

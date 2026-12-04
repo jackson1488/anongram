@@ -165,6 +165,8 @@ impl Db {
             "ALTER TABLE accounts ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE accounts ADD COLUMN avatars_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE accounts ADD COLUMN profile_appearance_json TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE accounts ADD COLUMN inactivity_ttl_secs INTEGER NOT NULL DEFAULT 31536000",
+            "ALTER TABLE accounts ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'android'",
             "ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN accept_secret_chats INTEGER NOT NULL DEFAULT 1",
@@ -301,6 +303,43 @@ impl Db {
                    )",
                 params![now],
             );
+
+            // Auto-burn accounts inactive longer than their configured inactivity_ttl_secs
+            let mut stale_stmt = conn.prepare(
+                "SELECT public_id FROM accounts
+                 WHERE status = 'active'
+                   AND inactivity_ttl_secs > 0
+                   AND last_active_at > 0
+                   AND (?1 - last_active_at) > inactivity_ttl_secs",
+            )?;
+            let stale_accounts: Vec<String> = stale_stmt
+                .query_map(params![now], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stale_stmt);
+            for pid in stale_accounts {
+                let _ = conn.execute(
+                    "UPDATE accounts
+                     SET status = 'burned',
+                         passport_blob_b64 = '',
+                         lite_recovery_verifier = '',
+                         avatar_spec = '',
+                         avatars_json = '[]',
+                         profile_appearance_json = '',
+                         burned_at = ?1,
+                         updated_at = ?1
+                     WHERE public_id = ?2",
+                    params![now, pid],
+                );
+                let _ = conn.execute("DELETE FROM handles WHERE public_id = ?1", params![pid]);
+                let _ = conn.execute("DELETE FROM devices WHERE public_id = ?1", params![pid]);
+                let _ = conn.execute("DELETE FROM prekeys WHERE public_id = ?1", params![pid]);
+                let _ = conn.execute(
+                    "DELETE FROM offline_envelopes WHERE recipient_id = ?1 OR sender_id = ?1",
+                    params![pid],
+                );
+                let _ = conn.execute("DELETE FROM push_tokens WHERE public_id = ?1", params![pid]);
+                let _ = conn.execute("DELETE FROM auth_challenges WHERE public_id = ?1", params![pid]);
+            }
 
             Ok((challenges, paths, envelopes))
         })

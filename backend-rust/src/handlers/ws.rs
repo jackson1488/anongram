@@ -232,6 +232,14 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             conn_id,
                         });
 
+                        let _ = state.db.with_conn(|conn| {
+                            conn.execute(
+                                "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
+                                params![now, public_id],
+                            )?;
+                            Ok(())
+                        });
+
                         let _ = tx.send(
                             json!({
                                 "type": "auth_ack",
@@ -273,6 +281,57 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     continue;
                 };
                 handle_call_signal(&state, sess, &val, &tx);
+            }
+
+            "typing" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                let target_id = val
+                    .get("to")
+                    .or_else(|| val.get("targetPublicId"))
+                    .and_then(Value::as_str)
+                    .map(normalize_hex_id)
+                    .unwrap_or_default();
+                if !target_id.is_empty() {
+                    let is_typing = val.get("isTyping").and_then(Value::as_bool).unwrap_or(true);
+                    let activity = val.get("activity").and_then(Value::as_str).unwrap_or("");
+                    let frame = json!({
+                        "type": "typing",
+                        "from": sess.public_id,
+                        "isTyping": is_typing,
+                        "activity": activity,
+                        "ts": now_unix()
+                    })
+                    .to_string();
+                    state.ws_hub.send_to_account_devices(&target_id, &frame);
+                }
+            }
+
+            "read_receipt" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                let target_id = val
+                    .get("to")
+                    .or_else(|| val.get("targetPublicId"))
+                    .and_then(Value::as_str)
+                    .map(normalize_hex_id)
+                    .unwrap_or_default();
+                if !target_id.is_empty() {
+                    let last_read_id = val.get("lastReadId").and_then(Value::as_str).unwrap_or("");
+                    let read_at = val.get("readAt").and_then(Value::as_i64).unwrap_or_else(now_unix);
+                    let frame = json!({
+                        "type": "read_receipt",
+                        "from": sess.public_id,
+                        "lastReadId": last_read_id,
+                        "readAt": read_at
+                    })
+                    .to_string();
+                    state.ws_hub.send_to_account_devices(&target_id, &frame);
+                }
             }
 
             _ => {

@@ -519,6 +519,26 @@ object AuthRemoteApi {
         getJson(context, "/api/v1/account/${urlEncode(cleanId)}/key-proof")
     }
 
+    suspend fun setInactivityTtl(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        inactivityTtlSecs: Long,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            put("inactivityTtlSecs", inactivityTtlSecs)
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+            if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
+        }
+        postJson(context, "/api/v1/account/inactivity-ttl", body).map { Unit }
+    }
+
     suspend fun publishAccountAvatar(
         context: Context,
         publicId: String,

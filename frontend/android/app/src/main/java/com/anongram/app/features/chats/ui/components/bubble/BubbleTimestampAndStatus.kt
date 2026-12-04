@@ -51,10 +51,16 @@ fun DeliveryStatus(
 ) {
     val scheme = LocalAnonGramScheme.current
     val animSettings by AnimationsSettingsStore.state.collectAsState()
+    val privacyPolicy by com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.collectAsState()
+    val effectiveStatus = if (!privacyPolicy.readReceiptsEnabled && status == MessageStatus.READ) {
+        MessageStatus.SENT
+    } else {
+        status
+    }
     val animateCheck = animSettings.statusCheckAnimEnabled && !animSettings.reduceMotionEnabled
 
     AnimatedContent(
-        targetState = status,
+        targetState = effectiveStatus,
         transitionSpec = {
             if (!animateCheck) {
                 androidx.compose.animation.EnterTransition.None togetherWith

@@ -1,9 +1,10 @@
 package com.anongram.app.features.contacts.ui.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +38,12 @@ import com.anongram.app.core.theme.NeonEmerald
 import com.anongram.app.features.contacts.common.Contact
 
 /** Строка контакта: реальный аватар/монограмма, имя, отпечаток, заметка и SAS-бейдж. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ContactListItem(
     contact: Contact,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -51,7 +54,7 @@ internal fun ContactListItem(
             .clip(RoundedCornerShape(20.dp))
             .background(scheme.card)
             .border(1.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

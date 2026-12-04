@@ -125,22 +125,37 @@ internal fun ChatTopBar(
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                PeerAvatar(
-                    title = session.title,
-                    accent = scheme.accent,
-                    avatarResId = session.avatarResId,
-                    avatarUri = session.avatarUri
-                )
+                val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+                val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+                    com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds
+                val displayTitle = if (isPeerDeleted) {
+                    com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+                } else {
+                    session.title
+                }
+                if (isPeerDeleted) {
+                    com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
+                        modifier = Modifier.size(34.dp)
+                    )
+                } else {
+                    PeerAvatar(
+                        title = session.title,
+                        accent = scheme.accent,
+                        avatarResId = session.avatarResId,
+                        avatarUri = session.avatarUri
+                    )
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = session.title,
-                            color = scheme.textPrimary,
+                            text = displayTitle,
+                            color = if (isPeerDeleted) scheme.textSecondary else scheme.textPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
@@ -211,14 +226,6 @@ internal fun ChatTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 4.dp)
             ) {
-                if (session is com.anongram.app.features.chats.direct.DirectChatSession) {
-                    CompactIconButton(
-                        icon = Icons.Outlined.WifiTethering,
-                        description = "Direct P2P",
-                        tint = scheme.accent,
-                        onClick = onOpenDirectP2p
-                    )
-                }
                 CompactIconButton(
                     painter = painterResource(id = R.drawable.ic_phone),
                     description = "Аудиозвонок",

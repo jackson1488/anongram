@@ -208,6 +208,7 @@ fun UserProfileScreen(
     var isQrOverlayOpen by remember { mutableStateOf(false) }
     var isQrScannerOpen by remember { mutableStateOf(false) }
     var isEncryptionVerificationOpen by remember { mutableStateOf(false) }
+    var isDirectP2pOpen by remember { mutableStateOf(false) }
     var isMutedLocal by remember(session.id, session.isMuted) { mutableStateOf(session.isMuted) }
     var isSoundMutedLocal by remember(session.id) { mutableStateOf(false) }
     val savedContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
@@ -262,7 +263,7 @@ fun UserProfileScreen(
     }
 
     val hasInnerModal = isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
-        isQrOverlayOpen || isEncryptionVerificationOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
+        isQrOverlayOpen || isEncryptionVerificationOpen || isDirectP2pOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
         isNewContactSheetOpen || isShareContactPickerOpen
 
     LaunchedEffect(hasInnerModal) {
@@ -273,6 +274,7 @@ fun UserProfileScreen(
         when {
             isAvatarFullscreenOpen -> isAvatarFullscreenOpen = false
             selectedKeys.isNotEmpty() -> selectedKeys = emptySet()
+            isDirectP2pOpen -> isDirectP2pOpen = false
             isEncryptionVerificationOpen -> isEncryptionVerificationOpen = false
             isShareContactPickerOpen -> isShareContactPickerOpen = false
             isNewContactSheetOpen -> isNewContactSheetOpen = false
@@ -842,6 +844,9 @@ fun UserProfileScreen(
                         onOpenEncryptionVerification = {
                             isEncryptionVerificationOpen = true
                         },
+                        onStartDirectP2p = {
+                            isDirectP2pOpen = true
+                        },
                         onReport = {
                             showBanner(Icons.Outlined.Report, strings.reportToast)
                         }
@@ -898,6 +903,21 @@ fun UserProfileScreen(
                         onDismiss = { isNotificationSettingsOpen = false }
                     )
                 }
+            }
+
+            AnimatedVisibility(
+                visible = isDirectP2pOpen,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(46f)
+            ) {
+                com.anongram.app.features.chats.direct.p2p.ui.DirectP2pOverlayScreen(
+                    peerPublicId = session.id,
+                    peerName = session.title,
+                    onClose = { isDirectP2pOpen = false }
+                )
             }
 
             if (isEncryptionVerificationOpen) {

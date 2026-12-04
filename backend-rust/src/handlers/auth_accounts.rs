@@ -1001,6 +1001,9 @@ pub async fn burn_account(
              SET status = 'burned',
                  passport_blob_b64 = '',
                  lite_recovery_verifier = '',
+                 avatar_spec = '',
+                 avatars_json = '[]',
+                 profile_appearance_json = '',
                  burned_at = ?1,
                  updated_at = ?1
              WHERE public_id = ?2",
@@ -1031,6 +1034,14 @@ pub async fn burn_account(
     })
     .to_string();
     state.ws_hub.disconnect_account(&public_id, Some(&notice));
+
+    let deleted_broadcast = json!({
+        "type": "account_deleted",
+        "publicId": public_id,
+        "deletedAt": now
+    })
+    .to_string();
+    state.ws_hub.broadcast_all(&deleted_broadcast);
 
     Ok(Json(json!({
         "status": "burned_forever"
@@ -1517,18 +1528,18 @@ pub async fn get_key_proof(
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
 
-    let row: Option<(String, i64, i64)> = state.db.with_conn(|conn| {
+    let row: Option<(String, String, i64, i64)> = state.db.with_conn(|conn| {
         conn.query_row(
-            "SELECT master_ed25519_hex, created_at, updated_at
+            "SELECT master_ed25519_hex, status, created_at, updated_at
              FROM accounts WHERE public_id = ?1",
             params![public_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()
         .map_err(Into::into)
     })?;
 
-    let (master_vk_hex, created_at, updated_at) =
+    let (master_vk_hex, status, created_at, updated_at) =
         row.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
 
     let now = now_unix();
@@ -1543,11 +1554,95 @@ pub async fn get_key_proof(
 
     Ok(Json(json!({
         "publicId": public_id,
+        "status": status,
         "masterVkHex": master_vk_hex.to_ascii_lowercase(),
         "keyVersion": 1,
         "createdAt": created_at,
         "updatedAt": updated_at,
         "verifiedAt": now,
         "proofHashHex": proof_hash
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetInactivityTtlRequest {
+    pub public_id: String,
+    #[serde(default)]
+    pub device_id_hex: String,
+    pub inactivity_ttl_secs: i64,
+    pub nonce: String,
+    pub ed25519_hex: String,
+    #[serde(default)]
+    pub mldsa_base64: String,
+}
+
+/// `POST /api/v1/account/inactivity-ttl`
+/// Persists the user's auto-delete inactivity period (`inactivity_ttl_secs`) on the server.
+pub async fn set_inactivity_ttl(
+    State(state): State<AppState>,
+    Json(req): Json<SetInactivityTtlRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let ttl_secs = req.inactivity_ttl_secs.clamp(86400 * 30, 86400 * 365 * 2);
+    let now = now_unix();
+
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Forbidden("account_burned".to_string()));
+    }
+
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "set_inactivity_ttl", now)?;
+
+    let device_id = normalize_hex_id(&req.device_id_hex);
+    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let extra = format!("{}:{}", actor_tag, ttl_secs);
+    let ed_hex = req.ed25519_hex.trim();
+    let ml_b64 = req.mldsa_base64.trim();
+
+    if !ml_b64.is_empty() {
+        let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+        verify_hybrid_auth_signature(
+            &master_vk,
+            "set_inactivity_ttl",
+            &public_id,
+            req.nonce.trim(),
+            &extra,
+            ed_hex,
+            ml_b64,
+        )?;
+    } else {
+        verify_device_ed25519_action(
+            &meta.master_ed25519_hex,
+            "set_inactivity_ttl",
+            &public_id,
+            req.nonce.trim(),
+            &extra,
+            ed_hex,
+        )?;
+    }
+
+    state.db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE accounts
+             SET inactivity_ttl_secs = ?1, last_active_at = ?2, updated_at = ?2
+             WHERE public_id = ?3",
+            params![ttl_secs, now, public_id],
+        )?;
+        Ok(())
+    })?;
+
+    Ok(Json(json!({
+        "status": "saved",
+        "publicId": public_id,
+        "inactivityTtlSecs": ttl_secs
     })))
 }

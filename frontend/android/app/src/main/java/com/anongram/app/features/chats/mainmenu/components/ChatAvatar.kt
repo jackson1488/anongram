@@ -17,6 +17,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,8 +47,17 @@ internal fun ChatAvatar(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ChatsMenuI18n.current
+    val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+    val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+        com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds
 
     Box(modifier = modifier) {
+        if (isPeerDeleted) {
+            com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
+                modifier = Modifier.size(46.dp)
+            )
+            return@Box
+        }
         Box(
             modifier = Modifier
                 .size(46.dp)

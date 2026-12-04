@@ -226,6 +226,49 @@ fun PrivacySecuritySettingsScreen(
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
 
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Отдельный блок «Статус прочтения» (взаимный, применяется ко всем)
+                PrivacySectionCard(header = null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                PrivacyPolicyStore.updateReadReceiptsEnabled(context, !policy.readReceiptsEnabled)
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.readStatusTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = policy.readReceiptsEnabled,
+                            onCheckedChange = {
+                                PrivacyPolicyStore.updateReadReceiptsEnabled(context, it)
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = scheme.onAccent,
+                                checkedTrackColor = scheme.accent,
+                                uncheckedThumbColor = scheme.textSecondary,
+                                uncheckedTrackColor = scheme.surface
+                            )
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = strings.readStatusSubtitle,
+                    color = scheme.textSecondary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+
                 Spacer(modifier = Modifier.height(18.dp))
 
                 // Блок автоудаления аккаунта
@@ -292,6 +335,48 @@ fun PrivacySecuritySettingsScreen(
                                 .clickable {
                                     PrivacyPolicyStore.updateInactivityMonths(context, months)
                                     showInactivityDialog = false
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            val vault = KeystoreVault(context)
+                                            val identity = vault.loadIdentity() ?: return@runCatching
+                                            val publicId = identity.publicId.trim().lowercase()
+                                            if (publicId.isBlank()) return@runCatching
+                                            val deviceIdHex = vault.loadDeviceIdHex()?.trim()?.lowercase().orEmpty()
+                                            val ttlSecs = months.toLong() * 30L * 86400L
+                                            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, "set_inactivity_ttl").getOrNull() ?: return@runCatching
+                                            val isMaster = vault.loadSeedPhrase() != null
+                                            val actorTag = if (isMaster || deviceIdHex.isBlank()) "master" else deviceIdHex
+                                            val payload = com.anongram.app.features.auth.data.crypto.KeyGenerator.buildAuthSigningMessage(
+                                                action = "set_inactivity_ttl",
+                                                publicId = publicId,
+                                                nonce = nonce,
+                                                extra = "$actorTag:$ttlSecs"
+                                            )
+                                            var edHex = ""
+                                            var mlB64 = ""
+                                            if (isMaster) {
+                                                val phrase = vault.loadSeedPhrase() ?: return@runCatching
+                                                val hybrid = com.anongram.app.features.auth.data.crypto.KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
+                                                edHex = hybrid.ed25519Hex
+                                                mlB64 = hybrid.mldsaBase64
+                                            } else {
+                                                val seedHex = vault.loadDeviceSeedHex() ?: return@runCatching
+                                                val bytes = com.anongram.app.features.auth.data.crypto.KeyGenerator.hexToBytes(seedHex)
+                                                edHex = com.anongram.app.features.auth.data.crypto.KeyGenerator.bytesToHex(
+                                                    com.anongram.app.features.auth.data.crypto.KeyGenerator.signEd25519(bytes, payload)
+                                                )
+                                            }
+                                            AuthRemoteApi.setInactivityTtl(
+                                                context = context,
+                                                publicId = publicId,
+                                                deviceIdHex = deviceIdHex,
+                                                inactivityTtlSecs = ttlSecs,
+                                                nonce = nonce,
+                                                ed25519Hex = edHex,
+                                                mldsaBase64 = mlB64
+                                            )
+                                        }
+                                    }
                                 }
                                 .padding(horizontal = 8.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically

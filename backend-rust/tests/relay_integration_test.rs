@@ -1523,4 +1523,88 @@ async fn test_avatar_realtime_ws_and_ephemeral_media_ack_delete() {
     .expect("timeout waiting profile_appearance_updated");
     assert_eq!(ws_app["publicId"], a_pid);
     assert_eq!(ws_app["profileAppearanceJson"], app_json);
+
+    // 3. Key proof endpoint must return exact 64-char masterVkHex and proofHashHex
+    let kp_resp = client
+        .get(format!("{}/api/v1/account/{}/key-proof", srv.base_url, a_pid))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(kp_resp.status().as_u16(), 200);
+    let kp_json: Value = kp_resp.json().await.unwrap();
+    assert_eq!(kp_json["publicId"], a_pid);
+    assert_eq!(kp_json["status"], "active");
+    assert_eq!(kp_json["masterVkHex"].as_str().unwrap().len(), 64);
+    assert_eq!(kp_json["proofHashHex"].as_str().unwrap().len(), 64);
+
+    // 4. Real WS typing & read_receipt relay from A -> B
+    let (mut a_sink, _a_source) = ws_connect_and_auth(
+        &srv.ws_url,
+        &a_pid,
+        &hex::encode(a_dev_id),
+        &a_dev_sk,
+        false,
+    )
+    .await;
+
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "typing",
+                "to": b_pid,
+                "isTyping": true,
+                "activity": "typing"
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let ws_typing: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "typing" {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting typing event");
+    assert_eq!(ws_typing["from"], a_pid);
+    assert_eq!(ws_typing["isTyping"], true);
+
+    a_sink
+        .send(WsMsg::Text(
+            json!({
+                "type": "read_receipt",
+                "to": b_pid,
+                "lastReadId": "msg_999"
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+
+    let ws_read: Value = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match b_source.next().await.unwrap().unwrap() {
+                WsMsg::Text(t) => {
+                    let v: Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "read_receipt" {
+                        return v;
+                    }
+                }
+                _ => continue,
+            }
+        }
+    })
+    .await
+    .expect("timeout waiting read_receipt event");
+    assert_eq!(ws_read["from"], a_pid);
+    assert_eq!(ws_read["lastReadId"], "msg_999");
 }

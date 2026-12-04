@@ -40,6 +40,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/account/:publicId/avatar", get(auth_accounts::get_account_avatar))
         .route("/api/v1/account/:publicId/key-proof", get(auth_accounts::get_key_proof))
+        .route("/api/v1/account/inactivity-ttl", post(auth_accounts::set_inactivity_ttl))
         .route("/api/v1/account/appearance", post(auth_accounts::set_account_appearance))
         // Ephemeral E2EE media relay
         .route(

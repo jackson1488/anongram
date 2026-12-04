@@ -93,6 +93,43 @@ object MultiDeviceChatSyncManager {
         }
     }
 
+    private val _peerTypingFlow = kotlinx.coroutines.flow.MutableSharedFlow<Triple<String, Boolean, String?>>(extraBufferCapacity = 32)
+    val peerTypingFlow: kotlinx.coroutines.flow.SharedFlow<Triple<String, Boolean, String?>> = _peerTypingFlow
+
+    private val _peerReadFlow = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 32)
+    val peerReadFlow: kotlinx.coroutines.flow.SharedFlow<Pair<String, String>> = _peerReadFlow
+
+    fun sendPeerTyping(targetPublicId: String, isTyping: Boolean, activity: String = "") {
+        val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        if (cleanId.isBlank() || cleanId == "0") return
+        val client = clientRef.get() ?: return
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "typing")
+                put("to", cleanId)
+                put("isTyping", isTyping)
+                if (activity.isNotBlank()) put("activity", activity)
+            }
+        )
+    }
+
+    fun sendPeerReadReceipt(targetPublicId: String, lastReadId: String) {
+        if (!com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
+            return
+        }
+        val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        if (cleanId.isBlank() || cleanId == "0") return
+        val client = clientRef.get() ?: return
+        client.enqueueJson(
+            JSONObject().apply {
+                put("type", "read_receipt")
+                put("to", cleanId)
+                put("lastReadId", lastReadId)
+                put("readAt", System.currentTimeMillis() / 1000L)
+            }
+        )
+    }
+
     fun stop() {
         clientRef.getAndSet(null)?.stop()
         cachedSiblings = emptyList()
@@ -547,6 +584,32 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
+        if (envelope.optString("type") == "account_deleted") {
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            if (pid.isNotBlank()) {
+                com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
+            }
+            return
+        }
+        if (envelope.optString("type") == "typing") {
+            val from = envelope.optString("from", "").trim().lowercase()
+            if (from.isNotBlank()) {
+                val isTyping = envelope.optBoolean("isTyping", true)
+                val activity = envelope.optString("activity", "").ifBlank { null }
+                _peerTypingFlow.tryEmit(Triple(from, isTyping, activity))
+            }
+            return
+        }
+        if (envelope.optString("type") == "read_receipt") {
+            val from = envelope.optString("from", "").trim().lowercase()
+            if (from.isNotBlank() &&
+                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
+            ) {
+                val lastReadId = envelope.optString("lastReadId", "")
+                _peerReadFlow.tryEmit(from to lastReadId)
+            }
+            return
+        }
         if (envelope.optString("type") == "profile_appearance_updated") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             if (pid.isBlank()) return

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Search
@@ -132,6 +133,9 @@ fun ContactsScreen(
                 it.fingerprint.lowercase().contains(q)
         }
     }
+
+    var longPressedContact by remember { mutableStateOf<Contact?>(null) }
+    var activeP2pContact by remember { mutableStateOf<Contact?>(null) }
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -357,7 +361,8 @@ fun ContactsScreen(
                 items(filteredLocalContacts, key = { it.id }) { contact ->
                     ContactListItem(
                         contact = contact,
-                        onClick = { onContactClick(contact) }
+                        onClick = { onContactClick(contact) },
+                        onLongClick = { longPressedContact = contact }
                     )
                 }
             }
@@ -438,5 +443,69 @@ fun ContactsScreen(
                 )
             }
         }
+        AnimatedVisibility(
+            visible = activeP2pContact != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.zIndex(40f)
+        ) {
+            activeP2pContact?.let { contact ->
+                com.anongram.app.features.chats.direct.p2p.ui.DirectP2pOverlayScreen(
+                    peerPublicId = contact.publicIdHex.ifBlank { contact.id },
+                    peerName = contact.name,
+                    onClose = { activeP2pContact = null }
+                )
+            }
+        }
+    }
+
+    longPressedContact?.let { contact ->
+        val p2pStrings = com.anongram.app.features.chats.direct.p2p.i18n.DirectP2pI18n.current
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { longPressedContact = null },
+            containerColor = scheme.surface,
+            title = {
+                Text(
+                    text = contact.name,
+                    color = scheme.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(scheme.card)
+                            .clickable {
+                                longPressedContact = null
+                                activeP2pContact = contact
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WifiTethering,
+                            contentDescription = null,
+                            tint = scheme.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = p2pStrings.menuStartP2p,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { longPressedContact = null }) {
+                    Text(p2pStrings.close, color = scheme.accent)
+                }
+            }
+        )
     }
 }

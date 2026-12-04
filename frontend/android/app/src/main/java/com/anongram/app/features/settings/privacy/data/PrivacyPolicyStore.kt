@@ -33,6 +33,7 @@ data class PrivacyRuleConfig(
 data class PrivacyPolicyState(
     val rules: Map<PrivacyRuleKey, PrivacyRuleConfig> = defaultRules(),
     val hideReadTime: Boolean = false,
+    val readReceiptsEnabled: Boolean = true,
     val callsP2pAudience: PrivacyAudience = PrivacyAudience.CONTACTS,
     val inactivityMonths: Int = 12
 ) {
@@ -64,6 +65,7 @@ object PrivacyPolicyStore {
 
     private const val PREFS_NAME = "anongram_privacy_policy"
     private const val KEY_HIDE_READ_TIME = "hide_read_time"
+    private const val KEY_READ_RECEIPTS = "read_receipts_enabled"
     private const val KEY_CALLS_P2P = "calls_p2p"
     private const val KEY_INACTIVITY_MONTHS = "inactivity_months"
 
@@ -90,6 +92,7 @@ object PrivacyPolicyStore {
             val defaults = PrivacyPolicyState.defaultRules()
             val merged = LinkedHashMap<PrivacyRuleKey, PrivacyRuleConfig>()
             var hideRead = prefs.getBoolean(KEY_HIDE_READ_TIME, false)
+            val readReceipts = prefs.getBoolean(KEY_READ_RECEIPTS, true)
             var callsP2p = parseAudience(prefs.getString(KEY_CALLS_P2P, null), PrivacyAudience.CONTACTS)
             val inactivity = prefs.getInt(KEY_INACTIVITY_MONTHS, 12).coerceIn(1, 24)
 
@@ -121,6 +124,7 @@ object PrivacyPolicyStore {
             _state.value = PrivacyPolicyState(
                 rules = merged,
                 hideReadTime = hideRead,
+                readReceiptsEnabled = readReceipts,
                 callsP2pAudience = callsP2p,
                 inactivityMonths = inactivity
             )
@@ -166,6 +170,15 @@ object PrivacyPolicyStore {
             putString(KEY_CALLS_P2P, newCallsP2p.name)
             apply()
         }
+    }
+
+    fun updateReadReceiptsEnabled(context: Context, enabled: Boolean) {
+        _state.value = _state.value.copy(readReceiptsEnabled = enabled)
+        PrivacyDbDao.upsertRule("read_receipts_enabled", enabled.toString(), "{}")
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_READ_RECEIPTS, enabled)
+            .apply()
     }
 
     fun updateInactivityMonths(context: Context, months: Int) {

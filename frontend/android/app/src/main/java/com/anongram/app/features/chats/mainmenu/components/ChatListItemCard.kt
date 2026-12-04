@@ -271,13 +271,22 @@ internal fun ChatListItemCard(
                             )
                             Spacer(modifier = Modifier.width(5.dp))
                         }
+                        val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+                        val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+                            com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds
+                        val displayTitle = if (isPeerDeleted) {
+                            com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
+                        } else {
+                            session.title
+                        }
                         Text(
-                            text = session.title,
+                            text = displayTitle,
                             fontWeight = FontWeight.Bold,
-                            color = scheme.textPrimary,
+                            color = if (isPeerDeleted) scheme.textSecondary else scheme.textPrimary,
                             fontSize = 14.5.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (session.id.startsWith("p2p_", ignoreCase = true)) {
                             Spacer(modifier = Modifier.width(6.dp))
