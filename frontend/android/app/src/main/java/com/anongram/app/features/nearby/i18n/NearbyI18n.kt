@@ -46,7 +46,24 @@ data class NearbyStrings(
     val privacyLocalBadgeVisible: String,
     val peerReadyToAdd: String,
     val connectAndAddButton: String,
-    val anonLabel: String
+    val anonLabel: String,
+    val addByNearbyAction: String,
+    val addByNearbySubtitle: String,
+    val addByQrScanAction: String,
+    val addByQrScanSubtitle: String,
+    val permGateTitle: String,
+    val permGateSubtitle: String,
+    val permGateAllowButton: String,
+    val permGateEnableBtButton: String,
+    val permGateNotNowButton: String,
+    val btQrButton: String,
+    val btQrScanButton: String,
+    val btQrSheetTitle: String,
+    val btQrSheetSubtitle: String,
+    val btQrConnectingStatus: String,
+    val btQrFallbackOfflineNotice: String,
+    val activeRadarStatusSearching: String,
+    val activeRadarStatusReceiving: String
 )
 
 object NearbyI18n {
@@ -89,7 +106,24 @@ object NearbyI18n {
         privacyLocalBadgeVisible = "Приватность локально: профиль виден по настройкам",
         peerReadyToAdd = "Рядом • готов к обмену ключами",
         connectAndAddButton = "Добавить по волне",
-        anonLabel = "Анон"
+        anonLabel = "Анон",
+        addByNearbyAction = "Люди рядом",
+        addByNearbySubtitle = "Локальный обмен по Bluetooth и Wi-Fi без интернета",
+        addByQrScanAction = "Сканировать QR-код",
+        addByQrScanSubtitle = "Камера или оффлайн-QR из галереи",
+        permGateTitle = "Доступ к Wi-Fi и Bluetooth",
+        permGateSubtitle = "Сугубо локальный обмен контактами без интернета: разрешите доступ к Wi-Fi, Bluetooth и устройствам рядом.",
+        permGateAllowButton = "Разрешить доступ",
+        permGateEnableBtButton = "Включить Bluetooth",
+        permGateNotNowButton = "Закрыть",
+        btQrButton = "QR для Bluetooth",
+        btQrScanButton = "Скан BT-QR",
+        btQrSheetTitle = "Bluetooth-Connect QR",
+        btQrSheetSubtitle = "Второе устройство отсканирует код и подключится по Bluetooth (или откроет оффлайн-карточку, если Bluetooth отклонён).",
+        btQrConnectingStatus = "Подключение по Bluetooth…",
+        btQrFallbackOfflineNotice = "Bluetooth отклонён или недоступен — открыт обычный оффлайн-контакт",
+        activeRadarStatusSearching = "Поиск локально • Bluetooth + Wi-Fi",
+        activeRadarStatusReceiving = "Устройство рядом • нажмите для обмена"
     )
 
     val en = NearbyStrings(
@@ -131,7 +165,24 @@ object NearbyI18n {
         privacyLocalBadgeVisible = "Local privacy: sharing per your rules",
         peerReadyToAdd = "Nearby • ready to exchange keys",
         connectAndAddButton = "Add via Wave",
-        anonLabel = "Anon"
+        anonLabel = "Anon",
+        addByNearbyAction = "People Nearby",
+        addByNearbySubtitle = "Local Bluetooth & Wi-Fi exchange without internet",
+        addByQrScanAction = "Scan QR Code",
+        addByQrScanSubtitle = "Camera or offline QR from gallery",
+        permGateTitle = "Wi-Fi & Bluetooth Access",
+        permGateSubtitle = "Purely local offline contact exchange without internet: grant access to Wi-Fi, Bluetooth & nearby devices.",
+        permGateAllowButton = "Grant Access",
+        permGateEnableBtButton = "Turn On Bluetooth",
+        permGateNotNowButton = "Close",
+        btQrButton = "Bluetooth QR",
+        btQrScanButton = "Scan BT-QR",
+        btQrSheetTitle = "Bluetooth-Connect QR",
+        btQrSheetSubtitle = "The other phone scans to connect via Bluetooth (or opens the regular offline contact card if declined).",
+        btQrConnectingStatus = "Connecting via Bluetooth…",
+        btQrFallbackOfflineNotice = "Bluetooth declined or unavailable — showing offline contact",
+        activeRadarStatusSearching = "Local search active • Bluetooth + Wi-Fi",
+        activeRadarStatusReceiving = "Device nearby • tap to exchange"
     )
 
     val current: NearbyStrings

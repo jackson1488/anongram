@@ -319,8 +319,9 @@ fun ContactsScreen(
                 if (!isSearchExpanded) {
                     item(key = "add_contact") {
                         AddContactCard(
-                            onOpenSearch = { isSearchExpanded = true },
-                            onOpenExchange = { exchangeInitialTab = ContactExchangeTab.NEARBY }
+                            onOpenNearby = { exchangeInitialTab = ContactExchangeTab.NEARBY },
+                            onOpenQrScanner = { exchangeInitialTab = ContactExchangeTab.SCANNER },
+                            onOpenSearch = { isSearchExpanded = true }
                         )
                     }
                 }

@@ -34,12 +34,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -105,6 +107,13 @@ class BleNearbyTransport(
         localPacket = packet
     }
 
+    fun currentBeaconCode(): String = localBeacon
+
+    fun getLocalBtMacHint(): String? = runCatching {
+        val raw = adapter?.address?.trim().orEmpty()
+        if (raw.isNotBlank() && raw != "02:00:00:00:00:00" && BluetoothAdapter.checkBluetoothAddress(raw)) raw else null
+    }.getOrNull()
+
     fun refreshAdapterState() {
         _isBluetoothEnabled.value = adapter?.isEnabled == true
     }
@@ -120,9 +129,7 @@ class BleNearbyTransport(
         startGattServer()
         val advStarted = startAdvertising(bt)
         _isBleAdvertisingSupported.value = advStarted
-        if (!advStarted) {
-            startRfcommFallback(bt)
-        }
+        startRfcommFallback(bt)
         startScanning(bt)
         return true
     }
@@ -501,6 +508,72 @@ class BleNearbyTransport(
 
     suspend fun connectAndExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> =
         runGattSession(peer, isPeekOnly = false)
+
+    /**
+     * Прямое подключение по Bluetooth (BLE GATT по beaconCode или Classic RFCOMM по MAC-подсказке из QR).
+     * Если Bluetooth отклонён/недоступен или устройство не найдено — возвращает failure, чтобы вызывающий код
+     * откатился на обычную оффлайн-карточку контакта без Bluetooth.
+     */
+    suspend fun connectByBeaconOrMac(
+        beaconCode: String,
+        btMac: String? = null
+    ): Result<NearbyContactPacket> {
+        val bt = adapter
+        if (bt == null || !bt.isEnabled || !PermissionUtils.hasNearbyBluetoothPermissions(appContext)) {
+            return Result.failure(IllegalStateException("Bluetooth unavailable or declined"))
+        }
+        if (!started.get()) {
+            start()
+        }
+        val cleanBeacon = beaconCode.trim().uppercase()
+        val cleanMac = btMac?.trim()?.takeIf {
+            it.isNotBlank() && it != "02:00:00:00:00:00" && BluetoothAdapter.checkBluetoothAddress(it)
+        }
+
+        var matched: NearbyDiscoveredPeer? = null
+        val deadline = System.currentTimeMillis() + 2_800L
+        while (System.currentTimeMillis() < deadline) {
+            matched = peersMap.values.firstOrNull { peer ->
+                (cleanBeacon.isNotBlank() && peer.beaconCode.equals(cleanBeacon, ignoreCase = true)) ||
+                    (!cleanMac.isNullOrBlank() && peer.bleAddress.equals(cleanMac, ignoreCase = true))
+            }
+            if (matched != null) break
+            delay(200L)
+        }
+
+        if (matched != null) {
+            val gattRes = runGattSession(matched, isPeekOnly = false)
+            if (gattRes.isSuccess) return gattRes
+        }
+
+        if (!cleanMac.isNullOrBlank()) {
+            val rfcommRes = connectViaRfcomm(bt, cleanMac)
+            if (rfcommRes.isSuccess) return rfcommRes
+        }
+        return Result.failure(IllegalStateException("Bluetooth QR peer not reachable"))
+    }
+
+    private suspend fun connectViaRfcomm(
+        bt: BluetoothAdapter,
+        mac: String
+    ): Result<NearbyContactPacket> = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(5_000L) {
+            runCatching {
+                val device = bt.getRemoteDevice(mac)
+                val sock = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID)
+                sock.use { s ->
+                    s.connect()
+                    val writer = BufferedWriter(OutputStreamWriter(s.outputStream, Charsets.UTF_8))
+                    writer.write(localPacket.toJsonLine())
+                    writer.write("\n")
+                    writer.flush()
+                    val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
+                    val line = reader.readLine() ?: error("Empty RFCOMM response")
+                    NearbyContactPacket.parseJsonOrNull(line) ?: error("Invalid RFCOMM contact packet")
+                }
+            }
+        } ?: Result.failure(IllegalStateException("RFCOMM timeout"))
+    }
 
     private suspend fun runGattSession(
         peer: NearbyDiscoveredPeer,

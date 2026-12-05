@@ -178,6 +178,8 @@ class MainActivity : FragmentActivity() {
                         is AuthState.Authenticated -> {
                             val lang by LanguageSettingsStore.language.collectAsState()
                             val isRu = lang == AppLanguage.RU
+                            val devState by com.anongram.app.features.settings.dev.data.DevModeStore.state.collectAsState()
+                            val devPasscodeSuppressed = devState.enabled && devState.passcodeRemovedInDev
                             val activeAccountScopeId by com.anongram.app.features.auth.data.MultiAccountStore
                                 .activeAccountId.collectAsState()
                             val secPrefs = remember {
@@ -359,7 +361,7 @@ class MainActivity : FragmentActivity() {
 
                                 // Нижняя карточка-напоминание при каждом входе, если код-пароль ещё не задан
                                 AnimatedVisibility(
-                                    visible = !passcodeEnabled && showEnablePrompt && !isCreatingPasscode,
+                                    visible = !passcodeEnabled && showEnablePrompt && !isCreatingPasscode && !devPasscodeSuppressed,
                                     enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                                     exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                                     modifier = Modifier
@@ -439,7 +441,7 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
 
-                                if (passcodeEnabled && !isUnlocked) {
+                                if (passcodeEnabled && !isUnlocked && !devPasscodeSuppressed) {
                                     PasscodeLockOverlay(
                                         mode = PasscodeScreenMode.UNLOCK,
                                         allowBack = false,

@@ -1,8 +1,16 @@
 package com.anongram.app.features.nearby.ui
 
 import android.bluetooth.BluetoothAdapter
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,11 +31,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -51,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -65,9 +76,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
-import com.anongram.app.core.permissions.AppPermissionDomain
 import com.anongram.app.core.permissions.PermissionUtils
-import com.anongram.app.core.permissions.rememberPermissionGateController
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
@@ -83,12 +92,17 @@ import com.anongram.app.features.profile.avatar.AnonPeerAvatarContent
 import com.anongram.app.features.profile.avatar.ProfileAvatar
 import com.anongram.app.features.profile.avatar.ProfileAvatarStore
 import com.anongram.app.features.profile.avatar.ProfileAvatarView
+import com.anongram.app.features.qr.domain.QrScanPayload
+import com.anongram.app.features.qr.domain.ResolvedQrTarget
 import com.anongram.app.features.qr.domain.UniversalQrRouter
 import com.anongram.app.features.qr.domain.VerifiedContactProfile
 import com.anongram.app.features.settings.privacy.data.PrivacyAudience
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
+import com.anongram.app.features.settings.qr.ui.QrCameraScannerScreen
+import com.anongram.app.features.settings.qr.ui.components.QrCodeCard
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
@@ -118,9 +132,16 @@ fun NearbyExchangePanel(
     val appLang by LanguageSettingsStore.language.collectAsState()
     val isRu = appLang == AppLanguage.RU
     val scope = rememberCoroutineScope()
-    val gate = rememberPermissionGateController()
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
+    var permRequestedCount by remember { mutableIntStateOf(0) }
+    var hasLocalPerms by remember { mutableStateOf(PermissionUtils.hasNearbyBluetoothPermissions(context)) }
+    val nearbyPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        permRequestedCount++
+        hasLocalPerms = PermissionUtils.hasNearbyBluetoothPermissions(context)
+    }
 
     val privacyState by PrivacyPolicyStore.state.collectAsState()
     val ownAvatar by ProfileAvatarStore.avatar.collectAsState()
@@ -140,13 +161,14 @@ fun NearbyExchangePanel(
     }
 
     var isScanningActive by remember { mutableStateOf(true) }
-    var waveDirection by remember { mutableStateOf(NearbyWaveDirection.OUTGOING) }
-    var secondsLeft by remember { mutableIntStateOf(180) }
     var isConnecting by remember { mutableStateOf(false) }
+    var isBtQrConnecting by remember { mutableStateOf(false) }
+    var showBtQrSheet by remember { mutableStateOf(false) }
+    var showBtQrScanner by remember { mutableStateOf(false) }
     var burstCount by remember { mutableIntStateOf(0) }
     var selectedPeerId by remember { mutableStateOf<String?>(null) }
     var pendingVerification by remember { mutableStateOf<PendingNearbyVerification?>(null) }
-    var hasBlePerm by remember { mutableStateOf(PermissionUtils.hasNearbyBluetoothPermissions(context)) }
+    var allowWifiOnlyBypass by remember { mutableStateOf(false) }
 
     val wifiTransport = remember {
         WifiLanNearbyTransport(
@@ -188,23 +210,14 @@ fun NearbyExchangePanel(
     val wifiPeers by wifiTransport.peers.collectAsState()
     val blePeers by bleTransport.peers.collectAsState()
     val isBtEnabled by bleTransport.isBluetoothEnabled.collectAsState()
+    val needsPermGate = !hasLocalPerms || (!isBtEnabled && !allowWifiOnlyBypass)
 
-    // Автозапрос разрешения Bluetooth при открытии экрана (чтобы оба телефона дали доступ)
-    LaunchedEffect(Unit) {
-        if (!hasBlePerm) {
-            gate.require(AppPermissionDomain.NEARBY_BLUETOOTH) {
-                hasBlePerm = true
-                if (isScanningActive) bleTransport.start()
-            }
-        }
-    }
-
-    DisposableEffect(lifecycleOwner, isScanningActive) {
+    DisposableEffect(lifecycleOwner, isScanningActive, needsPermGate) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasBlePerm = PermissionUtils.hasNearbyBluetoothPermissions(context)
+                hasLocalPerms = PermissionUtils.hasNearbyBluetoothPermissions(context)
                 bleTransport.refreshAdapterState()
-                if (hasBlePerm && isScanningActive) {
+                if (hasLocalPerms && isScanningActive && (!needsPermGate || isBtEnabled)) {
                     bleTransport.start()
                 }
             }
@@ -213,10 +226,11 @@ fun NearbyExchangePanel(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(isScanningActive, hasBlePerm) {
-        if (isScanningActive) {
+    // Непрерывный активный поиск (без 180-секундного таймера) после выдачи локальных прав
+    LaunchedEffect(isScanningActive, hasLocalPerms, isBtEnabled, needsPermGate) {
+        if (isScanningActive && !needsPermGate) {
             wifiTransport.start()
-            if (hasBlePerm) bleTransport.start()
+            if (hasLocalPerms && isBtEnabled) bleTransport.start()
         } else {
             wifiTransport.stop()
             bleTransport.stop()
@@ -227,16 +241,6 @@ fun NearbyExchangePanel(
         onDispose {
             wifiTransport.stop()
             bleTransport.stop()
-        }
-    }
-
-    LaunchedEffect(isScanningActive) {
-        while (isScanningActive && secondsLeft > 0) {
-            delay(1_000L)
-            secondsLeft--
-        }
-        if (secondsLeft <= 0) {
-            isScanningActive = false
         }
     }
 
@@ -278,16 +282,40 @@ fun NearbyExchangePanel(
     }
 
     val selectedPeer = mergedPeers.firstOrNull { it.id == selectedPeerId }
+    // Авто-направление волны: поиск -> ОТ центра, обнаружен пир или обмен -> К центру
+    val waveDirection = if (mergedPeers.isNotEmpty() || isConnecting) {
+        NearbyWaveDirection.INCOMING
+    } else {
+        NearbyWaveDirection.OUTGOING
+    }
 
     fun triggerExchange(peer: NearbyDiscoveredPeer) {
         if (isConnecting) return
         isConnecting = true
         burstCount++
         scope.launch {
-            val res = if (peer.transport == NearbyTransportKind.BLUETOOTH) {
+            val primaryRes = if (peer.transport == NearbyTransportKind.BLUETOOTH) {
                 bleTransport.connectAndExchange(peer)
             } else {
                 wifiTransport.connectAndExchange(peer)
+            }
+            val res = if (primaryRes.isFailure) {
+                val altPeer = if (peer.transport == NearbyTransportKind.WIFI) {
+                    blePeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }
+                } else {
+                    wifiPeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }
+                }
+                if (altPeer != null) {
+                    if (altPeer.transport == NearbyTransportKind.BLUETOOTH) {
+                        bleTransport.connectAndExchange(altPeer)
+                    } else {
+                        wifiTransport.connectAndExchange(altPeer)
+                    }
+                } else {
+                    primaryRes
+                }
+            } else {
+                primaryRes
             }
             isConnecting = false
             res.onSuccess { remote ->
@@ -300,6 +328,56 @@ fun NearbyExchangePanel(
                 pendingVerification = PendingNearbyVerification(peer, remote, sas)
             }.onFailure { err ->
                 Toast.makeText(context, err.localizedMessage ?: "Connection failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun handleBtQrScanned(rawQr: String) {
+        showBtQrScanner = false
+        if (isBtQrConnecting) return
+        scope.launch {
+            val parsed = UniversalQrRouter.parse(rawQr)
+            if (parsed is QrScanPayload.NearbyBtOffer) {
+                val canTryBt = PermissionUtils.hasNearbyBluetoothPermissions(context) &&
+                    bleTransport.isBluetoothEnabled.value
+                if (canTryBt) {
+                    isBtQrConnecting = true
+                    val btRes = bleTransport.connectByBeaconOrMac(
+                        beaconCode = parsed.beaconCode,
+                        btMac = parsed.btMac.takeIf { it.isNotBlank() }
+                    )
+                    isBtQrConnecting = false
+                    val remotePacket = btRes.getOrNull()
+                    if (remotePacket != null) {
+                        val btPeer = NearbyDiscoveredPeer(
+                            id = "ble_qr_${parsed.beaconCode}",
+                            beaconCode = parsed.beaconCode,
+                            label = remotePacket.displayName.ifBlank { "Bluetooth • ${parsed.beaconCode}" },
+                            transport = NearbyTransportKind.BLUETOOTH,
+                            bleAddress = parsed.btMac.takeIf { it.isNotBlank() },
+                            previewName = remotePacket.displayName.takeIf { it.isNotBlank() },
+                            previewHandle = remotePacket.handle,
+                            previewAvatarSpec = remotePacket.avatarSpec,
+                            previewBio = remotePacket.bio,
+                            previewPkHex = remotePacket.pkHex
+                        )
+                        val sas = NearbyContactPacket.computeSasCode(
+                            localNonce = localPacket.sessionNonce,
+                            localPkHex = localPacket.pkHex,
+                            remoteNonce = remotePacket.sessionNonce,
+                            remotePkHex = remotePacket.pkHex
+                        )
+                        pendingVerification = PendingNearbyVerification(btPeer, remotePacket, sas)
+                        return@launch
+                    }
+                }
+                Toast.makeText(context, strings.btQrFallbackOfflineNotice, Toast.LENGTH_SHORT).show()
+            }
+
+            when (val resolved = UniversalQrRouter.verifyAndResolve(context, rawQr)) {
+                is ResolvedQrTarget.ContactProfile -> onContactConfirmed(resolved.profile)
+                is ResolvedQrTarget.Error -> Toast.makeText(context, resolved.message, Toast.LENGTH_LONG).show()
+                else -> Unit
             }
         }
     }
@@ -379,7 +457,6 @@ fun NearbyExchangePanel(
                 .border(2.dp, scheme.onAccent.copy(alpha = 0.85f), CircleShape)
                 .clickable {
                     isScanningActive = !isScanningActive
-                    if (isScanningActive && secondsLeft <= 0) secondsLeft = 180
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -417,7 +494,7 @@ fun NearbyExchangePanel(
                     .padding(horizontal = 11.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = if (isScanningActive) "${strings.youVisibleLabel} (${secondsLeft}s)" else strings.youHiddenLabel,
+                    text = if (isScanningActive && !needsPermGate) strings.youVisibleLabel else strings.youHiddenLabel,
                     color = scheme.textPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -509,7 +586,7 @@ fun NearbyExchangePanel(
             }
         }
 
-        // 4. Верхняя парящая шапка (Назад + QR Сканер фолбэк + Статус BLE)
+        // 4. Верхняя парящая шапка (прозрачная кнопка X слева + статус локального радара справа)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -518,92 +595,51 @@ fun NearbyExchangePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(Color.Transparent)
+                    .border(0.9.dp, scheme.islandBorder.copy(alpha = 0.65f), CircleShape)
+                    .clickable(enabled = onClose != null) { onClose?.invoke() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = if (isRu) "Закрыть" else "Close",
+                    tint = scheme.textPrimary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+
+            Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(scheme.card.copy(alpha = 0.74f))
-                    .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(999.dp))
-                    .clickable(enabled = onClose != null) { onClose?.invoke() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (onClose != null) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = null,
-                        tint = scheme.textPrimary,
-                        modifier = Modifier.size(16.dp)
+                    .background(
+                        if (isScanningActive && !needsPermGate) scheme.accent.copy(alpha = 0.16f)
+                        else scheme.card.copy(alpha = 0.52f)
                     )
-                }
+                    .border(
+                        0.8.dp,
+                        if (isScanningActive && !needsPermGate) scheme.accent.copy(alpha = 0.50f) else scheme.islandBorder,
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable(enabled = !needsPermGate) {
+                        isScanningActive = !isScanningActive
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
                 Text(
-                    text = strings.waveHeaderTitle,
-                    color = scheme.textPrimary,
-                    fontSize = 13.sp,
+                    text = if (isScanningActive && !needsPermGate) strings.bleStatusScanning else strings.bleStatusPaused,
+                    color = if (isScanningActive && !needsPermGate) scheme.accent else scheme.textSecondary,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
             }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (onOpenQrScanner != null) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(scheme.card.copy(alpha = 0.74f))
-                            .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(999.dp))
-                            .clickable(onClick = onOpenQrScanner)
-                            .padding(horizontal = 11.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.QrCodeScanner,
-                            contentDescription = strings.qrFallbackButton,
-                            tint = scheme.accent,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = strings.qrFallbackButton,
-                            color = scheme.textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (isScanningActive) scheme.accent.copy(alpha = 0.18f) else scheme.card.copy(alpha = 0.74f)
-                        )
-                        .border(
-                            0.8.dp,
-                            if (isScanningActive) scheme.accent.copy(alpha = 0.55f) else scheme.islandBorder,
-                            RoundedCornerShape(999.dp)
-                        )
-                        .clickable {
-                            isScanningActive = !isScanningActive
-                            if (isScanningActive && secondsLeft <= 0) secondsLeft = 180
-                        }
-                        .padding(horizontal = 11.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = if (isScanningActive) strings.bleStatusScanning else strings.bleStatusPaused,
-                        color = if (isScanningActive) scheme.accent else scheme.textSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
         }
 
-        // 5. Нижняя стеклянная карточка управления, приватности и быстрого обмена / QR-фолбэка
+        // 5. Минималистичная нижняя карточка обмена (без ручного переключателя волн и лишнего текста)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -611,104 +647,33 @@ fun NearbyExchangePanel(
                 .safeNavigationBarPadding()
                 .padding(horizontal = 14.dp, vertical = 12.dp)
                 .clip(RoundedCornerShape(26.dp))
-                .background(scheme.card.copy(alpha = 0.86f))
+                .background(scheme.card.copy(alpha = 0.84f))
                 .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Выбор направления волны (Поиск / Приём / Дуплекс)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf(
-                    NearbyWaveDirection.OUTGOING to strings.waveOutLabel,
-                    NearbyWaveDirection.INCOMING to strings.waveInLabel,
-                    NearbyWaveDirection.DUPLEX to strings.waveDuplexLabel
-                ).forEach { (dir, label) ->
-                    val active = waveDirection == dir
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(if (active) scheme.accent.copy(alpha = 0.18f) else scheme.surface.copy(alpha = 0.65f))
-                            .border(
-                                0.8.dp,
-                                if (active) scheme.accent else scheme.islandBorder,
-                                RoundedCornerShape(20.dp)
-                            )
-                            .clickable { waveDirection = dir }
-                            .padding(vertical = 7.dp, horizontal = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            color = if (active) scheme.accent else scheme.textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // Баннер доступа Bluetooth (если ещё не разрешён или выключен)
-            if (!hasBlePerm || !isBtEnabled) {
+            if (isBtQrConnecting) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(scheme.accent.copy(alpha = 0.12f))
-                        .border(0.8.dp, scheme.accent.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Bluetooth,
-                        contentDescription = null,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(19.dp)
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = scheme.accent
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = strings.bluetoothOffBanner,
-                        color = scheme.textPrimary,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
-                        modifier = Modifier.weight(1f)
+                        text = strings.btQrConnectingStatus,
+                        color = scheme.accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(scheme.accent)
-                            .clickable {
-                                if (!hasBlePerm) {
-                                    gate.require(AppPermissionDomain.NEARBY_BLUETOOTH) {
-                                        hasBlePerm = true
-                                        if (isScanningActive) bleTransport.start()
-                                    }
-                                } else if (!isBtEnabled) {
-                                    runCatching {
-                                        context.startActivity(
-                                            Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = strings.enableBluetoothPermBtn,
-                            color = scheme.onAccent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                 }
             }
 
-            // Выбранный собеседник или подсказка + фолбэк на QR
+            // Выбранный собеседник или статус поиска + Bluetooth-QR фолбэк
             if (selectedPeer != null) {
                 val selName = selectedPeer.effectiveDisplayName(isRu)
                 val selDist = estimateDistanceLabel(selectedPeer, isRu)
@@ -796,25 +761,23 @@ fun NearbyExchangePanel(
                             Text(strings.connectAndAddButton, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                    if (onOpenMyQr != null) {
-                        OutlinedButton(
-                            onClick = onOpenMyQr,
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(0.9.dp, scheme.islandBorder),
-                            modifier = Modifier.height(42.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.QrCode2,
-                                contentDescription = strings.myOfflineQrButton,
-                                tint = scheme.textPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
+                    OutlinedButton(
+                        onClick = { showBtQrSheet = true },
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(0.9.dp, scheme.islandBorder),
+                        modifier = Modifier.height(42.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCode2,
+                            contentDescription = strings.btQrButton,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             } else {
                 Text(
-                    text = strings.noPeersYet,
+                    text = if (mergedPeers.isEmpty()) strings.activeRadarStatusSearching else strings.activeRadarStatusReceiving,
                     color = scheme.textSecondary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
@@ -825,36 +788,32 @@ fun NearbyExchangePanel(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (onOpenQrScanner != null) {
-                        Button(
-                            onClick = onOpenQrScanner,
-                            shape = RoundedCornerShape(22.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = scheme.accent,
-                                contentColor = scheme.onAccent
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                        ) {
-                            Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.qrFallbackButton, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
+                    OutlinedButton(
+                        onClick = { showBtQrSheet = true },
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(0.9.dp, scheme.islandBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.btQrButton, color = scheme.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
-                    if (onOpenMyQr != null) {
-                        OutlinedButton(
-                            onClick = onOpenMyQr,
-                            shape = RoundedCornerShape(22.dp),
-                            border = BorderStroke(0.9.dp, scheme.islandBorder),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                        ) {
-                            Icon(Icons.Outlined.QrCode2, contentDescription = null, tint = scheme.textPrimary, modifier = Modifier.size(17.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.myOfflineQrButton, color = scheme.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        }
+                    Button(
+                        onClick = { showBtQrScanner = true },
+                        shape = RoundedCornerShape(22.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = scheme.accent,
+                            contentColor = scheme.onAccent
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.btQrScanButton, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
@@ -880,6 +839,236 @@ fun NearbyExchangePanel(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        // 5.5 Пре-входной нижний запрос локальных разрешений Wi-Fi / Bluetooth до старта радара
+        AnimatedVisibility(
+            visible = needsPermGate,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.background.copy(alpha = 0.56f))
+                    .clickable(enabled = false) {},
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .safeNavigationBarPadding()
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(scheme.card)
+                        .border(1.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(scheme.accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (!hasLocalPerms) Icons.Outlined.Wifi else Icons.Outlined.Bluetooth,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = strings.permGateTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = strings.permGateSubtitle,
+                        color = scheme.textSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                if (hasLocalPerms && !isBtEnabled) {
+                                    allowWifiOnlyBypass = true
+                                } else {
+                                    onClose?.invoke()
+                                }
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(0.9.dp, scheme.islandBorder),
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .height(46.dp)
+                        ) {
+                            Text(
+                                text = if (hasLocalPerms && !isBtEnabled) strings.filterWifi else strings.permGateNotNowButton,
+                                color = scheme.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                if (!hasLocalPerms) {
+                                    if (permRequestedCount >= 2 && !PermissionUtils.hasNearbyBluetoothPermissions(context)) {
+                                        PermissionUtils.openAppSettings(context)
+                                    } else {
+                                        nearbyPermLauncher.launch(PermissionUtils.getNearbyBluetoothPermissions())
+                                    }
+                                } else if (!isBtEnabled) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.accent,
+                                contentColor = scheme.onAccent
+                            ),
+                            modifier = Modifier
+                                .weight(0.58f)
+                                .height(46.dp)
+                        ) {
+                            Text(
+                                text = if (!hasLocalPerms) strings.permGateAllowButton else strings.permGateEnableBtButton,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5.6 Оффлайн Bluetooth-Connect QR модалка внутри экрана «Рядом»
+        if (showBtQrSheet) {
+            var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
+            LaunchedEffect(Unit) {
+                while (isActive) {
+                    delay(1_000L)
+                    val next = System.currentTimeMillis() / 10_000L
+                    if (next != rotSlot) rotSlot = next
+                }
+            }
+            val seedHex = remember { vault.loadDeviceSeedHex() }
+            val btQrPayload = remember(rotSlot, localPacket, identity, wifiPeers, blePeers) {
+                UniversalQrRouter.buildNearbyBtQrPayload(
+                    publicKeyHex = localPacket.pkHex,
+                    beaconCode = bleTransport.currentBeaconCode(),
+                    btMacHint = bleTransport.getLocalBtMacHint(),
+                    wifiIp4 = wifiTransport.getLocalIpv4(),
+                    wifiPort = wifiTransport.getLocalTcpPort(),
+                    handle = localPacket.handle,
+                    slot10s = rotSlot,
+                    avatarSpec = localPacket.avatarSpec,
+                    displayName = localPacket.displayName,
+                    masterVkHex = identity?.masterVkHex,
+                    bio = localPacket.bio,
+                    offlineSignSeedHex = seedHex,
+                    respectLocalPrivacy = true
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.background.copy(alpha = 0.78f))
+                    .clickable { showBtQrSheet = false }
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(scheme.card)
+                        .border(1.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
+                        .clickable(enabled = false) {}
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = strings.btQrSheetTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(scheme.surface)
+                                .clickable { showBtQrSheet = false },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.btQrSheetSubtitle,
+                        color = scheme.textSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    QrCodeCard(
+                        handleText = identity?.handle.orEmpty(),
+                        qrPayload = btQrPayload,
+                        publicKeyHex = localPacket.pkHex
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            showBtQrSheet = false
+                            showBtQrScanner = true
+                        },
+                        shape = RoundedCornerShape(22.dp),
+                        border = BorderStroke(0.9.dp, scheme.accent.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Icon(Icons.Outlined.QrCodeScanner, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.btQrScanButton, color = scheme.accent, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        // 5.7 Встроенный BT-QR сканер (сначала BT коннект, при отказе — обычный оффлайн контакт)
+        if (showBtQrScanner) {
+            QrCameraScannerScreen(
+                onBack = { showBtQrScanner = false },
+                isScanningPaused = isBtQrConnecting || pendingVerification != null,
+                showGalleryButton = true,
+                onQrDetected = ::handleBtQrScanned
+            )
         }
 
         // 6. Модальное окно взаимного подтверждения 4-значного SAS-кода поверх радара

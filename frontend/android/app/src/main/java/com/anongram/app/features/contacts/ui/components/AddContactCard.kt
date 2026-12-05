@@ -16,8 +16,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.BluetoothSearching
-import androidx.compose.material.icons.outlined.PersonAdd
-import androidx.compose.material.icons.outlined.QrCode2
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -32,15 +31,16 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.nearby.i18n.NearbyI18n
 
 /**
- * Карточка «Добавить контакт» (каналов у AnonGram нет):
- * - Модульный обмен (QR + Галерея + Bluetooth/Wi-Fi Поблизости);
- * - Ручное добавление / Поиск по публичному ключу или @handle.
+ * Карточка «Добавить контакт» (раздельные точки входа без смешения):
+ * - «Люди рядом» (сугубо локальный обмен по Bluetooth + Wi-Fi без интернета);
+ * - «Сканировать QR-код» (камера и оффлайн-QR из галереи);
+ * - «Поиск по серверу» (по Public Key или @handle).
  */
 @Composable
 internal fun AddContactCard(
-    onOpenQr: () -> Unit = {},
+    onOpenNearby: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
     onOpenSearch: () -> Unit,
-    onOpenExchange: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -55,15 +55,20 @@ internal fun AddContactCard(
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (onOpenExchange != null) {
-            AddContactRow(
-                icon = Icons.AutoMirrored.Outlined.BluetoothSearching,
-                title = nearbyStrings.addByQrOrNearbyAction,
-                subtitle = nearbyStrings.addByQrOrNearbySubtitle,
-                accent = scheme.accent,
-                onClick = onOpenExchange
-            )
-        }
+        AddContactRow(
+            icon = Icons.AutoMirrored.Outlined.BluetoothSearching,
+            title = nearbyStrings.addByNearbyAction,
+            subtitle = nearbyStrings.addByNearbySubtitle,
+            accent = scheme.accent,
+            onClick = onOpenNearby
+        )
+        AddContactRow(
+            icon = Icons.Outlined.QrCodeScanner,
+            title = nearbyStrings.addByQrScanAction,
+            subtitle = nearbyStrings.addByQrScanSubtitle,
+            accent = scheme.accent,
+            onClick = onOpenQrScanner
+        )
         AddContactRow(
             icon = Icons.Outlined.Search,
             title = "Поиск по серверу",

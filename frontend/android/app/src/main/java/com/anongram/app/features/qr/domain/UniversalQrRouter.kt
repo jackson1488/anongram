@@ -53,6 +53,14 @@ sealed interface QrScanPayload {
         val token: String = ""
     ) : QrScanPayload
 
+    data class NearbyBtOffer(
+        val beaconCode: String,
+        val btMac: String = "",
+        val wifiIp4: String = "",
+        val wifiPort: Int = 0,
+        val contactUser: ContactUser
+    ) : QrScanPayload
+
     data class Unsupported(val rawText: String) : QrScanPayload
 }
 
@@ -154,33 +162,25 @@ object UniversalQrRouter {
                     )
                 }
             }
-            if (host == "user" || host == "contact" || host == "u" || host == "id") {
+            if (host == "nearby-bt" || host == "bt") {
                 val params = parseQueryParams(uri.rawQuery)
-                val pid = (params["pk"] ?: params["id"] ?: params["publicid"] ?: params["public_id"] ?: params["pid"])
-                    ?.lowercase().orEmpty()
-                val vk = (params["vk"] ?: params["mastervk"]).orEmpty().lowercase()
-                val handle = (params["handle"] ?: params["u"] ?: params["username"])
-                    ?.trim()?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) }
-                val name = (params["name"] ?: params["n"] ?: params["title"])
-                    ?.trim()?.takeIf { it.isNotBlank() }
-                val bio = (params["bio"] ?: params["about"] ?: params["info"])
-                    ?.trim()?.takeIf { it.isNotBlank() }
-                val fp = (params["fp"] ?: params["key"] ?: vk.ifBlank { pid })
-                    .orEmpty()
-                val av = params["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                val tsSec = params["ts"]?.toLongOrNull() ?: 0L
-                val sigHex = params["sig"]?.trim()?.lowercase().orEmpty()
-                return QrScanPayload.ContactUser(
-                    publicIdHex = pid,
-                    masterVkHex = vk,
-                    handle = handle,
-                    displayName = name,
-                    bio = bio,
-                    fingerprintHex = fp,
-                    avatarSpec = av,
-                    tsSec = tsSec,
-                    offlineSigHex = sigHex
-                )
+                val contact = parseContactUserFromParams(params)
+                val beacon = (params["beacon"] ?: params["bc"]).orEmpty().trim().uppercase()
+                val btMac = params["bt"].orEmpty().trim()
+                val ip4 = params["ip4"].orEmpty().trim()
+                val port = params["port"]?.toIntOrNull() ?: 0
+                if (beacon.isNotBlank() || btMac.isNotBlank() || contact.publicIdHex.isNotBlank()) {
+                    return QrScanPayload.NearbyBtOffer(
+                        beaconCode = beacon,
+                        btMac = btMac,
+                        wifiIp4 = ip4,
+                        wifiPort = port,
+                        contactUser = contact
+                    )
+                }
+            }
+            if (host == "user" || host == "contact" || host == "u" || host == "id") {
+                return parseContactUserFromParams(parseQueryParams(uri.rawQuery))
             }
         }
 
@@ -205,6 +205,7 @@ object UniversalQrRouter {
             when (val parsed = parse(rawQr)) {
                 is QrScanPayload.DeviceLink -> resolveDeviceLink(context, parsed.parsed)
                 is QrScanPayload.ContactUser -> resolveContactUser(context, parsed)
+                is QrScanPayload.NearbyBtOffer -> resolveContactUser(context, parsed.contactUser)
                 is QrScanPayload.EncryptionVerify -> resolveEncryptionVerify(context, parsed)
                 is QrScanPayload.DirectP2pOffer -> ResolvedQrTarget.Error(
                     "QR подключения Direct P2P (${parsed.host}:${parsed.port}) — откройте Direct P2P в чате."
@@ -409,6 +410,82 @@ object UniversalQrRouter {
         return sb.toString()
     }
 
+    /**
+     * Генерирует Bluetooth-Connect QR (`anongram://nearby-bt?...`):
+     * - Содержит эфемерный `beacon` / опциональный BT MAC для прямого подключения по Bluetooth (RFCOMM / BLE);
+     * - Одновременно содержит полные оффлайн-данные контакта с Ed25519-подписью (`AG_QR|...`) для отката без Bluetooth.
+     */
+    fun buildNearbyBtQrPayload(
+        publicKeyHex: String,
+        beaconCode: String,
+        btMacHint: String? = null,
+        wifiIp4: String? = null,
+        wifiPort: Int = 0,
+        handle: String? = null,
+        slot10s: Long = System.currentTimeMillis() / 10_000L,
+        avatarSpec: String? = null,
+        displayName: String? = null,
+        masterVkHex: String? = null,
+        bio: String? = null,
+        offlineSignSeedHex: String? = null,
+        respectLocalPrivacy: Boolean = true
+    ): String {
+        val baseUserUri = buildUserQrPayload(
+            publicKeyHex = publicKeyHex,
+            handle = handle,
+            slot10s = slot10s,
+            avatarSpec = avatarSpec,
+            displayName = displayName,
+            masterVkHex = masterVkHex,
+            bio = bio,
+            offlineSignSeedHex = offlineSignSeedHex,
+            respectLocalPrivacy = respectLocalPrivacy
+        )
+        val sb = StringBuilder(baseUserUri.replaceFirst("anongram://user?", "anongram://nearby-bt?"))
+        val cleanBeacon = beaconCode.trim().uppercase()
+        if (cleanBeacon.isNotBlank()) {
+            sb.append("&beacon=").append(java.net.URLEncoder.encode(cleanBeacon, "UTF-8"))
+        }
+        val cleanBt = btMacHint?.trim().orEmpty()
+        if (cleanBt.isNotBlank()) {
+            sb.append("&bt=").append(java.net.URLEncoder.encode(cleanBt, "UTF-8"))
+        }
+        val cleanIp4 = wifiIp4?.trim().orEmpty()
+        if (cleanIp4.isNotBlank() && wifiPort in 1..65535) {
+            sb.append("&ip4=").append(java.net.URLEncoder.encode(cleanIp4, "UTF-8"))
+            sb.append("&port=").append(wifiPort)
+        }
+        return sb.toString()
+    }
+
+    private fun parseContactUserFromParams(params: Map<String, String>): QrScanPayload.ContactUser {
+        val pid = (params["pk"] ?: params["id"] ?: params["publicid"] ?: params["public_id"] ?: params["pid"])
+            ?.lowercase().orEmpty()
+        val vk = (params["vk"] ?: params["mastervk"]).orEmpty().lowercase()
+        val handle = (params["handle"] ?: params["u"] ?: params["username"])
+            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) }
+        val name = (params["name"] ?: params["n"] ?: params["title"])
+            ?.trim()?.takeIf { it.isNotBlank() }
+        val bio = (params["bio"] ?: params["about"] ?: params["info"])
+            ?.trim()?.takeIf { it.isNotBlank() }
+        val fp = (params["fp"] ?: params["key"] ?: vk.ifBlank { pid })
+            .orEmpty()
+        val av = params["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val tsSec = params["ts"]?.toLongOrNull() ?: 0L
+        val sigHex = params["sig"]?.trim()?.lowercase().orEmpty()
+        return QrScanPayload.ContactUser(
+            publicIdHex = pid,
+            masterVkHex = vk,
+            handle = handle,
+            displayName = name,
+            bio = bio,
+            fingerprintHex = fp,
+            avatarSpec = av,
+            tsSec = tsSec,
+            offlineSigHex = sigHex
+        )
+    }
+
     private fun canonicalOfflineQrSignInput(
         pkHex: String,
         vkHex: String,
@@ -435,14 +512,19 @@ object UniversalQrRouter {
         }.getOrDefault(false)
     }
 
-    private fun hasValidatedInternet(context: Context): Boolean = runCatching {
-        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }.getOrDefault(true)
+    private fun hasValidatedInternet(context: Context): Boolean {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return false
+        }
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return false
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(true)
+    }
 
     private suspend fun resolveContactUser(
         context: Context,

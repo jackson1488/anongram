@@ -37,6 +37,12 @@ interface DevModeStrings {
     val previewOrbButton: String
     val testCommandsTitle: String
     val testCommandsDesc: String
+    val devNetworkTitle: String
+    val devNetworkToggleTitle: String
+    val devNetworkToggleDesc: String
+    val devRemovePasscodeButton: String
+    val devPasscodeRemovedToast: String
+    val devRestorePasscodePromptButton: String
 }
 
 object DevModeStringsRu : DevModeStrings {
@@ -70,6 +76,12 @@ object DevModeStringsRu : DevModeStrings {
     override val previewOrbButton = "Анимация создания Орба"
     override val testCommandsTitle = "Команды медиатестов в AI-чатах"
     override val testCommandsDesc = "Напишите Алисе, Бобу или в группу: «скинь 10 фото», «скинь 100 фото», «скинь видео», «скинь кружок», «скинь голосовое», «ответь голосом» или «скинь гео»."
+    override val devNetworkTitle = "Временные инструменты разработки"
+    override val devNetworkToggleTitle = "Доступ к интернету и серверу"
+    override val devNetworkToggleDesc = "Базово включён. Выключите для имитации 100% оффлайна без отключения Wi-Fi и ADB."
+    override val devRemovePasscodeButton = "Убрать код-пароль и блокировку (Dev)"
+    override val devPasscodeRemovedToast = "Код-пароль снят и база перешифрована для быстрой разработки"
+    override val devRestorePasscodePromptButton = "Сбросить скрытие подсказки пароля"
 }
 
 object DevModeStringsEn : DevModeStrings {
@@ -103,6 +115,12 @@ object DevModeStringsEn : DevModeStrings {
     override val previewOrbButton = "Orb Creation Animation"
     override val testCommandsTitle = "Media Test Commands in AI Chats"
     override val testCommandsDesc = "Send to Alice, Bob, or Group: \"send 10 photos\", \"send 100 photos\", \"send video\", \"send circle\", \"send voice\", \"speak\", or \"send geo\"."
+    override val devNetworkTitle = "Temporary Dev Testing Tools"
+    override val devNetworkToggleTitle = "Internet & Server Access"
+    override val devNetworkToggleDesc = "ON by default. Turn off to simulate 100% offline mode without disabling Wi-Fi or ADB."
+    override val devRemovePasscodeButton = "Remove Passcode Lock (Dev)"
+    override val devPasscodeRemovedToast = "Passcode cleared and DB unlocked for fast development"
+    override val devRestorePasscodePromptButton = "Restore passcode prompt"
 }
 
 object DevModeI18n {

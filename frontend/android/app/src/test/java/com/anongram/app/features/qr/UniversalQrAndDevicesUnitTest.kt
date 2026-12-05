@@ -123,4 +123,46 @@ class UniversalQrAndDevicesUnitTest {
             .decryptAny(sealed, key)!!
         assertTrue(full.contentEquals(plain))
     }
+
+    @Test
+    fun nearbyBtQrPayloadParsesBtFieldsAndVerifiesOfflineSignature() {
+        val seedBytes = ByteArray(32) { (it + 11).toByte() }
+        val seedHex = seedBytes.joinToString("") { "%02x".format(it) }
+        val vkHex = com.anongram.app.features.auth.data.crypto.KeyGenerator
+            .deriveEd25519PublicKey(seedBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val uri = UniversalQrRouter.buildNearbyBtQrPayload(
+            publicKeyHex = "aabbccddeeff00112233445566778899",
+            beaconCode = "A9F3B2",
+            btMacHint = "AA:BB:CC:DD:EE:FF",
+            wifiIp4 = "192.168.1.42",
+            wifiPort = 48123,
+            handle = "alice_offline",
+            slot10s = 100L,
+            displayName = "Alice",
+            masterVkHex = vkHex,
+            offlineSignSeedHex = seedHex,
+            respectLocalPrivacy = false
+        )
+
+        val parsed = UniversalQrRouter.parse(uri)
+        assertTrue(parsed is QrScanPayload.NearbyBtOffer)
+        val offer = parsed as QrScanPayload.NearbyBtOffer
+        assertEquals("A9F3B2", offer.beaconCode)
+        assertEquals("AA:BB:CC:DD:EE:FF", offer.btMac)
+        assertEquals("192.168.1.42", offer.wifiIp4)
+        assertEquals(48123, offer.wifiPort)
+        assertEquals("aabbccddeeff00112233445566778899", offer.contactUser.publicIdHex)
+        assertEquals("alice_offline", offer.contactUser.handle)
+        assertTrue(UniversalQrRouter.verifyOfflineQrPayloadSignature(offer.contactUser))
+    }
+
+    @Test
+    fun devModeDefaultsKeepInternetOnAndPasscodeUnchanged() {
+        val st = com.anongram.app.features.settings.dev.data.DevModeState()
+        assertTrue(st.enabled)
+        assertTrue(st.networkEnabled)
+        assertFalse(st.passcodeRemovedInDev)
+    }
 }

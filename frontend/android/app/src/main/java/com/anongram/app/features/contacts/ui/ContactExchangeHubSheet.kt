@@ -99,18 +99,19 @@ fun ContactExchangeHubSheet(
     }
 
     Box(modifier = modifier.fillMaxSize().zIndex(40f)) {
-        // 1. Полноэкранный радар Bluetooth / Wi-Fi с волной и встроенным фолбэком на QR-сканер
-        NearbyExchangePanel(
-            onContactConfirmed = { profile ->
-                resolvedTarget = ResolvedQrTarget.ContactProfile(profile)
-            },
-            onClose = onDismiss,
-            onOpenQrScanner = { showScanner = true },
-            onOpenMyQr = { showFullMyQr = true },
-            modifier = Modifier.fillMaxSize()
-        )
+        // Раздельные полноэкранные режимы без смешивания QR и Bluetooth+Wi-Fi:
+        if (!showFullMyQr && !showScanner) {
+            // 1. Локальный радар Bluetooth + Wi-Fi («Рядом») со встроенным BT-QR фолбэком
+            NearbyExchangePanel(
+                onContactConfirmed = { profile ->
+                    resolvedTarget = ResolvedQrTarget.ContactProfile(profile)
+                },
+                onClose = onDismiss,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
-        // 2. Полноэкранный Мой оффлайн QR (вызывается из кнопки фолбэка или при initialTab = MY_QR)
+        // 2. Полноэкранный «Мой QR» (раздел Контакты -> QR)
         if (showFullMyQr) {
             MyQrCodeScreen(
                 handle = cleanHandle,
@@ -126,7 +127,7 @@ fun ContactExchangeHubSheet(
             )
         }
 
-        // 3. Полноэкранный сканер QR + Галерея (фолбэк в разделе контактов и при initialTab = SCANNER)
+        // 3. Полноэкранный сканер QR + Галерея (раздел Контакты -> Сканер QR)
         if (showScanner) {
             QrCameraScannerScreen(
                 onBack = {

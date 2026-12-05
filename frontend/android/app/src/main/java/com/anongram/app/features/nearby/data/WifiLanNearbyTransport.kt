@@ -1,26 +1,41 @@
 package com.anongram.app.features.nearby.data
 
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import com.anongram.app.features.nearby.domain.NearbyContactPacket
 import com.anongram.app.features.nearby.domain.NearbyDiscoveredPeer
 import com.anongram.app.features.nearby.domain.NearbyTransportKind
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.MulticastSocket
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -58,9 +73,18 @@ class WifiLanNearbyTransport(
     private val started = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
+    private var udpSendJob: Job? = null
+    private var udpRecvJob: Job? = null
+    private var udpRecvSocket: DatagramSocket? = null
     private var multicastLock: WifiManager.MulticastLock? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private val resolveMutex = Mutex()
+    private val tcpRetryCount = 2
+
+    fun getLocalTcpPort(): Int = serverSocket?.localPort ?: 0
+
+    fun getLocalIpv4(): String? = resolveLocalSiteIpv4()
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
@@ -76,6 +100,7 @@ class WifiLanNearbyTransport(
                 serverSocket = ss
                 registerNsd(ss.localPort)
                 discoverNsd()
+                startUdpDiscovery(ss.localPort)
                 while (started.get() && !ss.isClosed) {
                     val client = ss.accept()
                     launch { handleIncomingClient(client) }
@@ -88,6 +113,12 @@ class WifiLanNearbyTransport(
         if (!started.compareAndSet(true, false)) return
         acceptJob?.cancel()
         acceptJob = null
+        udpSendJob?.cancel()
+        udpSendJob = null
+        udpRecvJob?.cancel()
+        udpRecvJob = null
+        runCatching { udpRecvSocket?.close() }
+        udpRecvSocket = null
         runCatching { serverSocket?.close() }
         serverSocket = null
         registrationListener?.let { listener ->
@@ -109,20 +140,31 @@ class WifiLanNearbyTransport(
     suspend fun connectAndExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val host = peer.host ?: error("Missing Wi-Fi host")
-                val socket = Socket()
-                socket.soTimeout = 5000
-                socket.connect(InetSocketAddress(host, peer.port), 4500)
-                socket.use { s ->
-                    val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                    writer.write(localPacket.toJsonLine())
-                    writer.write("\n")
-                    writer.flush()
+                val rawHost = peer.host?.trim()?.takeIf { it.isNotBlank() } ?: error("Missing Wi-Fi host")
+                val host = rawHost.substringBefore('%')
+                var lastErr: Throwable? = null
+                for (attempt in 0 until tcpRetryCount) {
+                    val res = runCatching {
+                        val socket = Socket()
+                        socket.tcpNoDelay = true
+                        socket.soTimeout = 5500
+                        socket.connect(InetSocketAddress(host, peer.port), 2400)
+                        socket.use { s ->
+                            val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                            writer.write(localPacket.toJsonLine())
+                            writer.write("\n")
+                            writer.flush()
 
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                    val line = reader.readLine() ?: error("Empty response from nearby peer")
-                    NearbyContactPacket.parseJsonOrNull(line) ?: error("Invalid contact packet")
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                            val line = reader.readLine() ?: error("Empty response from nearby peer")
+                            NearbyContactPacket.parseJsonOrNull(line) ?: error("Invalid contact packet")
+                        }
+                    }
+                    if (res.isSuccess) return@runCatching res.getOrThrow()
+                    lastErr = res.exceptionOrNull()
+                    if (attempt == 0) delay(150L)
                 }
+                throw lastErr ?: IllegalStateException("Wi-Fi exchange failed")
             }
         }
 
@@ -202,6 +244,9 @@ class WifiLanNearbyTransport(
             serviceName = localServiceName
             serviceType = SERVICE_TYPE
             setPort(port)
+            resolveLocalSiteIpv4()?.let { ip4 ->
+                runCatching { setAttribute("ip4", ip4) }
+            }
         }
         val listener = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {}
@@ -244,33 +289,176 @@ class WifiLanNearbyTransport(
 
     @Suppress("DEPRECATION")
     private fun resolveServiceCompat(manager: NsdManager, service: NsdServiceInfo) {
-        runCatching {
-            manager.resolveService(
-                service,
-                object : NsdManager.ResolveListener {
-                    override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
-                    override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        val host = resolved.host?.hostAddress ?: return
-                        val beacon = resolved.serviceName.removePrefix("AG-")
-                        if (beacon == localBeacon) return
-                        val peer = NearbyDiscoveredPeer(
-                            id = "wifi_$beacon",
-                            beaconCode = beacon,
-                            label = "Wi-Fi • $beacon",
-                            transport = NearbyTransportKind.WIFI,
-                            host = host,
-                            port = resolved.port
-                        )
-                        peersMap[peer.id] = peer
-                        _peers.value = peersMap.values.toList()
-                        peekPeerPreview(peer)
-                    }
+        scope.launch {
+            resolveMutex.withLock {
+                if (!started.get()) return@withLock
+                val deferred = CompletableDeferred<NsdServiceInfo?>()
+                val issued = runCatching {
+                    manager.resolveService(
+                        service,
+                        object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
+                                if (!deferred.isCompleted) deferred.complete(null)
+                            }
+                            override fun onServiceResolved(resolved: NsdServiceInfo) {
+                                if (!deferred.isCompleted) deferred.complete(resolved)
+                            }
+                        }
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!issued) return@withLock
+                val resolved = withTimeoutOrNull(2500L) { deferred.await() } ?: return@withLock
+                val txtIp4 = runCatching {
+                    resolved.attributes["ip4"]?.let { String(it, Charsets.UTF_8) }?.trim()
+                }.getOrNull()?.takeIf { isValidIpv4(it) }
+                val api34Ipv4 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    runCatching {
+                        resolved.hostAddresses.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+                    }.getOrNull()
+                } else null
+                val rawResolvedHost = resolved.host?.let { addr ->
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) addr.hostAddress
+                    else null
                 }
+                val fallbackHost = resolved.host?.hostAddress?.takeIf { !it.startsWith("fe80:", ignoreCase = true) }
+                val host = txtIp4 ?: api34Ipv4 ?: rawResolvedHost ?: fallbackHost ?: return@withLock
+                val beacon = resolved.serviceName.removePrefix("AG-")
+                if (beacon == localBeacon || resolved.port <= 0) return@withLock
+                registerOrUpdateWifiPeer(beacon = beacon, host = host, port = resolved.port)
+            }
+        }
+    }
+
+    private fun registerOrUpdateWifiPeer(beacon: String, host: String, port: Int) {
+        if (beacon.isBlank() || beacon == localBeacon || port !in 1..65535) return
+        val id = "wifi_$beacon"
+        val existing = peersMap[id]
+        val peer = if (existing != null) {
+            existing.copy(host = host, port = port)
+        } else {
+            NearbyDiscoveredPeer(
+                id = id,
+                beaconCode = beacon,
+                label = "Wi-Fi • $beacon",
+                transport = NearbyTransportKind.WIFI,
+                host = host,
+                port = port
             )
         }
+        peersMap[id] = peer
+        _peers.value = peersMap.values.toList()
+        if (existing == null || existing.previewPkHex == null) {
+            peekPeerPreview(peer)
+        }
+    }
+
+    private fun startUdpDiscovery(tcpPort: Int) {
+        udpRecvJob?.cancel()
+        udpSendJob?.cancel()
+        udpRecvJob = scope.launch {
+            runCatching {
+                val sock = MulticastSocket(UDP_DISCOVERY_PORT).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    soTimeout = 1500
+                    runCatching { joinGroup(InetAddress.getByName(UDP_MULTICAST_GROUP)) }
+                }
+                udpRecvSocket = sock
+                val buf = ByteArray(512)
+                while (started.get() && isActive) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    val got = runCatching {
+                        sock.receive(pkt)
+                        true
+                    }.getOrDefault(false)
+                    if (!got) continue
+                    val raw = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                    val json = runCatching { JSONObject(raw) }.getOrNull() ?: continue
+                    val beacon = json.optString("b", "").uppercase()
+                    val remotePort = json.optInt("p", 0)
+                    if (beacon.isBlank() || beacon == localBeacon || remotePort !in 1..65535) continue
+                    val pktAddr = pkt.address?.takeIf { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress
+                    val payloadIp4 = json.optString("ip4", "").takeIf { isValidIpv4(it) }
+                    val bestHost = pktAddr ?: payloadIp4 ?: continue
+                    registerOrUpdateWifiPeer(beacon = beacon, host = bestHost, port = remotePort)
+                }
+            }
+        }
+
+        udpSendJob = scope.launch {
+            val sock = runCatching { DatagramSocket().apply { broadcast = true } }.getOrNull() ?: return@launch
+            try {
+                while (started.get() && isActive) {
+                    val payload = JSONObject().apply {
+                        put("b", localBeacon)
+                        put("p", tcpPort)
+                        resolveLocalSiteIpv4()?.let { put("ip4", it) }
+                    }.toString().toByteArray(Charsets.UTF_8)
+
+                    val targets = buildSet {
+                        add("255.255.255.255")
+                        add(UDP_MULTICAST_GROUP)
+                        computeBroadcastAddress()?.let { add(it) }
+                    }
+                    for (target in targets) {
+                        runCatching {
+                            val addr = InetAddress.getByName(target)
+                            sock.send(DatagramPacket(payload, payload.size, addr, UDP_DISCOVERY_PORT))
+                        }
+                    }
+                    delay(1_400L)
+                }
+            } finally {
+                runCatching { sock.close() }
+            }
+        }
+    }
+
+    private fun resolveLocalSiteIpv4(): String? = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val activeNet = cm?.activeNetwork
+        val lp = activeNet?.let { cm.getLinkProperties(it) }
+        val cmIpv4 = lp?.linkAddresses?.firstOrNull { la ->
+            val addr = la.address
+            addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress
+        }?.address?.hostAddress
+        if (!cmIpv4.isNullOrBlank()) return@runCatching cmIpv4
+
+        val interfaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching null
+        while (interfaces.hasMoreElements()) {
+            val ni = interfaces.nextElement()
+            if (!ni.isUp || ni.isLoopback) continue
+            val addrs = ni.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                    return@runCatching addr.hostAddress
+                }
+            }
+        }
+        null
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun computeBroadcastAddress(): String? = runCatching {
+        val dhcp = wifiManager?.dhcpInfo ?: return@runCatching null
+        if (dhcp.ipAddress == 0) return@runCatching null
+        val mask = if (dhcp.netmask != 0) dhcp.netmask else 0x00FFFFFF
+        val broadcast = (dhcp.ipAddress and mask) or mask.inv()
+        val bytes = ByteArray(4) { i -> ((broadcast shr (i * 8)) and 0xFF).toByte() }
+        InetAddress.getByAddress(bytes).hostAddress
+    }.getOrNull()
+
+    private fun isValidIpv4(ip: String): Boolean {
+        val parts = ip.split('.')
+        if (parts.size != 4) return false
+        return parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     companion object {
         const val SERVICE_TYPE = "_anongram._tcp."
+        const val UDP_DISCOVERY_PORT = 47821
+        const val UDP_MULTICAST_GROUP = "239.255.77.88"
     }
 }

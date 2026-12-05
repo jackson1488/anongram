@@ -1,5 +1,6 @@
 package com.anongram.app.features.settings.dev.ui
 
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -21,9 +22,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Preview
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,13 +54,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.core.db.KeystoreDbKeyProvider
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.devai.DevAiChatEngine
 import com.anongram.app.features.devai.DevAiClient
 import com.anongram.app.features.settings.common.ui.SettingsGlassScaffold
 import com.anongram.app.features.settings.dev.data.DevModeStore
 import com.anongram.app.features.settings.dev.i18n.DevModeI18n
+import com.anongram.app.features.settings.security.data.PasscodeStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Экран временного режима разработчика (`features/settings/dev/`).
@@ -145,6 +153,91 @@ fun DevModeScreen(
                     fontSize = 12.5.sp,
                     lineHeight = 18.sp
                 )
+            }
+
+            // 1.5. Временные инструменты разработки (Сеть/Сервер + Код-пароль)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(scheme.card)
+                    .border(1.dp, scheme.cardBorder, RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = strings.devNetworkTitle,
+                        color = scheme.accent,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                DevFeatureToggleRow(
+                    title = strings.devNetworkToggleTitle,
+                    subtitle = strings.devNetworkToggleDesc,
+                    checked = devState.networkEnabled,
+                    onCheckedChange = { enabled ->
+                        DevModeStore.setNetworkEnabled(context, enabled)
+                    }
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val appCtx = context.applicationContext
+                            PasscodeStore.clearPasscode(appCtx)
+                            PasscodeStore.setQrPinCheckEnabled(appCtx, false)
+                            KeystoreDbKeyProvider.clearBioDbKey(appCtx)
+                            appCtx.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("key_biometrics_enabled", false)
+                                .apply()
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val ksKey = KeystoreDbKeyProvider.getOrCreateKeyBytes(appCtx)
+                                    try {
+                                        AnonGramEncryptedDb.rekey(appCtx, ksKey)
+                                    } finally {
+                                        ksKey.fill(0)
+                                    }
+                                }
+                            }
+                            DevModeStore.setPasscodeRemovedInDev(appCtx, true)
+                            Toast.makeText(context, strings.devPasscodeRemovedToast, Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    shape = RoundedCornerShape(22.dp),
+                    border = BorderStroke(1.dp, scheme.accent.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.LockOpen,
+                        contentDescription = null,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.devRemovePasscodeButton, color = scheme.accent, fontWeight = FontWeight.SemiBold)
+                }
+
+                if (devState.passcodeRemovedInDev) {
+                    TextButton(
+                        onClick = { DevModeStore.setPasscodeRemovedInDev(context, false) },
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.align(Alignment.End)
+                    ) {
+                        Text(strings.devRestorePasscodePromptButton, color = scheme.textSecondary, fontSize = 12.sp)
+                    }
+                }
             }
 
             // 2. Выбор AI-модели и маршрута

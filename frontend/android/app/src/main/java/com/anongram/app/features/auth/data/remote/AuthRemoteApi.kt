@@ -633,6 +633,9 @@ object AuthRemoteApi {
         expectedAcks: Int,
         cipherBytes: ByteArray
     ): Result<String> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
         runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl/api/v1/media/upload").openConnection() as HttpURLConnection).apply {
@@ -672,6 +675,9 @@ object AuthRemoteApi {
         context: Context,
         blobId: String
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
         runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl/api/v1/media/${urlEncode(blobId)}").openConnection() as HttpURLConnection).apply {
@@ -698,6 +704,9 @@ object AuthRemoteApi {
         startByte: Long,
         endByte: Long
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
         runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl/api/v1/media/${urlEncode(blobId)}").openConnection() as HttpURLConnection).apply {
@@ -729,6 +738,9 @@ object AuthRemoteApi {
     }
 
     private fun getJson(context: Context, path: String): Result<JSONObject> = runCatching {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            throw IOException("dev_simulated_offline")
+        }
         val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -749,6 +761,9 @@ object AuthRemoteApi {
     }
 
     private fun postJson(context: Context, path: String, body: JSONObject): Result<JSONObject> = runCatching {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            throw IOException("dev_simulated_offline")
+        }
         val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"

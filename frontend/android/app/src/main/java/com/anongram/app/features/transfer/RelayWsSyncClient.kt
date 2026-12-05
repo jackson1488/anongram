@@ -1,5 +1,6 @@
 package com.anongram.app.features.transfer
 
+import com.anongram.app.features.settings.dev.data.DevModeStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -9,6 +10,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -206,9 +210,25 @@ internal class RelayWsSyncClient(
     fun start() {
         if (started) return
         started = true
+        scope.launch {
+            DevModeStore.state
+                .map { !it.enabled || it.networkEnabled }
+                .distinctUntilChanged()
+                .collectLatest { netOn ->
+                    if (!netOn) {
+                        _isAuthed.value = false
+                        closeActiveSocket()
+                    }
+                }
+        }
         connectionJob = scope.launch {
             var backoffMs = 1_000L
             while (isActive && started) {
+                if (!DevModeStore.isNetworkEnabled()) {
+                    _isAuthed.value = false
+                    delay(1_000L)
+                    continue
+                }
                 val creds = credentialsProvider()
                 if (creds == null) {
                     _isAuthed.value = false
