@@ -339,7 +339,9 @@ object UniversalQrRouter {
         masterVkHex: String? = null,
         bio: String? = null,
         offlineSignSeedHex: String? = null,
-        respectLocalPrivacy: Boolean = true
+        respectLocalPrivacy: Boolean = true,
+        btBeaconCode: String? = null,
+        btMacHint: String? = null
     ): String {
         val cleanPk = publicKeyHex.removePrefix("0x").removePrefix("0X").trim().lowercase()
         val cleanVk = masterVkHex?.removePrefix("0x")?.removePrefix("0X")?.trim()?.lowercase()
@@ -406,6 +408,14 @@ object UniversalQrRouter {
                     sb.append("&sig=").append(sigHex)
                 }
             }
+        }
+        val cleanBtBeacon = btBeaconCode?.trim()?.uppercase().orEmpty()
+        if (cleanBtBeacon.isNotBlank()) {
+            sb.append("&beacon=").append(java.net.URLEncoder.encode(cleanBtBeacon, "UTF-8"))
+        }
+        val cleanBtMac = btMacHint?.trim().orEmpty()
+        if (cleanBtMac.isNotBlank()) {
+            sb.append("&bt=").append(java.net.URLEncoder.encode(cleanBtMac, "UTF-8"))
         }
         return sb.toString()
     }

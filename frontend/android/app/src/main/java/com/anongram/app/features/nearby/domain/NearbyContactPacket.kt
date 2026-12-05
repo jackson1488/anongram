@@ -3,13 +3,19 @@ package com.anongram.app.features.nearby.domain
 import android.content.Context
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
+import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.profile.avatar.ProfileAvatarStore
 import com.anongram.app.features.qr.domain.MitmStatus
 import com.anongram.app.features.qr.domain.UniversalQrRouter
 import com.anongram.app.features.qr.domain.VerifiedContactProfile
+import com.anongram.app.features.settings.dev.data.DevModeStore
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.MessageDigest
 import java.security.SecureRandom
 
@@ -60,7 +66,8 @@ data class NearbyContactPacket(
     val handle: String? = null,
     val bio: String? = null,
     val avatarSpec: String? = null,
-    val isPreviewOnly: Boolean = false
+    val isPreviewOnly: Boolean = false,
+    val sigHex: String = ""
 ) {
     fun toJsonLine(): String {
         val parts = mutableListOf(
@@ -96,17 +103,92 @@ data class NearbyContactPacket(
         if (!cleanAv.isNullOrBlank()) {
             parts.add("\"av\":\"${escapeJson(cleanAv)}\"")
         }
+        val cleanSig = sigHex.trim().lowercase()
+        if (!isPreviewOnly && cleanSig.isNotBlank()) {
+            parts.add("\"sig\":\"${escapeJson(cleanSig)}\"")
+        }
         return "{${parts.joinToString(",")}}"
     }
 
     fun toPreviewCopy(): NearbyContactPacket = copy(
         bio = null,
-        isPreviewOnly = true
+        isPreviewOnly = true,
+        sigHex = ""
     )
 
+    fun verifyOfflineSignature(): Boolean {
+        val cleanVk = masterVkHex.removePrefix("0x").trim().lowercase()
+        val cleanSig = sigHex.trim().lowercase()
+        if (cleanVk.length != 64 || cleanSig.length != 128) return false
+        return runCatching {
+            val pub = KeyGenerator.hexToBytes(cleanVk)
+            val sig = KeyGenerator.hexToBytes(cleanSig)
+            val input = canonicalSignInput(
+                sessionNonce = sessionNonce,
+                pkHex = pkHex.removePrefix("0x").trim().lowercase(),
+                masterVkHex = cleanVk,
+                handle = handle?.removePrefix("@")?.trim().orEmpty(),
+                displayName = displayName.trim()
+            )
+            KeyGenerator.verifyEd25519Signature(pub, input.toByteArray(Charsets.UTF_8), sig)
+        }.getOrDefault(false)
+    }
+
     fun toVerifiedProfile(isRu: Boolean = LanguageSettingsStore.language.value == AppLanguage.RU): VerifiedContactProfile {
+        val offlineSigValid = verifyOfflineSignature()
+        val status = when {
+            offlineSigValid -> MitmStatus.VERIFIED_OFFLINE
+            sigHex.isNotBlank() -> MitmStatus.MISMATCH
+            else -> MitmStatus.UNVERIFIED_OFFLINE
+        }
+        return buildProfile(status = status, isRu = isRu)
+    }
+
+    suspend fun toVerifiedProfileAsync(
+        context: Context,
+        isRu: Boolean = LanguageSettingsStore.language.value == AppLanguage.RU
+    ): VerifiedContactProfile = withContext(Dispatchers.IO) {
         val cleanPk = pkHex.removePrefix("0x").trim().lowercase()
         val cleanVk = masterVkHex.removePrefix("0x").trim().lowercase()
+        val offlineSigValid = verifyOfflineSignature()
+
+        var serverMeta = if (DevModeStore.isNetworkEnabled(context) && cleanPk.isNotBlank()) {
+            withTimeoutOrNull(1400L) {
+                AuthRemoteApi.fetchAccountProfileMeta(context, cleanPk).getOrNull()
+            }
+        } else null
+
+        val status = when {
+            serverMeta != null -> {
+                val srvVk = serverMeta.masterVkHex.removePrefix("0x").trim().lowercase()
+                val keyMatches = (srvVk.isBlank() || cleanVk.isBlank() || srvVk == cleanVk) &&
+                    (serverMeta.publicId.isBlank() || serverMeta.publicId.equals(cleanPk, ignoreCase = true))
+                if (keyMatches && (offlineSigValid || sigHex.isBlank())) {
+                    MitmStatus.VERIFIED
+                } else {
+                    MitmStatus.MISMATCH
+                }
+            }
+            offlineSigValid -> MitmStatus.VERIFIED_OFFLINE
+            sigHex.isNotBlank() -> MitmStatus.MISMATCH
+            else -> MitmStatus.UNVERIFIED_OFFLINE
+        }
+        buildProfile(
+            status = status,
+            isRu = isRu,
+            overridePublicId = serverMeta?.publicId?.takeIf { it.isNotBlank() },
+            overrideMasterVk = serverMeta?.masterVkHex?.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun buildProfile(
+        status: MitmStatus,
+        isRu: Boolean,
+        overridePublicId: String? = null,
+        overrideMasterVk: String? = null
+    ): VerifiedContactProfile {
+        val cleanPk = (overridePublicId ?: pkHex).removePrefix("0x").trim().lowercase()
+        val cleanVk = (overrideMasterVk ?: masterVkHex).removePrefix("0x").trim().lowercase()
         val cleanName = displayName.trim().takeIf {
             it.isNotBlank() && !it.equals("Anonymous", true) && !it.equals("null", true)
         }
@@ -119,7 +201,7 @@ data class NearbyContactPacket(
             handle = handle?.takeIf { it.isNotBlank() }?.let { if (it.startsWith("@")) it else "@$it" },
             bio = bio?.takeIf { it.isNotBlank() },
             fingerprintHex = fp,
-            mitmStatus = MitmStatus.VERIFIED,
+            mitmStatus = status,
             avatarUri = avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) },
             masterVkHex = cleanVk
         )
@@ -176,6 +258,14 @@ data class NearbyContactPacket(
                     ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                     ?.take(99)
             }
+            val sigHex = computePacketSignature(
+                seedHex = vault.resolveMasterSigningSeedHex(),
+                sessionNonce = sessionNonce,
+                pkHex = pkHex,
+                masterVkHex = vkHex,
+                handle = cleanHandle.orEmpty(),
+                displayName = rawNick.orEmpty()
+            )
             return NearbyContactPacket(
                 version = 2,
                 sessionNonce = sessionNonce,
@@ -184,8 +274,47 @@ data class NearbyContactPacket(
                 displayName = rawNick.orEmpty(),
                 handle = cleanHandle?.let { "@$it" },
                 bio = rawBio,
-                avatarSpec = compactAvatar
+                avatarSpec = compactAvatar,
+                sigHex = sigHex
             )
+        }
+
+        fun canonicalSignInput(
+            sessionNonce: String,
+            pkHex: String,
+            masterVkHex: String,
+            handle: String,
+            displayName: String
+        ): String = "AG_NB|$sessionNonce|${pkHex.lowercase()}|${masterVkHex.lowercase()}|$handle|$displayName"
+
+        fun computePacketSignature(
+            seedHex: String?,
+            sessionNonce: String,
+            pkHex: String,
+            masterVkHex: String,
+            handle: String,
+            displayName: String
+        ): String {
+            val cleanSeed = seedHex?.trim()?.lowercase()?.takeIf { it.length == 64 } ?: return ""
+            val cleanVk = masterVkHex.removePrefix("0x").trim().lowercase().takeIf { it.length == 64 } ?: return ""
+            return runCatching {
+                val seedBytes = KeyGenerator.hexToBytes(cleanSeed)
+                try {
+                    val pubHex = KeyGenerator.deriveEd25519PublicKey(seedBytes).joinToString("") { "%02x".format(it) }
+                    if (!pubHex.equals(cleanVk, ignoreCase = true)) return@runCatching ""
+                    val canonical = canonicalSignInput(
+                        sessionNonce = sessionNonce,
+                        pkHex = pkHex.removePrefix("0x").trim().lowercase(),
+                        masterVkHex = cleanVk,
+                        handle = handle.removePrefix("@").trim(),
+                        displayName = displayName.trim()
+                    )
+                    KeyGenerator.signEd25519(seedBytes, canonical.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                } finally {
+                    seedBytes.fill(0)
+                }
+            }.getOrDefault("")
         }
 
         fun parseJsonOrNull(raw: String): NearbyContactPacket? {
@@ -205,7 +334,8 @@ data class NearbyContactPacket(
                     handle = map["handle"]?.trim()?.takeIf { it.isNotBlank() },
                     bio = map["bio"]?.trim()?.takeIf { it.isNotBlank() },
                     avatarSpec = map["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) },
-                    isPreviewOnly = map["peek"] == "1"
+                    isPreviewOnly = map["peek"] == "1",
+                    sigHex = map["sig"]?.trim()?.lowercase().orEmpty()
                 )
             }.getOrNull()
         }

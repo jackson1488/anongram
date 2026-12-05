@@ -29,7 +29,7 @@ class NearbyPacketAndSasTest {
 
         val profile = parsed.toVerifiedProfile()
         assertEquals("aabbccddeeff00112233445566778899", profile.publicIdHex)
-        assertEquals(MitmStatus.VERIFIED, profile.mitmStatus)
+        assertEquals(MitmStatus.UNVERIFIED_OFFLINE, profile.mitmStatus)
     }
 
     @Test
@@ -117,5 +117,45 @@ class NearbyPacketAndSasTest {
 
         val tampered = parsed.copy(displayName = "Mallory")
         assertFalse(UniversalQrRouter.verifyOfflineQrPayloadSignature(tampered))
+    }
+
+    @Test
+    fun signedNearbyPacketVerifiesRealKeyAndDetectsForgedPublicKey() {
+        val seed = ByteArray(32) { (it * 3 + 5).toByte() }
+        val pub = KeyGenerator.deriveEd25519PublicKey(seed)
+        val seedHex = seed.joinToString("") { "%02x".format(it) }
+        val vkHex = pub.joinToString("") { "%02x".format(it) }
+        val pkHex = "1234567890abcdef1234567890abcdef"
+        val nonce = "cafebabe11223344"
+
+        val sig = NearbyContactPacket.computePacketSignature(
+            seedHex = seedHex,
+            sessionNonce = nonce,
+            pkHex = pkHex,
+            masterVkHex = vkHex,
+            handle = "@kairat",
+            displayName = "Kairat"
+        )
+        assertTrue(sig.length == 128)
+
+        val pkt = NearbyContactPacket(
+            sessionNonce = nonce,
+            pkHex = pkHex,
+            masterVkHex = vkHex,
+            displayName = "Kairat",
+            handle = "@kairat",
+            bio = "Offline bio text",
+            sigHex = sig
+        )
+        val parsed = NearbyContactPacket.parseJsonOrNull(pkt.toJsonLine())!!
+        assertTrue(parsed.verifyOfflineSignature())
+        val verifiedProfile = parsed.toVerifiedProfile()
+        assertEquals(MitmStatus.VERIFIED_OFFLINE, verifiedProfile.mitmStatus)
+        assertEquals("Offline bio text", verifiedProfile.bio)
+
+        // Spoofed publicId / impersonation must yield MISMATCH
+        val forged = parsed.copy(pkHex = "ffffffffffffffffffffffffffffffff")
+        assertFalse(forged.verifyOfflineSignature())
+        assertEquals(MitmStatus.MISMATCH, forged.toVerifiedProfile().mitmStatus)
     }
 }

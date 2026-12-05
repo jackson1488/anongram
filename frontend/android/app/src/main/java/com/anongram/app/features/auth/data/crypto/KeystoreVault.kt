@@ -159,6 +159,34 @@ class KeystoreVault(private val context: Context) {
         return decryptString(encrypted)?.takeIf { it.isNotBlank() }
     }
 
+    /**
+     * Возвращает hex 32-байтового Ed25519 seed, соответствующего `masterVkHex`,
+     * чтобы подпись QR / Nearby-пакета гарантированно проверялась по настоящему публичному ключу.
+     */
+    fun resolveMasterSigningSeedHex(): String? {
+        val vk = prefs.getString(KEY_MASTER_VK, "")?.trim()?.lowercase().orEmpty()
+        if (vk.length != 64) return loadDeviceSeedHex()
+        loadDeviceSeedHex()?.trim()?.takeIf { it.length == 64 }?.let { devHex ->
+            val pub = runCatching {
+                KeyGenerator.deriveEd25519PublicKey(KeyGenerator.hexToBytes(devHex))
+                    .joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+            if (pub.equals(vk, ignoreCase = true)) return devHex
+        }
+        val phrase = loadSeedPhrase() ?: return loadDeviceSeedHex()
+        val seedBytes = runCatching {
+            KeyGenerator.deriveMasterEd25519SigningSeed(phrase, expectedMasterVkHex = vk)
+        }.getOrNull() ?: return null
+        return try {
+            val pubHex = KeyGenerator.deriveEd25519PublicKey(seedBytes).joinToString("") { "%02x".format(it) }
+            if (pubHex.equals(vk, ignoreCase = true)) {
+                seedBytes.joinToString("") { "%02x".format(it) }
+            } else null
+        } finally {
+            seedBytes.fill(0)
+        }
+    }
+
     fun isMasterDevice(): Boolean {
         val roleRaw = prefs.getString(KEY_DEVICE_ROLE, DeviceRole.MASTER.name)
         return roleRaw != DeviceRole.LINKED.name

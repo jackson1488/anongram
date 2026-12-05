@@ -1,7 +1,14 @@
 package com.anongram.app.features.contacts.ui
 
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -29,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -40,11 +48,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,7 +70,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.anongram.app.core.permissions.PermissionUtils
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.features.nearby.i18n.NearbyI18n
 import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
@@ -100,9 +116,46 @@ fun ContactsScreen(
     val serverResults by viewModel.serverResults.collectAsState()
 
     var isSearchExpanded by remember { mutableStateOf(false) }
-    var isMyQrOpen by remember { mutableStateOf(false) }
     var exchangeInitialTab by remember { mutableStateOf<ContactExchangeTab?>(null) }
+    var lastExchangeTab by remember { mutableStateOf(ContactExchangeTab.SCANNER) }
+    var showBluetoothPreGate by remember { mutableStateOf(false) }
+    var btPermRequestCount by remember { mutableIntStateOf(0) }
+    var hasBtPermState by remember { mutableStateOf(PermissionUtils.hasNearbyBluetoothPermissions(context)) }
+    var isBtAdapterOnState by remember { mutableStateOf(isBluetoothAdapterOn(context)) }
     var previewServerProfile by remember { mutableStateOf<VerifiedContactProfile?>(null) }
+
+    fun openExchangeWithSlide(tab: ContactExchangeTab) {
+        lastExchangeTab = tab
+        exchangeInitialTab = tab
+    }
+
+    val btPreGateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        btPermRequestCount++
+        hasBtPermState = PermissionUtils.hasNearbyBluetoothPermissions(context)
+        isBtAdapterOnState = isBluetoothAdapterOn(context)
+        if (hasBtPermState && isBtAdapterOnState) {
+            showBluetoothPreGate = false
+            openExchangeWithSlide(ContactExchangeTab.NEARBY)
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, showBluetoothPreGate) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && showBluetoothPreGate) {
+                hasBtPermState = PermissionUtils.hasNearbyBluetoothPermissions(context)
+                isBtAdapterOnState = isBluetoothAdapterOn(context)
+                if (hasBtPermState && isBtAdapterOnState) {
+                    showBluetoothPreGate = false
+                    openExchangeWithSlide(ContactExchangeTab.NEARBY)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val vault = remember { KeystoreVault(context) }
     val identity = remember { vault.loadIdentity() }
@@ -117,11 +170,11 @@ fun ContactsScreen(
         ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
         ?: "8f91c2a0b47d12e8903fa12b94c8e391"
 
-    BackHandler(enabled = isMyQrOpen || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null) {
+    BackHandler(enabled = showBluetoothPreGate || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null) {
         when {
             previewServerProfile != null -> previewServerProfile = null
+            showBluetoothPreGate -> showBluetoothPreGate = false
             exchangeInitialTab != null -> exchangeInitialTab = null
-            isMyQrOpen -> isMyQrOpen = false
             isSearchExpanded -> {
                 viewModel.clearSearch()
                 isSearchExpanded = false
@@ -313,14 +366,22 @@ fun ContactsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 92.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!isSearchExpanded) {
                     item(key = "add_contact") {
                         AddContactCard(
-                            onOpenNearby = { exchangeInitialTab = ContactExchangeTab.NEARBY },
-                            onOpenQrScanner = { exchangeInitialTab = ContactExchangeTab.SCANNER },
+                            onOpenNearby = {
+                                hasBtPermState = PermissionUtils.hasNearbyBluetoothPermissions(context)
+                                isBtAdapterOnState = isBluetoothAdapterOn(context)
+                                if (hasBtPermState && isBtAdapterOnState) {
+                                    openExchangeWithSlide(ContactExchangeTab.NEARBY)
+                                } else {
+                                    showBluetoothPreGate = true
+                                }
+                            },
+                            onOpenQrScanner = { openExchangeWithSlide(ContactExchangeTab.SCANNER) },
                             onOpenSearch = { isSearchExpanded = true }
                         )
                     }
@@ -441,49 +502,128 @@ fun ContactsScreen(
             }
         }
 
-        // Нижняя базовая кнопка «Показать мой QR»
-        Button(
-            onClick = { isMyQrOpen = true },
-            shape = RoundedCornerShape(24.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = scheme.accent,
-                contentColor = scheme.onAccent
-            ),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .safeNavigationBarPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
-                .height(50.dp)
-        ) {
-            Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(qrCenterStrings.contactsShowMyQrButton, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-        }
-
-        // Показ моего QR (полноэкранный экран от Настроек QR, плавно снизу вверх, возврат в Контакты)
+        // Пред-входное разрешение и включение Bluetooth ДО открытия экрана радара (снизу поверх Контактов)
+        val nearbyStrings = NearbyI18n.current
         AnimatedVisibility(
-            visible = isMyQrOpen,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.zIndex(25f)
+            visible = showBluetoothPreGate,
+            enter = slideInVertically(animationSpec = tween(250)) { it } + fadeIn(),
+            exit = slideOutVertically(animationSpec = tween(210)) { it } + fadeOut(),
+            modifier = Modifier.zIndex(28f)
         ) {
-            MyQrCodeScreen(
-                handle = myHandle,
-                publicKeyHex = myPublicKeyHex,
-                onClose = { isMyQrOpen = false },
-                onOpenScanner = {
-                    isMyQrOpen = false
-                    exchangeInitialTab = ContactExchangeTab.SCANNER
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scheme.background.copy(alpha = 0.54f))
+                    .clickable { showBluetoothPreGate = false },
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .safeNavigationBarPadding()
+                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(scheme.card)
+                        .border(1.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
+                        .clickable(enabled = false) {}
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(scheme.accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Bluetooth,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = nearbyStrings.permGateTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = nearbyStrings.permGateSubtitle,
+                        color = scheme.textSecondary,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showBluetoothPreGate = false },
+                            shape = RoundedCornerShape(22.dp),
+                            border = BorderStroke(0.9.dp, scheme.islandBorder),
+                            modifier = Modifier
+                                .weight(0.42f)
+                                .height(46.dp)
+                        ) {
+                            Text(nearbyStrings.permGateNotNowButton, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                hasBtPermState = PermissionUtils.hasNearbyBluetoothPermissions(context)
+                                isBtAdapterOnState = isBluetoothAdapterOn(context)
+                                if (!hasBtPermState) {
+                                    if (btPermRequestCount >= 2) {
+                                        PermissionUtils.openAppSettings(context)
+                                    } else {
+                                        btPreGateLauncher.launch(PermissionUtils.getNearbyBluetoothPermissions())
+                                    }
+                                } else if (!isBtAdapterOnState) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                } else {
+                                    showBluetoothPreGate = false
+                                    openExchangeWithSlide(ContactExchangeTab.NEARBY)
+                                }
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.accent,
+                                contentColor = scheme.onAccent
+                            ),
+                            modifier = Modifier
+                                .weight(0.58f)
+                                .height(46.dp)
+                        ) {
+                            Text(
+                                text = if (!hasBtPermState) nearbyStrings.permGateAllowButton else nearbyStrings.permGateEnableBtButton,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
-            )
+            }
         }
 
-        // Модульный хаб обмена контактами (QR / Галерея / Bluetooth + Wi-Fi Поблизости)
-        val openTab = exchangeInitialTab
-        if (openTab != null) {
+        // Модульный хаб обмена контактами: Сканер QR (с встроенным «Мой QR») или Bluetooth-радар (плавно снизу вверх и обратно вниз)
+        AnimatedVisibility(
+            visible = exchangeInitialTab != null,
+            enter = slideInVertically(animationSpec = tween(260)) { it } + fadeIn(),
+            exit = slideOutVertically(animationSpec = tween(220)) { it } + fadeOut(),
+            modifier = Modifier.zIndex(32f)
+        ) {
             ContactExchangeHubSheet(
-                initialTab = openTab,
+                initialTab = exchangeInitialTab ?: lastExchangeTab,
                 onDismiss = { exchangeInitialTab = null },
                 onAddContact = { contact -> viewModel.saveContact(contact) },
                 onOpenChatWithContact = { profile ->
@@ -510,7 +650,7 @@ fun ContactsScreen(
                     },
                     onShowQrCode = {
                         previewServerProfile = null
-                        isMyQrOpen = true
+                        openExchangeWithSlide(ContactExchangeTab.MY_QR)
                     },
                     onDismiss = { previewServerProfile = null }
                 )
@@ -580,3 +720,8 @@ fun ContactsScreen(
         )
     }
 }
+
+private fun isBluetoothAdapterOn(context: Context): Boolean = runCatching {
+    val bm = context.applicationContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+    bm?.adapter?.isEnabled == true
+}.getOrDefault(false)

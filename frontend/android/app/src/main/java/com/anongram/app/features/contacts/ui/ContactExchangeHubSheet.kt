@@ -2,6 +2,11 @@ package com.anongram.app.features.contacts.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -99,9 +104,9 @@ fun ContactExchangeHubSheet(
     }
 
     Box(modifier = modifier.fillMaxSize().zIndex(40f)) {
-        // Раздельные полноэкранные режимы без смешивания QR и Bluetooth+Wi-Fi:
-        if (!showFullMyQr && !showScanner) {
-            // 1. Локальный радар Bluetooth + Wi-Fi («Рядом») со встроенным BT-QR фолбэком
+        // Раздельные полноэкранные режимы без смешивания QR и Bluetooth:
+        if (initialTab == ContactExchangeTab.NEARBY) {
+            // 1. Чистый экран радара Bluetooth (под капотом BLE + быстрый Wi-Fi)
             NearbyExchangePanel(
                 onContactConfirmed = { profile ->
                     resolvedTarget = ResolvedQrTarget.ContactProfile(profile)
@@ -111,8 +116,27 @@ fun ContactExchangeHubSheet(
             )
         }
 
-        // 2. Полноэкранный «Мой QR» (раздел Контакты -> QR)
-        if (showFullMyQr) {
+        // 2. Полноэкранный сканер QR + Галерея + встроенная матовая кнопка «Мой QR»
+        if (showScanner) {
+            QrCameraScannerScreen(
+                onBack = {
+                    showScanner = false
+                    if (initialTab == ContactExchangeTab.SCANNER) onDismiss()
+                },
+                isScanningPaused = isResolvingQr || resolvedTarget != null || showFullMyQr,
+                showGalleryButton = true,
+                onOpenMyQr = { showFullMyQr = true },
+                onQrDetected = ::handleQrRaw
+            )
+        }
+
+        // 3. «Мой QR» внутри сканера (открывается плавно снизу вверх и уезжает вниз)
+        AnimatedVisibility(
+            visible = showFullMyQr,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.zIndex(50f)
+        ) {
             MyQrCodeScreen(
                 handle = cleanHandle,
                 publicKeyHex = publicKeyHex,
@@ -124,19 +148,6 @@ fun ContactExchangeHubSheet(
                     showFullMyQr = false
                     showScanner = true
                 }
-            )
-        }
-
-        // 3. Полноэкранный сканер QR + Галерея (раздел Контакты -> Сканер QR)
-        if (showScanner) {
-            QrCameraScannerScreen(
-                onBack = {
-                    showScanner = false
-                    if (initialTab == ContactExchangeTab.SCANNER) onDismiss()
-                },
-                isScanningPaused = isResolvingQr || resolvedTarget != null,
-                showGalleryButton = true,
-                onQrDetected = ::handleQrRaw
             )
         }
 

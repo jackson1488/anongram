@@ -130,7 +130,27 @@ fun MyQrCodeScreen(
             if (next != rotSlot) rotSlot = next
         }
     }
-    val ownDeviceSeed = remember(isOwnQr) { if (isOwnQr) vault.loadDeviceSeedHex() else null }
+    val ownDeviceSeed = remember(isOwnQr) { if (isOwnQr) vault.resolveMasterSigningSeedHex() else null }
+    val btHintPair = remember(isOwnQr) {
+        if (!isOwnQr || !com.anongram.app.core.permissions.PermissionUtils.hasNearbyBluetoothPermissions(context)) {
+            null
+        } else {
+            runCatching {
+                val bm = context.applicationContext.getSystemService(android.content.Context.BLUETOOTH_SERVICE)
+                    as? android.bluetooth.BluetoothManager
+                val adapter = bm?.adapter
+                if (adapter?.isEnabled == true) {
+                    val mac = runCatching {
+                        adapter.address?.trim()?.takeIf {
+                            it.isNotBlank() && it != "02:00:00:00:00:00" &&
+                                android.bluetooth.BluetoothAdapter.checkBluetoothAddress(it)
+                        }
+                    }.getOrNull()
+                    "BT" to mac
+                } else null
+            }.getOrNull()
+        }
+    }
     val ownBio = remember {
         if (isOwnQr) {
             val prefs = context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
@@ -166,7 +186,9 @@ fun MyQrCodeScreen(
             masterVkHex = if (isOwnQr) myIdentity?.masterVkHex else null,
             bio = if (hideOwnBio) null else ownBio,
             offlineSignSeedHex = ownDeviceSeed,
-            respectLocalPrivacy = true
+            respectLocalPrivacy = true,
+            btBeaconCode = btHintPair?.first,
+            btMacHint = btHintPair?.second
         )
     }
     var isFullscreenQr by remember { mutableStateOf(false) }

@@ -204,6 +204,31 @@ fun QrHubOverlay(
                         .encodeContactAvatarSpec(
                             com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
                         )
+                    val ownBio = remember {
+                        context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
+                            .getString("bio", null)?.trim()?.takeIf { it.isNotBlank() }
+                    }
+                    val ownMasterSeed = remember { vault.resolveMasterSigningSeedHex() }
+                    val btHintPair = remember {
+                        if (!com.anongram.app.core.permissions.PermissionUtils.hasNearbyBluetoothPermissions(context)) {
+                            null
+                        } else {
+                            runCatching {
+                                val bm = context.applicationContext.getSystemService(android.content.Context.BLUETOOTH_SERVICE)
+                                    as? android.bluetooth.BluetoothManager
+                                val adapter = bm?.adapter
+                                if (adapter?.isEnabled == true) {
+                                    val mac = runCatching {
+                                        adapter.address?.trim()?.takeIf {
+                                            it.isNotBlank() && it != "02:00:00:00:00:00" &&
+                                                android.bluetooth.BluetoothAdapter.checkBluetoothAddress(it)
+                                        }
+                                    }.getOrNull()
+                                    "BT" to mac
+                                } else null
+                            }.getOrNull()
+                        }
+                    }
                     var rotSlot by remember { mutableLongStateOf(System.currentTimeMillis() / 10_000L) }
                     LaunchedEffect(Unit) {
                         while (isActive) {
@@ -212,13 +237,19 @@ fun QrHubOverlay(
                             if (next != rotSlot) rotSlot = next
                         }
                     }
-                    val currentPayload = remember(pid, handle, myDisplayName, rotSlot, activeAvatarSpec) {
+                    val currentPayload = remember(pid, handle, myDisplayName, rotSlot, activeAvatarSpec, ownBio, ownMasterSeed, btHintPair) {
                         UniversalQrRouter.buildUserQrPayload(
                             publicKeyHex = pid,
                             handle = handle.takeIf { it.isNotBlank() },
                             slot10s = rotSlot,
                             avatarSpec = activeAvatarSpec,
-                            displayName = myDisplayName.takeIf { it.isNotBlank() }
+                            displayName = myDisplayName.takeIf { it.isNotBlank() },
+                            masterVkHex = identity?.masterVkHex,
+                            bio = ownBio,
+                            offlineSignSeedHex = ownMasterSeed,
+                            respectLocalPrivacy = true,
+                            btBeaconCode = btHintPair?.first,
+                            btMacHint = btHintPair?.second
                         )
                     }
                     QrCodeCard(
@@ -275,15 +306,26 @@ fun QrHubOverlay(
         ) {
             QrCameraScannerScreen(
                 onBack = { showScanner = false },
+                onOpenMyQr = { showScanner = false },
                 onQrDetected = ::handleQrRaw
             )
         }
 
         if (isFullscreenQr) {
             val pid = identity?.publicId ?: publicKeyHex
+            val fullScreenBio = remember {
+                context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
+                    .getString("bio", null)?.trim()?.takeIf { it.isNotBlank() }
+            }
+            val fullScreenSeed = remember { vault.resolveMasterSigningSeedHex() }
             val currentPayload = UniversalQrRouter.buildUserQrPayload(
                 publicKeyHex = pid,
-                handle = handle.takeIf { it.isNotBlank() }
+                handle = handle.takeIf { it.isNotBlank() },
+                displayName = myDisplayName.takeIf { it.isNotBlank() },
+                masterVkHex = identity?.masterVkHex,
+                bio = fullScreenBio,
+                offlineSignSeedHex = fullScreenSeed,
+                respectLocalPrivacy = true
             )
             FullscreenQrCodeDialog(
                 qrPayload = currentPayload,

@@ -47,12 +47,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -114,6 +116,7 @@ fun QrCameraScannerScreen(
     onBack: () -> Unit,
     isScanningPaused: Boolean = false,
     showGalleryButton: Boolean = true,
+    onOpenMyQr: (() -> Unit)? = null,
     onQrDetected: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -515,8 +518,39 @@ fun QrCameraScannerScreen(
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .safeNavigationBarPadding()
-                    .padding(bottom = 38.dp, start = 24.dp, end = 24.dp)
+                    .padding(bottom = 38.dp, start = 20.dp, end = 20.dp)
             ) {
+                // Слева — матовая кнопка «Мой QR» (прямо внутри сканера, снизу вверх)
+                if (onOpenMyQr != null) {
+                    val myQrLabel = com.anongram.app.features.qr.i18n.QrCenterI18n.current.myQrButton
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .height(56.dp)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(scheme.islandBg.copy(alpha = 0.85f))
+                            .border(1.dp, scheme.islandBorder, RoundedCornerShape(28.dp))
+                            .clickable(onClick = onOpenMyQr)
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.QrCode2,
+                            contentDescription = myQrLabel,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = myQrLabel,
+                            color = scheme.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
                 // Фонарик строго по центру (светится цветом активной темы при включении)
                 Box(
                     modifier = Modifier
