@@ -195,17 +195,34 @@ object ProfileAvatarStore {
     fun encodeContactAvatarSpec(
         avatar: ProfileAvatar,
         context: Context? = AnonGramEncryptedDb.getAppContextOrNull()
+    ): String? = encodeSizedAvatarSpec(avatar, context, maxDim = 512, quality = 82)
+
+    /**
+     * Компактное сжатие реального аватара (128×128, JPEG ~2–4 КБ) для быстрой оффлайн-передачи по Bluetooth / BLE.
+     */
+    @JvmOverloads
+    fun encodeCompactNearbyAvatarSpec(
+        avatar: ProfileAvatar,
+        context: Context? = AnonGramEncryptedDb.getAppContextOrNull()
+    ): String? = encodeSizedAvatarSpec(avatar, context, maxDim = 128, quality = 68)
+
+    private fun encodeSizedAvatarSpec(
+        avatar: ProfileAvatar,
+        context: Context?,
+        maxDim: Int,
+        quality: Int
     ): String? = when (avatar) {
         is ProfileAvatar.Emoji ->
             "emoji|${avatar.emoji}|${avatar.bgStartArgb}|${avatar.bgEndArgb}"
         is ProfileAvatar.Photo -> {
             val raw = avatar.uriString.trim()
-            if (raw.startsWith("img|")) {
+            if (raw.startsWith("img|") && maxDim >= 512) {
                 raw
             } else {
                 val ctx = context ?: appContext
                 val bmp = if (ctx != null && raw.isNotBlank()) decodeAvatarBitmap(ctx, raw) else null
-                bmp?.let { compressBitmapToAvatarSpec(it) }
+                bmp?.let { compressBitmapToAvatarSpec(it, maxDim, quality) }
+                    ?: raw.takeIf { it.startsWith("img|") }
             }
         }
         is ProfileAvatar.Video -> {
@@ -213,13 +230,12 @@ object ProfileAvatarStore {
             val bmp = if (ctx != null && avatar.uriString.isNotBlank()) {
                 extractAvatarVideoFrameBitmap(ctx, avatar.uriString, Uri.parse(avatar.uriString), avatar.thumbnailFrameMs)
             } else null
-            bmp?.let { compressBitmapToAvatarSpec(it) }
+            bmp?.let { compressBitmapToAvatarSpec(it, maxDim, quality) }
         }
         else -> null
     }
 
-    private fun compressBitmapToAvatarSpec(src: Bitmap): String? = runCatching {
-        val maxDim = 512
+    private fun compressBitmapToAvatarSpec(src: Bitmap, maxDim: Int = 512, quality: Int = 82): String? = runCatching {
         val w = src.width.coerceAtLeast(1)
         val h = src.height.coerceAtLeast(1)
         val scale = (maxDim.toFloat() / maxOf(w, h).toFloat()).coerceAtMost(1f)
@@ -227,7 +243,7 @@ object ProfileAvatarStore {
         val dstH = (h * scale).toInt().coerceAtLeast(1)
         val scaled = if (dstW != w || dstH != h) Bitmap.createScaledBitmap(src, dstW, dstH, true) else src
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, 82, out)
+        scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
         if (scaled !== src) scaled.recycle()
         "img|" + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }.getOrNull()

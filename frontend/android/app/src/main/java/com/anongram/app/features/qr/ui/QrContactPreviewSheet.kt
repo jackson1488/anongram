@@ -203,12 +203,13 @@ fun QrContactPreviewSheet(
 
             // Анти-MITM статус локальной проверки ключа
             val mitmColor = when (profile.mitmStatus) {
-                MitmStatus.VERIFIED -> scheme.accent
+                MitmStatus.VERIFIED, MitmStatus.VERIFIED_OFFLINE -> scheme.accent
                 MitmStatus.MISMATCH -> CrimsonKillSwitch
                 MitmStatus.UNVERIFIED_OFFLINE -> scheme.textSecondary
             }
             val mitmText = when (profile.mitmStatus) {
                 MitmStatus.VERIFIED -> strings.mitmVerifiedBadge
+                MitmStatus.VERIFIED_OFFLINE -> strings.mitmVerifiedOfflineBadge
                 MitmStatus.MISMATCH -> strings.mitmMismatchWarning
                 MitmStatus.UNVERIFIED_OFFLINE -> strings.mitmOfflineUnverified
             }

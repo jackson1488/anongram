@@ -1,12 +1,18 @@
 package com.anongram.app.features.qr.domain
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
 import com.anongram.app.features.auth.data.transfer.TransferCipher
 import com.anongram.app.features.contacts.common.Contact
+import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
+import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -15,6 +21,7 @@ import java.util.Locale
 
 enum class MitmStatus {
     VERIFIED,
+    VERIFIED_OFFLINE,
     MISMATCH,
     UNVERIFIED_OFFLINE
 }
@@ -24,11 +31,14 @@ sealed interface QrScanPayload {
 
     data class ContactUser(
         val publicIdHex: String = "",
+        val masterVkHex: String = "",
         val handle: String? = null,
         val displayName: String? = null,
         val bio: String? = null,
         val fingerprintHex: String = "",
-        val avatarSpec: String? = null
+        val avatarSpec: String? = null,
+        val tsSec: Long = 0L,
+        val offlineSigHex: String = ""
     ) : QrScanPayload
 
     data class EncryptionVerify(
@@ -75,7 +85,7 @@ data class VerifiedContactProfile(
         name = displayName,
         fingerprint = masterVkHex.ifBlank { publicIdHex.ifBlank { fingerprintHex } },
         isOnline = false,
-        isSasVerified = mitmStatus == MitmStatus.VERIFIED,
+        isSasVerified = mitmStatus == MitmStatus.VERIFIED || mitmStatus == MitmStatus.VERIFIED_OFFLINE,
         handle = handle,
         bio = bio,
         publicIdHex = publicIdHex,
@@ -148,22 +158,28 @@ object UniversalQrRouter {
                 val params = parseQueryParams(uri.rawQuery)
                 val pid = (params["pk"] ?: params["id"] ?: params["publicid"] ?: params["public_id"] ?: params["pid"])
                     ?.lowercase().orEmpty()
+                val vk = (params["vk"] ?: params["mastervk"]).orEmpty().lowercase()
                 val handle = (params["handle"] ?: params["u"] ?: params["username"])
                     ?.trim()?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) }
                 val name = (params["name"] ?: params["n"] ?: params["title"])
                     ?.trim()?.takeIf { it.isNotBlank() }
                 val bio = (params["bio"] ?: params["about"] ?: params["info"])
                     ?.trim()?.takeIf { it.isNotBlank() }
-                val fp = (params["fp"] ?: params["key"] ?: params["vk"] ?: pid)
+                val fp = (params["fp"] ?: params["key"] ?: vk.ifBlank { pid })
                     .orEmpty()
                 val av = params["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                val tsSec = params["ts"]?.toLongOrNull() ?: 0L
+                val sigHex = params["sig"]?.trim()?.lowercase().orEmpty()
                 return QrScanPayload.ContactUser(
                     publicIdHex = pid,
+                    masterVkHex = vk,
                     handle = handle,
                     displayName = name,
                     bio = bio,
                     fingerprintHex = fp,
-                    avatarSpec = av
+                    avatarSpec = av,
+                    tsSec = tsSec,
+                    offlineSigHex = sigHex
                 )
             }
         }
@@ -318,9 +334,17 @@ object UniversalQrRouter {
         handle: String? = null,
         slot10s: Long = System.currentTimeMillis() / 10_000L,
         avatarSpec: String? = null,
-        displayName: String? = null
+        displayName: String? = null,
+        masterVkHex: String? = null,
+        bio: String? = null,
+        offlineSignSeedHex: String? = null,
+        respectLocalPrivacy: Boolean = true
     ): String {
         val cleanPk = publicKeyHex.removePrefix("0x").removePrefix("0X").trim().lowercase()
+        val cleanVk = masterVkHex?.removePrefix("0x")?.removePrefix("0X")?.trim()?.lowercase()
+            ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+            .orEmpty()
+        val tsSec = slot10s * 10L
         val rotHash = sha256Hex("$cleanPk:$slot10s").take(10)
         val cleanHandle = handle?.removePrefix("@")?.trim()
             ?.takeIf {
@@ -334,28 +358,91 @@ object UniversalQrRouter {
             it.isNotBlank() &&
                 !it.equals("null", ignoreCase = true) &&
                 !it.equals("Пользователь", ignoreCase = true) &&
-                !it.equals("User", ignoreCase = true)
+                !it.equals("User", ignoreCase = true) &&
+                !it.equals("Anonymous", ignoreCase = true) &&
+                !it.equals("Анон", ignoreCase = true) &&
+                !it.equals("Anon", ignoreCase = true)
         }
+        val hideAv = respectLocalPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.PROFILE_PHOTOS)
+        val hideBio = respectLocalPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.BIO)
+        val cleanAv = if (hideAv) null else avatarSpec?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it.length <= 420
+        }
+        val cleanBio = if (hideBio) null else bio?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("null", ignoreCase = true)
+        }?.take(99)
+
         val sb = StringBuilder("anongram://user?pk=")
             .append(cleanPk)
             .append("&ts=")
-            .append(slot10s * 10L)
+            .append(tsSec)
             .append("&rot=")
             .append(rotHash)
+        if (cleanVk.isNotBlank()) {
+            sb.append("&vk=").append(cleanVk)
+        }
         if (!cleanHandle.isNullOrBlank()) {
             sb.append("&handle=").append(java.net.URLEncoder.encode(cleanHandle, "UTF-8"))
         }
         if (!cleanName.isNullOrBlank()) {
             sb.append("&name=").append(java.net.URLEncoder.encode(cleanName.take(64), "UTF-8"))
         }
-        val cleanAv = avatarSpec?.trim()?.takeIf {
-            it.isNotBlank() && !it.equals("null", ignoreCase = true) && it.length <= 256
+        if (!cleanBio.isNullOrBlank()) {
+            sb.append("&bio=").append(java.net.URLEncoder.encode(cleanBio, "UTF-8"))
         }
         if (!cleanAv.isNullOrBlank()) {
             sb.append("&av=").append(java.net.URLEncoder.encode(cleanAv, "UTF-8"))
         }
+        val seedHex = offlineSignSeedHex?.trim()?.lowercase()?.takeIf { it.length == 64 }
+        if (seedHex != null && cleanVk.length == 64) {
+            runCatching {
+                val seedBytes = KeyGenerator.hexToBytes(seedHex)
+                val derivedPub = KeyGenerator.deriveEd25519PublicKey(seedBytes)
+                if (derivedPub.joinToString("") { "%02x".format(it) }.equals(cleanVk, ignoreCase = true)) {
+                    val canonical = canonicalOfflineQrSignInput(cleanPk, cleanVk, cleanHandle.orEmpty(), cleanName.orEmpty(), tsSec)
+                    val sigHex = KeyGenerator.signEd25519(seedBytes, canonical.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                    sb.append("&sig=").append(sigHex)
+                }
+            }
+        }
         return sb.toString()
     }
+
+    private fun canonicalOfflineQrSignInput(
+        pkHex: String,
+        vkHex: String,
+        handle: String,
+        name: String,
+        tsSec: Long
+    ): String = "AG_QR|$pkHex|$vkHex|$handle|$name|$tsSec"
+
+    fun verifyOfflineQrPayloadSignature(payload: QrScanPayload.ContactUser): Boolean {
+        if (payload.masterVkHex.length != 64 || payload.offlineSigHex.length != 128) return false
+        return runCatching {
+            val pubBytes = KeyGenerator.hexToBytes(payload.masterVkHex)
+            val sigBytes = KeyGenerator.hexToBytes(payload.offlineSigHex)
+            val cleanHandle = payload.handle?.removePrefix("@")?.trim().orEmpty()
+            val cleanName = payload.displayName?.trim().orEmpty()
+            val canonical = canonicalOfflineQrSignInput(
+                pkHex = payload.publicIdHex.removePrefix("0x").trim().lowercase(),
+                vkHex = payload.masterVkHex.lowercase(),
+                handle = cleanHandle,
+                name = cleanName,
+                tsSec = payload.tsSec
+            )
+            KeyGenerator.verifyEd25519Signature(pubBytes, canonical.toByteArray(Charsets.UTF_8), sigBytes)
+        }.getOrDefault(false)
+    }
+
+    private fun hasValidatedInternet(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(true)
 
     private suspend fun resolveContactUser(
         context: Context,
@@ -370,18 +457,21 @@ object UniversalQrRouter {
         var matchedHandle = payload.handle
         var matchedDisplayName = payload.displayName
         var matchedBio = payload.bio
-        var matchedKeyHex = ""
+        var matchedKeyHex = payload.masterVkHex.removePrefix("0x").trim().lowercase()
         var matchedAvatar = payload.avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         var serverReached = false
+        val hasNet = hasValidatedInternet(context)
 
-        // 1. Fast canonical profile lookup if we have a hex publicId or masterVkHex
+        // 1. Быстрый запрос профиля только если есть сеть (строго с таймаутом 1.4с, чтобы оффлайн не зависал!)
         val hexCandidate = matchedPublicId.ifBlank {
             payload.fingerprintHex.removePrefix("0x").trim().lowercase()
                 .takeIf { it.length >= 16 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }.orEmpty()
         }
-        if (hexCandidate.isNotBlank()) {
-            val metaRes = AuthRemoteApi.fetchAccountProfileMeta(context, hexCandidate)
-            metaRes.getOrNull()?.let { meta ->
+        if (hasNet && hexCandidate.isNotBlank()) {
+            val metaRes = withTimeoutOrNull(1400L) {
+                AuthRemoteApi.fetchAccountProfileMeta(context, hexCandidate)
+            }
+            metaRes?.getOrNull()?.let { meta ->
                 serverReached = true
                 if (meta.publicId.isNotBlank()) matchedPublicId = meta.publicId
                 if (meta.masterVkHex.isNotBlank()) matchedKeyHex = meta.masterVkHex
@@ -392,9 +482,11 @@ object UniversalQrRouter {
             }
         }
 
-        // 2. Directory search fallback (for @handle or prefix search)
-        val searchRes = if (!serverReached || matchedPublicId.isBlank()) {
-            AuthRemoteApi.searchDirectory(context, query)
+        // 2. Directory search fallback (только если сеть есть)
+        val searchRes = if (hasNet && (!serverReached || matchedPublicId.isBlank())) {
+            withTimeoutOrNull(1400L) {
+                AuthRemoteApi.searchDirectory(context, query)
+            } ?: Result.failure(IllegalStateException("offline_timeout"))
         } else {
             Result.success(null)
         }
@@ -425,8 +517,10 @@ object UniversalQrRouter {
             }
         }
 
-        if (matchedPublicId.isNotBlank() && !serverReached) {
-            AuthRemoteApi.fetchAccountProfileMeta(context, matchedPublicId).getOrNull()?.let { meta ->
+        if (hasNet && matchedPublicId.isNotBlank() && !serverReached) {
+            withTimeoutOrNull(1200L) {
+                AuthRemoteApi.fetchAccountProfileMeta(context, matchedPublicId)
+            }?.getOrNull()?.let { meta ->
                 serverReached = true
                 if (meta.publicId.isNotBlank()) matchedPublicId = meta.publicId
                 if (meta.masterVkHex.isNotBlank()) matchedKeyHex = meta.masterVkHex
@@ -437,7 +531,6 @@ object UniversalQrRouter {
             }
         }
 
-        // Вычисляем локальный отпечаток для анти-MITM сверки
         val computedFp = when {
             matchedKeyHex.isNotBlank() -> formatShortFingerprint(matchedKeyHex)
             matchedPublicId.isNotBlank() -> formatShortFingerprint(matchedPublicId)
@@ -459,19 +552,22 @@ object UniversalQrRouter {
                 sha256Hex(keyCheckRaw).startsWith(suppliedFpRaw) ||
                 computedFp.removePrefix("0x").equals(suppliedFpRaw, ignoreCase = true)
             )
+        val offlineSigOk = verifyOfflineQrPayloadSignature(payload)
         val mitm = when {
-            !serverReached && searchRes.isFailure -> MitmStatus.UNVERIFIED_OFFLINE
-            pidMatchesServer || fpMatchesServer -> MitmStatus.VERIFIED
-            suppliedFpRaw.isBlank() && matchedPublicId.isNotBlank() -> MitmStatus.VERIFIED
-            matchedPublicId.isBlank() -> MitmStatus.UNVERIFIED_OFFLINE
-            else -> MitmStatus.MISMATCH
+            serverReached && (pidMatchesServer || fpMatchesServer) -> MitmStatus.VERIFIED
+            serverReached && suppliedFpRaw.isBlank() && matchedPublicId.isNotBlank() -> MitmStatus.VERIFIED
+            serverReached -> MitmStatus.MISMATCH
+            offlineSigOk -> MitmStatus.VERIFIED_OFFLINE
+            payload.offlineSigHex.isNotBlank() -> MitmStatus.MISMATCH
+            else -> MitmStatus.UNVERIFIED_OFFLINE
         }
 
         val cleanDisplay = matchedDisplayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         val cleanHandle = matchedHandle?.takeIf { it.isNotBlank() && !it.equals("null", true) && !it.equals("@null", true) }
+        val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value == com.anongram.app.core.i18n.AppLanguage.RU
         val resolvedName = cleanDisplay
             ?: cleanHandle?.removePrefix("@")
-            ?: "Anon ${matchedPublicId.take(6).uppercase()}"
+            ?: if (isRu) "Анон" else "Anon"
 
         return ResolvedQrTarget.ContactProfile(
             VerifiedContactProfile(

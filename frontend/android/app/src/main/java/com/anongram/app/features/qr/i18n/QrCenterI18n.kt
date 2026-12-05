@@ -13,6 +13,7 @@ interface QrCenterStrings {
     val openContactsButton: String
     val shareQrButton: String
     val mitmVerifiedBadge: String
+    val mitmVerifiedOfflineBadge: String
     val mitmMismatchWarning: String
     val mitmOfflineUnverified: String
     val fingerprintLabel: String
@@ -53,6 +54,7 @@ object QrCenterStringsRu : QrCenterStrings {
     override val openContactsButton = "Контакты"
     override val shareQrButton = "Поделиться"
     override val mitmVerifiedBadge = "Ключ проверен • Защита от MITM"
+    override val mitmVerifiedOfflineBadge = "Подлинность проверена оффлайн (Ed25519)"
     override val mitmMismatchWarning = "Внимание: отпечаток ключа не совпадает!"
     override val mitmOfflineUnverified = "Не удалось сверить ключ с сервером (оффлайн)"
     override val fingerprintLabel = "Отпечаток сеанса (Anti-MITM)"
@@ -94,6 +96,7 @@ object QrCenterStringsEn : QrCenterStrings {
     override val openContactsButton = "Contacts"
     override val shareQrButton = "Share"
     override val mitmVerifiedBadge = "Key Verified • Anti-MITM Protected"
+    override val mitmVerifiedOfflineBadge = "Authenticity verified offline (Ed25519)"
     override val mitmMismatchWarning = "Warning: key fingerprint mismatch!"
     override val mitmOfflineUnverified = "Could not verify key with server (offline)"
     override val fingerprintLabel = "Session Fingerprint (Anti-MITM)"

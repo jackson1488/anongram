@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class WifiLanNearbyTransport(
     context: Context,
-    private val localPacket: NearbyContactPacket,
+    initialLocalPacket: NearbyContactPacket,
     private val onIncomingPacket: (NearbyDiscoveredPeer, NearbyContactPacket) -> Unit
 ) {
     private val appContext = context.applicationContext
@@ -41,8 +41,15 @@ class WifiLanNearbyTransport(
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val localBeacon = localPacket.sessionNonce.take(6).uppercase()
-    private val localServiceName = "AG-$localBeacon"
+    @Volatile
+    private var localPacket: NearbyContactPacket = initialLocalPacket
+
+    private val localBeacon get() = localPacket.sessionNonce.take(6).uppercase()
+    private val localServiceName get() = "AG-$localBeacon"
+
+    fun updateLocalPacket(packet: NearbyContactPacket) {
+        localPacket = packet
+    }
 
     private val peersMap = ConcurrentHashMap<String, NearbyDiscoveredPeer>()
     private val _peers = MutableStateFlow<List<NearbyDiscoveredPeer>>(emptyList())
@@ -125,9 +132,15 @@ class WifiLanNearbyTransport(
             socket.use { s ->
                 val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
                 val line = reader.readLine() ?: return
+                val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                if (line.trim() == "PEEK") {
+                    writer.write(localPacket.toPreviewCopy().toJsonLine())
+                    writer.write("\n")
+                    writer.flush()
+                    return
+                }
                 val remote = NearbyContactPacket.parseJsonOrNull(line) ?: return
 
-                val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
                 writer.write(localPacket.toJsonLine())
                 writer.write("\n")
                 writer.flush()
@@ -140,9 +153,45 @@ class WifiLanNearbyTransport(
                     label = remote.displayName.ifBlank { "Wi-Fi • $beacon" },
                     transport = NearbyTransportKind.WIFI,
                     host = hostAddr,
-                    port = s.port
+                    port = s.port,
+                    previewName = remote.displayName.takeIf { it.isNotBlank() },
+                    previewHandle = remote.handle,
+                    previewAvatarSpec = remote.avatarSpec,
+                    previewBio = remote.bio,
+                    previewPkHex = remote.pkHex
                 )
                 onIncomingPacket(peer, remote)
+            }
+        }
+    }
+
+    private fun peekPeerPreview(peer: NearbyDiscoveredPeer) {
+        val host = peer.host ?: return
+        if (peer.port <= 0) return
+        scope.launch {
+            val preview = runCatching {
+                val socket = Socket()
+                socket.soTimeout = 2500
+                socket.connect(InetSocketAddress(host, peer.port), 2200)
+                socket.use { s ->
+                    val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                    writer.write("PEEK\n")
+                    writer.flush()
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                    val line = reader.readLine() ?: return@runCatching null
+                    NearbyContactPacket.parseJsonOrNull(line)
+                }
+            }.getOrNull() ?: return@launch
+
+            peersMap[peer.id]?.let { current ->
+                peersMap[peer.id] = current.copy(
+                    label = preview.displayName.ifBlank { current.label },
+                    previewName = preview.displayName.takeIf { it.isNotBlank() },
+                    previewHandle = preview.handle,
+                    previewAvatarSpec = preview.avatarSpec,
+                    previewPkHex = preview.pkHex
+                )
+                _peers.value = peersMap.values.toList()
             }
         }
     }
@@ -214,6 +263,7 @@ class WifiLanNearbyTransport(
                         )
                         peersMap[peer.id] = peer
                         _peers.value = peersMap.values.toList()
+                        peekPeerPreview(peer)
                     }
                 }
             )

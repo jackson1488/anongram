@@ -1,10 +1,15 @@
 package com.anongram.app.features.nearby
 
+import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.nearby.domain.NearbyContactPacket
 import com.anongram.app.features.qr.domain.MitmStatus
+import com.anongram.app.features.qr.domain.QrScanPayload
+import com.anongram.app.features.qr.domain.UniversalQrRouter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NearbyPacketAndSasTest {
@@ -51,5 +56,66 @@ class NearbyPacketAndSasTest {
             remotePkHex = "9999888877776665"
         )
         assertNotEquals(sasAB, tampered)
+    }
+
+    @Test
+    fun chunkedAvatarPacketRoundTripAndAnonFallbackWork() {
+        val fakeAvatar = "img|" + "B".repeat(2400)
+        val pkt = NearbyContactPacket(
+            sessionNonce = "1122334455667788",
+            pkHex = "00112233445566778899aabbccddeeff",
+            masterVkHex = "ffeeddccbbaa99887766554433221100",
+            displayName = "",
+            handle = null,
+            bio = "Offline bio",
+            avatarSpec = fakeAvatar
+        )
+        val json = pkt.toJsonLine()
+        val chunks = NearbyContactPacket.splitChunks(json, maxChunkChars = 350)
+        assertTrue(chunks.size > 4)
+        val reassembled = chunks.joinToString("") { frame ->
+            frame.split("|", limit = 4)[3]
+        }
+        val parsed = NearbyContactPacket.parseJsonOrNull(reassembled)!!
+        assertEquals(fakeAvatar, parsed.avatarSpec)
+        assertEquals("ffeeddccbbaa99887766554433221100", parsed.masterVkHex)
+
+        val anonProfileRu = parsed.toVerifiedProfile(isRu = true)
+        assertEquals("Анон", anonProfileRu.displayName)
+        val anonProfileEn = parsed.toVerifiedProfile(isRu = false)
+        assertEquals("Anon", anonProfileEn.displayName)
+
+        assertTrue(NearbyContactPacket.isPreferredInitiator("00AA11", "FFBB22"))
+        assertFalse(NearbyContactPacket.isPreferredInitiator("FFBB22", "00AA11"))
+    }
+
+    @Test
+    fun offlineQrPayloadSignatureVerifiesLocallyAndRejectsTampering() {
+        val seed = ByteArray(32) { (it + 7).toByte() }
+        val pub = KeyGenerator.deriveEd25519PublicKey(seed)
+        val seedHex = seed.joinToString("") { "%02x".format(it) }
+        val vkHex = pub.joinToString("") { "%02x".format(it) }
+        val pkHex = "a1b2c3d4e5f60718293a4b5c6d7e8f90"
+
+        val qrUri = UniversalQrRouter.buildUserQrPayload(
+            publicKeyHex = pkHex,
+            handle = "@offline_user",
+            slot10s = 123456L,
+            avatarSpec = "emoji|🦊|111|222",
+            displayName = "Alex",
+            masterVkHex = vkHex,
+            bio = "Hello offline",
+            offlineSignSeedHex = seedHex,
+            respectLocalPrivacy = false
+        )
+
+        val parsed = UniversalQrRouter.parse(qrUri) as QrScanPayload.ContactUser
+        assertEquals(vkHex, parsed.masterVkHex)
+        assertEquals("Alex", parsed.displayName)
+        assertEquals("Hello offline", parsed.bio)
+        assertTrue(UniversalQrRouter.verifyOfflineQrPayloadSignature(parsed))
+
+        val tampered = parsed.copy(displayName = "Mallory")
+        assertFalse(UniversalQrRouter.verifyOfflineQrPayloadSignature(tampered))
     }
 }

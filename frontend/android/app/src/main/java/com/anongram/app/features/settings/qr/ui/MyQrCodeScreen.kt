@@ -103,7 +103,8 @@ fun MyQrCodeScreen(
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val strings = remember(currentLanguage) { QrI18n.forLanguage(currentLanguage) }
 
-    val myIdentity = remember { com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity() }
+    val vault = remember { com.anongram.app.features.auth.data.crypto.KeystoreVault(context) }
+    val myIdentity = remember { vault.loadIdentity() }
     val isOwnQr = remember(myIdentity, publicKeyHex) {
         val raw = publicKeyHex.trim().removePrefix("dm_").removePrefix("0x")
         myIdentity != null && (
@@ -129,20 +130,43 @@ fun MyQrCodeScreen(
             if (next != rotSlot) rotSlot = next
         }
     }
-    val activeAvatarSpec = if (isOwnQr) {
-        com.anongram.app.features.profile.avatar.ProfileAvatarStore
-            .encodeContactAvatarSpec(
-                com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
-            )
+    val ownDeviceSeed = remember(isOwnQr) { if (isOwnQr) vault.loadDeviceSeedHex() else null }
+    val ownBio = remember {
+        if (isOwnQr) {
+            val prefs = context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
+            prefs.getString("bio", null)?.trim()?.takeIf { it.isNotBlank() }
+        } else null
+    }
+    val privacyPolicy by com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.collectAsState()
+    val hideOwnAvatar = privacyPolicy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS).audience ==
+        com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+    val hideOwnBio = privacyPolicy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO).audience ==
+        com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+    val activeAvatarSpec = if (isOwnQr && !hideOwnAvatar) {
+        val av = com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
+        com.anongram.app.features.profile.avatar.ProfileAvatarStore.encodeContactAvatarSpec(av)
+            ?.takeIf { it.length <= 400 }
     } else null
     val ownDisplayName = if (isOwnQr) myIdentity?.nickname?.trim()?.takeIf { it.isNotBlank() } else null
-    val qrPayload = remember(effectivePublicId, cleanHandle, ownDisplayName, rotSlot, activeAvatarSpec) {
+    val qrPayload = remember(
+        effectivePublicId,
+        cleanHandle,
+        ownDisplayName,
+        rotSlot,
+        activeAvatarSpec,
+        hideOwnBio,
+        ownBio
+    ) {
         UniversalQrRouter.buildUserQrPayload(
             publicKeyHex = effectivePublicId,
             handle = cleanHandle.takeIf { it.isNotBlank() },
             slot10s = rotSlot,
             avatarSpec = activeAvatarSpec,
-            displayName = ownDisplayName
+            displayName = ownDisplayName,
+            masterVkHex = if (isOwnQr) myIdentity?.masterVkHex else null,
+            bio = if (hideOwnBio) null else ownBio,
+            offlineSignSeedHex = ownDeviceSeed,
+            respectLocalPrivacy = true
         )
     }
     var isFullscreenQr by remember { mutableStateOf(false) }
