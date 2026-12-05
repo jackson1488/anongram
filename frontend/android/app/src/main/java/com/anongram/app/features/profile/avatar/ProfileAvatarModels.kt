@@ -198,13 +198,13 @@ object ProfileAvatarStore {
     ): String? = encodeSizedAvatarSpec(avatar, context, maxDim = 512, quality = 82)
 
     /**
-     * Компактное сжатие реального аватара (128×128, JPEG ~2–4 КБ) для быстрой оффлайн-передачи по Bluetooth / BLE.
+     * Компактное сжатие реального аватара (96×96, JPEG ~1.2–2.2 КБ) для мгновенной оффлайн-передачи по Bluetooth / BLE.
      */
     @JvmOverloads
     fun encodeCompactNearbyAvatarSpec(
         avatar: ProfileAvatar,
         context: Context? = AnonGramEncryptedDb.getAppContextOrNull()
-    ): String? = encodeSizedAvatarSpec(avatar, context, maxDim = 128, quality = 68)
+    ): String? = encodeSizedAvatarSpec(avatar, context, maxDim = 96, quality = 62)
 
     private fun encodeSizedAvatarSpec(
         avatar: ProfileAvatar,

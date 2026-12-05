@@ -257,6 +257,18 @@ fun QrContactPreviewSheet(
                         lineHeight = 17.sp
                     )
                 }
+                if (!profile.birthday.isNullOrBlank()) {
+                    Column {
+                        Text(strings.birthdayLabel, color = scheme.textMuted, fontSize = 11.sp)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = profile.birthday,
+                            color = scheme.textPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
                 if (profile.publicIdHex.isNotBlank()) {
                     Column {
                         Text(strings.publicIdLabel, color = scheme.textMuted, fontSize = 11.sp)

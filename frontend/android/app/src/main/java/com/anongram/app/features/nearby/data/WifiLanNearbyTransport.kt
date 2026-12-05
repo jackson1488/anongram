@@ -150,8 +150,11 @@ class WifiLanNearbyTransport(
                         socket.soTimeout = 5500
                         socket.connect(InetSocketAddress(host, peer.port), 2400)
                         socket.use { s ->
+                            val outPacket = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
+                                localPacket.filteredForPeer(appContext, pk)
+                            } ?: localPacket
                             val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                            writer.write(localPacket.toJsonLine())
+                            writer.write(outPacket.toJsonLine())
                             writer.write("\n")
                             writer.flush()
 
@@ -183,7 +186,8 @@ class WifiLanNearbyTransport(
                 }
                 val remote = NearbyContactPacket.parseJsonOrNull(line) ?: return
 
-                writer.write(localPacket.toJsonLine())
+                val replyPacket = localPacket.filteredForPeer(appContext, remote.pkHex)
+                writer.write(replyPacket.toJsonLine())
                 writer.write("\n")
                 writer.flush()
 

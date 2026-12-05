@@ -1,7 +1,6 @@
 package com.anongram.app.features.nearby.ui
 
 import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -77,7 +76,11 @@ import com.anongram.app.features.qr.domain.VerifiedContactProfile
 import com.anongram.app.features.settings.privacy.data.PrivacyAudience
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -118,6 +121,7 @@ fun NearbyExchangePanel(
 
     val hideOwnPhoto = privacyState.ruleOf(PrivacyRuleKey.PROFILE_PHOTOS).audience == PrivacyAudience.NOBODY
     val hideOwnBio = privacyState.ruleOf(PrivacyRuleKey.BIO).audience == PrivacyAudience.NOBODY
+    val hideOwnBirthday = privacyState.ruleOf(PrivacyRuleKey.BIRTHDAY).audience == PrivacyAudience.NOBODY
 
     val localPacket = remember(privacyState, ownAvatar, sessionNonce) {
         NearbyContactPacket.buildLocal(
@@ -249,32 +253,31 @@ fun NearbyExchangePanel(
         isConnecting = true
         burstCount++
         scope.launch {
-            val primaryRes = if (peer.transport == NearbyTransportKind.BLUETOOTH) {
-                bleTransport.connectAndExchange(peer)
-            } else {
-                wifiTransport.connectAndExchange(peer)
+            val candidates = buildList {
+                blePeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }?.let { add(it) }
+                wifiPeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }?.let { add(it) }
+                if (isEmpty()) add(peer)
             }
-            val res = if (primaryRes.isFailure) {
-                val altPeer = if (peer.transport == NearbyTransportKind.WIFI) {
-                    blePeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }
-                } else {
-                    wifiPeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }
-                }
-                if (altPeer != null) {
-                    if (altPeer.transport == NearbyTransportKind.BLUETOOTH) {
-                        bleTransport.connectAndExchange(altPeer)
+            val winner = CompletableDeferred<Result<NearbyContactPacket>>()
+            val remaining = AtomicInteger(candidates.size)
+            val jobs = candidates.map { candidate ->
+                launch(Dispatchers.IO) {
+                    val attempt = if (candidate.transport == NearbyTransportKind.BLUETOOTH) {
+                        bleTransport.connectAndExchange(candidate)
                     } else {
-                        wifiTransport.connectAndExchange(altPeer)
+                        wifiTransport.connectAndExchange(candidate)
                     }
-                } else {
-                    primaryRes
+                    if (attempt.isSuccess) {
+                        winner.complete(attempt)
+                    } else if (remaining.decrementAndGet() == 0 && !winner.isCompleted) {
+                        winner.complete(attempt)
+                    }
                 }
-            } else {
-                primaryRes
             }
+            val res = winner.await()
+            jobs.forEach { it.cancel() }
             isConnecting = false
             res.onSuccess { remote ->
-                // Проверяем настоящий Public Key (Ed25519 + сервер при наличии сети) и сразу открываем карточку контакта
                 val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
                 onContactConfirmed(verifiedProfile)
             }.onFailure { err ->
@@ -338,8 +341,8 @@ fun NearbyExchangePanel(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Узел пользователя строго по центру волны (аватар или монограмма + соблюдение приватности)
-        val myNodeSizeDp = 82.dp
+        // 2. Компактный узел пользователя по центру волны (аватар или монограмма, без лишних надписей «Вы»)
+        val myNodeSizeDp = 68.dp
         val myNodeHalfPx = with(density) { (myNodeSizeDp / 2).toPx() }
         Box(
             modifier = Modifier
@@ -350,12 +353,12 @@ fun NearbyExchangePanel(
                     )
                 }
                 .size(myNodeSizeDp)
-                .shadow(18.dp, CircleShape)
+                .shadow(16.dp, CircleShape)
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(listOf(scheme.accent, scheme.accent.copy(alpha = 0.72f)))
                 )
-                .border(2.dp, scheme.onAccent.copy(alpha = 0.85f), CircleShape)
+                .border(1.8.dp, scheme.onAccent.copy(alpha = 0.85f), CircleShape)
                 .clickable {
                     isScanningActive = !isScanningActive
                 },
@@ -365,8 +368,8 @@ fun NearbyExchangePanel(
                 ProfileAvatarView(
                     avatar = ownAvatar,
                     displayName = myRawName,
-                    monogramFontSize = 26.sp,
-                    emojiFontSize = 36.sp,
+                    monogramFontSize = 22.sp,
+                    emojiFontSize = 30.sp,
                     playVideo = false,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -374,32 +377,8 @@ fun NearbyExchangePanel(
                 Text(
                     text = myMonogram,
                     color = scheme.onAccent,
-                    fontSize = 26.sp,
+                    fontSize = 22.sp,
                     fontWeight = FontWeight.Black
-                )
-            }
-        }
-
-        val myLabelTopPx = centerPxY + myNodeHalfPx + with(density) { 8.dp.toPx() }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(0, myLabelTopPx.roundToInt()) },
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(scheme.card.copy(alpha = 0.76f))
-                    .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 11.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    text = if (isScanningActive) strings.youVisibleLabel else strings.youHiddenLabel,
-                    color = scheme.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
                 )
             }
         }
@@ -483,14 +462,13 @@ fun NearbyExchangePanel(
             }
         }
 
-        // 4. Верхняя парящая шапка (прозрачная кнопка X слева + статус локального радара справа)
+        // 4. Чистая верхняя шапка: только прозрачная кнопка X слева (без плашек «Bluetooth • Активен»)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .safeStatusBarPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
@@ -508,48 +486,22 @@ fun NearbyExchangePanel(
                     modifier = Modifier.size(20.dp)
                 )
             }
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        if (isScanningActive) scheme.accent.copy(alpha = 0.16f)
-                        else scheme.card.copy(alpha = 0.52f)
-                    )
-                    .border(
-                        0.8.dp,
-                        if (isScanningActive) scheme.accent.copy(alpha = 0.50f) else scheme.islandBorder,
-                        RoundedCornerShape(999.dp)
-                    )
-                    .clickable {
-                        isScanningActive = !isScanningActive
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = if (isScanningActive) strings.bleStatusScanning else strings.bleStatusPaused,
-                    color = if (isScanningActive) scheme.accent else scheme.textSecondary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
         }
 
-        // 5. Минималистичная нижняя карточка Bluetooth-поиска (без QR-кнопок и Wi-Fi плашек)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .safeNavigationBarPadding()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
-                .clip(RoundedCornerShape(26.dp))
-                .background(scheme.card.copy(alpha = 0.84f))
-                .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (selectedPeer != null) {
+        // 5. Чистая нижняя область: компактная карточка при выборе пира ИЛИ лёгкая надпись «Идёт поиск» без тяжёлой коробки
+        if (selectedPeer != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .safeNavigationBarPadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(scheme.card.copy(alpha = 0.86f))
+                    .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 val selName = selectedPeer.effectiveDisplayName(isRu)
                 val selDist = estimateDistanceLabel(selectedPeer, isRu)
                 Row(
@@ -632,37 +584,47 @@ fun NearbyExchangePanel(
                         Text(strings.connectAndAddButton, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-            } else {
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .safeNavigationBarPadding()
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Text(
                     text = strings.activeRadarStatusSearching,
                     color = scheme.textSecondary,
-                    fontSize = 12.sp,
-                    lineHeight = 16.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
                 )
-            }
-
-            // Плашка локального соблюдения конфиденциальности (фото / биография)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Lock,
-                    contentDescription = null,
-                    tint = scheme.textMuted,
-                    modifier = Modifier.size(12.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = if (hideOwnPhoto || hideOwnBio) strings.privacyLocalBadgeHidden else strings.privacyLocalBadgeVisible,
-                    color = scheme.textMuted,
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = scheme.textMuted,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = if (hideOwnPhoto || hideOwnBio || hideOwnBirthday) {
+                            strings.privacyLocalBadgeHidden
+                        } else {
+                            strings.privacyLocalBadgeVisible
+                        },
+                        color = scheme.textMuted,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }

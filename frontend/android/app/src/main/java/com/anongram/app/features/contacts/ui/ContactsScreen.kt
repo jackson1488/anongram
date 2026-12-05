@@ -129,6 +129,17 @@ fun ContactsScreen(
         exchangeInitialTab = tab
     }
 
+    val btEnableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        hasBtPermState = PermissionUtils.hasNearbyBluetoothPermissions(context)
+        isBtAdapterOnState = isBluetoothAdapterOn(context)
+        if (hasBtPermState && isBtAdapterOnState) {
+            showBluetoothPreGate = false
+            openExchangeWithSlide(ContactExchangeTab.NEARBY)
+        }
+    }
+
     val btPreGateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
@@ -138,6 +149,9 @@ fun ContactsScreen(
         if (hasBtPermState && isBtAdapterOnState) {
             showBluetoothPreGate = false
             openExchangeWithSlide(ContactExchangeTab.NEARBY)
+        } else if (hasBtPermState && !isBtAdapterOnState) {
+            showBluetoothPreGate = false
+            runCatching { btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
         }
     }
 
@@ -375,10 +389,18 @@ fun ContactsScreen(
                             onOpenNearby = {
                                 hasBtPermState = PermissionUtils.hasNearbyBluetoothPermissions(context)
                                 isBtAdapterOnState = isBluetoothAdapterOn(context)
-                                if (hasBtPermState && isBtAdapterOnState) {
-                                    openExchangeWithSlide(ContactExchangeTab.NEARBY)
-                                } else {
-                                    showBluetoothPreGate = true
+                                when {
+                                    hasBtPermState && isBtAdapterOnState -> {
+                                        openExchangeWithSlide(ContactExchangeTab.NEARBY)
+                                    }
+                                    hasBtPermState && !isBtAdapterOnState -> {
+                                        runCatching {
+                                            btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                                        }
+                                    }
+                                    else -> {
+                                        showBluetoothPreGate = true
+                                    }
                                 }
                             },
                             onOpenQrScanner = { openExchangeWithSlide(ContactExchangeTab.SCANNER) },
@@ -585,10 +607,9 @@ fun ContactsScreen(
                                         btPreGateLauncher.launch(PermissionUtils.getNearbyBluetoothPermissions())
                                     }
                                 } else if (!isBtAdapterOnState) {
+                                    showBluetoothPreGate = false
                                     runCatching {
-                                        context.startActivity(
-                                            Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        )
+                                        btEnableLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                                     }
                                 } else {
                                     showBluetoothPreGate = false

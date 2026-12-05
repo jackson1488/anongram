@@ -404,7 +404,7 @@ private class NearbyRadarGlThread(
 
               float t = u_time;
               float r = length(p);
-              float ang = atan(p.y, p.x);
+              float ang = atan(p.y, p.x + 0.0001);
 
               vec2 flow = p + 0.06 * vec2(
                 fbm(p * 2.5 + vec2(t * 0.24, 1.7)) - 0.5,
@@ -423,7 +423,7 @@ private class NearbyRadarGlThread(
               col = blendPlasma(col, u_c1, core * 0.58);
               col = blendPlasma(col, u_c2, halo * 0.42);
 
-              // 3 переливающиеся безрамочные плазменные волны
+              // 3 переливающиеся безрамочные плазменные волны (без pow(negative) -> без NaN-квадратов на Adreno)
               float vig = smoothstep(1.55, 0.15, r);
               for (int i = 0; i < 3; i++) {
                 float fi = float(i);
@@ -434,19 +434,22 @@ private class NearbyRadarGlThread(
 
                 float waveR = 0.08 + wPos * 1.15;
                 float env = sin(wPos * 3.14159) * (0.28 + 0.72 * u_scan) * vig;
+                float dw = rw - waveR;
+                float dw2 = dw * dw;
 
-                float band = exp(-14.0 * pow(rw - waveR, 2.0)) * env * (0.50 + 0.50 * n2);
-                float crest = exp(-48.0 * pow(rw - waveR, 2.0)) * env * smoothstep(0.22, 0.88, n1);
+                float band = exp(-14.0 * dw2) * env * (0.50 + 0.50 * n2);
+                float crest = exp(-48.0 * dw2) * env * smoothstep(0.22, 0.88, n1);
 
                 vec3 wCol = mix(u_c1, u_c3, 0.5 + 0.5 * sin(fi * 2.1 + t * 0.5 + n1 * 2.0));
                 col = blendPlasma(col, mix(u_c2, wCol, 0.65), band * 0.50);
                 col = blendPlasma(col, wCol, crest * 0.56);
               }
 
-              // Искры плазмы в потоке волн
+              // Искры плазмы в потоке волн (умножение вместо pow для стабильности на мобильных GPU)
               float dirSign = u_dir > 0.5 && u_dir < 1.5 ? -1.0 : 1.0;
               float sparks = fbm(vec2(ang * 3.2 + t * 0.35, r * 4.2 - t * 0.55 * dirSign));
-              sparks = pow(smoothstep(0.64, 1.0, sparks), 3.0) * smoothstep(1.25, 0.12, r) * (0.3 + 0.7 * u_scan) * vig;
+              float spVal = smoothstep(0.64, 1.0, sparks);
+              sparks = (spVal * spVal * spVal) * smoothstep(1.25, 0.12, r) * (0.3 + 0.7 * u_scan) * vig;
               col = blendPlasma(col, u_c3, sparks * 0.50);
 
               // Плазменный канал к выбранному собеседнику и комета

@@ -6,11 +6,14 @@ import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.auth.data.remote.AuthRemoteApi
+import com.anongram.app.features.contacts.data.InMemoryContactRepository
 import com.anongram.app.features.profile.avatar.ProfileAvatarStore
+import com.anongram.app.features.profile.data.ProfileMetaStore
 import com.anongram.app.features.qr.domain.MitmStatus
 import com.anongram.app.features.qr.domain.UniversalQrRouter
 import com.anongram.app.features.qr.domain.VerifiedContactProfile
 import com.anongram.app.features.settings.dev.data.DevModeStore
+import com.anongram.app.features.settings.privacy.data.PrivacyAudience
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +68,7 @@ data class NearbyContactPacket(
     val displayName: String,
     val handle: String? = null,
     val bio: String? = null,
+    val birthday: String? = null,
     val avatarSpec: String? = null,
     val isPreviewOnly: Boolean = false,
     val sigHex: String = ""
@@ -95,7 +99,10 @@ data class NearbyContactPacket(
             parts.add("\"handle\":\"@${escapeJson(cleanHandle)}\"")
         }
         if (!isPreviewOnly && !bio.isNullOrBlank()) {
-            parts.add("\"bio\":\"${escapeJson(bio.take(99))}\"")
+            parts.add("\"bio\":\"${escapeJson(bio.take(512))}\"")
+        }
+        if (!isPreviewOnly && !birthday.isNullOrBlank()) {
+            parts.add("\"bd\":\"${escapeJson(birthday.take(32))}\"")
         }
         val cleanAv = avatarSpec?.trim()?.takeIf {
             it.isNotBlank() && !it.equals("null", true) && it.length <= 16_384
@@ -110,11 +117,34 @@ data class NearbyContactPacket(
         return "{${parts.joinToString(",")}}"
     }
 
-    fun toPreviewCopy(): NearbyContactPacket = copy(
-        bio = null,
-        isPreviewOnly = true,
-        sigHex = ""
-    )
+    fun toPreviewCopy(): NearbyContactPacket {
+        val photoAudience = PrivacyPolicyStore.state.value.ruleOf(PrivacyRuleKey.PROFILE_PHOTOS).audience
+        return copy(
+            bio = null,
+            birthday = null,
+            avatarSpec = if (photoAudience == PrivacyAudience.EVERYBODY) avatarSpec else null,
+            isPreviewOnly = true,
+            sigHex = ""
+        )
+    }
+
+    /**
+     * Динамически применяет локальные настройки конфиденциальности (Все / Контакты / Никто + Исключения)
+     * конкретно для данного собеседника [peerPublicId] перед отправкой полного профиля.
+     */
+    fun filteredForPeer(context: Context, peerPublicId: String): NearbyContactPacket {
+        PrivacyPolicyStore.load(context)
+        val cleanPeerId = peerPublicId.removePrefix("0x").trim().lowercase()
+        val isContact = cleanPeerId.isNotBlank() && InMemoryContactRepository.findByKeyOrId(cleanPeerId) != null
+        val allowAvatar = PrivacyPolicyStore.isAllowedForPeer(PrivacyRuleKey.PROFILE_PHOTOS, cleanPeerId, isContact)
+        val allowBio = PrivacyPolicyStore.isAllowedForPeer(PrivacyRuleKey.BIO, cleanPeerId, isContact)
+        val allowBirthday = PrivacyPolicyStore.isAllowedForPeer(PrivacyRuleKey.BIRTHDAY, cleanPeerId, isContact)
+        return copy(
+            avatarSpec = if (allowAvatar) avatarSpec else null,
+            bio = if (allowBio) bio else null,
+            birthday = if (allowBirthday) birthday else null
+        )
+    }
 
     fun verifyOfflineSignature(): Boolean {
         val cleanVk = masterVkHex.removePrefix("0x").trim().lowercase()
@@ -177,7 +207,16 @@ data class NearbyContactPacket(
             status = status,
             isRu = isRu,
             overridePublicId = serverMeta?.publicId?.takeIf { it.isNotBlank() },
-            overrideMasterVk = serverMeta?.masterVkHex?.takeIf { it.isNotBlank() }
+            overrideMasterVk = serverMeta?.masterVkHex?.takeIf { it.isNotBlank() },
+            overrideBio = if (serverMeta != null) {
+                if (serverMeta.hideBio) null else serverMeta.bio.takeIf { it.isNotBlank() } ?: bio
+            } else bio,
+            overrideBirthday = if (serverMeta != null) {
+                if (serverMeta.hideBirthday) null else serverMeta.birthday.takeIf { it.isNotBlank() } ?: birthday
+            } else birthday,
+            overrideAvatar = if (serverMeta != null) {
+                if (serverMeta.hideAvatar) null else serverMeta.avatarSpec.takeIf { it.isNotBlank() } ?: avatarSpec
+            } else avatarSpec
         )
     }
 
@@ -185,7 +224,10 @@ data class NearbyContactPacket(
         status: MitmStatus,
         isRu: Boolean,
         overridePublicId: String? = null,
-        overrideMasterVk: String? = null
+        overrideMasterVk: String? = null,
+        overrideBio: String? = bio,
+        overrideBirthday: String? = birthday,
+        overrideAvatar: String? = avatarSpec
     ): VerifiedContactProfile {
         val cleanPk = (overridePublicId ?: pkHex).removePrefix("0x").trim().lowercase()
         val cleanVk = (overrideMasterVk ?: masterVkHex).removePrefix("0x").trim().lowercase()
@@ -199,10 +241,11 @@ data class NearbyContactPacket(
             publicIdHex = cleanPk,
             displayName = cleanName,
             handle = handle?.takeIf { it.isNotBlank() }?.let { if (it.startsWith("@")) it else "@$it" },
-            bio = bio?.takeIf { it.isNotBlank() },
+            bio = overrideBio?.takeIf { it.isNotBlank() },
+            birthday = overrideBirthday?.takeIf { it.isNotBlank() && !it.equals("null", true) },
             fingerprintHex = fp,
             mitmStatus = status,
-            avatarUri = avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) },
+            avatarUri = overrideAvatar?.takeIf { it.isNotBlank() && !it.equals("null", true) },
             masterVkHex = cleanVk
         )
     }
@@ -215,9 +258,8 @@ data class NearbyContactPacket(
         }
 
         /**
-         * Собирает локальный пакет с учётом настроек конфиденциальности:
-         * если пользователь скрыл фото или «О себе» (`PrivacyAudience.NOBODY`),
-         * эти поля не попадают в пакет даже в локальном оффлайн-обмене по Bluetooth / Wi-Fi.
+         * Собирает локальный пакет с учётом настроек конфиденциальности (`PrivacyPolicyStore`):
+         * загружает актуальные правила и метаданные (полную биографию, дату рождения, аватар).
          */
         fun buildLocal(
             context: Context,
@@ -225,17 +267,21 @@ data class NearbyContactPacket(
             respectPrivacy: Boolean = true
         ): NearbyContactPacket {
             val appCtx = context.applicationContext
+            PrivacyPolicyStore.load(appCtx)
+            ProfileMetaStore.ensureLoaded(appCtx)
             ProfileAvatarStore.ensureLoaded(appCtx)
             val vault = KeystoreVault(appCtx)
             val identity = vault.loadIdentity()
+            val storedMeta = ProfileMetaStore.profileFlow.value
+            val accountPrefs = appCtx.getSharedPreferences("anongram_account_settings", Context.MODE_PRIVATE)
             val pkHex = identity?.publicId?.takeIf { it.isNotBlank() }
                 ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
                 ?: "8f91c2a0b47d12e8903fa12b94c8e391"
             val vkHex = identity?.masterVkHex?.trim()?.lowercase().orEmpty()
-            val cleanHandle = (identity?.handle ?: vault.loadHandle())
+            val cleanHandle = (storedMeta?.username?.takeIf { it.isNotBlank() } ?: identity?.handle ?: vault.loadHandle())
                 ?.removePrefix("@")?.trim()
                 ?.takeIf { it.isNotBlank() && !it.equals("ANONGRAM", true) && !it.equals("ANON", true) && !it.equals("null", true) }
-            val rawNick = identity?.nickname?.trim()?.takeIf {
+            val rawNick = (storedMeta?.displayName?.takeIf { it.isNotBlank() } ?: identity?.nickname)?.trim()?.takeIf {
                 it.isNotBlank() &&
                     !it.equals("Anonymous", true) &&
                     !it.equals("Анон", true) &&
@@ -244,6 +290,7 @@ data class NearbyContactPacket(
             }
             val hideAvatar = respectPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.PROFILE_PHOTOS)
             val hideBio = respectPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.BIO)
+            val hideBirthday = respectPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.BIRTHDAY)
             val compactAvatar = if (hideAvatar) {
                 null
             } else {
@@ -252,11 +299,18 @@ data class NearbyContactPacket(
             val rawBio = if (hideBio) {
                 null
             } else {
-                appCtx.getSharedPreferences("anongram_account_settings", Context.MODE_PRIVATE)
-                    .getString("bio", null)
+                (storedMeta?.bio?.takeIf { it.isNotBlank() } ?: accountPrefs.getString("bio", null))
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                    ?.take(99)
+                    ?.take(512)
+            }
+            val rawBirthday = if (hideBirthday) {
+                null
+            } else {
+                (storedMeta?.birthday?.takeIf { it.isNotBlank() } ?: accountPrefs.getString("birthday", null))
+                    ?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    ?.take(32)
             }
             val sigHex = computePacketSignature(
                 seedHex = vault.resolveMasterSigningSeedHex(),
@@ -274,6 +328,7 @@ data class NearbyContactPacket(
                 displayName = rawNick.orEmpty(),
                 handle = cleanHandle?.let { "@$it" },
                 bio = rawBio,
+                birthday = rawBirthday,
                 avatarSpec = compactAvatar,
                 sigHex = sigHex
             )
@@ -333,6 +388,7 @@ data class NearbyContactPacket(
                     displayName = map["name"]?.trim().orEmpty(),
                     handle = map["handle"]?.trim()?.takeIf { it.isNotBlank() },
                     bio = map["bio"]?.trim()?.takeIf { it.isNotBlank() },
+                    birthday = map["bd"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                     avatarSpec = map["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                     isPreviewOnly = map["peek"] == "1",
                     sigHex = map["sig"]?.trim()?.lowercase().orEmpty()

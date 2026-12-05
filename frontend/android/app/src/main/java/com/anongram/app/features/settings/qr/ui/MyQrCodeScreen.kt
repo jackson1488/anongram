@@ -131,6 +131,10 @@ fun MyQrCodeScreen(
         }
     }
     val ownDeviceSeed = remember(isOwnQr) { if (isOwnQr) vault.resolveMasterSigningSeedHex() else null }
+    LaunchedEffect(Unit) {
+        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(context)
+        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+    }
     val btHintPair = remember(isOwnQr) {
         if (!isOwnQr || !com.anongram.app.core.permissions.PermissionUtils.hasNearbyBluetoothPermissions(context)) {
             null
@@ -151,16 +155,27 @@ fun MyQrCodeScreen(
             }.getOrNull()
         }
     }
-    val ownBio = remember {
+    val metaProfile by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
+    val ownBio = remember(metaProfile, isOwnQr) {
         if (isOwnQr) {
             val prefs = context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
-            prefs.getString("bio", null)?.trim()?.takeIf { it.isNotBlank() }
+            (metaProfile?.bio?.takeIf { it.isNotBlank() } ?: prefs.getString("bio", null))
+                ?.trim()?.takeIf { it.isNotBlank() }
+        } else null
+    }
+    val ownBirthday = remember(metaProfile, isOwnQr) {
+        if (isOwnQr) {
+            val prefs = context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
+            (metaProfile?.birthday?.takeIf { it.isNotBlank() } ?: prefs.getString("birthday", null))
+                ?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         } else null
     }
     val privacyPolicy by com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.collectAsState()
     val hideOwnAvatar = privacyPolicy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS).audience ==
         com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
     val hideOwnBio = privacyPolicy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO).audience ==
+        com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+    val hideOwnBirthday = privacyPolicy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
         com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
     val activeAvatarSpec = if (isOwnQr && !hideOwnAvatar) {
         val av = com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
@@ -175,7 +190,9 @@ fun MyQrCodeScreen(
         rotSlot,
         activeAvatarSpec,
         hideOwnBio,
-        ownBio
+        ownBio,
+        hideOwnBirthday,
+        ownBirthday
     ) {
         UniversalQrRouter.buildUserQrPayload(
             publicKeyHex = effectivePublicId,
@@ -188,7 +205,8 @@ fun MyQrCodeScreen(
             offlineSignSeedHex = ownDeviceSeed,
             respectLocalPrivacy = true,
             btBeaconCode = btHintPair?.first,
-            btMacHint = btHintPair?.second
+            btMacHint = btHintPair?.second,
+            birthday = if (hideOwnBirthday) null else ownBirthday
         )
     }
     var isFullscreenQr by remember { mutableStateOf(false) }

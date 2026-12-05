@@ -87,14 +87,16 @@ fun ProfileAvatarView(
                 var bitmap by remember(avatar.uriString) {
                     mutableStateOf(getCachedAvatarPhotoImage(avatar.uriString))
                 }
+                var loadAttempted by remember(avatar.uriString) { mutableStateOf(bitmap != null) }
                 LaunchedEffect(avatar.uriString) {
                     if (bitmap == null) {
                         var loaded = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
                         if (loaded == null) {
-                            delay(180L)
+                            delay(120L)
                             loaded = loadAvatarPhotoBitmap(context, avatar.uriString, avatar.uri)
                         }
                         if (loaded != null) bitmap = loaded
+                        loadAttempted = true
                     }
                 }
                 val bmp = bitmap
@@ -115,12 +117,14 @@ fun ProfileAvatarView(
                                 }
                             }
                     )
+                } else if (loadAttempted) {
+                    // Если фото не декодировалось (повреждённый/устаревший vault URI) — мягкий фолбэк вместо чёрного квадрата
+                    MonogramFallback(displayName = displayName, monogramFontSize = monogramFontSize)
                 } else {
-                    // Никогда не мигаем монограммой, если у профиля установлено реальное фото!
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(if (fitInside) androidx.compose.ui.graphics.Color.Black else scheme.surface)
+                            .background(scheme.surface)
                     )
                 }
             }

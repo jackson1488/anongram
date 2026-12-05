@@ -144,18 +144,36 @@ class NearbyPacketAndSasTest {
             masterVkHex = vkHex,
             displayName = "Kairat",
             handle = "@kairat",
-            bio = "Offline bio text",
+            bio = "Full biography text longer than ninety-nine characters " + "x".repeat(120),
+            birthday = "14.07.1999",
             sigHex = sig
         )
         val parsed = NearbyContactPacket.parseJsonOrNull(pkt.toJsonLine())!!
         assertTrue(parsed.verifyOfflineSignature())
         val verifiedProfile = parsed.toVerifiedProfile()
         assertEquals(MitmStatus.VERIFIED_OFFLINE, verifiedProfile.mitmStatus)
-        assertEquals("Offline bio text", verifiedProfile.bio)
+        assertEquals(pkt.bio, verifiedProfile.bio)
+        assertEquals("14.07.1999", verifiedProfile.birthday)
 
         // Spoofed publicId / impersonation must yield MISMATCH
         val forged = parsed.copy(pkHex = "ffffffffffffffffffffffffffffffff")
         assertFalse(forged.verifyOfflineSignature())
         assertEquals(MitmStatus.MISMATCH, forged.toVerifiedProfile().mitmStatus)
+    }
+
+    @Test
+    fun userQrPreservesFullBioAndBirthdayOffline() {
+        val uri = UniversalQrRouter.buildUserQrPayload(
+            publicKeyHex = "aabbccddeeff00112233445566778899",
+            handle = "kairat",
+            slot10s = 42L,
+            displayName = "Kairat",
+            bio = "Full offline bio " + "A".repeat(140),
+            birthday = "25.12.2000",
+            respectLocalPrivacy = false
+        )
+        val parsed = UniversalQrRouter.parse(uri) as QrScanPayload.ContactUser
+        assertEquals("25.12.2000", parsed.birthday)
+        assertTrue((parsed.bio?.length ?: 0) > 120)
     }
 }

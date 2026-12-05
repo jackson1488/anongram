@@ -96,9 +96,12 @@ class BleNearbyTransport(
     private val incomingWriteBuffers = ConcurrentHashMap<String, ByteArray>()
     private val chunkAssemblers = ConcurrentHashMap<String, ChunkAssembler>()
     private val clientMtuMap = ConcurrentHashMap<String, Int>()
+    private val deviceLocks = ConcurrentHashMap<String, Mutex>()
     private val notifyQueueLock = Mutex()
-    private val peekMutex = Mutex()
     private val peekedAddrs = ConcurrentHashMap.newKeySet<String>()
+
+    private fun lockForAddress(addr: String): Mutex =
+        deviceLocks.getOrPut(addr.uppercase()) { Mutex() }
 
     @Volatile
     private var activeNotifyDeferred: CompletableDeferred<Boolean>? = null
@@ -279,7 +282,8 @@ class BleNearbyTransport(
         }
         if (trimmed == CMD_REQ_FULL) {
             scope.launch {
-                val pktJson = localPacket.toJsonLine()
+                val knownPk = peersMap["ble_$addr"]?.previewPkHex.orEmpty()
+                val pktJson = (if (knownPk.isNotBlank()) localPacket.filteredForPeer(appContext, knownPk) else localPacket).toJsonLine()
                 pushServerPayloadViaNotify(device, ch, pktJson)
             }
             return
@@ -334,7 +338,7 @@ class BleNearbyTransport(
                     server.notifyCharacteristicChanged(device, characteristic, false)
                 }
                 if (ok) {
-                    withTimeoutOrNull(1200L) { waitAck.await() }
+                    withTimeoutOrNull(260L) { waitAck.await() }
                 }
                 activeNotifyDeferred = null
             }
@@ -480,23 +484,24 @@ class BleNearbyTransport(
 
                 if (existing?.previewPkHex == null && peekedAddrs.add(addr)) {
                     scope.launch {
-                        peekMutex.withLock {
-                            val res = runGattSession(peer, isPeekOnly = true)
-                            val pkt = res.getOrNull()
-                            if (pkt != null) {
-                                peersMap[peer.id]?.let { cur ->
-                                    peersMap[peer.id] = cur.copy(
-                                        label = pkt.displayName.ifBlank { cur.label },
-                                        previewName = pkt.displayName.takeIf { it.isNotBlank() },
-                                        previewHandle = pkt.handle,
-                                        previewAvatarSpec = pkt.avatarSpec,
-                                        previewPkHex = pkt.pkHex
-                                    )
-                                    _peers.value = peersMap.values.toList()
-                                }
-                            } else {
-                                peekedAddrs.remove(addr)
+                        val res = lockForAddress(addr).withLock {
+                            runGattSession(peer, isPeekOnly = true)
+                        }
+                        val pkt = res.getOrNull()
+                        if (pkt != null) {
+                            peersMap[peer.id]?.let { cur ->
+                                peersMap[peer.id] = cur.copy(
+                                    label = pkt.displayName.ifBlank { cur.label },
+                                    previewName = pkt.displayName.takeIf { it.isNotBlank() },
+                                    previewHandle = pkt.handle,
+                                    previewAvatarSpec = pkt.avatarSpec,
+                                    previewPkHex = pkt.pkHex
+                                )
+                                _peers.value = peersMap.values.toList()
                             }
+                        } else {
+                            delay(900L)
+                            peekedAddrs.remove(addr)
                         }
                     }
                 }
@@ -506,8 +511,15 @@ class BleNearbyTransport(
         runCatching { sc.startScan(listOf(filter), settings, cb) }
     }
 
-    suspend fun connectAndExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> =
-        runGattSession(peer, isPeekOnly = false)
+    suspend fun connectAndExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> {
+        val addr = peer.bleAddress ?: return Result.failure(IllegalArgumentException("Missing BLE address"))
+        return lockForAddress(addr).withLock {
+            val first = runGattSession(peer, isPeekOnly = false)
+            if (first.isSuccess) return@withLock first
+            delay(250L)
+            runGattSession(peer, isPeekOnly = false)
+        }
+    }
 
     /**
      * Прямое подключение по Bluetooth (BLE GATT по beaconCode или Classic RFCOMM по MAC-подсказке из QR).
@@ -647,7 +659,10 @@ class BleNearbyTransport(
                     val cmd = if (isPeekOnly) CMD_REQ_PEEK else CMD_REQ_FULL
                     sendChunkedClientWrite(gatt, ch, cmd)
                     if (!isPeekOnly) {
-                        val localJson = localPacket.toJsonLine()
+                        val outPkt = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
+                            localPacket.filteredForPeer(appContext, pk)
+                        } ?: localPacket
+                        val localJson = outPkt.toJsonLine()
                         val chunkLimit = (activeMtu - 28).coerceIn(80, 420)
                         for (frame in NearbyContactPacket.splitChunks(localJson, chunkLimit)) {
                             sendChunkedClientWrite(gatt, ch, frame)
@@ -721,7 +736,7 @@ class BleNearbyTransport(
             }
         }
 
-        val timeoutMs = if (isPeekOnly) 3_500L else 9_000L
+        val timeoutMs = if (isPeekOnly) 4_800L else 9_000L
         gattRef = device.connectGatt(appContext, false, cb, BluetoothDevice.TRANSPORT_LE)
         return try {
             withTimeoutOrNull(timeoutMs) { incomingDeferred.await() }

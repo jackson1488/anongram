@@ -35,6 +35,7 @@ sealed interface QrScanPayload {
         val handle: String? = null,
         val displayName: String? = null,
         val bio: String? = null,
+        val birthday: String? = null,
         val fingerprintHex: String = "",
         val avatarSpec: String? = null,
         val tsSec: Long = 0L,
@@ -81,6 +82,7 @@ data class VerifiedContactProfile(
     val displayName: String,
     val handle: String?,
     val bio: String?,
+    val birthday: String? = null,
     val fingerprintHex: String,
     val mitmStatus: MitmStatus,
     val note: String = "",
@@ -341,7 +343,8 @@ object UniversalQrRouter {
         offlineSignSeedHex: String? = null,
         respectLocalPrivacy: Boolean = true,
         btBeaconCode: String? = null,
-        btMacHint: String? = null
+        btMacHint: String? = null,
+        birthday: String? = null
     ): String {
         val cleanPk = publicKeyHex.removePrefix("0x").removePrefix("0X").trim().lowercase()
         val cleanVk = masterVkHex?.removePrefix("0x")?.removePrefix("0X")?.trim()?.lowercase()
@@ -368,12 +371,16 @@ object UniversalQrRouter {
         }
         val hideAv = respectLocalPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.PROFILE_PHOTOS)
         val hideBio = respectLocalPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.BIO)
+        val hideBd = respectLocalPrivacy && PrivacyPolicyStore.shouldStripFromServerPassport(PrivacyRuleKey.BIRTHDAY)
         val cleanAv = if (hideAv) null else avatarSpec?.trim()?.takeIf {
             it.isNotBlank() && !it.equals("null", ignoreCase = true) && it.length <= 420
         }
         val cleanBio = if (hideBio) null else bio?.trim()?.takeIf {
             it.isNotBlank() && !it.equals("null", ignoreCase = true)
-        }?.take(99)
+        }?.take(512)
+        val cleanBd = if (hideBd) null else birthday?.trim()?.takeIf {
+            it.isNotBlank() && !it.equals("null", ignoreCase = true)
+        }?.take(32)
 
         val sb = StringBuilder("anongram://user?pk=")
             .append(cleanPk)
@@ -392,6 +399,9 @@ object UniversalQrRouter {
         }
         if (!cleanBio.isNullOrBlank()) {
             sb.append("&bio=").append(java.net.URLEncoder.encode(cleanBio, "UTF-8"))
+        }
+        if (!cleanBd.isNullOrBlank()) {
+            sb.append("&bd=").append(java.net.URLEncoder.encode(cleanBd, "UTF-8"))
         }
         if (!cleanAv.isNullOrBlank()) {
             sb.append("&av=").append(java.net.URLEncoder.encode(cleanAv, "UTF-8"))
@@ -478,6 +488,8 @@ object UniversalQrRouter {
             ?.trim()?.takeIf { it.isNotBlank() }
         val bio = (params["bio"] ?: params["about"] ?: params["info"])
             ?.trim()?.takeIf { it.isNotBlank() }
+        val birthday = (params["bd"] ?: params["birthday"])
+            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         val fp = (params["fp"] ?: params["key"] ?: vk.ifBlank { pid })
             .orEmpty()
         val av = params["av"]?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
@@ -489,6 +501,7 @@ object UniversalQrRouter {
             handle = handle,
             displayName = name,
             bio = bio,
+            birthday = birthday,
             fingerprintHex = fp,
             avatarSpec = av,
             tsSec = tsSec,
@@ -549,6 +562,7 @@ object UniversalQrRouter {
         var matchedHandle = payload.handle
         var matchedDisplayName = payload.displayName
         var matchedBio = payload.bio
+        var matchedBirthday = payload.birthday
         var matchedKeyHex = payload.masterVkHex.removePrefix("0x").trim().lowercase()
         var matchedAvatar = payload.avatarSpec?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         var serverReached = false
@@ -570,6 +584,7 @@ object UniversalQrRouter {
                 if (meta.handle.isNotBlank()) matchedHandle = meta.handle
                 if (meta.displayName.isNotBlank()) matchedDisplayName = meta.displayName
                 matchedBio = if (meta.hideBio) null else meta.bio.takeIf { it.isNotBlank() }
+                matchedBirthday = if (meta.hideBirthday) null else meta.birthday.takeIf { it.isNotBlank() }
                 matchedAvatar = if (meta.hideAvatar) null else meta.avatarSpec.takeIf { it.isNotBlank() }
             }
         }
@@ -619,6 +634,7 @@ object UniversalQrRouter {
                 if (meta.displayName.isNotBlank()) matchedDisplayName = meta.displayName
                 if (meta.handle.isNotBlank()) matchedHandle = meta.handle
                 matchedBio = if (meta.hideBio) null else meta.bio.takeIf { it.isNotBlank() }
+                matchedBirthday = if (meta.hideBirthday) null else meta.birthday.takeIf { it.isNotBlank() }
                 matchedAvatar = if (meta.hideAvatar) null else meta.avatarSpec.takeIf { it.isNotBlank() }
             }
         }
@@ -667,6 +683,7 @@ object UniversalQrRouter {
                 displayName = resolvedName,
                 handle = cleanHandle?.let { if (it.startsWith("@")) it else "@$it" },
                 bio = matchedBio?.takeIf { it.isNotBlank() && !it.equals("null", true) },
+                birthday = matchedBirthday?.takeIf { it.isNotBlank() && !it.equals("null", true) },
                 fingerprintHex = computedFp,
                 mitmStatus = mitm,
                 avatarUri = matchedAvatar,

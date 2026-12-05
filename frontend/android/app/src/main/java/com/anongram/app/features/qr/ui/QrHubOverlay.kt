@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -200,13 +201,24 @@ fun QrHubOverlay(
                     Spacer(modifier = Modifier.height(18.dp))
 
                     val pid = publicKeyHex
+                    LaunchedEffect(Unit) {
+                        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(context)
+                        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+                    }
+                    val metaProfile by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
                     val activeAvatarSpec = com.anongram.app.features.profile.avatar.ProfileAvatarStore
                         .encodeContactAvatarSpec(
                             com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.value
                         )
-                    val ownBio = remember {
-                        context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
-                            .getString("bio", null)?.trim()?.takeIf { it.isNotBlank() }
+                    val ownBio = remember(metaProfile) {
+                        val prefs = context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
+                        (metaProfile?.bio?.takeIf { it.isNotBlank() } ?: prefs.getString("bio", null))
+                            ?.trim()?.takeIf { it.isNotBlank() }
+                    }
+                    val ownBirthday = remember(metaProfile) {
+                        val prefs = context.getSharedPreferences("anongram_account_settings", android.content.Context.MODE_PRIVATE)
+                        (metaProfile?.birthday?.takeIf { it.isNotBlank() } ?: prefs.getString("birthday", null))
+                            ?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                     }
                     val ownMasterSeed = remember { vault.resolveMasterSigningSeedHex() }
                     val btHintPair = remember {
@@ -237,7 +249,7 @@ fun QrHubOverlay(
                             if (next != rotSlot) rotSlot = next
                         }
                     }
-                    val currentPayload = remember(pid, handle, myDisplayName, rotSlot, activeAvatarSpec, ownBio, ownMasterSeed, btHintPair) {
+                    val currentPayload = remember(pid, handle, myDisplayName, rotSlot, activeAvatarSpec, ownBio, ownBirthday, ownMasterSeed, btHintPair) {
                         UniversalQrRouter.buildUserQrPayload(
                             publicKeyHex = pid,
                             handle = handle.takeIf { it.isNotBlank() },
@@ -249,7 +261,8 @@ fun QrHubOverlay(
                             offlineSignSeedHex = ownMasterSeed,
                             respectLocalPrivacy = true,
                             btBeaconCode = btHintPair?.first,
-                            btMacHint = btHintPair?.second
+                            btMacHint = btHintPair?.second,
+                            birthday = ownBirthday
                         )
                     }
                     QrCodeCard(

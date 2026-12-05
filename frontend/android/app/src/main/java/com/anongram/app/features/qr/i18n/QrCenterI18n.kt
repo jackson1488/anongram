@@ -19,6 +19,7 @@ interface QrCenterStrings {
     val fingerprintLabel: String
     val publicIdLabel: String
     val bioLabel: String
+    val birthdayLabel: String
     val noBioPlaceholder: String
     val addToContactsButton: String
     val inContactsBadge: String
@@ -60,6 +61,7 @@ object QrCenterStringsRu : QrCenterStrings {
     override val fingerprintLabel = "Отпечаток сеанса (Anti-MITM)"
     override val publicIdLabel = "Public ID"
     override val bioLabel = "О себе"
+    override val birthdayLabel = "Дата рождения"
     override val noBioPlaceholder = "Пользователь AnonGram • Пост-квантовое шифрование"
     override val addToContactsButton = "Добавить в контакты"
     override val inContactsBadge = "В контактах"
@@ -102,6 +104,7 @@ object QrCenterStringsEn : QrCenterStrings {
     override val fingerprintLabel = "Session Fingerprint (Anti-MITM)"
     override val publicIdLabel = "Public ID"
     override val bioLabel = "Bio / Info"
+    override val birthdayLabel = "Date of birth"
     override val noBioPlaceholder = "AnonGram User • Post-Quantum E2EE"
     override val addToContactsButton = "Add to Contacts"
     override val inContactsBadge = "In Contacts"
