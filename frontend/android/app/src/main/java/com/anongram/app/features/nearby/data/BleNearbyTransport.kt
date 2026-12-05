@@ -428,7 +428,7 @@ class BleNearbyTransport(
                         delay(25L)
                         continue
                     }
-                    val ackStatus = withTimeoutOrNull(280L) { waitAck.await() }
+                    val ackStatus = withTimeoutOrNull(420L) { waitAck.await() }
                     notifyDeferredMap.remove(addrKey)
                     if (ackStatus == true) {
                         consecutiveMissedAcks = 0
@@ -442,7 +442,7 @@ class BleNearbyTransport(
                     sent = true
                     break
                 }
-                if (!sent || consecutiveMissedAcks >= 3) {
+                if (!sent || consecutiveMissedAcks >= 12) {
                     return@withLock false
                 }
             }
@@ -460,7 +460,7 @@ class BleNearbyTransport(
         if (parts.size != 4) return null
         val idx = parts[1].toIntOrNull() ?: return null
         val total = parts[2].toIntOrNull() ?: return null
-        if (total <= 0 || total > 256 || idx !in 0 until total) return null
+        if (total <= 0 || total > 4096 || idx !in 0 until total) return null
         val asm = chunkAssemblers.getOrPut(channelKey) { ChunkAssembler(total) }
         if (asm.total != total) {
             chunkAssemblers[channelKey] = ChunkAssembler(total).also { it.put(idx, parts[3]) }
@@ -498,15 +498,28 @@ class BleNearbyTransport(
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(true)
             .build()
+        // Primary ADV строго укладывается в 31 байт (Flags 3B + 128-bit Service UUID 18B = 21B).
         val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .addServiceUuid(ParcelUuid(SERVICE_UUID))
+            .build()
+        // Beacon вынесен в ScanResponse (18B header + 6B beacon = 24B <= 31B), чтобы legacy ADV не падал с DATA_TOO_LARGE.
+        val scanResponse = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
             .addServiceData(ParcelUuid(SERVICE_UUID), localBeacon.toByteArray(Charsets.UTF_8))
             .build()
-        val cb = object : AdvertiseCallback() {}
+        val cb = object : AdvertiseCallback() {
+            override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+                _isBleAdvertisingSupported.value = true
+            }
+
+            override fun onStartFailure(errorCode: Int) {
+                _isBleAdvertisingSupported.value = false
+            }
+        }
         advertiseCallback = cb
         return runCatching {
-            adv.startAdvertising(settings, data, cb)
+            adv.startAdvertising(settings, data, scanResponse, cb)
             true
         }.getOrDefault(false)
     }
@@ -622,7 +635,14 @@ class BleNearbyTransport(
             val first = runGattSession(peer, isPeekOnly = false)
             if (first.isSuccess) return@withLock first
             delay(250L)
-            runGattSession(peer, isPeekOnly = false)
+            val second = runGattSession(peer, isPeekOnly = false)
+            if (second.isSuccess) return@withLock second
+            val bt = adapter
+            if (bt != null && bt.isEnabled && BluetoothAdapter.checkBluetoothAddress(addr)) {
+                val rfcomm = connectViaRfcomm(bt, addr)
+                if (rfcomm.isSuccess) return@withLock rfcomm
+            }
+            second
         }
     }
 
@@ -897,16 +917,23 @@ class BleNearbyTransport(
 
             private fun startCommandFlow(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
                 scope.launch {
-                    val cmd = "${if (isPeekOnly) CMD_REQ_PEEK else CMD_REQ_FULL}:$activeMtu"
-                    sendChunkedClientWrite(gatt, ch, cmd)
                     if (!isPeekOnly) {
                         val outPkt = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
                             localPacket.filteredForPeer(appContext, pk)
                         } ?: localPacket
                         val localJson = outPkt.toJsonLine()
                         for (frame in NearbyContactPacket.splitChunks(localJson, mtuDataBudget(activeMtu))) {
-                            sendChunkedClientWrite(gatt, ch, frame)
+                            if (!sendChunkedClientWrite(gatt, ch, frame)) {
+                                if (!incomingDeferred.isCompleted) {
+                                    incomingDeferred.complete(Result.failure(IllegalStateException("BLE write failed")))
+                                }
+                                return@launch
+                            }
                         }
+                    }
+                    val cmd = "${if (isPeekOnly) CMD_REQ_PEEK else CMD_REQ_FULL}:$activeMtu"
+                    if (!sendChunkedClientWrite(gatt, ch, cmd) && !incomingDeferred.isCompleted) {
+                        incomingDeferred.complete(Result.failure(IllegalStateException("BLE command write failed")))
                     }
                 }
             }

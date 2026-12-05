@@ -6,11 +6,16 @@ import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.KeystoreDbKeyProvider
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.core.theme.SharedPrefsThemeRepository
+import com.anongram.app.features.auth.data.MultiAccountStore
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.auth.data.remote.HttpApiException
+import com.anongram.app.features.auth.domain.model.DeviceRole
+import com.anongram.app.features.auth.domain.model.SeedPhrase
+import com.anongram.app.features.auth.registration.data.PendingRegistrationSyncManager
 import com.anongram.app.features.settings.security.data.PasscodeStore
+import com.anongram.app.features.transfer.PendingOutboxStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,13 +32,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Менеджер локальной и необратимой серверной очистки учётной записи AnonGram.
  *
- * - [lockAndClearVolatileState]: мгновенная блокировка (<10 мс) — отключает сокеты,
- *   очищает KeystoreVault / PIN / DB-ключ / ОЗУ-состояние и блокирует SQLCipher БД.
- * - [shredDiskArtifacts]: криптографическое/форензик затирание файлов на диске
- *   (проход случайными байтами -> `fsync` -> проход нулями -> `fsync` -> `truncate(0)`
- *   -> переименование в случайное имя -> `delete`).
- * - [wipeDeviceLocally]: синхронный быстрый выход + полное затирание без сервера.
- * - [burnAccountForever]: подписанный запрос уничтожения аккаунта на сервере + полный вайп.
+ * - Поддерживает строгую изоляцию: выход/удаление одного аккаунта стирает только его БД,
+ *   медиа и preferences, не затрагивая остальные добавленные аккаунты.
+ * - Для не-Мастер устройств предоставляет защиту удаления 24-часовым таймером (или проверку облачного пароля)
+ *   при предъявлении 24-словной seed-фразы.
  */
 object AccountWipeManager {
 
@@ -41,17 +43,38 @@ object AccountWipeManager {
     private const val DB_KEY_ALIAS = "anongram_db_master_key"
     private const val DB_NAME = "anongram.db"
     private const val SHRED_BUFFER_BYTES = 8192
+    private const val MAX_FAST_SHRED_BYTES = 64L * 1024L
+    private const val NON_MASTER_BURN_PREFS = "anongram_nonmaster_burn_timers"
+    const val NON_MASTER_BURN_COOLDOWN_MS = 24L * 60L * 60L * 1000L
 
-    private val SENSITIVE_PREF_NAMES = listOf(
+    private val LEGACY_UNSCOPED_PREF_NAMES = listOf(
         "anongram_keystore_vault",
         "anongram_profile_meta",
         "anongram_security_settings",
         "anongram_contacts_store",
+        "anongram_profile_avatar",
+        "anongram_profile_appearance",
+        "anongram_privacy_policy",
+        "anongram_blocked_users",
+        "anongram_per_chat_themes",
         "anongram_device_geo",
         "anongram_passcode_prefs",
         "anongram_pending_reg",
+        "anongram_pending_reg_sync",
         "anongram_dev_mode",
         "anongram_multi_accounts"
+    )
+
+    private val SCOPED_PREF_PREFIXES = listOf(
+        "anongram_pin",
+        "anongram_db_keys",
+        "anongram_profile_meta",
+        "anongram_contacts_store",
+        "anongram_profile_avatar",
+        "anongram_profile_appearance",
+        "anongram_privacy_policy",
+        "anongram_blocked_users",
+        "anongram_per_chat_themes"
     )
 
     private val shredInProgress = AtomicBoolean(false)
@@ -60,37 +83,92 @@ object AccountWipeManager {
     @Volatile
     var onVolatileLockHook: (() -> Unit)? = null
 
+    fun start24hBurnCooldown(context: Context, publicId: String): Long {
+        val appCtx = context.applicationContext
+        val pid = publicId.trim().lowercase()
+        val unlockAtMs = System.currentTimeMillis() + NON_MASTER_BURN_COOLDOWN_MS
+        val enc = KeystoreVault(appCtx).encryptAuxString(unlockAtMs.toString())
+        appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
+            .edit().putString("burn_at_$pid", enc).commit()
+        return unlockAtMs
+    }
+
+    fun get24hBurnUnlockAtMs(context: Context, publicId: String): Long? {
+        val appCtx = context.applicationContext
+        val pid = publicId.trim().lowercase()
+        val enc = appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
+            .getString("burn_at_$pid", null) ?: return null
+        val raw = KeystoreVault(appCtx).decryptAuxString(enc) ?: return null
+        return raw.toLongOrNull()
+    }
+
+    fun clear24hBurnCooldown(context: Context, publicId: String) {
+        val appCtx = context.applicationContext
+        val pid = publicId.trim().lowercase()
+        appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
+            .edit().remove("burn_at_$pid").commit()
+    }
+
+    /**
+     * Проверяет облачный пароль пользователя на сервере для немедленного сжигания с не-Мастер устройства.
+     */
+    suspend fun verifyCloudPasswordForBurn(context: Context, rawPassword: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            if (rawPassword.length < 6 || rawPassword.any { it.isWhitespace() }) {
+                return@withContext Result.failure(IllegalArgumentException("Неверный облачный пароль"))
+            }
+            val appCtx = context.applicationContext
+            val vault = KeystoreVault(appCtx)
+            val identity = vault.loadIdentity()
+                ?: return@withContext Result.failure(IllegalStateException("Нет активной сессии"))
+            val deviceSeedHex = vault.loadDeviceSeedHex().orEmpty()
+            val devicePkHex = runCatching {
+                val seedBytes = KeyGenerator.hexToBytes(deviceSeedHex)
+                KeyGenerator.deriveEd25519PublicKey(seedBytes).joinToString("") { "%02x".format(it) }
+            }.getOrElse { identity.masterVkHex }
+            val devIdHex = vault.loadDeviceIdHex().ifBlank { identity.deviceIdHex }
+            val tokenHex = KeyGenerator.deriveLiteRecoveryTokenHex(rawPassword, identity.publicId)
+            AuthRemoteApi.recoverLite(
+                context = appCtx,
+                publicId = identity.publicId,
+                handle = identity.handle?.removePrefix("@"),
+                liteAuthTokenHex = tokenHex,
+                newDeviceIdHex = devIdHex,
+                newDevicePkHex = devicePkHex,
+                newDeviceName = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+            ).map { Unit }
+        }
+
     /**
      * Мгновенный отзыв локальной сессии: закрывает живые транспорты, сбрасывает ключи в RAM,
      * удаляет аппаратные алиасы KeystoreVault/SQLCipher и блокирует БД за миллисекунды.
      */
-    fun lockAndClearVolatileState(context: Context) {
+    fun lockAndClearVolatileState(context: Context, destroyMasterKey: Boolean = true) {
         val appCtx = context.applicationContext
         val activeChatIds = runCatching { ChatsDbDao.loadAllChatMeta().keys.toList() }.getOrDefault(emptyList())
 
         runCatching { onVolatileLockHook?.invoke() }
-
-        // Немедленная блокировка БД: unlockedFlow -> false очистит ОЗУ-репозитории чатов и черновиков.
         runCatching { AnonGramEncryptedDb.lock() }
 
         runCatching {
             val vault = KeystoreVault(appCtx)
             vault.clear()
-            vault.destroyMasterKeystoreEntry()
+            if (destroyMasterKey) vault.destroyMasterKeystoreEntry()
         }
         runCatching { KeystoreDbKeyProvider.clearKey(appCtx) }
-        runCatching {
-            val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            if (ks.containsAlias(KeystoreVault.KEY_ALIAS)) {
-                ks.deleteEntry(KeystoreVault.KEY_ALIAS)
-            }
-            if (ks.containsAlias(DB_KEY_ALIAS)) {
-                ks.deleteEntry(DB_KEY_ALIAS)
+        if (destroyMasterKey) {
+            runCatching {
+                val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+                if (ks.containsAlias(KeystoreVault.KEY_ALIAS)) {
+                    ks.deleteEntry(KeystoreVault.KEY_ALIAS)
+                }
+                if (ks.containsAlias(DB_KEY_ALIAS)) {
+                    ks.deleteEntry(DB_KEY_ALIAS)
+                }
             }
         }
         runCatching { PasscodeStore.clearPasscode(appCtx) }
 
-        // Зачистка нативных ключей двойного рэтчета в фоне/синхронно
         shredScope.launch {
             runCatching {
                 NativeCryptoBridge.wipeSessionKeys("default")
@@ -102,96 +180,163 @@ object AccountWipeManager {
     }
 
     /**
-     * Удаляет и затирает дисковые артефакты ТОЛЬКО одного аккаунта [rawScope],
-     * не затрагивая остальные добавленные аккаунты и аппаратный ключ `AndroidKeyStore`.
+     * Синхронно отвязывает и удаляет все БД/медиа/preferences ТОЛЬКО одного аккаунта [rawScope],
+     * не затрагивая остальные добавленные аккаунты. Быстро и без гонки с новой регистрацией.
      */
-    fun shredSingleAccountArtifacts(context: Context, rawScope: String) {
+    fun shredSingleAccountArtifacts(
+        context: Context,
+        rawScope: String,
+        rawPublicId: String? = null
+    ) {
         val appCtx = context.applicationContext
         val scope = AnonGramEncryptedDb.normalizeScope(rawScope)
-        if (scope == "default") {
-            shredDiskArtifacts(appCtx)
-            return
+        PendingOutboxStore.clearForAccount(appCtx, scope)
+        if (!rawPublicId.isNullOrBlank()) {
+            PendingRegistrationSyncManager.clearPending(appCtx, rawPublicId)
+            clear24hBurnCooldown(appCtx, rawPublicId)
         }
-        shredScope.launch {
-            val dbName = AnonGramEncryptedDb.dbNameForScope(scope)
-            val dbFile = appCtx.getDatabasePath(dbName)
-            shredFile(dbFile)
-            listOf("-wal", "-shm", "-journal").forEach { suffix ->
-                shredFile(File(dbFile.parentFile, dbName + suffix))
+        runCatching { KeystoreDbKeyProvider.clearKey(appCtx, scope) }
+
+        val filesToShredLater = mutableListOf<File>()
+        val dbName = AnonGramEncryptedDb.dbNameForScope(scope)
+        val dbFile = appCtx.getDatabasePath(dbName)
+        stageFileForBackgroundShred(dbFile)?.let(filesToShredLater::add)
+        listOf("-wal", "-shm", "-journal").forEach { suffix ->
+            stageFileForBackgroundShred(File(dbFile.parentFile, dbName + suffix))?.let(filesToShredLater::add)
+        }
+
+        val mediaBase = File(appCtx.filesDir, "media_enc")
+        if (scope == "default") {
+            mediaBase.listFiles()?.forEach { child ->
+                if (!child.name.startsWith("acct_")) {
+                    stageDirForBackgroundShred(child)?.let(filesToShredLater::add)
+                }
             }
-            shredDirectoryContents(File(File(appCtx.filesDir, "media_enc"), "acct_$scope"), removeDirItself = true)
-            val dataDir = appCtx.filesDir?.parentFile
-            val prefsDir = dataDir?.let { File(it, "shared_prefs") }
-            listOf("anongram_pin_$scope", "anongram_db_keys_$scope").forEach { prefName ->
-                runCatching { appCtx.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit() }
-                if (prefsDir != null) {
-                    shredFile(File(prefsDir, "$prefName.xml"))
-                    shredFile(File(prefsDir, "$prefName.xml.bak"))
+        } else {
+            stageDirForBackgroundShred(File(mediaBase, "acct_$scope"))?.let(filesToShredLater::add)
+        }
+
+        val dataDir = appCtx.filesDir?.parentFile
+        val prefsDir = dataDir?.let { File(it, "shared_prefs") }
+        val prefNames = buildList {
+            if (scope == "default") {
+                SCOPED_PREF_PREFIXES.forEach { add(it) }
+            } else {
+                SCOPED_PREF_PREFIXES.forEach { add("${it}_$scope") }
+            }
+        }
+        prefNames.forEach { prefName ->
+            runCatching { appCtx.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit() }
+            if (prefsDir != null) {
+                stageFileForBackgroundShred(File(prefsDir, "$prefName.xml"))?.let(filesToShredLater::add)
+                stageFileForBackgroundShred(File(prefsDir, "$prefName.xml.bak"))?.let(filesToShredLater::add)
+            }
+        }
+
+        if (filesToShredLater.isNotEmpty()) {
+            shredScope.launch {
+                filesToShredLater.forEach { f ->
+                    if (f.isDirectory) shredDirectoryContents(f, removeDirItself = true)
+                    else shredFile(f)
                 }
             }
         }
     }
 
-    /**
-     * Запускает фоновое затирание дисковых артефактов после быстрого выхода ([lockAndClearVolatileState]).
-     */
-    fun launchBackgroundShred(context: Context) {
-        val appCtx = context.applicationContext
-        shredScope.launch {
-            shredDiskArtifacts(appCtx)
-        }
+    private fun stageFileForBackgroundShred(file: File?): File? {
+        if (file == null || !file.exists()) return null
+        val parent = file.parentFile ?: return file
+        val staged = File(parent, ".shred_${UUID.randomUUID().toString().replace("-", "").take(10)}")
+        return if (runCatching { file.renameTo(staged) }.getOrDefault(false)) staged else file
+    }
+
+    private fun stageDirForBackgroundShred(dir: File?): File? {
+        if (dir == null || !dir.exists()) return null
+        val parent = dir.parentFile ?: return dir
+        val staged = File(parent, ".shred_dir_${UUID.randomUUID().toString().replace("-", "").take(10)}")
+        return if (runCatching { dir.renameTo(staged) }.getOrDefault(false)) staged else dir
     }
 
     /**
-     * Форензик-уничтожение всех дисковых файлов БД, медиахранилища, конфиденциальных SharedPreferences и кэша.
+     * Запускает фоновое затирание дисковых артефактов после полного выхода из последнего аккаунта.
+     */
+    fun launchBackgroundShred(context: Context) {
+        val appCtx = context.applicationContext
+        val staged = stageAllForFullWipeSynchronously(appCtx)
+        shredScope.launch {
+            if (!shredInProgress.compareAndSet(false, true)) return@launch
+            try {
+                staged.forEach { f ->
+                    if (f.isDirectory) shredDirectoryContents(f, removeDirItself = true)
+                    else shredFile(f)
+                }
+                shredDirectoryContents(appCtx.cacheDir, removeDirItself = false)
+                shredDirectoryContents(appCtx.codeCacheDir, removeDirItself = false)
+                appCtx.externalCacheDir?.let { shredDirectoryContents(it, removeDirItself = false) }
+            } finally {
+                shredInProgress.set(false)
+            }
+        }
+    }
+
+    private fun stageAllForFullWipeSynchronously(appCtx: Context): List<File> {
+        val staged = mutableListOf<File>()
+        val dbFile = appCtx.getDatabasePath(DB_NAME)
+        dbFile.parentFile?.listFiles()?.forEach { f ->
+            if (f.name.startsWith("anongram")) {
+                stageFileForBackgroundShred(f)?.let(staged::add)
+            }
+        }
+        stageDirForBackgroundShred(File(appCtx.filesDir, "media_enc"))?.let(staged::add)
+        stageDirForBackgroundShred(File(appCtx.filesDir, "dev_ai_media"))?.let(staged::add)
+
+        PendingOutboxStore.clearAll(appCtx)
+        PendingRegistrationSyncManager.clearPending(appCtx, null)
+        appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+
+        val dataDir = appCtx.filesDir?.parentFile
+        val prefsDir = dataDir?.let { File(it, "shared_prefs") }
+        LEGACY_UNSCOPED_PREF_NAMES.forEach { prefName ->
+            runCatching { appCtx.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit() }
+            if (prefsDir != null) {
+                stageFileForBackgroundShred(File(prefsDir, "$prefName.xml"))?.let(staged::add)
+                stageFileForBackgroundShred(File(prefsDir, "$prefName.xml.bak"))?.let(staged::add)
+            }
+        }
+        prefsDir?.listFiles()?.forEach { f ->
+            val n = f.name
+            if (SCOPED_PREF_PREFIXES.any { n.startsWith(it) } ||
+                n.startsWith("anongram_vault_slots") ||
+                n.startsWith("anongram_pending_")
+            ) {
+                runCatching {
+                    appCtx.getSharedPreferences(n.removeSuffix(".xml").removeSuffix(".bak"), Context.MODE_PRIVATE)
+                        .edit().clear().commit()
+                }
+                stageFileForBackgroundShred(f)?.let(staged::add)
+            }
+        }
+        runCatching {
+            val themeRepo = SharedPrefsThemeRepository(appCtx)
+            themeRepo.saveThemeId("system_violet")
+            themeRepo.saveCustomThemes(emptyList())
+        }
+        return staged
+    }
+
+    /**
+     * Полное затирание при отсутствии оставшихся аккаунтов.
      */
     fun shredDiskArtifacts(context: Context) {
         if (!shredInProgress.compareAndSet(false, true)) return
         try {
             val appCtx = context.applicationContext
             runCatching { AnonGramEncryptedDb.lock() }
-
-            // 1. База SQLCipher и журналы WAL/SHM (включая мульти-аккаунтные базы)
-            val dbFile = appCtx.getDatabasePath(DB_NAME)
-            shredFile(dbFile)
-            listOf("-wal", "-shm", "-journal").forEach { suffix ->
-                shredFile(File(dbFile.parentFile, DB_NAME + suffix))
+            val staged = stageAllForFullWipeSynchronously(appCtx)
+            staged.forEach { f ->
+                if (f.isDirectory) shredDirectoryContents(f, removeDirItself = true)
+                else shredFile(f)
             }
-            dbFile.parentFile?.listFiles()?.forEach { f ->
-                if (f.name.startsWith("anongram")) shredFile(f)
-            }
-
-            // 2. Шифрованное медиахранилище и Dev AI медиафайлы
-            shredDirectoryContents(File(appCtx.filesDir, "media_enc"), removeDirItself = true)
-            shredDirectoryContents(File(appCtx.filesDir, "dev_ai_media"), removeDirItself = true)
-
-            // 3. SharedPreferences с ключами, профилем, контактами и настройками безопасности
-            val dataDir = appCtx.filesDir?.parentFile
-            val prefsDir = dataDir?.let { File(it, "shared_prefs") }
-            SENSITIVE_PREF_NAMES.forEach { prefName ->
-                runCatching {
-                    appCtx.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear().commit()
-                }
-                if (prefsDir != null) {
-                    shredFile(File(prefsDir, "$prefName.xml"))
-                    shredFile(File(prefsDir, "$prefName.xml.bak"))
-                }
-            }
-            prefsDir?.listFiles()?.forEach { f ->
-                if (f.name.startsWith("anongram_pin_") ||
-                    f.name.startsWith("anongram_db_keys_") ||
-                    f.name.startsWith("anongram_vault_slots")
-                ) {
-                    shredFile(f)
-                }
-            }
-            runCatching {
-                val themeRepo = SharedPrefsThemeRepository(appCtx)
-                themeRepo.saveThemeId("system_violet")
-                themeRepo.saveCustomThemes(emptyList())
-            }
-
-            // 4. Кэш-директории
             shredDirectoryContents(appCtx.cacheDir, removeDirItself = false)
             shredDirectoryContents(appCtx.codeCacheDir, removeDirItself = false)
             appCtx.externalCacheDir?.let { shredDirectoryContents(it, removeDirItself = false) }
@@ -201,55 +346,40 @@ object AccountWipeManager {
     }
 
     /**
-     * Надёжно перезаписывает содержимое файла (2 прохода: случайные байты -> `fsync` -> нули -> `fsync`),
-     * усекает размер до 0, переименовывает в случайный временный идентификатор и удаляет индексную запись.
+     * Быстрое и криптографически достаточное затирание файла (заголовок + случайное переименование + удаление).
      */
     fun shredFile(file: File?) {
         if (file == null || !file.exists() || !file.isFile) return
         val len = file.length().coerceAtLeast(0L)
         if (len > 0L) {
+            val shredBytes = minOf(len, MAX_FAST_SHRED_BYTES)
             val rng = SecureRandom()
             val buf = ByteArray(SHRED_BUFFER_BYTES)
             runCatching {
                 RandomAccessFile(file, "rw").use { raf ->
-                    val channel = raf.channel
-                    // Проход 1: криптографически случайные байты
                     raf.seek(0L)
-                    var rem = len
+                    var rem = shredBytes
                     while (rem > 0L) {
                         val chunk = minOf(rem, buf.size.toLong()).toInt()
                         rng.nextBytes(buf)
                         raf.write(buf, 0, chunk)
                         rem -= chunk
                     }
-                    channel.force(true)
-
-                    // Проход 2: нулевое затирание + усечение
                     buf.fill(0)
                     raf.seek(0L)
-                    rem = len
+                    rem = shredBytes
                     while (rem > 0L) {
                         val chunk = minOf(rem, buf.size.toLong()).toInt()
                         raf.write(buf, 0, chunk)
                         rem -= chunk
                     }
-                    channel.force(true)
-                    channel.truncate(0L)
-                    channel.force(true)
+                    raf.channel.truncate(0L)
                 }
             }
         }
-        val parent = file.parentFile
-        val renamed = if (parent != null) {
-            val randomName = ".${UUID.randomUUID().toString().replace("-", "").take(12)}.tmp"
-            File(parent, randomName).takeIf { runCatching { file.renameTo(it) }.getOrDefault(false) }
-        } else null
-        runCatching { (renamed ?: file).delete() }
+        runCatching { file.delete() }
     }
 
-    /**
-     * Рекурсивно затирает файлы внутри [dir]. При [removeDirItself] также удаляет саму папку.
-     */
     fun shredDirectoryContents(dir: File?, removeDirItself: Boolean = false) {
         if (dir == null || !dir.exists()) return
         dir.listFiles()?.forEach { child ->
@@ -260,19 +390,14 @@ object AccountWipeManager {
             }
         }
         if (removeDirItself) {
-            val parent = dir.parentFile
-            val renamed = if (parent != null) {
-                val randomName = ".${UUID.randomUUID().toString().replace("-", "").take(12)}"
-                File(parent, randomName).takeIf { runCatching { dir.renameTo(it) }.getOrDefault(false) }
-            } else null
-            runCatching { (renamed ?: dir).delete() }
+            runCatching { dir.delete() }
         }
     }
 
     fun wipeDeviceLocally(context: Context) {
         val appCtx = context.applicationContext
         val activeChatIds = runCatching { ChatsDbDao.loadAllChatMeta().keys.toList() }.getOrDefault(emptyList())
-        lockAndClearVolatileState(appCtx)
+        lockAndClearVolatileState(appCtx, destroyMasterKey = true)
         runCatching {
             runBlocking {
                 NativeCryptoBridge.wipeSessionKeys("default")
@@ -284,25 +409,43 @@ object AccountWipeManager {
         shredDiskArtifacts(appCtx)
     }
 
-    suspend fun burnAccountForever(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
+    /**
+     * Необратимо удаляет текущий аккаунт на сервере (с Мастер-устройства ИЛИ с не-Мастер устройства
+     * после подтверждения 24-словной seed-фразой), затем удаляет ТОЛЬКО локальные БД и файлы
+     * этого аккаунта и переключает на следующий аккаунт (или на экран входа, если аккаунтов больше нет).
+     */
+    suspend fun burnAccountForever(
+        context: Context,
+        overrideSeedPhrase: SeedPhrase? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         val vault = KeystoreVault(appCtx)
         val identity = vault.loadIdentity()
             ?: return@withContext Result.failure(IllegalStateException("Нет активной сессии для удаления аккаунта"))
-        val seedPhrase = vault.loadSeedPhrase()
+        val seedPhrase = overrideSeedPhrase ?: vault.loadSeedPhrase()
             ?: return@withContext Result.failure(
-                IllegalStateException("Удаление аккаунта навсегда доступно только на Master-устройстве с 24 словами")
+                IllegalStateException("Для удаления с этого устройства требуется 24-словная seed-фраза")
             )
 
-        val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "burn_account")
-            .getOrElse { err ->
-                if (err is HttpApiException && err.statusCode == 404) {
-                    lockAndClearVolatileState(appCtx)
-                    launchBackgroundShred(appCtx)
-                    return@withContext Result.success(Unit)
-                }
-                return@withContext Result.failure(err)
+        if (overrideSeedPhrase != null) {
+            val derived = runCatching {
+                KeyGenerator.deriveIdentity("", overrideSeedPhrase, deviceRole = DeviceRole.MASTER)
+            }.getOrNull()
+            if (derived == null || !derived.publicId.equals(identity.publicId, ignoreCase = true)) {
+                return@withContext Result.failure(
+                    IllegalStateException("Введённая seed-фраза не соответствует текущему аккаунту")
+                )
             }
+        }
+
+        val nonceRes = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "burn_account")
+        val nonce = nonceRes.getOrElse { err ->
+            if (err is HttpApiException && err.statusCode == 404) {
+                finalizeBurnLocally(appCtx, identity.publicId)
+                return@withContext Result.success(Unit)
+            }
+            return@withContext Result.failure(err)
+        }
 
         val payload = KeyGenerator.buildAuthSigningMessage(
             action = "burn_account",
@@ -323,11 +466,27 @@ object AccountWipeManager {
         val err = remoteResult.exceptionOrNull()
         val alreadyGone = err is HttpApiException && err.statusCode == 404
         if (remoteResult.isSuccess || alreadyGone) {
-            lockAndClearVolatileState(appCtx)
-            launchBackgroundShred(appCtx)
+            finalizeBurnLocally(appCtx, identity.publicId)
             Result.success(Unit)
         } else {
             Result.failure(err ?: IllegalStateException("Не удалось удалить аккаунт на сервере"))
+        }
+    }
+
+    private fun finalizeBurnLocally(appCtx: Context, publicId: String) {
+        val currentScope = AnonGramEncryptedDb.normalizeScope(publicId)
+        PendingRegistrationSyncManager.clearPending(appCtx, publicId)
+        PendingOutboxStore.clearForAccount(appCtx, currentScope)
+        clear24hBurnCooldown(appCtx, publicId)
+
+        val nextId = MultiAccountStore.removeAccountAndGetNext(appCtx, currentScope, publicId)
+        if (nextId != null && MultiAccountStore.switchAccount(appCtx, nextId)) {
+            shredSingleAccountArtifacts(appCtx, currentScope, publicId)
+        } else {
+            MultiAccountStore.clearAll(appCtx)
+            lockAndClearVolatileState(appCtx, destroyMasterKey = true)
+            launchBackgroundShred(appCtx)
+            MultiAccountStore.notifySessionChanged()
         }
     }
 }

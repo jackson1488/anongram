@@ -107,7 +107,7 @@ fun LoginScreen(
                     }.getOrNull()
                 }
                 if (raw.isNullOrBlank() || !loginViewModel.importKeyFileContent(raw)) {
-                    Toast.makeText(context, strings.loginLiteInvalidError, Toast.LENGTH_SHORT).show()
+                    com.anongram.app.core.ui.AnonToastController.show(strings.loginLiteInvalidError)
                 }
             }
         }

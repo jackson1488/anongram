@@ -203,15 +203,11 @@ fun UniversalQrResultHost(
                                 onSuccess = {
                                     pinVerifiedForSessionId = null
                                     onDismissTarget()
-                                    Toast.makeText(context, strings.linkSuccessToast, Toast.LENGTH_SHORT).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(strings.linkSuccessToast)
                                     onDeviceLinkedSuccess()
                                 },
                                 onFailure = { err ->
-                                    Toast.makeText(
-                                        context,
-                                        err.localizedMessage ?: "QR link failed",
-                                        Toast.LENGTH_LONG
-                                    ).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: "QR link failed", isLong = true)
                                 }
                             )
                         }
@@ -221,7 +217,7 @@ fun UniversalQrResultHost(
                             DeviceLinkCoordinator.rejectQrLink(context, sess.parsed.sessionId)
                             pinVerifiedForSessionId = null
                             onDismissTarget()
-                            Toast.makeText(context, strings.linkRejectedToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.linkRejectedToast)
                         }
                     }
                 )

@@ -122,7 +122,7 @@ fun FontsModuleSettingsScreen(
                 } else {
                     if (count > 0) "Imported fonts: $count" else "No .ttf / .otf found"
                 }
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                com.anongram.app.core.ui.AnonToastController.show(msg)
             }
         }
     }

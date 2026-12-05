@@ -29,17 +29,19 @@ object ProfileMetaStore {
     @Volatile
     private var dbMigrated = false
 
+    @Volatile
+    private var loadedScope: String = ""
+
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            dbMigrated = false
+            loadedScope = ""
+            _profileFlow.value = null
+        }
         ioScope.launch {
-            var wasUnlocked = false
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
-                    wasUnlocked = true
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
                     appContext?.let { syncAndMigrate(it) }
-                } else if (wasUnlocked) {
-                    wasUnlocked = false
-                    dbMigrated = false
-                    _profileFlow.value = null
                 }
             }
         }
@@ -47,8 +49,14 @@ object ProfileMetaStore {
 
     fun ensureLoaded(context: Context) {
         appContext = context.applicationContext
+        val curScope = AnonGramEncryptedDb.activeAccountScope
+        if (loadedScope.isNotEmpty() && loadedScope != curScope) {
+            dbMigrated = false
+            _profileFlow.value = null
+        }
         if (_profileFlow.value == null) {
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME, curScope)
+            val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             val dn = prefs.getString("display_name", null)
             val handle = prefs.getString("handle", null)
             val bio = prefs.getString("bio", null)
@@ -63,9 +71,10 @@ object ProfileMetaStore {
                     avatarRef = null,
                     updatedAt = System.currentTimeMillis()
                 )
+                loadedScope = curScope
             }
         }
-        if (AnonGramEncryptedDb.isUnlocked() && !dbMigrated) {
+        if (AnonGramEncryptedDb.isUnlocked() && (!dbMigrated || loadedScope != curScope)) {
             ioScope.launch { syncAndMigrate(context.applicationContext) }
         }
     }
@@ -78,7 +87,8 @@ object ProfileMetaStore {
         birthday: String? = null
     ) {
         ensureLoaded(context)
-        val prev = _profileFlow.value ?: LocalUserProfile(
+        val curScope = AnonGramEncryptedDb.activeAccountScope
+        val prev = _profileFlow.value?.takeIf { loadedScope == curScope } ?: LocalUserProfile(
             userId = "self",
             displayName = "",
             username = "",
@@ -94,11 +104,13 @@ object ProfileMetaStore {
             birthday = birthday ?: prev.birthday,
             updatedAt = System.currentTimeMillis()
         )
+        loadedScope = curScope
         _profileFlow.value = next
         if (AnonGramEncryptedDb.isUnlocked()) {
             ioScope.launch { UserProfileDao.upsert(next) }
         }
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME, curScope)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().apply {
             displayName?.let { putString("display_name", it) }
             username?.let { putString("handle", it) }
             bio?.let { putString("bio", it) }
@@ -107,16 +119,18 @@ object ProfileMetaStore {
     }
 
     private fun syncAndMigrate(context: Context) {
-        if (dbMigrated) return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val curScope = AnonGramEncryptedDb.activeAccountScope
+        if (dbMigrated && loadedScope == curScope) return
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME, curScope)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val fromDb = UserProfileDao.get("self")
         val legacyName = prefs.getString("display_name", null)
         val legacyHandle = prefs.getString("handle", null)
         val legacyBio = prefs.getString("bio", null)
         val legacyBday = prefs.getString("birthday", null)
 
-        val hasLegacy = legacyName != null || legacyHandle != null || legacyBio != null || legacyBday != null
-        if (fromDb == null && hasLegacy) {
+        val hasScopedFallback = legacyName != null || legacyHandle != null || legacyBio != null || legacyBday != null
+        if (fromDb == null && hasScopedFallback) {
             val migrated = LocalUserProfile(
                 userId = "self",
                 displayName = legacyName.orEmpty(),
@@ -136,7 +150,18 @@ object ProfileMetaStore {
                 putString("bio", fromDb.bio)
                 putString("birthday", fromDb.birthday)
             }.apply()
+        } else {
+            _profileFlow.value = LocalUserProfile(
+                userId = "self",
+                displayName = "",
+                username = "",
+                bio = "",
+                birthday = "",
+                avatarRef = null,
+                updatedAt = System.currentTimeMillis()
+            )
         }
+        loadedScope = curScope
         dbMigrated = true
     }
 }

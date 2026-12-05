@@ -286,12 +286,6 @@ fun NearbyExchangePanel(
             }
             val winner = CompletableDeferred<Result<NearbyContactPacket>>()
             val remaining = AtomicInteger(candidates.size)
-            val signalWatcher = launch {
-                signal.await()
-                if (!winner.isCompleted) {
-                    winner.complete(Result.failure(CancellationException("Completed via incoming channel")))
-                }
-            }
             val jobs = candidates.map { candidate ->
                 launch(Dispatchers.IO) {
                     val attempt = if (candidate.transport == NearbyTransportKind.BLUETOOTH) {
@@ -307,19 +301,18 @@ fun NearbyExchangePanel(
                 }
             }
             val res = winner.await()
-            signalWatcher.cancel()
-            jobs.forEach { it.cancel() }
             if (pendingExchangeSignal === signal) {
                 pendingExchangeSignal = null
             }
             isConnecting = false
             selectedPeerId = null
             res.onSuccess { remote ->
+                jobs.forEach { it.cancel() }
                 val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
                 deliverConfirmedContact(verifiedProfile)
             }.onFailure { err ->
                 if (lastDeliveryTime.get() < startedAt - 500L && err !is CancellationException) {
-                    Toast.makeText(context, err.localizedMessage ?: "Connection failed", Toast.LENGTH_SHORT).show()
+                    com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: "Connection failed")
                 }
             }
         }

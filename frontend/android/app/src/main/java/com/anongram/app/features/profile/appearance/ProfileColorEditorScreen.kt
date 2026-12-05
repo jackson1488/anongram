@@ -333,7 +333,7 @@ fun ProfileColorEditorScreen(
                         .clickable {
                             draft = ProfileAppearanceState()
                             ProfileAppearanceStore.resetMyAppearance(context)
-                            Toast.makeText(context, strings.styleApplied, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.styleApplied)
                         }
                         .padding(horizontal = 18.dp, vertical = 15.dp)
                 ) {
@@ -363,7 +363,7 @@ fun ProfileColorEditorScreen(
                         .background(scheme.accent)
                         .clickable {
                             ProfileAppearanceStore.updateMyAppearance(context, draft)
-                            Toast.makeText(context, strings.styleApplied, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.styleApplied)
                             onBack()
                         },
                     contentAlignment = Alignment.Center

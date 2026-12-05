@@ -164,7 +164,7 @@ fun InAppBrowserSettingsScreen(
                         trailing = formatBytes(state.cookieSizeBytes),
                         onClick = {
                             InAppBrowserStore.clearCookies(context)
-                            Toast.makeText(context, strings.cookiesClearedToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.cookiesClearedToast)
                         }
                     )
                     HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
@@ -174,7 +174,7 @@ fun InAppBrowserSettingsScreen(
                         trailing = formatBytes(state.cacheSizeBytes),
                         onClick = {
                             InAppBrowserStore.clearCache(context)
-                            Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.cacheClearedToast)
                         }
                     )
                 }

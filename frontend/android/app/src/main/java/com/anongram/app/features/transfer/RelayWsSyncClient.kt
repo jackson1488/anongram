@@ -174,7 +174,9 @@ internal class RelayWsSyncClient(
     private val challengeSigner: (Credentials, String) -> AuthSignature?,
     private val onEnvelope: (JSONObject) -> Unit,
     private val onRevoked: (String) -> Unit,
-    private val onConnected: () -> Unit = {}
+    private val onConnected: () -> Unit = {},
+    private val onAuthError: (String) -> Unit = {},
+    private val onEnvelopeAckResult: (trackingId: String, ok: Boolean, error: String?) -> Unit = { _, _, _ -> }
 ) {
 
     data class Credentials(
@@ -188,8 +190,14 @@ internal class RelayWsSyncClient(
         val mldsaBase64: String
     )
 
+    private data class QueuedFrame(
+        val raw: String,
+        val trackingId: String? = null
+    )
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val outbox = ConcurrentLinkedQueue<String>()
+    private val outbox = ConcurrentLinkedQueue<QueuedFrame>()
+    private val awaitingAckIds = ConcurrentLinkedQueue<String>()
     private val writeLock = Any()
     private val flushLock = Any()
 
@@ -252,15 +260,16 @@ internal class RelayWsSyncClient(
         connectionJob?.cancel()
         closeActiveSocket()
         outbox.clear()
+        awaitingAckIds.clear()
         scope.cancel()
     }
 
-    fun enqueueJson(obj: JSONObject) {
+    fun enqueueJson(obj: JSONObject, trackingId: String? = null) {
         val raw = obj.toString()
-        if (outbox.size >= 128) {
+        if (outbox.size >= 256) {
             outbox.poll()
         }
-        outbox.offer(raw)
+        outbox.offer(QueuedFrame(raw, trackingId))
         if (_isAuthed.value) {
             scope.launch { flushOutbox() }
         }
@@ -285,9 +294,12 @@ internal class RelayWsSyncClient(
         synchronized(flushLock) {
             while (_isAuthed.value) {
                 val next = outbox.peek() ?: break
-                if (sendTextNow(next)) {
+                val tid = next.trackingId
+                if (tid != null) awaitingAckIds.offer(tid)
+                if (sendTextNow(next.raw)) {
                     outbox.poll()
                 } else {
+                    if (tid != null) awaitingAckIds.remove(tid)
                     break
                 }
             }
@@ -304,133 +316,90 @@ internal class RelayWsSyncClient(
     }
 
     private fun runSession(wsUrl: String, creds: Credentials): Boolean {
-        val uri = URI(wsUrl)
-        val isTls = uri.scheme.equals("wss", ignoreCase = true)
-        val host = uri.host ?: return false
-        val port = if (uri.port > 0) uri.port else if (isTls) 443 else 80
-        val rawPath = buildString {
-            append(uri.rawPath?.ifEmpty { "/" } ?: "/")
-            if (!uri.rawQuery.isNullOrBlank()) {
-                append('?')
-                append(uri.rawQuery)
-            }
-        }
+        val socket: Socket = openWsSocket(wsUrl)
+            socket.tcpNoDelay = true
+            activeSocket = socket
 
-        val socket: Socket = if (isTls) {
-            val ssl = SSLSocketFactory.getDefault().createSocket() as SSLSocket
-            ssl.sslParameters = ssl.sslParameters.apply {
-                serverNames = listOf(SNIHostName(host))
-            }
-            ssl.connect(InetSocketAddress(host, port), 10_000)
-            ssl.soTimeout = 70_000
-            ssl.startHandshake()
-            ssl
-        } else {
-            Socket().apply {
-                connect(InetSocketAddress(host, port), 10_000)
-                soTimeout = 70_000
-            }
-        }
-        socket.tcpNoDelay = true
-        activeSocket = socket
+            val input = socket.getInputStream()
+            val output = socket.getOutputStream()
+            activeOut = output
 
-        val input = socket.getInputStream()
-        val output = socket.getOutputStream()
-        activeOut = output
+            var pingJob: Job? = null
+            try {
+                if (!performWsHttpUpgrade(wsUrl, input, output)) return false
 
-        var pingJob: Job? = null
-        try {
-            val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
-            val wsKey = Base64.getEncoder().encodeToString(keyBytes)
-            val hostHeader = if ((isTls && port == 443) || (!isTls && port == 80)) host else "$host:$port"
-            val req = buildString {
-                append("GET ").append(rawPath).append(" HTTP/1.1\r\n")
-                append("Host: ").append(hostHeader).append("\r\n")
-                append("Upgrade: websocket\r\n")
-                append("Connection: Upgrade\r\n")
-                append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
-                append("Sec-WebSocket-Version: 13\r\n")
-                append("\r\n")
-            }
-            output.write(req.toByteArray(StandardCharsets.US_ASCII))
-            output.flush()
+                sendTextNow(
+                    JSONObject().apply {
+                        put("type", "auth_init")
+                        put("publicId", creds.publicId)
+                        put("deviceId", creds.deviceId)
+                    }.toString()
+                )
 
-            val headerText = readHttpHeader(input) ?: return false
-            val lines = headerText.split("\r\n")
-            val statusLine = lines.firstOrNull().orEmpty()
-            if (!statusLine.contains("101")) return false
-            val acceptLine = lines.firstOrNull {
-                it.startsWith("sec-websocket-accept:", ignoreCase = true)
-            }?.substringAfter(':')?.trim().orEmpty()
-            if (acceptLine != WsFrameCodec.computeAcceptKey(wsKey)) return false
-
-            sendTextNow(
-                JSONObject().apply {
-                    put("type", "auth_init")
-                    put("publicId", creds.publicId)
-                    put("deviceId", creds.deviceId)
-                }.toString()
-            )
-
-            pingJob = scope.launch {
-                while (isActive && started) {
-                    delay(25_000L)
-                    if (_isAuthed.value) {
-                        sendTextNow(JSONObject().put("type", "ping").toString())
+                pingJob = scope.launch {
+                    while (isActive && started) {
+                        delay(25_000L)
+                        if (_isAuthed.value) {
+                            sendTextNow(JSONObject().put("type", "ping").toString())
+                        }
                     }
                 }
-            }
 
-            val fragBuffer = ByteArrayOutputStream()
-            var fragOpcode = -1
+                val fragBuffer = ByteArrayOutputStream()
+                var fragOpcode = -1
 
-            while (started) {
-                val frame = WsFrameCodec.readFrame(input) ?: break
-                when (frame.opcode) {
-                    WsFrameCodec.OP_PING -> {
-                        synchronized(writeLock) {
-                            runCatching {
-                                WsFrameCodec.writeFrame(output, WsFrameCodec.OP_PONG, frame.payload, masked = true)
+                while (started) {
+                    val frame = WsFrameCodec.readFrame(input) ?: break
+                    when (frame.opcode) {
+                        WsFrameCodec.OP_PING -> {
+                            synchronized(writeLock) {
+                                runCatching {
+                                    WsFrameCodec.writeFrame(output, WsFrameCodec.OP_PONG, frame.payload, masked = true)
+                                }
+                            }
+                        }
+                        WsFrameCodec.OP_PONG -> Unit
+                        WsFrameCodec.OP_CLOSE -> break
+                        WsFrameCodec.OP_TEXT, WsFrameCodec.OP_BINARY, WsFrameCodec.OP_CONTINUATION -> {
+                            val assembled: ByteArray? = if (frame.opcode == WsFrameCodec.OP_CONTINUATION) {
+                                fragBuffer.write(frame.payload)
+                                if (frame.fin) {
+                                    val full = fragBuffer.toByteArray()
+                                    fragBuffer.reset()
+                                    fragOpcode = -1
+                                    full
+                                } else null
+                            } else if (!frame.fin) {
+                                fragBuffer.reset()
+                                fragOpcode = frame.opcode
+                                fragBuffer.write(frame.payload)
+                                null
+                            } else {
+                                frame.payload
+                            }
+
+                            if (assembled != null) {
+                                val jsonStr = String(assembled, StandardCharsets.UTF_8)
+                                handleServerText(jsonStr, creds)
                             }
                         }
                     }
-                    WsFrameCodec.OP_PONG -> Unit
-                    WsFrameCodec.OP_CLOSE -> break
-                    WsFrameCodec.OP_TEXT, WsFrameCodec.OP_BINARY, WsFrameCodec.OP_CONTINUATION -> {
-                        val assembled: ByteArray? = if (frame.opcode == WsFrameCodec.OP_CONTINUATION) {
-                            fragBuffer.write(frame.payload)
-                            if (frame.fin) {
-                                val full = fragBuffer.toByteArray()
-                                fragBuffer.reset()
-                                fragOpcode = -1
-                                full
-                            } else null
-                        } else if (!frame.fin) {
-                            fragBuffer.reset()
-                            fragOpcode = frame.opcode
-                            fragBuffer.write(frame.payload)
-                            null
-                        } else {
-                            frame.payload
-                        }
-
-                        if (assembled != null) {
-                            val jsonStr = String(assembled, StandardCharsets.UTF_8)
-                            handleServerText(jsonStr, creds)
-                        }
-                    }
                 }
+                return true
+            } finally {
+                pingJob?.cancel()
+                _isAuthed.value = false
+                while (true) {
+                    val lost = awaitingAckIds.poll() ?: break
+                    onEnvelopeAckResult(lost, false, "socket_closed")
+                }
+                closeActiveSocket()
             }
-            return true
-        } finally {
-            pingJob?.cancel()
-            _isAuthed.value = false
-            closeActiveSocket()
         }
-    }
 
     private fun handleServerText(raw: String, creds: Credentials) {
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+        val topError = obj.optString("error", "")
         when (obj.optString("type")) {
             "auth_challenge" -> {
                 val nonce = obj.optString("nonce", "")
@@ -453,6 +422,11 @@ internal class RelayWsSyncClient(
                 flushOutbox()
                 onConnected()
             }
+            "ack" -> {
+                awaitingAckIds.poll()?.let { trackingId ->
+                    onEnvelopeAckResult(trackingId, true, null)
+                }
+            }
             "device_revoked" -> {
                 val targetId = obj.optString("deviceId", "")
                 if (targetId.isBlank() || targetId.equals(creds.deviceId, ignoreCase = true)) {
@@ -463,6 +437,7 @@ internal class RelayWsSyncClient(
             }
             "auth_error" -> {
                 val err = obj.optString("error", "")
+                onAuthError(err)
                 if (err == "device_revoked" || err == "account_burned") {
                     _isAuthed.value = false
                     started = false
@@ -474,27 +449,207 @@ internal class RelayWsSyncClient(
             "peer_presence", "peer_privacy_updated", "peer_handle_updated",
             "peer_profile_updated", "presence_snapshot", "profile_sync_ack",
             "peer_acl_updated" -> onEnvelope(obj)
+            "" -> if (topError.isNotBlank()) {
+                awaitingAckIds.poll()?.let { trackingId ->
+                    onEnvelopeAckResult(trackingId, false, topError)
+                }
+            }
         }
     }
 
-    private fun readHttpHeader(input: InputStream): String? {
-        val buf = ByteArrayOutputStream(512)
-        var state = 0
-        while (buf.size() < 16_384) {
-            val b = input.read()
-            if (b < 0) return null
-            buf.write(b)
-            state = when {
-                state == 0 && b == '\r'.code -> 1
-                state == 1 && b == '\n'.code -> 2
-                state == 2 && b == '\r'.code -> 3
-                state == 3 && b == '\n'.code -> {
-                    return String(buf.toByteArray(), StandardCharsets.US_ASCII)
+    companion object {
+        private fun openWsSocket(wsUrl: String, timeoutMs: Int = 70_000): Socket {
+            val uri = URI(wsUrl)
+            val isTls = uri.scheme.equals("wss", ignoreCase = true)
+            val host = uri.host ?: throw IllegalArgumentException("Missing WS host")
+            val port = if (uri.port > 0) uri.port else if (isTls) 443 else 80
+            return if (isTls) {
+                val ssl = SSLSocketFactory.getDefault().createSocket() as SSLSocket
+                ssl.sslParameters = ssl.sslParameters.apply {
+                    serverNames = listOf(SNIHostName(host))
                 }
-                b == '\r'.code -> 1
-                else -> 0
+                ssl.connect(InetSocketAddress(host, port), 10_000)
+                ssl.soTimeout = timeoutMs
+                ssl.startHandshake()
+                ssl
+            } else {
+                Socket().apply {
+                    connect(InetSocketAddress(host, port), 10_000)
+                    soTimeout = timeoutMs
+                }
             }
         }
-        return null
+
+        private fun performWsHttpUpgrade(
+            wsUrl: String,
+            input: InputStream,
+            output: OutputStream
+        ): Boolean {
+            val uri = URI(wsUrl)
+            val isTls = uri.scheme.equals("wss", ignoreCase = true)
+            val host = uri.host ?: return false
+            val port = if (uri.port > 0) uri.port else if (isTls) 443 else 80
+            val rawPath = buildString {
+                append(uri.rawPath?.ifEmpty { "/" } ?: "/")
+                if (!uri.rawQuery.isNullOrBlank()) {
+                    append('?')
+                    append(uri.rawQuery)
+                }
+            }
+            val keyBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            val wsKey = Base64.getEncoder().encodeToString(keyBytes)
+            val hostHeader = if ((isTls && port == 443) || (!isTls && port == 80)) host else "$host:$port"
+            val req = buildString {
+                append("GET ").append(rawPath).append(" HTTP/1.1\r\n")
+                append("Host: ").append(hostHeader).append("\r\n")
+                append("Upgrade: websocket\r\n")
+                append("Connection: Upgrade\r\n")
+                append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n")
+                append("Sec-WebSocket-Version: 13\r\n")
+                append("\r\n")
+            }
+            output.write(req.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+            val headerText = readHttpHeaderStatic(input) ?: return false
+            val lines = headerText.split("\r\n")
+            val statusLine = lines.firstOrNull().orEmpty()
+            if (!statusLine.contains("101")) return false
+            val acceptLine = lines.firstOrNull {
+                it.startsWith("sec-websocket-accept:", ignoreCase = true)
+            }?.substringAfter(':')?.trim().orEmpty()
+            return acceptLine == WsFrameCodec.computeAcceptKey(wsKey)
+        }
+
+        private fun readHttpHeaderStatic(input: InputStream): String? {
+            val buf = ByteArrayOutputStream(512)
+            var state = 0
+            while (buf.size() < 16_384) {
+                val b = input.read()
+                if (b < 0) return null
+                buf.write(b)
+                state = when {
+                    state == 0 && b == '\r'.code -> 1
+                    state == 1 && b == '\n'.code -> 2
+                    state == 2 && b == '\r'.code -> 3
+                    state == 3 && b == '\n'.code -> {
+                        return String(buf.toByteArray(), StandardCharsets.US_ASCII)
+                    }
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+            }
+            return null
+        }
+
+        /**
+         * Короткоживущая WS-сессия для фонового воркера: авторизуется, отправляет пачку
+         * конвертов и ждёт `ack` / `error` по каждому из них в FIFO-порядке.
+         */
+        fun sendEnvelopesOneShot(
+            wsUrl: String,
+            creds: Credentials,
+            challengeSigner: (Credentials, String) -> AuthSignature?,
+            envelopes: List<Pair<String, JSONObject>>
+        ): Map<String, Result<Unit>> {
+            if (envelopes.isEmpty()) return emptyMap()
+            val outcomes = mutableMapOf<String, Result<Unit>>()
+            val socket = openWsSocket(wsUrl, timeoutMs = 15_000)
+            try {
+                socket.tcpNoDelay = true
+                val input = socket.getInputStream()
+                val output = socket.getOutputStream()
+                if (!performWsHttpUpgrade(wsUrl, input, output)) {
+                    envelopes.forEach { outcomes[it.first] = Result.failure(IllegalStateException("ws_upgrade_failed")) }
+                    return outcomes
+                }
+                fun writeJson(obj: JSONObject) {
+                    WsFrameCodec.writeFrame(
+                        out = output,
+                        opcode = WsFrameCodec.OP_TEXT,
+                        payload = obj.toString().toByteArray(StandardCharsets.UTF_8),
+                        masked = true
+                    )
+                }
+                writeJson(
+                    JSONObject().apply {
+                        put("type", "auth_init")
+                        put("publicId", creds.publicId)
+                        put("deviceId", creds.deviceId)
+                    }
+                )
+                val ackedIds = ArrayDeque<String>()
+                var authed = false
+                while (outcomes.size < envelopes.size) {
+                    val frame = WsFrameCodec.readFrame(input) ?: break
+                    when (frame.opcode) {
+                        WsFrameCodec.OP_PING -> WsFrameCodec.writeFrame(output, WsFrameCodec.OP_PONG, frame.payload, masked = true)
+                        WsFrameCodec.OP_CLOSE -> break
+                        WsFrameCodec.OP_TEXT -> {
+                            val obj = runCatching { JSONObject(String(frame.payload, StandardCharsets.UTF_8)) }.getOrNull()
+                                ?: continue
+                            when (obj.optString("type")) {
+                                "auth_challenge" -> {
+                                    val nonce = obj.optString("nonce", "")
+                                    val sig = challengeSigner(creds, nonce)
+                                        ?: return outcomes.apply {
+                                            envelopes.forEach {
+                                                if (!containsKey(it.first)) put(it.first, Result.failure(IllegalStateException("sign_failed")))
+                                            }
+                                        }
+                                    writeJson(
+                                        JSONObject().apply {
+                                            put("type", "auth_verify")
+                                            put("publicId", creds.publicId)
+                                            put("deviceId", creds.deviceId)
+                                            put("ed25519Hex", sig.ed25519Hex)
+                                            if (sig.mldsaBase64.isNotBlank()) put("mldsaBase64", sig.mldsaBase64)
+                                        }
+                                    )
+                                }
+                                "auth_ack" -> {
+                                    authed = true
+                                    envelopes.forEach { (id, env) ->
+                                        ackedIds.addLast(id)
+                                        writeJson(env)
+                                    }
+                                }
+                                "auth_error" -> {
+                                    val err = obj.optString("error", "auth_error")
+                                    envelopes.forEach {
+                                        if (!outcomes.containsKey(it.first)) {
+                                            outcomes[it.first] = Result.failure(IllegalStateException(err))
+                                        }
+                                    }
+                                    return outcomes
+                                }
+                                "ack" -> if (ackedIds.isNotEmpty()) {
+                                    outcomes[ackedIds.removeFirst()] = Result.success(Unit)
+                                }
+                                "" -> {
+                                    val err = obj.optString("error", "")
+                                    if (err.isNotBlank() && authed && ackedIds.isNotEmpty()) {
+                                        outcomes[ackedIds.removeFirst()] = Result.failure(IllegalStateException(err))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                envelopes.forEach { (id, _) ->
+                    if (!outcomes.containsKey(id)) {
+                        outcomes[id] = Result.failure(IllegalStateException("ws_eof_before_ack"))
+                    }
+                }
+            } catch (t: Throwable) {
+                envelopes.forEach { (id, _) ->
+                    if (!outcomes.containsKey(id)) {
+                        outcomes[id] = Result.failure(t)
+                    }
+                }
+            } finally {
+                runCatching { socket.close() }
+            }
+            return outcomes
+        }
     }
 }

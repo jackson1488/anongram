@@ -831,11 +831,7 @@ internal fun UserProfileAvatarFullscreenOverlay(
                                 } else if (cleanUri != null) {
                                     saveUriAvatarToGallery(context, cleanUri, title)
                                 } else false
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (ok) strings.savedToGalleryToast else "Error",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                com.anongram.app.core.ui.AnonToastController.show(if (ok) strings.savedToGalleryToast else "Error")
                             }
                         )
                         androidx.compose.material3.DropdownMenuItem(

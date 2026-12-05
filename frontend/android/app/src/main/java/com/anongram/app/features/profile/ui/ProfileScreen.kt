@@ -183,6 +183,7 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit = {},
     onSubScreenVisibilityChange: (Boolean) -> Unit = {},
     onLogout: (() -> Unit)? = null,
+    onBurnAccountForever: (((Result<Unit>) -> Unit) -> Unit)? = null,
     onAddAccount: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -192,11 +193,11 @@ fun ProfileScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
+    val activeAccountId by com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.collectAsState()
     val vault = remember { KeystoreVault(context) }
-    val identity = remember { vault.loadIdentity() }
-    val prefs = remember { context.applicationContext.getSharedPreferences("anongram_profile_meta", Context.MODE_PRIVATE) }
+    val identity = remember(activeAccountId) { vault.loadIdentity() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeAccountId) {
         ProfileAvatarStore.ensureLoaded(context)
         ProfileAppearanceStore.ensureLoaded(context)
         com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
@@ -217,40 +218,37 @@ fun ProfileScreen(
         }
     }
 
-    var displayName by remember {
+    var displayName by remember(activeAccountId, identity?.publicId) {
         mutableStateOf(
-            storedProfile?.displayName?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("display_name", null)
-                ?: identity?.nickname
-                ?: "AnonUser"
+            storedProfile?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: "Anon"
         )
     }
-    var handle by remember {
+    var handle by remember(activeAccountId, identity?.publicId) {
         mutableStateOf(
-            storedProfile?.username?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("handle", null)?.takeIf { it.isNotBlank() }
+            storedProfile?.username?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: identity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?: ""
         )
     }
-    var bio by remember {
+    var bio by remember(activeAccountId, identity?.publicId) {
         mutableStateOf(
             storedProfile?.bio?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("bio", null)?.takeIf { it.isNotBlank() }
-                ?: strings.defaultBio
+                ?: ""
         )
     }
-    var birthday by remember {
+    var birthday by remember(activeAccountId, identity?.publicId) {
         mutableStateOf(
             storedProfile?.birthday?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("birthday", null)?.takeIf { it.isNotBlank() }
                 ?: strings.defaultBirthday
         )
     }
-    LaunchedEffect(storedProfile) {
+    LaunchedEffect(storedProfile, activeAccountId) {
         storedProfile?.let { p ->
             if (p.displayName.isNotBlank()) displayName = p.displayName
             handle = p.username
-            bio = p.bio.takeIf { it.isNotBlank() } ?: strings.defaultBio
+            bio = p.bio.takeIf { it.isNotBlank() } ?: ""
             birthday = p.birthday.takeIf { it.isNotBlank() } ?: strings.defaultBirthday
         }
     }
@@ -813,12 +811,6 @@ fun ProfileScreen(
                                         leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = CrimsonKillSwitch, modifier = Modifier.size(18.dp)) },
                                         onClick = {
                                             activeFieldMenu = null
-                                            prefs.edit()
-                                                .remove("birthday_day")
-                                                .remove("birthday_month")
-                                                .remove("birthday_year")
-                                                .remove("birthday")
-                                                .apply()
                                             com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
                                             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                                             birthday = strings.defaultBirthday
@@ -1073,7 +1065,7 @@ fun ProfileScreen(
                             AccountSettingsScreen(
                                 initialDisplayName = displayName,
                                 initialHandle = handle,
-                                initialBio = (storedProfile?.bio?.takeIf { it.isNotBlank() } ?: prefs.getString("bio", null) ?: "").takeIf { it != strings.defaultBio && it != "О себе" && it != "Bio" } ?: "",
+                                initialBio = (storedProfile?.bio?.takeIf { it.isNotBlank() } ?: "").takeIf { it != strings.defaultBio && it != "О себе" && it != "Bio" } ?: "",
                                 onSaveAccount = { newName, newHandle ->
                                     displayName = newName
                                     val cleanH = newHandle.removePrefix("@").trim()
@@ -1081,19 +1073,15 @@ fun ProfileScreen(
                                 },
                                 onProfileMetaSaved = {
                                     val sp = com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.value
-                                    bio = sp?.bio?.takeIf { it.isNotBlank() }
-                                        ?: prefs.getString("bio", null)?.takeIf { it.isNotBlank() }
-                                        ?: strings.defaultBio
-                                    birthday = sp?.birthday?.takeIf { it.isNotBlank() }
-                                        ?: prefs.getString("birthday", null)?.takeIf { it.isNotBlank() }
-                                        ?: strings.defaultBirthday
+                                    bio = sp?.bio?.takeIf { it.isNotBlank() } ?: ""
+                                    birthday = sp?.birthday?.takeIf { it.isNotBlank() } ?: strings.defaultBirthday
                                 },
                                 onBack = { subOverlay = ProfileSubOverlay.None },
                                 onLogout = {
                                     subOverlay = ProfileSubOverlay.None
-                                    vault.clear()
                                     onLogout?.invoke()
                                 },
+                                onBurnAccountForever = onBurnAccountForever,
                                 onAddAccount = onAddAccount?.let { cb ->
                                     {
                                         subOverlay = ProfileSubOverlay.None
@@ -1531,9 +1519,11 @@ fun ProfileScreen(
                         if (clean.isEmpty()) {
                             handle = ""
                             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, "")
+                            com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(context)
                         } else if (clean.length >= 2) {
                             handle = "@$clean"
                             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, handle)
+                            com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(context)
                         }
                         showQuickUsernameEditor = false
                     },
@@ -1547,29 +1537,18 @@ fun ProfileScreen(
                     com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(birthday)
                 }
                 BirthdayWheelSheet(
-                    initialDay = prefs.getInt("birthday_day", 0).takeIf { it > 0 } ?: parsedQuickBd?.first,
-                    initialMonth = prefs.getInt("birthday_month", 0).takeIf { it > 0 } ?: parsedQuickBd?.second,
-                    initialYear = prefs.getInt("birthday_year", 0).takeIf { it > 0 } ?: parsedQuickBd?.third,
+                    initialDay = parsedQuickBd?.first,
+                    initialMonth = parsedQuickBd?.second,
+                    initialYear = parsedQuickBd?.third,
                     onSave = { d, m, y ->
                         val formatted = formatBirthdayWithAge(d, m, y, isRu)
-                        prefs.edit()
-                            .putInt("birthday_day", d)
-                            .putInt("birthday_month", m)
-                            .putInt("birthday_year", y)
-                            .apply()
                         com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = formatted)
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                         birthday = formatted
                         showQuickBirthdaySheet = false
                     },
-                    onDelete = if (prefs.getInt("birthday_day", 0) > 0) {
+                    onDelete = if (parsedQuickBd != null) {
                         {
-                            prefs.edit()
-                                .remove("birthday_day")
-                                .remove("birthday_month")
-                                .remove("birthday_year")
-                                .remove("birthday")
-                                .apply()
                             com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
                             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                             birthday = strings.defaultBirthday

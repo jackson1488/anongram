@@ -190,7 +190,7 @@ fun PrivacySecuritySettingsScreen(
                         label = strings.forwarding,
                         value = strings.forwardingAlwaysAnonymous,
                         onClick = {
-                            Toast.makeText(context, strings.forwardingAlwaysAnonymous, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.forwardingAlwaysAnonymous)
                         }
                     )
                     PrivacyDivider()
@@ -322,7 +322,7 @@ fun PrivacySecuritySettingsScreen(
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPrivacySync(context)
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPeerAclForKnownPeers(context)
-                    Toast.makeText(context, strings.savedBanner, Toast.LENGTH_SHORT).show()
+                    com.anongram.app.core.ui.AnonToastController.show(strings.savedBanner)
                     activeRule = null
                 }
             )

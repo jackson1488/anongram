@@ -82,12 +82,28 @@ object ProfileAppearanceStore {
     private val _peerAppearances = MutableStateFlow<Map<String, ProfileAppearanceState>>(emptyMap())
     val peerAppearances: StateFlow<Map<String, ProfileAppearanceState>> = _peerAppearances.asStateFlow()
 
+    @Volatile
     private var loaded = false
 
+    @Volatile
+    private var loadedScope: String = ""
+
+    init {
+        com.anongram.app.core.db.AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            loaded = false
+            loadedScope = ""
+            _myAppearance.value = ProfileAppearanceState()
+            _peerAppearances.value = emptyMap()
+        }
+    }
+
     fun ensureLoaded(context: Context) {
-        if (loaded) return
+        val curScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+        if (loaded && loadedScope == curScope) return
         loaded = true
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        loadedScope = curScope
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS, curScope)
+        val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         _myAppearance.value = ProfileAppearanceState(
             colorPresetId = prefs.getString(KEY_COLOR, null),
             backgroundEmoji = prefs.getString(KEY_EMOJI, null),
@@ -96,9 +112,12 @@ object ProfileAppearanceStore {
     }
 
     fun updateMyAppearance(context: Context, state: ProfileAppearanceState) {
+        val curScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
         loaded = true
+        loadedScope = curScope
         _myAppearance.value = state
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS, curScope)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
             .putString(KEY_COLOR, state.colorPresetId)
             .putString(KEY_EMOJI, state.backgroundEmoji)
             .putString(KEY_NAME_COLOR, state.nameColorPresetId)
@@ -113,7 +132,8 @@ object ProfileAppearanceStore {
         if (cur.colorPresetId != null || cur.backgroundEmoji != null || cur.nameColorPresetId != null) return
         val parsed = decodeAppearanceJson(rawJson) ?: return
         _myAppearance.value = parsed
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
             .putString(KEY_COLOR, parsed.colorPresetId)
             .putString(KEY_EMOJI, parsed.backgroundEmoji)
             .putString(KEY_NAME_COLOR, parsed.nameColorPresetId)

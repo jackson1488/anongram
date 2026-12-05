@@ -169,7 +169,7 @@ fun LocalAiMessageBubble(
                             .size(15.dp)
                             .clickable {
                                 clipboard.setText(AnnotatedString(message.content))
-                                Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.copiedToast)
                             }
                     )
                     Icon(
@@ -345,7 +345,7 @@ fun LocalAiMessageBubble(
                     label = strings.copyBtn,
                     onClick = {
                         clipboard.setText(AnnotatedString(message.content))
-                        Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.copiedToast)
                     }
                 )
                 ActionIconLabel(

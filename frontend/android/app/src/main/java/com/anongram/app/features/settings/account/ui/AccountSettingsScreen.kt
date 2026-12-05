@@ -41,17 +41,21 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,11 +75,17 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.features.auth.data.crypto.Bip39DictionaryRuEn
+import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.auth.data.wipe.AccountWipeManager
+import com.anongram.app.features.auth.domain.model.DeviceRole
+import com.anongram.app.features.auth.domain.model.SeedPhrase
 import com.anongram.app.features.profile.i18n.ProfileI18n
 import com.anongram.app.features.settings.account.ui.components.BirthdayWheelSheet
 import com.anongram.app.features.settings.account.ui.components.formatBirthdayWithAge
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Экран редактирования аккаунта (чистый дизайн без рамок полей, по референсу):
@@ -102,19 +112,19 @@ fun AccountSettingsScreen(
     val appLanguage by LanguageSettingsStore.language.collectAsState()
     val isRu = appLanguage == AppLanguage.RU
     val dangerStrings = remember(isRu) { AccountDangerI18n.forLanguage(isRu) }
+    val scope = rememberCoroutineScope()
+    val activeAccountId by com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.collectAsState()
 
-    val prefs = remember {
-        context.applicationContext.getSharedPreferences("anongram_profile_meta", Context.MODE_PRIVATE)
-    }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeAccountId) {
         com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
     }
     val storedProfile by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
     val vault = remember { KeystoreVault(context) }
-    val identity = remember { vault.loadIdentity() }
-    val isMasterDevice = remember { vault.isMasterDevice() }
-    val vaultHandle = remember {
-        identity?.handle?.takeIf { it.isNotBlank() } ?: vault.loadHandle()?.takeIf { it.isNotBlank() }
+    val identity = remember(activeAccountId) { vault.loadIdentity() }
+    val isMasterDevice = remember(activeAccountId) { vault.isMasterDevice() }
+    val vaultHandle = remember(activeAccountId, identity) {
+        identity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: vault.loadHandle()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
     }
     val rawPublicId = identity?.publicId ?: "0x4D9F88E1A7C2"
     val displayPublicId = if (rawPublicId.length >= 14) {
@@ -123,9 +133,9 @@ fun AccountSettingsScreen(
         rawPublicId
     }
 
-    val savedFullName = remember(initialDisplayName, storedProfile) {
-        storedProfile?.displayName?.takeIf { it.isNotBlank() }
-            ?: prefs.getString("display_name", null)
+    val savedFullName = remember(initialDisplayName, storedProfile, identity) {
+        storedProfile?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
             ?: initialDisplayName
     }
     val initialParts = remember(savedFullName) {
@@ -133,39 +143,76 @@ fun AccountSettingsScreen(
         parts.getOrElse(0) { "" } to parts.getOrElse(1) { "" }
     }
 
-    var firstName by remember { mutableStateOf(prefs.getString("first_name", null) ?: initialParts.first) }
-    var lastName by remember { mutableStateOf(prefs.getString("last_name", null) ?: initialParts.second) }
-    var handle by remember {
+    var firstName by remember(activeAccountId, identity?.publicId) { mutableStateOf(initialParts.first) }
+    var lastName by remember(activeAccountId, identity?.publicId) { mutableStateOf(initialParts.second) }
+    var handle by remember(activeAccountId, identity?.publicId) {
         mutableStateOf(
             (storedProfile?.username?.takeIf { it.isNotBlank() }
-                ?: prefs.getString("handle", null)
                 ?: vaultHandle
                 ?: initialHandle).removePrefix("@")
         )
     }
-    var bio by remember {
+    var bio by remember(activeAccountId, identity?.publicId) {
         val rawBio = storedProfile?.bio?.takeIf { it.isNotBlank() }
-            ?: prefs.getString("bio", null)
             ?: initialBio
             ?: ""
-        mutableStateOf(if (rawBio == strings.bioLabel || rawBio == "О себе" || rawBio == "Bio") "" else rawBio)
+        mutableStateOf(if (rawBio == strings.bioLabel || rawBio == strings.defaultBio || rawBio == "О себе" || rawBio == "Bio") "" else rawBio)
     }
 
-    val parsedFallbackBd = remember(storedProfile) {
+    val parsedFallbackBd = remember(storedProfile, activeAccountId) {
         com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(
-            storedProfile?.birthday?.takeIf { it.isNotBlank() } ?: prefs.getString("birthday", null)
+            storedProfile?.birthday?.takeIf { it.isNotBlank() }
         )
     }
-    var bDay by remember { mutableStateOf(prefs.getInt("birthday_day", 0).takeIf { it > 0 } ?: parsedFallbackBd?.first) }
-    var bMonth by remember { mutableStateOf(prefs.getInt("birthday_month", 0).takeIf { it > 0 } ?: parsedFallbackBd?.second) }
-    var bYear by remember { mutableStateOf(prefs.getInt("birthday_year", 0).takeIf { it > 0 } ?: parsedFallbackBd?.third) }
+    var bDay by remember(activeAccountId, identity?.publicId) { mutableStateOf(parsedFallbackBd?.first) }
+    var bMonth by remember(activeAccountId, identity?.publicId) { mutableStateOf(parsedFallbackBd?.second) }
+    var bYear by remember(activeAccountId, identity?.publicId) { mutableStateOf(parsedFallbackBd?.third) }
+
+    LaunchedEffect(storedProfile, identity?.publicId) {
+        val sp = storedProfile ?: return@LaunchedEffect
+        if (sp.displayName.isNotBlank() && firstName.isBlank()) {
+            val parts = sp.displayName.trim().split(" ", limit = 2)
+            firstName = parts.getOrElse(0) { "" }
+            lastName = parts.getOrElse(1) { "" }
+        }
+        if (sp.username.isNotBlank() && handle.isBlank()) {
+            handle = sp.username.removePrefix("@")
+        }
+        if (bio.isBlank() && sp.bio.isNotBlank() && sp.bio != strings.defaultBio) {
+            bio = sp.bio
+        }
+        if (bDay == null && sp.birthday.isNotBlank()) {
+            val bd = com.anongram.app.features.settings.account.ui.components.parseBirthdayParts(sp.birthday)
+            if (bd != null) {
+                bDay = bd.first
+                bMonth = bd.second
+                bYear = bd.third
+            }
+        }
+    }
 
     var showUsernameEditor by remember { mutableStateOf(false) }
     var showBirthdaySheet by remember { mutableStateOf(false) }
     var showLogoutDialog by remember { mutableStateOf(false) }
     var burnConfirmStep by remember { mutableStateOf(0) }
+    var showNonMasterBurnDialog by remember { mutableStateOf(false) }
+    var nonMasterSeedInput by remember { mutableStateOf("") }
+    var nonMasterPasswordInput by remember { mutableStateOf("") }
+    var nonMasterForgotPassword by remember { mutableStateOf(false) }
+    var nonMasterError by remember { mutableStateOf<String?>(null) }
+    var nonMasterUnlockAtMs by remember(activeAccountId, identity?.publicId) {
+        mutableStateOf(identity?.publicId?.let { AccountWipeManager.get24hBurnUnlockAtMs(context, it) })
+    }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isBurningAccount by remember { mutableStateOf(false) }
     var bannerText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(showNonMasterBurnDialog, nonMasterUnlockAtMs) {
+        while (showNonMasterBurnDialog && nonMasterUnlockAtMs != null) {
+            nowMs = System.currentTimeMillis()
+            delay(1_000L)
+        }
+    }
 
     LaunchedEffect(bannerText) {
         if (bannerText != null) {
@@ -251,21 +298,7 @@ fun AccountSettingsScreen(
                                 )
                                 vault.updateNickname(combinedName)
                                 vault.updateHandle(normalizedHandle)
-
-                                prefs.edit().apply {
-                                    putString("first_name", cleanFirst)
-                                    putString("last_name", cleanLast)
-                                    if (bDay != null && bMonth != null && bYear != null) {
-                                        putInt("birthday_day", bDay!!)
-                                        putInt("birthday_month", bMonth!!)
-                                        putInt("birthday_year", bYear!!)
-                                    } else {
-                                        remove("birthday_day")
-                                        remove("birthday_month")
-                                        remove("birthday_year")
-                                    }
-                                    apply()
-                                }
+                                com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(context)
 
                                 com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
                                 onSaveAccount(combinedName, cleanHandle)
@@ -507,7 +540,13 @@ fun AccountSettingsScreen(
                                     if (isMasterDevice) {
                                         burnConfirmStep = 1
                                     } else {
-                                        bannerText = dangerStrings.burnSubtitleLinked
+                                        nonMasterError = null
+                                        nonMasterSeedInput = ""
+                                        nonMasterPasswordInput = ""
+                                        nonMasterUnlockAtMs = identity?.publicId?.let {
+                                            AccountWipeManager.get24hBurnUnlockAtMs(context, it)
+                                        }
+                                        showNonMasterBurnDialog = true
                                     }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -558,6 +597,7 @@ fun AccountSettingsScreen(
                     onSave = { newHandle ->
                         handle = newHandle
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishHandleUpdate(context, newHandle)
+                        com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(context)
                         showUsernameEditor = false
                     },
                     onBack = { showUsernameEditor = false }
@@ -732,6 +772,189 @@ fun AccountSettingsScreen(
                 )
             }
 
+            if (showNonMasterBurnDialog && onBurnAccountForever != null) {
+                val unlockAt = nonMasterUnlockAtMs
+                val remainingMs = unlockAt?.let { (it - nowMs).coerceAtLeast(0L) }
+                val canBurnByTimer = remainingMs != null && remainingMs <= 0L
+
+                AlertDialog(
+                    onDismissRequest = { if (!isBurningAccount) showNonMasterBurnDialog = false },
+                    containerColor = scheme.card,
+                    shape = RoundedCornerShape(24.dp),
+                    title = {
+                        Text(
+                            text = dangerStrings.nonMasterBurnTitle,
+                            color = CrimsonKillSwitch,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = dangerStrings.nonMasterBurnBody,
+                                color = scheme.textSecondary,
+                                fontSize = 13.sp
+                            )
+                            OutlinedTextField(
+                                value = nonMasterSeedInput,
+                                onValueChange = {
+                                    nonMasterSeedInput = it
+                                    nonMasterError = null
+                                },
+                                label = { Text(dangerStrings.nonMasterSeedHint, fontSize = 12.sp) },
+                                minLines = 3,
+                                maxLines = 4,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (!nonMasterForgotPassword && !canBurnByTimer) {
+                                OutlinedTextField(
+                                    value = nonMasterPasswordInput,
+                                    onValueChange = {
+                                        nonMasterPasswordInput = it
+                                        nonMasterError = null
+                                    },
+                                    label = { Text(dangerStrings.nonMasterPasswordHint, fontSize = 12.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(20.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (unlockAt == null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable {
+                                            nonMasterForgotPassword = !nonMasterForgotPassword
+                                            nonMasterError = null
+                                        }
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = nonMasterForgotPassword,
+                                        onCheckedChange = {
+                                            nonMasterForgotPassword = it
+                                            nonMasterError = null
+                                        }
+                                    )
+                                    Text(
+                                        text = dangerStrings.nonMasterForgotPassword,
+                                        color = scheme.textPrimary,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            } else if (remainingMs != null && remainingMs > 0L) {
+                                val totalMin = (remainingMs / 60_000L) + 1L
+                                val hrs = totalMin / 60L
+                                val mins = totalMin % 60L
+                                Text(
+                                    text = "${dangerStrings.nonMasterTimerWaitingPrefix} ${hrs}ч ${mins}мин",
+                                    color = scheme.accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Text(
+                                    text = dangerStrings.nonMasterTimerReady,
+                                    color = CrimsonKillSwitch,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            if (!nonMasterError.isNullOrBlank()) {
+                                Text(
+                                    text = nonMasterError.orEmpty(),
+                                    color = CrimsonKillSwitch,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        val waitingCooldown = remainingMs != null && remainingMs > 0L && nonMasterForgotPassword
+                        Button(
+                            enabled = !isBurningAccount && !waitingCooldown,
+                            onClick = {
+                                val rawWords = nonMasterSeedInput.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                                val detectedLang = Bip39DictionaryRuEn.validate24Words(rawWords, context)
+                                val pid = identity?.publicId.orEmpty()
+                                if (detectedLang == null || rawWords.size != 24) {
+                                    nonMasterError = dangerStrings.nonMasterSeedError
+                                    return@Button
+                                }
+                                val normWords = rawWords.map { Bip39DictionaryRuEn.normalizeWord(it, detectedLang) }
+                                val phrase = SeedPhrase(words = normWords, language = detectedLang)
+                                val derivedPid = runCatching {
+                                    KeyGenerator.deriveIdentity("", phrase, deviceRole = DeviceRole.MASTER).publicId
+                                }.getOrNull()
+                                if (pid.isBlank() || !derivedPid.equals(pid, ignoreCase = true)) {
+                                    nonMasterError = dangerStrings.nonMasterSeedMismatch
+                                    return@Button
+                                }
+
+                                if (canBurnByTimer) {
+                                    isBurningAccount = true
+                                    scope.launch {
+                                        val res = AccountWipeManager.burnAccountForever(context, overrideSeedPhrase = phrase)
+                                        isBurningAccount = false
+                                        res.onSuccess { showNonMasterBurnDialog = false }
+                                            .onFailure { nonMasterError = it.message ?: dangerStrings.burnFailedPrefix }
+                                    }
+                                    return@Button
+                                }
+
+                                if (nonMasterForgotPassword) {
+                                    val newUnlock = AccountWipeManager.start24hBurnCooldown(context, pid)
+                                    nonMasterUnlockAtMs = newUnlock
+                                    nonMasterError = null
+                                    return@Button
+                                }
+
+                                isBurningAccount = true
+                                scope.launch {
+                                    val pwRes = AccountWipeManager.verifyCloudPasswordForBurn(context, nonMasterPasswordInput)
+                                    if (pwRes.isFailure) {
+                                        isBurningAccount = false
+                                        nonMasterError = dangerStrings.nonMasterPasswordError
+                                        return@launch
+                                    }
+                                    val burnRes = AccountWipeManager.burnAccountForever(context, overrideSeedPhrase = phrase)
+                                    isBurningAccount = false
+                                    burnRes.onSuccess { showNonMasterBurnDialog = false }
+                                        .onFailure { nonMasterError = it.message ?: dangerStrings.burnFailedPrefix }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = CrimsonKillSwitch,
+                                contentColor = scheme.onAccent
+                            ),
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    canBurnByTimer || !nonMasterForgotPassword -> dangerStrings.burnConfirmAction
+                                    unlockAt == null -> dangerStrings.nonMasterStartTimer
+                                    else -> dangerStrings.nonMasterTimerActiveBtn
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = { showNonMasterBurnDialog = false },
+                            shape = RoundedCornerShape(22.dp)
+                        ) {
+                            Text(text = strings.cancel, color = scheme.textPrimary)
+                        }
+                    }
+                )
+            }
+
             // Кастомное тематическое уведомление снизу
             AnimatedVisibility(
                 visible = bannerText != null,
@@ -861,17 +1084,29 @@ private data class AccountDangerStrings(
     val burnStep2Body: String,
     val burnConfirmAction: String,
     val burnInProgress: String,
-    val burnFailedPrefix: String
+    val burnFailedPrefix: String,
+    val nonMasterBurnTitle: String,
+    val nonMasterBurnBody: String,
+    val nonMasterSeedHint: String,
+    val nonMasterPasswordHint: String,
+    val nonMasterForgotPassword: String,
+    val nonMasterStartTimer: String,
+    val nonMasterTimerActiveBtn: String,
+    val nonMasterTimerWaitingPrefix: String,
+    val nonMasterTimerReady: String,
+    val nonMasterSeedError: String,
+    val nonMasterSeedMismatch: String,
+    val nonMasterPasswordError: String
 )
 
 private object AccountDangerI18n {
     private val ru = AccountDangerStrings(
         logoutAction = "Выйти с устройства",
         logoutDialogTitle = "Выйти с устройства?",
-        logoutDialogBody = "Локальные криптографические ключи и сеанс на этом устройстве будут очищены. Аккаунт останется на сервере.",
+        logoutDialogBody = "Локальная база данных и сеанс этого аккаунта на данном устройстве будут полностью удалены.",
         burnTitle = "Удалить аккаунт навсегда",
         burnSubtitleMaster = "Безвозвратно уничтожить аккаунт и данные на сервере",
-        burnSubtitleLinked = "Удаление аккаунта доступно только на Мастер-устройстве",
+        burnSubtitleLinked = "С этого устройства удаление только по 24 словам и паролю (или через 24 ч)",
         burnStep1Title = "Удалить аккаунт навсегда?",
         burnStep1Body = "Ваш профиль, контакты и зашифрованный Passport Blob будут безвозвратно удалены с сервера. Восстановить аккаунт даже по seed-фразе из 24 слов будет невозможно.",
         burnContinue = "Продолжить",
@@ -879,16 +1114,28 @@ private object AccountDangerI18n {
         burnStep2Body = "Это действие нельзя отменить. Нажмите «Уничтожить навсегда», чтобы полностью стереть аккаунт.",
         burnConfirmAction = "Уничтожить навсегда",
         burnInProgress = "Удаление аккаунта...",
-        burnFailedPrefix = "Ошибка удаления: "
+        burnFailedPrefix = "Ошибка удаления: ",
+        nonMasterBurnTitle = "Удаление с привязанного устройства",
+        nonMasterBurnBody = "Введите 24-словную seed-фразу и облачный пароль. Если вы забыли облачный пароль, после проверки seed-фразы включится защитный таймер на 24 часа.",
+        nonMasterSeedHint = "24 слова seed-фразы через пробел",
+        nonMasterPasswordHint = "Облачный пароль восстановления",
+        nonMasterForgotPassword = "Не помню облачный пароль",
+        nonMasterStartTimer = "Запустить таймер 24 ч",
+        nonMasterTimerActiveBtn = "Ожидание 24 ч",
+        nonMasterTimerWaitingPrefix = "Подтверждение будет доступно через",
+        nonMasterTimerReady = "24 часа прошли — введите 24 слова и подтвердите удаление",
+        nonMasterSeedError = "Введите корректные 24 слова BIP-39",
+        nonMasterSeedMismatch = "Эти 24 слова не принадлежат текущему аккаунту",
+        nonMasterPasswordError = "Неверный облачный пароль. Если забыли — выберите опцию ниже для таймера 24 ч."
     )
 
     private val en = AccountDangerStrings(
         logoutAction = "Log out from this device",
         logoutDialogTitle = "Log out from this device?",
-        logoutDialogBody = "Local cryptographic keys and session on this device will be cleared. Your account remains on the server.",
+        logoutDialogBody = "The local database and session for this account on this device will be permanently cleared.",
         burnTitle = "Delete account forever",
         burnSubtitleMaster = "Permanently destroy account and server data",
-        burnSubtitleLinked = "Only available on the Master Device",
+        burnSubtitleLinked = "On linked device: requires 24-word seed + cloud password (or 24h cooldown)",
         burnStep1Title = "Delete account forever?",
         burnStep1Body = "Your profile, contacts, and encrypted Passport Blob will be permanently erased from the server. Recovery via your 24-word seed phrase will no longer be possible.",
         burnContinue = "Continue",
@@ -896,7 +1143,19 @@ private object AccountDangerI18n {
         burnStep2Body = "This action is irreversible. Tap \"Destroy forever\" to erase your account completely.",
         burnConfirmAction = "Destroy forever",
         burnInProgress = "Deleting account...",
-        burnFailedPrefix = "Deletion failed: "
+        burnFailedPrefix = "Deletion failed: ",
+        nonMasterBurnTitle = "Delete from linked device",
+        nonMasterBurnBody = "Enter your 24-word seed phrase and cloud recovery password. If you forgot your password, a 24-hour security cooldown is required after seed verification.",
+        nonMasterSeedHint = "24 seed words separated by spaces",
+        nonMasterPasswordHint = "Cloud recovery password",
+        nonMasterForgotPassword = "I forgot my cloud password",
+        nonMasterStartTimer = "Start 24h timer",
+        nonMasterTimerActiveBtn = "Waiting 24h",
+        nonMasterTimerWaitingPrefix = "Confirmation unlocks in",
+        nonMasterTimerReady = "24h elapsed — confirm your 24-word seed phrase to destroy",
+        nonMasterSeedError = "Please enter valid 24 BIP-39 words",
+        nonMasterSeedMismatch = "This seed phrase does not match the active account",
+        nonMasterPasswordError = "Incorrect cloud password. Use the 24h cooldown option below if forgotten."
     )
 
     fun forLanguage(isRu: Boolean): AccountDangerStrings = if (isRu) ru else en

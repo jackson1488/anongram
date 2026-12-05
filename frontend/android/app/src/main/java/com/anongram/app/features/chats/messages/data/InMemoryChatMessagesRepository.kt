@@ -57,16 +57,22 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
     )
 
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            resetInMemoryState()
+        }
         ioScope.launch {
-            var wasUnlocked = false
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
-                    wasUnlocked = true
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
+                    reconcileDeliveredReceipts(ev.scope)
                     val keys = synchronized(threads) { threads.keys.toList() }
                     keys.forEach { syncSessionWithDb(it, force = true) }
-                } else if (wasUnlocked) {
-                    wasUnlocked = false
-                    resetInMemoryState()
+                }
+            }
+        }
+        ioScope.launch {
+            com.anongram.app.features.transfer.AnonBackgroundSyncScheduler.deliveredFlow.collect { notice ->
+                if (notice.accountScope == AnonGramEncryptedDb.activeAccountScope && AnonGramEncryptedDb.isUnlocked()) {
+                    applyDeliveredInDbAndMemory(notice.chatId, notice.messageId)
                 }
             }
         }
@@ -78,6 +84,43 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                 }
             }
         }
+    }
+
+    private fun reconcileDeliveredReceipts(scope: String) {
+        val ctx = AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        val receipts = com.anongram.app.features.transfer.PendingOutboxStore.consumeDeliveredReceipts(ctx, scope)
+        if (receipts.isEmpty()) return
+        val affectedChats = mutableSetOf<String>()
+        receipts.forEach { r ->
+            applyDeliveredInDbOnly(r.chatId, r.messageId)
+            affectedChats.add(r.chatId)
+        }
+        affectedChats.forEach { cid ->
+            syncSessionWithDb(cid, force = true)
+            _updatesFlow.tryEmit(cid)
+        }
+    }
+
+    private fun applyDeliveredInDbOnly(chatId: String, messageId: String) {
+        val existing = ChatsDbDao.loadMessages(chatId, 1500).firstOrNull { it.id == messageId } ?: return
+        if (existing.status == MessageStatus.SENDING) {
+            ChatsDbDao.upsertMessage(chatId, existing.copy(status = MessageStatus.SENT))
+        }
+    }
+
+    private fun applyDeliveredInDbAndMemory(chatId: String, messageId: String) {
+        synchronized(threads) {
+            val list = threads[chatId]
+            val idx = list?.indexOfFirst { it.id == messageId } ?: -1
+            if (list != null && idx >= 0 && list[idx].status == MessageStatus.SENDING) {
+                val updated = list[idx].copy(status = MessageStatus.SENT)
+                list[idx] = updated
+                ChatsDbDao.upsertMessage(chatId, updated)
+            } else {
+                applyDeliveredInDbOnly(chatId, messageId)
+            }
+        }
+        _updatesFlow.tryEmit(chatId)
     }
 
     fun resetInMemoryState() {
@@ -120,7 +163,10 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun loadMessages(sessionId: String): List<ChatMessage> {
         if (AnonGramEncryptedDb.isUnlocked()) {
-            withContext(Dispatchers.IO) { syncSessionWithDb(sessionId) }
+            withContext(Dispatchers.IO) {
+                reconcileDeliveredReceipts(AnonGramEncryptedDb.activeAccountScope)
+                syncSessionWithDb(sessionId)
+            }
         }
         val list = synchronized(threads) { thread(sessionId).toList() }
         if (list.isEmpty() &&
@@ -214,6 +260,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         if (index >= 0) {
             val updated = list[index].copy(status = status)
             list[index] = updated
+            _updatesFlow.tryEmit(sessionId)
             ioScope.launch { ChatsDbDao.upsertMessage(sessionId, updated) }
         }
     }

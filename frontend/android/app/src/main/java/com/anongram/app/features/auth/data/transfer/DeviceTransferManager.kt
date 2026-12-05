@@ -125,11 +125,9 @@ object DeviceLinkCoordinator {
                 val ttl = devJson.optLong("sessionAutoTerminateSecs", 15_552_000L)
                 if (arr != null) {
                     val list = parseDevicesArray(arr)
-                    if (list.isNotEmpty()) {
-                        return@withContext Result.success(
-                            DevicesSnapshot(devices = list, sessionAutoTerminateSecs = ttl)
-                        )
-                    }
+                    return@withContext Result.success(
+                        DevicesSnapshot(devices = list, sessionAutoTerminateSecs = ttl)
+                    )
                 }
             }
 
@@ -686,6 +684,10 @@ data class DeviceTransferArchive(
 
     fun applyToLocalDevice(context: Context) {
         val appCtx = context.applicationContext
+        val targetScope = AnonGramEncryptedDb.normalizeScope(bundle.publicId)
+        if (targetScope != "default") {
+            AnonGramEncryptedDb.setActiveAccountScope(appCtx, targetScope, lockCurrent = false)
+        }
         AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
 
         ProfileMetaStore.saveFields(

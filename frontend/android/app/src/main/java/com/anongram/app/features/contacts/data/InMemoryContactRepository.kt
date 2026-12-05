@@ -28,18 +28,30 @@ class InMemoryContactRepository : ContactRepository {
         @Volatile
         private var loadedAccountScope: String = ""
 
+        init {
+            com.anongram.app.core.db.AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+                synchronized(sharedLock) {
+                    loadedFromPrefs = false
+                    loadedAccountScope = ""
+                    sharedContacts.clear()
+                    _contactsFlow.value = emptyList()
+                }
+            }
+        }
+
         private fun ensureLoaded() {
             val dbUnlocked = com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()
-            val curScope = if (dbUnlocked) (com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.value ?: "default") else ""
-            if (loadedFromPrefs && (!dbUnlocked || loadedAccountScope == curScope)) return
+            val curScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+            if (loadedFromPrefs && loadedAccountScope == curScope && (!dbUnlocked || loadedAccountScope.isNotBlank())) return
             val ctx = DevModeStore.getAppContextOrNull()
                 ?: com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
                 ?: return
             synchronized(sharedLock) {
-                if (loadedFromPrefs && (!dbUnlocked || loadedAccountScope == curScope)) return
+                if (loadedFromPrefs && loadedAccountScope == curScope && (!dbUnlocked || loadedAccountScope.isNotBlank())) return
                 val dbRaw = if (dbUnlocked) com.anongram.app.core.db.schema.core.SecureKvDao.get(DB_KEY_CONTACTS) else null
+                val scopedPrefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS, curScope)
                 val raw = dbRaw?.takeIf { it.isNotBlank() }
-                    ?: ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_JSON, null)
+                    ?: ctx.getSharedPreferences(scopedPrefsName, Context.MODE_PRIVATE).getString(KEY_JSON, null)
                 sharedContacts.clear()
                 if (!raw.isNullOrBlank()) {
                     runCatching {
@@ -330,7 +342,8 @@ class InMemoryContactRepository : ContactRepository {
             if (com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) {
                 com.anongram.app.core.db.schema.core.SecureKvDao.put(DB_KEY_CONTACTS, encoded)
             }
-            ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val scopedPrefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS)
+            ctx.getSharedPreferences(scopedPrefsName, Context.MODE_PRIVATE)
                 .edit().putString(KEY_JSON, encoded).apply()
         }
     }

@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
  */
 object PerChatThemeStore {
     private const val PREFS_NAME = "anongram_per_chat_themes"
+    @Volatile
     private var initialized = false
     @Volatile
     private var appContext: Context? = null
@@ -29,9 +30,13 @@ object PerChatThemeStore {
     val themesFlow: StateFlow<Map<String, ThemeSpec>> = _themesFlow.asStateFlow()
 
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            initialized = false
+            _themesFlow.value = emptyMap()
+        }
         ioScope.launch {
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
                     appContext?.let { syncAndMigrateWithDb(it) }
                 }
             }
@@ -43,7 +48,8 @@ object PerChatThemeStore {
         if (initialized) return
         synchronized(this) {
             if (initialized) return
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+            val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             val fromPrefs = buildMap {
                 prefs.all.forEach { (key, value) ->
                     val raw = value as? String ?: return@forEach
@@ -67,8 +73,9 @@ object PerChatThemeStore {
         if (AnonGramEncryptedDb.isUnlocked()) {
             ioScope.launch { upsertThemeToDb(chatId, encoded) }
         } else {
+            val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
             context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getSharedPreferences(prefsName, Context.MODE_PRIVATE)
                 .edit()
                 .putString(chatId, encoded)
                 .apply()
@@ -78,8 +85,9 @@ object PerChatThemeStore {
     fun clearChatTheme(context: Context, chatId: String) {
         ensureInitialized(context)
         _themesFlow.update { it - chatId }
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             .edit()
             .remove(chatId)
             .apply()
@@ -110,7 +118,8 @@ object PerChatThemeStore {
 
     private fun syncAndMigrateWithDb(context: Context) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val legacy = buildMap {
             prefs.all.forEach { (key, value) ->
                 val raw = value as? String ?: return@forEach

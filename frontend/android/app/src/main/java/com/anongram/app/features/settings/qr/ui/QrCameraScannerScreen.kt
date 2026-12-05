@@ -181,19 +181,11 @@ fun QrCameraScannerScreen(
                 }
                 if (!decoded.isNullOrBlank()) {
                     if (hasDeliveredResult.compareAndSet(false, true)) {
-                        Toast.makeText(
-                            context,
-                            strings.photoQrProcessed,
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.photoQrProcessed)
                         onQrDetected(decoded)
                     }
                 } else {
-                    Toast.makeText(
-                        context,
-                        if (isRu) "QR-код на выбранном фото не найден" else "No QR code found in selected photo",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    com.anongram.app.core.ui.AnonToastController.show(if (isRu) "QR-код на выбранном фото не найден" else "No QR code found in selected photo")
                 }
             }
         }

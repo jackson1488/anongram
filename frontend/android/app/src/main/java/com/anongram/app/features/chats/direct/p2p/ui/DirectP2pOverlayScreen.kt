@@ -395,15 +395,11 @@ fun DirectP2pOverlayScreen(
                             if (parsed is QrScanPayload.DirectP2pOffer) {
                                 transport.connectToPeer(parsed.host, parsed.port) { ok ->
                                     scope.launch(Dispatchers.Main) {
-                                        Toast.makeText(
-                                            context,
-                                            if (ok) strings.connectedToast else strings.connectFailedToast,
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(if (ok) strings.connectedToast else strings.connectFailedToast)
                                     }
                                 }
                             } else {
-                                Toast.makeText(context, strings.connectFailedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.connectFailedToast)
                             }
                         }
                     )

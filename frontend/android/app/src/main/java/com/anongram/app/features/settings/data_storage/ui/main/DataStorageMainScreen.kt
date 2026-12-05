@@ -173,7 +173,7 @@ fun DataStorageMainScreen(
                     .fillMaxWidth()
                     .clickable {
                         AutoDownloadPreferences.resetAutoDownload(context)
-                        Toast.makeText(context, strings.resetSettingsToast, Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.resetSettingsToast)
                     }
                     .padding(horizontal = 16.dp, vertical = 13.dp)
             ) {
@@ -270,7 +270,7 @@ fun DataStorageMainScreen(
                 .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
                 .clickable {
                     ChatsDbDao.clearAllDrafts()
-                    Toast.makeText(context, strings.draftsDeletedToast, Toast.LENGTH_SHORT).show()
+                    com.anongram.app.core.ui.AnonToastController.show(strings.draftsDeletedToast)
                 }
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         ) {

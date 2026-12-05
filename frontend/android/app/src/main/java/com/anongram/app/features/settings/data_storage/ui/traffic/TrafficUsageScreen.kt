@@ -354,7 +354,7 @@ fun TrafficUsageScreen(
                     .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
                     .clickable {
                         NetworkTrafficTracker.reset(context)
-                        Toast.makeText(context, strings.statsResetToast, Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.statsResetToast)
                     }
                     .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {

@@ -217,7 +217,7 @@ fun PhotoPickerScreen(
                     .background(scheme.card)
                     .border(1.dp, scheme.cardBorder, RoundedCornerShape(14.dp))
                     .clickable {
-                        Toast.makeText(context, "Конструктор обоев скоро появится в AnonGram", Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show("Конструктор обоев скоро появится в AnonGram")
                     }
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {

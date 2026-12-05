@@ -528,7 +528,7 @@ fun ChatStorageDetailScreen(
                                                 MediaVaultManager.deleteMediaFiles(selectedFileIds)
                                             }
                                             selectedFileIds = emptySet()
-                                            Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                            com.anongram.app.core.ui.AnonToastController.show(strings.cacheClearedToast)
                                             onChanged()
                                         }
                                     }
@@ -590,7 +590,7 @@ fun ChatStorageDetailScreen(
                                 withContext(Dispatchers.IO) {
                                     StorageUsageManager.clearChatSelectedBuckets(context, chat.chatId, checkedBuckets)
                                 }
-                                Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.cacheClearedToast)
                                 onChanged()
                             }
                         },

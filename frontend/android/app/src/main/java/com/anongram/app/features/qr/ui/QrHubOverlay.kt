@@ -120,7 +120,7 @@ fun QrHubOverlay(
             isResolving = false
             when (res) {
                 is ResolvedQrTarget.Error -> {
-                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                    com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
                 }
                 else -> resolvedTarget = res
             }

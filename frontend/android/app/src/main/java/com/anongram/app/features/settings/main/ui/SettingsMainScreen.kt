@@ -454,7 +454,6 @@ fun SettingsMainScreen(
             expanded = overflowExpanded,
             onLogoutClick = {
                 overflowExpanded = false
-                vault.clear()
                 onLogout()
             },
             modifier = Modifier

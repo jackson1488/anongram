@@ -1009,7 +1009,7 @@ fun UserProfileScreen(
                                 isProfileQrResolving = false
                                 when (res) {
                                     is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
-                                        android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_LONG).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
                                     }
                                     else -> profileQrTarget = res
                                 }

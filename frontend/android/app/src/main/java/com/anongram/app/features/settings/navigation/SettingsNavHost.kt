@@ -102,17 +102,34 @@ fun SettingsNavHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val vault = remember { KeystoreVault(context) }
-    val identity = remember { vault.loadIdentity() }
+    val activeAccountId by com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.collectAsState()
+    val profileMeta by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
+    val identity = remember(activeAccountId) { vault.loadIdentity() }
 
-    var customDisplayName by remember {
-        mutableStateOf(identity?.nickname?.takeIf { it.isNotBlank() } ?: "Пользователь")
+    LaunchedEffect(activeAccountId) {
+        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
     }
-    var customHandle by remember {
+
+    var customDisplayName by remember(activeAccountId, identity?.publicId) {
         mutableStateOf(
-            identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
-                ?: vault.loadHandle()?.removePrefix("@")?.takeIf { it.isNotBlank() }
-                ?: customDisplayName.replace(" ", "").uppercase().take(8)
+            profileMeta?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: "Anon"
         )
+    }
+    var customHandle by remember(activeAccountId, identity?.publicId) {
+        mutableStateOf(
+            profileMeta?.username?.removePrefix("@")?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: identity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: vault.loadHandle()?.removePrefix("@")?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?: ""
+        )
+    }
+    LaunchedEffect(profileMeta, identity?.publicId) {
+        val metaName = profileMeta?.displayName?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val metaHandle = profileMeta?.username?.removePrefix("@")?.trim()?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        if (metaName != null) customDisplayName = metaName
+        if (metaHandle != null) customHandle = metaHandle
     }
     val publicKeyHex = identity?.masterVkHex ?: "8f91c2a0b47d12e8903fa12b94c8e391"
     val canonicalPublicId = identity?.publicId?.takeIf { it.isNotBlank() } ?: publicKeyHex
@@ -128,7 +145,7 @@ fun SettingsNavHost(
             isResolvingQr = false
             when (res) {
                 is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
-                    Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                    com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
                 }
                 else -> resolvedQrTarget = res
             }

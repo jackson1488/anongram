@@ -144,8 +144,9 @@ fun QrLoginScreen(
                         val bootstrap = TransferArchiveSerializer.deserializeBootstrap(
                             String(plainBytes, StandardCharsets.UTF_8)
                         )
-                        StreamedTransferManager.applyBootstrapImmediate(context, bootstrap)
+                        // Сначала переключаем DB-scope и хранилище на новый аккаунт, потом импортируем архив!
                         onLoginWithBundle(bootstrap.bundle).getOrThrow()
+                        StreamedTransferManager.applyBootstrapImmediate(context, bootstrap)
                         StreamedTransferManager.startReceiverLoop(context, sid, bootstrap)
                     }
                     if (importRes.isSuccess) {

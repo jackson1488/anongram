@@ -23,14 +23,19 @@ object BlockedUsersStore {
     private val _blockedIds = MutableStateFlow<Set<String>>(emptySet())
     val blockedIds: StateFlow<Set<String>> = _blockedIds.asStateFlow()
 
+    @Volatile
     private var initialized = false
     @Volatile
     private var appContext: Context? = null
 
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            initialized = false
+            _blockedIds.value = emptySet()
+        }
         ioScope.launch {
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
                     appContext?.let { syncAndMigrateWithDb(it) }
                 }
             }
@@ -41,7 +46,8 @@ object BlockedUsersStore {
         appContext = context.applicationContext
         if (initialized) return
         initialized = true
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val fromPrefs = prefs.getStringSet(KEY_IDS, emptySet())?.toSet() ?: emptySet()
         if (fromPrefs.isNotEmpty()) {
             _blockedIds.value = fromPrefs
@@ -108,12 +114,13 @@ object BlockedUsersStore {
 
     private fun syncAndMigrateWithDb(context: Context) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val legacy = prefs.getStringSet(KEY_IDS, emptySet())?.toSet() ?: emptySet()
         if (legacy.isNotEmpty()) {
             legacy.forEach { setBlockedInDb(it, true) }
         }
-        runCatching { context.deleteSharedPreferences(PREFS_NAME) }
+        runCatching { context.deleteSharedPreferences(prefsName) }
         val fromDb = runCatching {
             val set = linkedSetOf<String>()
             db.query("SELECT user_id FROM contacts WHERE is_blocked = 1", emptyArray()).use { c ->
@@ -125,8 +132,9 @@ object BlockedUsersStore {
     }
 
     private fun savePrefs(context: Context, ids: Set<String>) {
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
         context.applicationContext
-            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             .edit()
             .putStringSet(KEY_IDS, ids)
             .apply()

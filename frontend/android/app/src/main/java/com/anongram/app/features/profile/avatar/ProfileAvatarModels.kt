@@ -100,18 +100,16 @@ object ProfileAvatarStore {
     private var appContext: Context? = null
 
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            loaded = false
+            applyList(emptyList())
+        }
         ioScope.launch {
-            var wasUnlocked = false
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
-                    wasUnlocked = true
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
                     appContext?.let { ctx ->
                         reloadFromEncryptedStorage(ctx)
                     }
-                } else if (wasUnlocked) {
-                    wasUnlocked = false
-                    loaded = false
-                    applyList(emptyList())
                 }
             }
         }
@@ -126,7 +124,8 @@ object ProfileAvatarStore {
     }
 
     private fun reloadFromEncryptedStorage(appCtx: Context) {
-        val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS)
+        val p = appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val dbReady = AnonGramEncryptedDb.isUnlocked()
         val dbRaw = if (dbReady) SecureKvDao.get(DB_KEY_AVATARS_JSON) else null
 
@@ -301,7 +300,8 @@ object ProfileAvatarStore {
         if (AnonGramEncryptedDb.isUnlocked()) {
             SecureKvDao.put(DB_KEY_AVATARS_JSON, raw)
         } else {
-            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS)
+            appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
                 .edit().putString(KEY_AVATARS_JSON, raw).apply()
         }
     }
@@ -335,7 +335,8 @@ object ProfileAvatarStore {
         if (AnonGramEncryptedDb.isUnlocked()) {
             SecureKvDao.put(DB_KEY_AVATARS_JSON, encodeList(decoded))
         } else {
-            appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS)
+            appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
                 .edit().putString(KEY_AVATARS_JSON, encodeList(decoded)).apply()
         }
     }
@@ -349,6 +350,7 @@ object ProfileAvatarStore {
         loaded = true
         applyList(list)
         val appCtx = context.applicationContext
+        val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS)
         if (AnonGramEncryptedDb.isUnlocked()) {
             ioScope.launch {
                 val encryptedList = encryptPendingAvatars(appCtx, list)
@@ -356,13 +358,13 @@ object ProfileAvatarStore {
                 if (encryptedList != list) {
                     applyList(encryptedList)
                 }
-                val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val p = appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
                 cleanupPlaintextAvatarStorage(appCtx, encryptedList, p)
                 MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx)
                 MultiDeviceChatSyncManager.publishFullProfileSync(appCtx)
             }
         } else {
-            val p = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val p = appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             p.edit().putString(KEY_AVATARS_JSON, encodeList(list)).apply()
             ioScope.launch {
                 MultiDeviceChatSyncManager.publishOwnAvatarUpdate(appCtx)

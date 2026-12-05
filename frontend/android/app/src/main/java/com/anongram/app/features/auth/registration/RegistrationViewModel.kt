@@ -380,7 +380,9 @@ class RegistrationViewModel(
             PendingRegistrationSyncManager.markPending(
                 context = appCtx,
                 handle = sheet.normalizedHandle,
-                liteAuthTokenHex = sheet.liteAuthTokenHex
+                liteAuthTokenHex = sheet.liteAuthTokenHex,
+                publicId = sheet.identity.publicId,
+                displayName = sheet.identity.nickname
             )
             _state.update { it.copy(orbProgress = 1f, orbStatus = OrbCeremonyStatus.Completed) }
             finalizeSessionLocally(appCtx, sheet.identity, phrase)

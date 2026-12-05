@@ -212,7 +212,7 @@ fun DevModeScreen(
                                 }
                             }
                             DevModeStore.setPasscodeRemovedInDev(appCtx, true)
-                            Toast.makeText(context, strings.devPasscodeRemovedToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.devPasscodeRemovedToast)
                         }
                     },
                     shape = RoundedCornerShape(22.dp),
@@ -419,7 +419,7 @@ fun DevModeScreen(
                 Button(
                     onClick = {
                         DevModeStore.setCustomEndpoint(context, customUrl, customKey)
-                        Toast.makeText(context, strings.savedToast, Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.savedToast)
                     },
                     shape = RoundedCornerShape(22.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -465,7 +465,7 @@ fun DevModeScreen(
                         scope.launch {
                             DevAiChatEngine.seedTransferStressPack(context)
                             isRunningTool = false
-                            Toast.makeText(context, strings.seedPackDoneToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.seedPackDoneToast)
                         }
                     },
                     shape = RoundedCornerShape(22.dp),
@@ -482,7 +482,7 @@ fun DevModeScreen(
                         scope.launch {
                             DevAiChatEngine.runAliceBobGroupDialog(context)
                             isRunningTool = false
-                            Toast.makeText(context, strings.aliceBobDialogDoneToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.aliceBobDialogDoneToast)
                         }
                     },
                     shape = RoundedCornerShape(22.dp),

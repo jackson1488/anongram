@@ -124,6 +124,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(applicationContext)
+        com.anongram.app.features.transfer.AnonBackgroundSyncScheduler.ensureStarted(applicationContext)
         com.anongram.app.features.chats.media.data.TempCacheSweeper.sweepStaleCachesAsync(applicationContext)
         handleShareIntent(intent)
 
@@ -148,7 +149,8 @@ class MainActivity : FragmentActivity() {
             val authState by authViewModel.authState.collectAsState()
 
             AnonGramTheme(scheme = scheme, controller = themeController) {
-                AnimatedContent(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AnimatedContent(
                     targetState = authState,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
                     label = "main_auth_switch",
@@ -461,6 +463,8 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     }
+                    }
+                    com.anongram.app.core.ui.AnonToastHost(modifier = Modifier.zIndex(200f))
                 }
             }
         }

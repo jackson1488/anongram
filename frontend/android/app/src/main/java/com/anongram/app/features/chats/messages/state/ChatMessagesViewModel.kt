@@ -447,6 +447,13 @@ class ChatMessagesViewModel(
     fun retry(messageId: String) {
         viewModelScope.launch {
             setStatus(messageId, MessageStatus.SENDING)
+            val msg = _uiState.value.messages.firstOrNull { it.id == messageId }
+            if (msg != null) {
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageUpsert(
+                    sessionId,
+                    msg.copy(status = MessageStatus.SENDING)
+                )
+            }
             runDeliveryLifecycle(messageId)
         }
     }
@@ -455,11 +462,16 @@ class ChatMessagesViewModel(
     private fun buildLinkPreview(text: String): LinkPreview? = null
 
     private suspend fun runDeliveryLifecycle(messageId: String) {
-        delay(220)
-        setStatus(messageId, MessageStatus.SENT)
+        if (sessionId.startsWith("otp_")) {
+            delay(220)
+            setStatus(messageId, MessageStatus.SENT)
+            return
+        }
 
         // В Dev Mode живые AI-боты (Алиса, Боб и их группа) отвечают с потоковым выводом и медиа
         if (DevAiChatEngine.isDevSession(sessionId) && DevModeStore.isEnabled()) {
+            delay(220)
+            setStatus(messageId, MessageStatus.SENT)
             val appCtx = DevModeStore.getAppContextOrNull() ?: return
             setStatus(messageId, MessageStatus.READ)
             _uiState.update { it.copy(isPeerTyping = true, peerActivity = "печатает…") }

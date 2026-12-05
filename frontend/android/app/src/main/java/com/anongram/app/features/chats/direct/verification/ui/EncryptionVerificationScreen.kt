@@ -321,7 +321,7 @@ fun EncryptionVerificationScreen(
                                 )
                                 if (!ok) {
                                     withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, strings.shareErrorToast, Toast.LENGTH_SHORT).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(strings.shareErrorToast)
                                     }
                                 }
                             }
@@ -707,7 +707,7 @@ fun EncryptionVerificationScreen(
                                                 SafetyNumberGenerator.formatMultiline(safetyNumber60)
                                             )
                                         )
-                                        Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(strings.copiedToast)
                                     }
                                     .padding(vertical = 11.dp),
                                 contentAlignment = Alignment.Center
@@ -906,7 +906,7 @@ fun EncryptionVerificationScreen(
                                         isUniversalResolving = false
                                         when (res) {
                                             is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
-                                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                                com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
                                             }
                                             else -> universalQrTarget = res
                                         }

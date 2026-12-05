@@ -47,6 +47,10 @@ object MultiAccountStore {
     private val _sessionChangedFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     val sessionChangedFlow: SharedFlow<Unit> = _sessionChangedFlow.asSharedFlow()
 
+    fun notifySessionChanged() {
+        _sessionChangedFlow.tryEmit(Unit)
+    }
+
     @Volatile
     private var initialized = false
 
@@ -93,22 +97,24 @@ object MultiAccountStore {
         captureCurrentAccountSnapshot(appCtx)
         val targetId = AnonGramEncryptedDb.normalizeScope(newIdentity.publicId)
         MultiDeviceChatSyncManager.stop()
-        AnonGramEncryptedDb.setActiveAccountScope(appCtx, targetId, lockCurrent = true)
-        AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
+        AnonGramEncryptedDb.lock()
         _activeAccountId.value = targetId
         appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_ACTIVE_ID, targetId).commit()
+        AnonGramEncryptedDb.setActiveAccountScope(appCtx, targetId, lockCurrent = false)
+        AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
     }
 
     fun syncCurrentIdentity(context: Context) {
         val appCtx = context.applicationContext
-        ProfileMetaStore.ensureLoaded(appCtx)
         val vault = KeystoreVault(appCtx)
         val identity = runCatching { vault.loadIdentity() }.getOrNull() ?: return
         val id = AnonGramEncryptedDb.normalizeScope(identity.publicId)
         if (id == "default") return
 
         AnonGramEncryptedDb.setActiveAccountScope(appCtx, id, lockCurrent = false)
+        ProfileMetaStore.ensureLoaded(appCtx)
+        ProfileAvatarStore.ensureLoaded(appCtx)
         captureCurrentAccountSnapshot(appCtx)
 
         val meta = ProfileMetaStore.profileFlow.value
@@ -177,6 +183,7 @@ object MultiAccountStore {
         if (!vault.restoreSnapshot(snap)) return false
 
         AnonGramEncryptedDb.setActiveAccountScope(appCtx, cleanId, lockCurrent = false)
+        _activeAccountId.value = cleanId
         if (rawPasscode != null) {
             val dbKey = PasscodeStore.deriveDbKeyBytes(appCtx, rawPasscode, cleanId)
             try {
@@ -188,31 +195,58 @@ object MultiAccountStore {
             AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
         }
 
-        _activeAccountId.value = cleanId
         persist(appCtx)
         _sessionChangedFlow.tryEmit(Unit)
         return true
     }
 
-    fun removeAccountAndGetNext(context: Context, accountId: String): String? {
+    fun removeAccountAndGetNext(
+        context: Context,
+        accountId: String,
+        fallbackPublicId: String? = null
+    ): String? {
         val appCtx = context.applicationContext
         val cleanId = AnonGramEncryptedDb.normalizeScope(accountId)
-        appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE)
-            .edit().remove("slot_$cleanId").commit()
-        val updated = _accounts.value.filterNot { it.id == cleanId }
+        val cleanFb = fallbackPublicId?.takeIf { it.isNotBlank() }?.let { AnonGramEncryptedDb.normalizeScope(it) }
+        val dropIds = buildSet {
+            add(cleanId)
+            add(accountId.trim().lowercase())
+            if (cleanFb != null) add(cleanFb)
+            if (cleanId == "default") add("default")
+        }
+        val slotPrefs = appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE)
+        slotPrefs.edit().apply {
+            dropIds.forEach { remove("slot_$it") }
+            commit()
+        }
+        val acctPrefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val legacyOwner = acctPrefs.getString("legacy_db_owner", null)
+        if (legacyOwner in dropIds) {
+            acctPrefs.edit().putString("legacy_db_owner", "done").commit()
+        }
+        val updated = _accounts.value.filterNot {
+            val itemNorm = AnonGramEncryptedDb.normalizeScope(it.id)
+            it.id in dropIds || itemNorm in dropIds
+        }
         _accounts.value = updated
         val nextId = updated.firstOrNull()?.id
         _activeAccountId.value = nextId
+        if (updated.isEmpty()) {
+            initialized = false
+        }
         persist(appCtx)
         return nextId
     }
 
     fun clearAll(context: Context) {
         val appCtx = context.applicationContext
-        _accounts.value = emptyList()
-        _activeAccountId.value = null
-        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
-        appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        synchronized(this) {
+            initialized = false
+            _accounts.value = emptyList()
+            _activeAccountId.value = null
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+            appCtx.getSharedPreferences(VAULT_SLOTS_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 
     private fun persist(context: Context) {

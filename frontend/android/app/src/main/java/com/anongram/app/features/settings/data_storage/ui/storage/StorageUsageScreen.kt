@@ -437,7 +437,7 @@ fun StorageUsageScreen(
                                 withContext(Dispatchers.IO) {
                                     StorageUsageManager.clearSelectedBuckets(context, checkedBuckets)
                                 }
-                                Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.cacheClearedToast)
                                 onRefreshReport()
                             }
                         },
@@ -706,7 +706,7 @@ fun StorageUsageScreen(
                                         }
                                         selectedFileIds = emptySet()
                                         selectedModuleIds = emptySet()
-                                        Toast.makeText(context, strings.cacheClearedToast, Toast.LENGTH_SHORT).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(strings.cacheClearedToast)
                                         onRefreshReport()
                                     }
                                 }

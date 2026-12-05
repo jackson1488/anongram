@@ -339,7 +339,7 @@ fun VoiceTranscriptBubbleBox(
                             .clip(RoundedCornerShape(6.dp))
                             .clickable {
                                 clipboard.setText(AnnotatedString(targetText))
-                                Toast.makeText(context, strings.voiceCopiedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.voiceCopiedToast)
                             }
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically

@@ -235,6 +235,15 @@ class AuthRepositoryImpl(
                         nickname = remoteNick ?: remoteHandle ?: identity.nickname
                     )
                 }
+                val profileMeta = AuthRemoteApi.fetchAccountProfileMeta(appContext, identity.publicId).getOrNull()
+                if (profileMeta != null) {
+                    val mHandle = profileMeta.handle.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    val mName = profileMeta.displayName.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
+                    identity = identity.copy(
+                        handle = mHandle ?: identity.handle,
+                        nickname = mName ?: mHandle ?: identity.nickname
+                    )
+                }
                 identity
             }
         }
@@ -346,7 +355,9 @@ class AuthRepositoryImpl(
                 ProfileMetaStore.saveFields(
                     context = appContext,
                     displayName = identity.nickname,
-                    username = identity.handle.orEmpty()
+                    username = identity.handle.orEmpty(),
+                    bio = "",
+                    birthday = ""
                 )
                 com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(appContext)
                 _authState.value = AuthState.Authenticated(identity)
@@ -364,7 +375,9 @@ class AuthRepositoryImpl(
         ProfileMetaStore.saveFields(
             context = appContext,
             displayName = identity.nickname,
-            username = identity.handle.orEmpty()
+            username = identity.handle.orEmpty(),
+            bio = "",
+            birthday = ""
         )
         com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(appContext)
         _authState.value = AuthState.Authenticated(identity)
@@ -410,15 +423,19 @@ class AuthRepositoryImpl(
 
     override suspend fun logout(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            PendingRegistrationSyncManager.clearPending(appContext)
-            val currentScope = AnonGramEncryptedDb.activeAccountScope
+            val currentIdentity = runCatching { vault.loadIdentity() }.getOrNull()
+            val currentScope = currentIdentity?.publicId
+                ?.let { AnonGramEncryptedDb.normalizeScope(it) }
+                ?: AnonGramEncryptedDb.activeAccountScope
+            PendingRegistrationSyncManager.clearPending(appContext, currentIdentity?.publicId)
+            com.anongram.app.features.transfer.PendingOutboxStore.clearForAccount(appContext, currentScope)
             val nextId = com.anongram.app.features.auth.data.MultiAccountStore
-                .removeAccountAndGetNext(appContext, currentScope)
+                .removeAccountAndGetNext(appContext, currentScope, currentIdentity?.publicId)
             if (nextId != null && com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(appContext, nextId)) {
-                AccountWipeManager.shredSingleAccountArtifacts(appContext, currentScope)
+                AccountWipeManager.shredSingleAccountArtifacts(appContext, currentScope, currentIdentity?.publicId)
             } else {
                 com.anongram.app.features.auth.data.MultiAccountStore.clearAll(appContext)
-                AccountWipeManager.lockAndClearVolatileState(appContext)
+                AccountWipeManager.lockAndClearVolatileState(appContext, destroyMasterKey = true)
                 _authState.value = AuthState.Unauthenticated
                 AccountWipeManager.launchBackgroundShred(appContext)
             }
@@ -426,9 +443,8 @@ class AuthRepositoryImpl(
     }
 
     override suspend fun burnAccountForever(): Result<Unit> = withContext(Dispatchers.IO) {
-        PendingRegistrationSyncManager.clearPending(appContext)
         AccountWipeManager.burnAccountForever(appContext).also { res ->
-            if (res.isSuccess) {
+            if (res.isSuccess && !vault.hasSession()) {
                 _authState.value = AuthState.Unauthenticated
             }
         }

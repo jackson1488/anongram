@@ -251,7 +251,7 @@ fun DataStorageSettingsScreen(
                                 withContext(Dispatchers.IO) {
                                     StorageUsageManager.clearAllLocalData(context)
                                 }
-                                Toast.makeText(context, strings.localDataClearedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.localDataClearedToast)
                                 onAllLocalDataCleared()
                             }
                         }
@@ -322,7 +322,7 @@ fun DataStorageSettingsScreen(
                             withContext(Dispatchers.IO) {
                                 StorageUsageManager.clearAllLocalData(context)
                             }
-                            Toast.makeText(context, strings.localDataClearedToast, Toast.LENGTH_SHORT).show()
+                            com.anongram.app.core.ui.AnonToastController.show(strings.localDataClearedToast)
                             onAllLocalDataCleared()
                         }
                     },

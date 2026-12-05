@@ -20,15 +20,13 @@ class ChatDraftsRepository private constructor() {
     private val ioScope = CoroutineScope(Dispatchers.IO)
 
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            _drafts.value = emptyMap()
+        }
         ioScope.launch {
-            var wasUnlocked = false
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
-                    wasUnlocked = true
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
                     loadFromDb()
-                } else if (wasUnlocked) {
-                    wasUnlocked = false
-                    _drafts.value = emptyMap()
                 }
             }
         }
@@ -89,7 +87,7 @@ class ChatDraftsRepository private constructor() {
             map
         }.getOrNull() ?: return
 
-        _drafts.update { current -> loaded + current }
+        _drafts.value = loaded
     }
 
     private fun encodeDraftJson(draft: ChatDraft): String = JSONObject().apply {

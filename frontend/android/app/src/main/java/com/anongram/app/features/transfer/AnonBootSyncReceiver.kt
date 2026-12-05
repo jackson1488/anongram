@@ -1,0 +1,18 @@
+package com.anongram.app.features.transfer
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+/**
+ * При загрузке устройства или обновлении APK проверяет наличие ожидающих оффлайн-регистраций
+ * или неотправленных сообщений и ставит фоновую задачу `WorkManager`.
+ */
+class AnonBootSyncReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            AnonBackgroundSyncScheduler.triggerIfAnythingPending(context.applicationContext)
+        }
+    }
+}

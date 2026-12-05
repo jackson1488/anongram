@@ -435,7 +435,7 @@ fun MyQrCodeScreen(
                                         val copyVal = if (cleanHandle.isNotBlank()) "@$cleanHandle" else effectivePublicId
                                         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                         cm.setPrimaryClip(android.content.ClipData.newPlainText("AnonGram", copyVal))
-                                        Toast.makeText(context, copyVal, Toast.LENGTH_SHORT).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(copyVal)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -466,7 +466,7 @@ fun MyQrCodeScreen(
                                 } else {
                                     strings.saveError
                                 }
-                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(message)
                             },
                             contentAlignment = Alignment.Center
                         ) {

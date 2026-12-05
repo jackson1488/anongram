@@ -60,6 +60,12 @@ object MediaVaultManager {
         override fun sizeOf(key: String, value: ByteArray): Int = value.size
     }
 
+    init {
+        com.anongram.app.core.db.AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            thumbCache.evictAll()
+        }
+    }
+
     private fun sanitizeSegment(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifEmpty { "default" }
 

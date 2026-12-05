@@ -62,7 +62,7 @@ internal fun UserProfileInfoCard(
         if (onShowBanner != null) {
             onShowBanner(strings.copiedToast)
         } else {
-            Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
+            com.anongram.app.core.ui.AnonToastController.show(strings.copiedToast)
         }
     }
 

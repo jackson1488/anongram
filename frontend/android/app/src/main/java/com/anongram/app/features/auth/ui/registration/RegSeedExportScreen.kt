@@ -112,7 +112,7 @@ fun RegSeedExportScreen(
                 if (ok) {
                     seedFileSaved = true
                     onConfirmedBackupChange(true)
-                    Toast.makeText(context, strings.seedExportSavedFileBadge, Toast.LENGTH_SHORT).show()
+                    com.anongram.app.core.ui.AnonToastController.show(strings.seedExportSavedFileBadge)
                 }
             }
         }
@@ -134,7 +134,7 @@ fun RegSeedExportScreen(
                 }
                 if (ok) {
                     keyFileSaved = true
-                    Toast.makeText(context, strings.seedExportSavedFileBadge, Toast.LENGTH_SHORT).show()
+                    com.anongram.app.core.ui.AnonToastController.show(strings.seedExportSavedFileBadge)
                 }
             }
         }
@@ -180,7 +180,7 @@ fun RegSeedExportScreen(
                     .clickable {
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         clipboard.setPrimaryClip(ClipData.newPlainText("AnonGram Public ID", identity.publicId))
-                        Toast.makeText(context, strings.seedExportCopiedToast, Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.seedExportCopiedToast)
                     }
             ) {
                 Row(
@@ -379,7 +379,7 @@ fun RegSeedExportScreen(
                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val payload = KeyExportManager.buildSeedExportText(identity, seedPhrase)
                         clipboard.setPrimaryClip(ClipData.newPlainText("AnonGram Secret", payload))
-                        Toast.makeText(context, strings.seedExportCopiedToast, Toast.LENGTH_SHORT).show()
+                        com.anongram.app.core.ui.AnonToastController.show(strings.seedExportCopiedToast)
                     },
                     shape = RoundedCornerShape(22.dp),
                     border = BorderStroke(1.dp, scheme.islandBorder),

@@ -194,7 +194,7 @@ fun LoginSeedRecoveryScreen(
                                         seedText = parsed?.text ?: clip.trim()
                                         errorMsg = null
                                     } else {
-                                        Toast.makeText(context, strings.loginSeedInvalidError, Toast.LENGTH_SHORT).show()
+                                        com.anongram.app.core.ui.AnonToastController.show(strings.loginSeedInvalidError)
                                     }
                                 },
                                 shape = RoundedCornerShape(20.dp),

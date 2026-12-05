@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Локальная зашифрованная база данных AnonGram (`anongram.db`) на базе SQLCipher (AES-256).
@@ -40,6 +42,32 @@ object AnonGramEncryptedDb {
         return if (clean == "default") DB_NAME else "anongram_${clean}.db"
     }
 
+    data class DbScopeEvent(
+        val epoch: Long,
+        val scope: String,
+        val unlocked: Boolean
+    )
+
+    private val scopeEpoch = AtomicLong(0L)
+    private val scopeResetListeners = CopyOnWriteArrayList<(String, Boolean) -> Unit>()
+
+    fun addScopeResetListener(listener: (newScope: String, lockedOrResetting: Boolean) -> Unit) {
+        scopeResetListeners.addIfAbsent(listener)
+    }
+
+    private fun dispatchScopeReset(newScope: String, lockedOrResetting: Boolean) {
+        scopeEpoch.incrementAndGet()
+        _scopeStateFlow.value = DbScopeEvent(scopeEpoch.get(), newScope, !lockedOrResetting && activeHelper != null)
+        scopeResetListeners.forEach { listener ->
+            runCatching { listener(newScope, lockedOrResetting) }
+        }
+    }
+
+    fun scopedPrefsName(baseName: String, scope: String = activeAccountScope): String {
+        val clean = normalizeScope(scope)
+        return if (clean == "default") baseName else "${baseName}_$clean"
+    }
+
     @Synchronized
     fun setActiveAccountScope(context: Context, rawAccountId: String?, lockCurrent: Boolean = true) {
         val appCtx = context.applicationContext
@@ -51,6 +79,7 @@ object AnonGramEncryptedDb {
         }
         migrateLegacyDbToScopeIfNeeded(appCtx, target)
         activeAccountScope = target
+        dispatchScopeReset(target, true)
     }
 
     private fun migrateLegacyDbToScopeIfNeeded(context: Context, targetScope: String) {
@@ -92,6 +121,9 @@ object AnonGramEncryptedDb {
 
     private val _unlockedFlow = MutableStateFlow(false)
     val unlockedFlow: StateFlow<Boolean> = _unlockedFlow.asStateFlow()
+
+    private val _scopeStateFlow = MutableStateFlow(DbScopeEvent(0L, "default", false))
+    val scopeStateFlow: StateFlow<DbScopeEvent> = _scopeStateFlow.asStateFlow()
 
     private val schemaModules = mutableListOf<DbSchemaModule>(
         CoreKvSchema,
@@ -209,6 +241,7 @@ object AnonGramEncryptedDb {
         // Гарантируем, что таблицы модулей, добавленных после первого создания, также существуют.
         modulesSnapshot.forEach { it.onCreate(writable) }
         _unlockedFlow.value = true
+        _scopeStateFlow.value = DbScopeEvent(scopeEpoch.incrementAndGet(), activeAccountScope, true)
         return writable
     }
 
@@ -221,6 +254,7 @@ object AnonGramEncryptedDb {
         activeKeyBytes?.fill(0)
         activeKeyBytes = newKeyBytes.copyOf()
         _unlockedFlow.value = true
+        _scopeStateFlow.value = DbScopeEvent(scopeEpoch.incrementAndGet(), activeAccountScope, true)
     }
 
     @Synchronized
@@ -233,5 +267,6 @@ object AnonGramEncryptedDb {
         activeHelper = null
         activeKeyBytes?.fill(0)
         activeKeyBytes = null
+        dispatchScopeReset(activeAccountScope, true)
     }
 }

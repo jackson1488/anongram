@@ -133,11 +133,7 @@ fun MainAppShell(
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
                         com.anongram.app.core.i18n.AppLanguage.RU
-                    android.widget.Toast.makeText(
-                        context,
-                        if (isRu) "Сеанс завершён" else "Session terminated",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
+                    com.anongram.app.core.ui.AnonToastController.show(if (isRu) "Сеанс завершён" else "Session terminated", isLong = true)
                     onLogout()
                 }
             }
@@ -173,11 +169,7 @@ fun MainAppShell(
                     if (revokedOnServer) {
                         val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
                             com.anongram.app.core.i18n.AppLanguage.RU
-                        android.widget.Toast.makeText(
-                            context,
-                            if (isRu) "Сеанс завершён" else "Session terminated",
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
+                        com.anongram.app.core.ui.AnonToastController.show(if (isRu) "Сеанс завершён" else "Session terminated", isLong = true)
                         onLogout()
                         break
                     }
@@ -201,20 +193,24 @@ fun MainAppShell(
             isSystemGestureActive = isSystemGestureActive
         )
     }
-    val messagesRepository = remember { InMemoryChatMessagesRepository() }
-    val chatsRepository = remember { InMemoryChatListRepository(messagesRepository) }
-    val contactsRepository = remember { InMemoryContactRepository() }
+    val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
+    val currentAccountKey = activeAccountId ?: com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+    val messagesRepository = remember(currentAccountKey) { InMemoryChatMessagesRepository() }
+    val chatsRepository = remember(currentAccountKey, messagesRepository) { InMemoryChatListRepository(messagesRepository) }
+    val contactsRepository = remember(currentAccountKey) { InMemoryContactRepository() }
 
     val chatsViewModel: ChatListViewModel = viewModel(
+        key = "chat_list_$currentAccountKey",
         factory = viewModelFactory { initializer { ChatListViewModel(chatsRepository) } }
     )
     val searchViewModel: ChatSearchViewModel = viewModel(
-        key = "chat_search",
+        key = "chat_search_$currentAccountKey",
         factory = viewModelFactory {
             initializer { ChatSearchViewModel(chatsRepository, contactsRepository) }
         }
     )
     val contactsViewModel: ContactsViewModel = viewModel(
+        key = "contacts_vm_$currentAccountKey",
         factory = viewModelFactory { initializer { ContactsViewModel(contactsRepository) } }
     )
 
@@ -499,6 +495,7 @@ fun MainAppShell(
                             onOpenSettings = { currentTab = 2 },
                             onSubScreenVisibilityChange = { isProfileSubScreenOpen = it },
                             onLogout = onLogout,
+                            onBurnAccountForever = onBurnAccountForever,
                             onAddAccount = onAddAccount
                         )
                     }
@@ -517,7 +514,7 @@ fun MainAppShell(
                 ) {
                     selectedSession?.let { session ->
                         val chatMessagesViewModel: ChatMessagesViewModel = viewModel(
-                            key = "chat_msgs_${session.id}",
+                            key = "chat_msgs_${currentAccountKey}_${session.id}",
                             factory = viewModelFactory {
                                 initializer { ChatMessagesViewModel(session.id, messagesRepository, chatsRepository) }
                             }
@@ -545,9 +542,9 @@ fun MainAppShell(
         val chatsState by chatsViewModel.uiState.collectAsState()
         if (showDetailOverlay) {
             selectedSession?.let { session ->
-                var isChatChildOverlayOpen by remember(session.id) { mutableStateOf(false) }
+                var isChatChildOverlayOpen by remember(currentAccountKey, session.id) { mutableStateOf(false) }
                 val chatMessagesViewModel: ChatMessagesViewModel = viewModel(
-                    key = "chat_msgs_${session.id}",
+                    key = "chat_msgs_${currentAccountKey}_${session.id}",
                     factory = viewModelFactory {
                         initializer { ChatMessagesViewModel(session.id, messagesRepository, chatsRepository) }
                     }
@@ -760,7 +757,7 @@ fun MainAppShell(
                             directScanResolving = false
                             when (res) {
                                 is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
-                                    android.widget.Toast.makeText(context, res.message, android.widget.Toast.LENGTH_LONG).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
                                 }
                                 else -> directScanTarget = res
                             }
@@ -813,7 +810,7 @@ fun MainAppShell(
                     scope.launch {
                         val session = chatsViewModel.findOrCreateDirectChat(
                             profile.displayName,
-                            profile.fingerprintHex.ifBlank { profile.publicIdHex }
+                            profile.publicIdHex.ifBlank { profile.fingerprintHex }
                         )
                         isQrOpen = false
                         openSession(session)
@@ -867,11 +864,7 @@ fun MainAppShell(
                             )
                         }
                         com.anongram.app.features.chats.tools.IncomingShareBus.clear()
-                        android.widget.Toast.makeText(
-                            context,
-                            "Отправлено (${targets.size})",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                        com.anongram.app.core.ui.AnonToastController.show("Отправлено (${targets.size})")
                         targets.firstOrNull()?.let { openSession(it) }
                     }
                 },

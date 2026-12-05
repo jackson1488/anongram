@@ -204,4 +204,25 @@ class NearbyPacketAndSasTest {
         assertEquals("Кайф Привет", parsed.displayName)
         assertEquals(pkt.bio, parsed.bio)
     }
+
+    @Test
+    fun splitChunksHandlesLargeAvatarPayloadBeyond256FramesAtMtu23() {
+        val largeAvatar = "b64:" + "A".repeat(2600)
+        val pkt = NearbyContactPacket(
+            sessionNonce = "123456abcdef",
+            pkHex = "11223344556677889900aabbccddeeff",
+            masterVkHex = "ffeeddccbbaa99887766554433221100",
+            displayName = "Большой Аватар",
+            avatarSpec = largeAvatar
+        )
+        val json = pkt.toJsonLine()
+        val frames = NearbyContactPacket.splitChunks(json, maxChunkChars = 6)
+        assertTrue("Expected > 256 frames for large avatar at MTU 23, got ${frames.size}", frames.size > 256)
+        assertTrue("Expected <= 4096 frames", frames.size <= 4096)
+        for (frame in frames) {
+            assertTrue("Frame exceeded 20 bytes ATT limit: ${frame.toByteArray(Charsets.UTF_8).size}", frame.toByteArray(Charsets.UTF_8).size <= 20)
+        }
+        val reassembled = frames.joinToString("") { it.split("|", limit = 4)[3] }
+        assertEquals(json, reassembled)
+    }
 }

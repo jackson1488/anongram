@@ -77,11 +77,25 @@ object PrivacyPolicyStore {
     @Volatile
     private var loaded = false
 
+    @Volatile
+    private var loadedScope: String = ""
+
+    init {
+        com.anongram.app.core.db.AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            loaded = false
+            loadedScope = ""
+            _state.value = PrivacyPolicyState()
+        }
+    }
+
     fun load(context: Context) {
-        if (loaded) return
+        val curScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+        if (loaded && loadedScope == curScope) return
         synchronized(this) {
-            if (loaded) return
-            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            if (loaded && loadedScope == curScope) return
+            loadedScope = curScope
+            val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME, curScope)
+            val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             val dbRules = PrivacyDbDao.loadAllRules()
             val dbExceptions = PrivacyDbDao.loadAllExceptions()
             val allowByKey = HashMap<String, MutableSet<String>>()
@@ -166,7 +180,8 @@ object PrivacyPolicyStore {
         PrivacyDbDao.upsertRule(key.dbKey, audience.name, extraJson)
         PrivacyDbDao.replaceExceptionsForRule(key.dbKey, cleanAllow, cleanDeny)
 
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply {
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().apply {
             putString("rule_${key.dbKey}", audience.name)
             putBoolean(KEY_HIDE_READ_TIME, newHideRead)
             putString(KEY_CALLS_P2P, newCallsP2p.name)
@@ -177,7 +192,8 @@ object PrivacyPolicyStore {
     fun updateReadReceiptsEnabled(context: Context, enabled: Boolean) {
         _state.value = _state.value.copy(readReceiptsEnabled = enabled)
         PrivacyDbDao.upsertRule("read_receipts_enabled", enabled.toString(), "{}")
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_READ_RECEIPTS, enabled)
             .apply()
@@ -187,7 +203,8 @@ object PrivacyPolicyStore {
         val clean = months.coerceIn(1, 24)
         _state.value = _state.value.copy(inactivityMonths = clean)
         PrivacyDbDao.upsertRule("inactivity_months", clean.toString(), "{}")
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_INACTIVITY_MONTHS, clean)
             .apply()

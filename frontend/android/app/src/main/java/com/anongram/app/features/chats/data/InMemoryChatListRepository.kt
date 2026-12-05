@@ -52,6 +52,23 @@ class InMemoryChatListRepository(
     override val sessionsFlow: StateFlow<List<IChatSession>> = _sessionsFlow.asStateFlow()
 
     init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            synchronized(sessions) {
+                sessions.clear()
+                sessions.add(
+                    DirectChatSession(
+                        id = "0",
+                        title = "Избранное",
+                        fingerprint = "0x0000…SAVED",
+                        lastMessagePreview = "",
+                        lastMessageEpochMs = System.currentTimeMillis(),
+                        isPinned = true,
+                        lastMessageAttachment = null
+                    )
+                )
+                _sessionsFlow.value = emptyList()
+            }
+        }
         hydrateFromDbLocked()
         syncDevAiSessions(DevModeStore.state.value.enabled)
         scope.launch {
@@ -60,29 +77,10 @@ class InMemoryChatListRepository(
             }
         }
         scope.launch {
-            var wasUnlocked = false
-            AnonGramEncryptedDb.unlockedFlow.collect { unlocked ->
-                if (unlocked) {
-                    wasUnlocked = true
+            AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
+                if (ev.unlocked) {
                     hydrateFromDbLocked()
                     syncDevAiSessions(DevModeStore.state.value.enabled)
-                } else if (wasUnlocked) {
-                    wasUnlocked = false
-                    synchronized(sessions) {
-                        sessions.clear()
-                        sessions.add(
-                            DirectChatSession(
-                                id = "0",
-                                title = "Избранное",
-                                fingerprint = "0x0000…SAVED",
-                                lastMessagePreview = "",
-                                lastMessageEpochMs = System.currentTimeMillis(),
-                                isPinned = true,
-                                lastMessageAttachment = null
-                            )
-                        )
-                        _sessionsFlow.value = emptyList()
-                    }
                 }
             }
         }
@@ -106,7 +104,6 @@ class InMemoryChatListRepository(
     private fun hydrateFromDbLocked() {
         if (!AnonGramEncryptedDb.isUnlocked()) return
         val dbMeta = ChatsDbDao.loadAllChatMeta()
-        if (dbMeta.isEmpty()) return
         var changed = false
         synchronized(sessions) {
             if (sessions.removeAll { it.id != "0" && !DevAiChatEngine.isDevSession(it.id) && it.id !in dbMeta }) {
@@ -137,7 +134,7 @@ class InMemoryChatListRepository(
                     changed = true
                 }
             }
-            if (changed) {
+            if (changed || _sessionsFlow.value.isEmpty()) {
                 sortSessionsLocked()
                 _sessionsFlow.value = sessions.toList()
             }

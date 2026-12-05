@@ -312,6 +312,44 @@ class KeystoreVault(private val context: Context) {
         return keyStore.getKey(KEY_ALIAS, null) as SecretKey
     }
 
+    fun encryptAuxString(plainText: String): String = encryptString(plainText)
+
+    fun decryptAuxString(encodedText: String): String? = decryptString(encodedText)
+
+    data class SnapshotCredentials(
+        val identity: UserIdentity,
+        val seedPhrase: SeedPhrase?,
+        val deviceSeedHex: String?
+    )
+
+    fun parseSnapshotCredentials(snap: org.json.JSONObject): SnapshotCredentials? {
+        val pid = snap.optString(KEY_PUBLIC_ID, "").trim()
+        if (pid.isBlank() || pid.equals("null", true)) return null
+        val roleRaw = snap.optString(KEY_DEVICE_ROLE, DeviceRole.MASTER.name)
+        val role = runCatching { DeviceRole.valueOf(roleRaw) }.getOrDefault(DeviceRole.MASTER)
+        val identity = UserIdentity(
+            publicId = pid,
+            nickname = snap.optString(KEY_NICKNAME, "Anon"),
+            avatarUri = snap.optString(KEY_AVATAR_URI, "").takeIf { it.isNotBlank() && !it.equals("null", true) },
+            masterVkHex = snap.optString(KEY_MASTER_VK, ""),
+            pqMasterVkHex = snap.optString(KEY_PQ_MASTER_VK, "").takeIf { it.isNotBlank() && !it.equals("null", true) },
+            isBiometricsEnabled = snap.optBoolean(KEY_BIOMETRICS, false),
+            isPinSet = snap.optBoolean(KEY_PIN_SET, false),
+            handle = snap.optString(KEY_HANDLE, "").takeIf { it.isNotBlank() && !it.equals("null", true) },
+            deviceRole = role,
+            deviceIdHex = snap.optString(KEY_DEVICE_ID_HEX, ""),
+            mldsaVkBase64 = snap.optString(KEY_MLDSA_VK_B64, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+        )
+        val encSeed = snap.optString(KEY_ENCRYPTED_SEED, "").takeIf { it.isNotBlank() }
+        val lang = SeedLanguage.fromCode(snap.optString(KEY_SEED_LANGUAGE, SeedLanguage.EN.code))
+        val phrase = encSeed?.let { decryptString(it) }?.let { raw ->
+            val words = raw.trim().split(Regex("\\s+")).filter { w -> w.isNotBlank() }
+            if (words.size == SeedPhrase.WORD_COUNT) SeedPhrase(words = words, language = lang) else null
+        }
+        val devSeed = snap.optString(KEY_ENCRYPTED_DEVICE_SEED, "").takeIf { it.isNotBlank() }?.let { decryptString(it) }
+        return SnapshotCredentials(identity = identity, seedPhrase = phrase, deviceSeedHex = devSeed)
+    }
+
     private fun encryptString(plainText: String): String {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())

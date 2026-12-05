@@ -115,9 +115,10 @@ fun DevicesSettingsScreen(
     val lang by LanguageSettingsStore.language.collectAsState()
     val scope = rememberCoroutineScope()
 
+    val activeAccountId by com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.collectAsState()
     val vault = remember { KeystoreVault(context) }
-    val isMasterDevice = remember { vault.isMasterDevice() }
-    val currentDeviceIdHex = remember { vault.loadDeviceIdHex() }
+    val isMasterDevice = remember(activeAccountId) { vault.isMasterDevice() }
+    val currentDeviceIdHex = remember(activeAccountId) { vault.loadDeviceIdHex() }
     val currentDeviceName = remember {
         "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
     }
@@ -150,7 +151,7 @@ fun DevicesSettingsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeAccountId) {
         reloadDevices()
     }
 
@@ -178,7 +179,9 @@ fun DevicesSettingsScreen(
         appVersion = "AnonGram Android 1.0"
     )
 
-    val otherActiveSessions = devices.filter { !it.revoked && it.deviceIdHex != currentDevice.deviceIdHex }
+    val otherActiveSessions = devices.filter {
+        !it.revoked && !it.deviceIdHex.equals(currentDevice.deviceIdHex, ignoreCase = true)
+    }
     val selectedTtlOption = closestTtlOption(sessionTtlSecs)
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -523,7 +526,7 @@ fun DevicesSettingsScreen(
                                     if (it.deviceIdHex == activeDetail.deviceIdHex) updated else it
                                 }
                             }.onFailure { err ->
-                                Toast.makeText(context, err.localizedMessage ?: strings.revokeFailed, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: strings.revokeFailed)
                             }
                         }
                     },
@@ -548,10 +551,10 @@ fun DevicesSettingsScreen(
                     scope.launch {
                         DeviceLinkCoordinator.updateSessionAutoTerminateTtl(context, newTtlSecs)
                             .onSuccess {
-                                Toast.makeText(context, strings.autoTerminateSavedToast, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(strings.autoTerminateSavedToast)
                             }
                             .onFailure { err ->
-                                Toast.makeText(context, err.localizedMessage ?: strings.loadErrorFallback, Toast.LENGTH_SHORT).show()
+                                com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: strings.loadErrorFallback)
                             }
                     }
                 },
@@ -581,10 +584,10 @@ fun DevicesSettingsScreen(
                                 isTerminatingOthers = false
                                 showTerminateOthersDialog = false
                                 res.onSuccess {
-                                    Toast.makeText(context, strings.terminateOtherSuccess, Toast.LENGTH_SHORT).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(strings.terminateOtherSuccess)
                                     reloadDevices()
                                 }.onFailure { err ->
-                                    Toast.makeText(context, err.localizedMessage ?: strings.revokeFailed, Toast.LENGTH_SHORT).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: strings.revokeFailed)
                                 }
                             }
                         },
@@ -626,10 +629,10 @@ fun DevicesSettingsScreen(
                                 pendingRevokeSingle = null
                                 res.onSuccess {
                                     selectedSessionDetail = null
-                                    Toast.makeText(context, strings.revokeSuccess, Toast.LENGTH_SHORT).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(strings.revokeSuccess)
                                     reloadDevices()
                                 }.onFailure { err ->
-                                    Toast.makeText(context, err.localizedMessage ?: strings.revokeFailed, Toast.LENGTH_SHORT).show()
+                                    com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: strings.revokeFailed)
                                 }
                             }
                         },
