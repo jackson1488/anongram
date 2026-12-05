@@ -176,4 +176,32 @@ class NearbyPacketAndSasTest {
         assertEquals("25.12.2000", parsed.birthday)
         assertTrue((parsed.bio?.length ?: 0) > 120)
     }
+
+    @Test
+    fun splitChunksRespectsMtu23AndUtf8CyrillicAndReassemblesLosslessly() {
+        val pkt = NearbyContactPacket(
+            sessionNonce = "abcdef123456",
+            pkHex = "11223344556677889900aabbccddeeff",
+            masterVkHex = "ffeeddccbbaa99887766554433221100",
+            displayName = "Кайф Привет",
+            bio = "Привет мир 👋🔥 длинное описание для проверки 20-байтного ATT MTU",
+            birthday = "01.01.2001"
+        )
+        val json = pkt.toJsonLine()
+        // For default BLE ATT MTU = 23, max ATT payload = 20 bytes -> dataBudget = 6 bytes
+        val frames = NearbyContactPacket.splitChunks(json, maxChunkChars = 6)
+        assertTrue(frames.size > 10)
+        for (frame in frames) {
+            assertTrue("Frame exceeded 20 bytes ATT limit: ${frame.toByteArray(Charsets.UTF_8).size}", frame.toByteArray(Charsets.UTF_8).size <= 20)
+        }
+        val reassembled = frames.joinToString("") { frame ->
+            val parts = frame.split("|", limit = 4)
+            assertEquals("AGF", parts[0])
+            parts[3]
+        }
+        assertEquals(json, reassembled)
+        val parsed = NearbyContactPacket.parseJsonOrNull(reassembled)!!
+        assertEquals("Кайф Привет", parsed.displayName)
+        assertEquals(pkt.bio, parsed.bio)
+    }
 }

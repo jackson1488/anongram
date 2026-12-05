@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,7 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -76,14 +74,18 @@ import com.anongram.app.features.qr.domain.VerifiedContactProfile
 import com.anongram.app.features.settings.privacy.data.PrivacyAudience
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -135,6 +137,27 @@ fun NearbyExchangePanel(
     var isConnecting by remember { mutableStateOf(false) }
     var burstCount by remember { mutableIntStateOf(0) }
     var selectedPeerId by remember { mutableStateOf<String?>(null) }
+    val lastDeliveredByPk = remember { ConcurrentHashMap<String, Long>() }
+    val lastDeliveryTime = remember { AtomicLong(0L) }
+    var pendingExchangeSignal by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
+
+    fun deliverConfirmedContact(profile: VerifiedContactProfile) {
+        val now = System.currentTimeMillis()
+        val key = profile.publicIdHex.lowercase()
+        val prev = lastDeliveredByPk[key]
+        if (prev != null && now - prev < 4_000L) {
+            isConnecting = false
+            selectedPeerId = null
+            pendingExchangeSignal?.complete(Unit)
+            return
+        }
+        lastDeliveredByPk[key] = now
+        lastDeliveryTime.set(now)
+        isConnecting = false
+        selectedPeerId = null
+        pendingExchangeSignal?.complete(Unit)
+        onContactConfirmed(profile)
+    }
 
     val wifiTransport = remember {
         WifiLanNearbyTransport(
@@ -143,7 +166,7 @@ fun NearbyExchangePanel(
             onIncomingPacket = { _, remote ->
                 scope.launch {
                     val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
-                    onContactConfirmed(verifiedProfile)
+                    deliverConfirmedContact(verifiedProfile)
                 }
             }
         )
@@ -156,7 +179,7 @@ fun NearbyExchangePanel(
             onIncomingPacket = { _, remote ->
                 scope.launch {
                     val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
-                    onContactConfirmed(verifiedProfile)
+                    deliverConfirmedContact(verifiedProfile)
                 }
             }
         )
@@ -232,15 +255,14 @@ fun NearbyExchangePanel(
         byBeacon.values.toList()
     }
 
-    LaunchedEffect(mergedPeers) {
+    LaunchedEffect(mergedPeers, isConnecting) {
         if (selectedPeerId != null && mergedPeers.none { it.id == selectedPeerId }) {
-            selectedPeerId = mergedPeers.firstOrNull()?.id
-        } else if (selectedPeerId == null && mergedPeers.isNotEmpty()) {
-            selectedPeerId = mergedPeers.first().id
+            selectedPeerId = null
+        } else if (!isConnecting) {
+            selectedPeerId = null
         }
     }
 
-    val selectedPeer = mergedPeers.firstOrNull { it.id == selectedPeerId }
     // Авто-направление волны: поиск -> ОТ центра, обнаружен пир или обмен -> К центру
     val waveDirection = if (mergedPeers.isNotEmpty() || isConnecting) {
         NearbyWaveDirection.INCOMING
@@ -250,8 +272,12 @@ fun NearbyExchangePanel(
 
     fun triggerExchange(peer: NearbyDiscoveredPeer) {
         if (isConnecting) return
+        selectedPeerId = peer.id
         isConnecting = true
         burstCount++
+        val startedAt = System.currentTimeMillis()
+        val signal = CompletableDeferred<Unit>()
+        pendingExchangeSignal = signal
         scope.launch {
             val candidates = buildList {
                 blePeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }?.let { add(it) }
@@ -260,6 +286,12 @@ fun NearbyExchangePanel(
             }
             val winner = CompletableDeferred<Result<NearbyContactPacket>>()
             val remaining = AtomicInteger(candidates.size)
+            val signalWatcher = launch {
+                signal.await()
+                if (!winner.isCompleted) {
+                    winner.complete(Result.failure(CancellationException("Completed via incoming channel")))
+                }
+            }
             val jobs = candidates.map { candidate ->
                 launch(Dispatchers.IO) {
                     val attempt = if (candidate.transport == NearbyTransportKind.BLUETOOTH) {
@@ -275,13 +307,20 @@ fun NearbyExchangePanel(
                 }
             }
             val res = winner.await()
+            signalWatcher.cancel()
             jobs.forEach { it.cancel() }
+            if (pendingExchangeSignal === signal) {
+                pendingExchangeSignal = null
+            }
             isConnecting = false
+            selectedPeerId = null
             res.onSuccess { remote ->
                 val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
-                onContactConfirmed(verifiedProfile)
+                deliverConfirmedContact(verifiedProfile)
             }.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Connection failed", Toast.LENGTH_SHORT).show()
+                if (lastDeliveryTime.get() < startedAt - 500L && err !is CancellationException) {
+                    Toast.makeText(context, err.localizedMessage ?: "Connection failed", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -307,23 +346,42 @@ fun NearbyExchangePanel(
     ) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val screenH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val minDim = minOf(screenW, screenH)
         val centerPxX = screenW * 0.5f
         val centerPxY = screenH * centerFractionY
 
-        // Вычисляем координаты узлов на радаре вокруг центра
+        // Вычисляем координаты узлов на радаре вокруг центра с гарантированным буфером,
+        // чтобы обнаруженный пользователь и его плашка никогда не перекрывали центральный круг
+        val minSafeRadiusPx = with(density) { 124.dp.toPx() }
+        val maxOrbitRadiusPx = minOf(screenW * 0.36f, screenH * 0.27f)
+            .coerceAtLeast(minSafeRadiusPx + with(density) { 26.dp.toPx() })
+        val marginX = with(density) { 80.dp.toPx() }.coerceAtMost(screenW * 0.28f)
+        val marginTop = with(density) { 96.dp.toPx() }
+        val marginBottom = with(density) { 116.dp.toPx() }
+
         val peerLayouts = remember(mergedPeers, screenW, screenH) {
             mergedPeers.mapIndexed { idx, peer ->
-                val baseAngle = ((abs(peer.beaconCode.hashCode()) % 360) * PI / 180.0) + idx * 0.72
+                val spreadStep = if (mergedPeers.size > 1) (2.0 * PI / mergedPeers.size) * idx else 0.0
+                val baseAngle = ((abs(peer.beaconCode.hashCode()) % 360) * PI / 180.0) + spreadStep
                 val rssiNorm = when (val rssi = peer.signalDbm) {
-                    null -> 0.28f + (idx % 3) * 0.05f
-                    else -> ((abs(rssi).coerceIn(42, 92) - 42) / 50f) * 0.20f + 0.21f
+                    null -> ((idx % 3) * 0.32f + 0.28f).coerceIn(0f, 1f)
+                    else -> ((abs(rssi).coerceIn(42, 92) - 42) / 50f).coerceIn(0f, 1f)
                 }
-                val radiusPx = minDim * rssiNorm
-                val px = (centerPxX + cos(baseAngle).toFloat() * radiusPx)
-                    .coerceIn(screenW * 0.14f, screenW * 0.86f)
-                val py = (centerPxY + sin(baseAngle).toFloat() * radiusPx * 0.85f)
-                    .coerceIn(screenH * 0.18f, screenH * 0.64f)
+                val radiusPx = minSafeRadiusPx + (maxOrbitRadiusPx - minSafeRadiusPx) * rssiNorm
+                var px = (centerPxX + cos(baseAngle).toFloat() * radiusPx)
+                    .coerceIn(marginX, (screenW - marginX).coerceAtLeast(marginX))
+                var py = (centerPxY + sin(baseAngle).toFloat() * radiusPx)
+                    .coerceIn(marginTop, (screenH - marginBottom).coerceAtLeast(marginTop))
+
+                val dx = px - centerPxX
+                val dy = py - centerPxY
+                val dist = hypot(dx, dy)
+                if (dist < minSafeRadiusPx) {
+                    val pushAngle = if (dist > 1f) atan2(dy, dx) else baseAngle.toFloat()
+                    px = (centerPxX + cos(pushAngle) * minSafeRadiusPx)
+                        .coerceIn(marginX, (screenW - marginX).coerceAtLeast(marginX))
+                    py = (centerPxY + sin(pushAngle) * minSafeRadiusPx)
+                        .coerceIn(marginTop, (screenH - marginBottom).coerceAtLeast(marginTop))
+                }
                 Triple(peer, Offset(px, py), Offset(px / screenW, py / screenH))
             }
         }
@@ -341,9 +399,10 @@ fun NearbyExchangePanel(
             modifier = Modifier.fillMaxSize()
         )
 
-        // 2. Компактный узел пользователя по центру волны (аватар или монограмма, без лишних надписей «Вы»)
+        // 2. Компактный узел пользователя по центру волны (мягкое радиальное свечение без квадратного RenderNode-тени)
         val myNodeSizeDp = 68.dp
         val myNodeHalfPx = with(density) { (myNodeSizeDp / 2).toPx() }
+        val centerGlowColor = scheme.accent.copy(alpha = 0.28f)
         Box(
             modifier = Modifier
                 .offset {
@@ -352,14 +411,26 @@ fun NearbyExchangePanel(
                         (centerPxY - myNodeHalfPx).roundToInt()
                     )
                 }
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(centerGlowColor, Color.Transparent),
+                            center = center,
+                            radius = size.minDimension * 0.85f
+                        ),
+                        radius = size.minDimension * 0.85f
+                    )
+                }
                 .size(myNodeSizeDp)
-                .shadow(16.dp, CircleShape)
                 .clip(CircleShape)
                 .background(
                     Brush.linearGradient(listOf(scheme.accent, scheme.accent.copy(alpha = 0.72f)))
                 )
                 .border(1.8.dp, scheme.onAccent.copy(alpha = 0.85f), CircleShape)
-                .clickable {
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
                     isScanningActive = !isScanningActive
                 },
             contentAlignment = Alignment.Center
@@ -383,9 +454,12 @@ fun NearbyExchangePanel(
             }
         }
 
-        // 3. Обнаруженные пользователи вокруг центра (реальная аватарка или монограмма + имя или «Анон»)
+        // 3. Обнаруженные пользователи вокруг центра (без теневого прямоугольника поверх TextureView)
         val peerAvatarSizeDp = 52.dp
         val peerNodeHalfPx = with(density) { (peerAvatarSizeDp / 2).toPx() }
+        val peerColWidthDp = peerAvatarSizeDp * 2.9f
+        val peerColHalfWidthPx = with(density) { (peerColWidthDp / 2).toPx() }
+        val peerGlowColor = scheme.accent.copy(alpha = 0.24f)
         peerLayouts.forEach { (peer, posPx, _) ->
             val isSelected = peer.id == selectedPeerId
             val displayName = peer.effectiveDisplayName(isRu)
@@ -394,22 +468,35 @@ fun NearbyExchangePanel(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            (posPx.x - peerNodeHalfPx * 1.45f).roundToInt(),
+                            (posPx.x - peerColHalfWidthPx).roundToInt(),
                             (posPx.y - peerNodeHalfPx).roundToInt()
                         )
                     }
-                    .width(peerAvatarSizeDp * 2.9f)
-                    .clickable {
-                        selectedPeerId = peer.id
+                    .width(peerColWidthDp)
+                    .clickable(
+                        interactionSource = remember(peer.id) { MutableInteractionSource() },
+                        indication = null
+                    ) {
                         triggerExchange(peer)
                     },
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .size(peerAvatarSizeDp)
-                        .shadow(if (isSelected) 16.dp else 8.dp, CircleShape)
+                        .drawBehind {
+                            if (isSelected) {
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(peerGlowColor, Color.Transparent),
+                                        center = center,
+                                        radius = size.minDimension * 0.9f
+                                    ),
+                                    radius = size.minDimension * 0.9f
+                                )
+                            }
+                        }
                         .clip(CircleShape)
                         .background(scheme.surface)
                         .border(
@@ -442,13 +529,13 @@ fun NearbyExchangePanel(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(scheme.card.copy(alpha = 0.84f))
+                        .background(scheme.card.copy(alpha = 0.86f))
                         .border(
                             width = 0.8.dp,
-                            color = if (isSelected) scheme.accent.copy(alpha = 0.7f) else scheme.islandBorder,
+                            color = if (isSelected) scheme.accent.copy(alpha = 0.75f) else scheme.islandBorder,
                             shape = RoundedCornerShape(999.dp)
                         )
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .padding(horizontal = 9.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "$displayName • $distLabel",
@@ -488,143 +575,75 @@ fun NearbyExchangePanel(
             }
         }
 
-        // 5. Чистая нижняя область: компактная карточка при выборе пира ИЛИ лёгкая надпись «Идёт поиск» без тяжёлой коробки
-        if (selectedPeer != null) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .safeNavigationBarPadding()
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-                    .clip(RoundedCornerShape(26.dp))
-                    .background(scheme.card.copy(alpha = 0.86f))
-                    .border(0.8.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val selName = selectedPeer.effectiveDisplayName(isRu)
-                val selDist = estimateDistanceLabel(selectedPeer, isRu)
+        // 5. Чистая нижняя область: только компактный статус поиска ИЛИ плашка проверки шифрования при нажатии на контакт
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .safeNavigationBarPadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (isConnecting) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(scheme.surface)
-                            .border(1.dp, scheme.accent.copy(alpha = 0.55f), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val av = selectedPeer.previewAvatarSpec
-                        if (!av.isNullOrBlank()) {
-                            AnonPeerAvatarContent(
-                                title = selName,
-                                avatarUri = av,
-                                monogram = selName.take(1).uppercase(),
-                                monogramFontSize = 15.sp,
-                                emojiFontSize = 21.sp,
-                                textColor = scheme.textPrimary,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Text(
-                                text = selName.take(1).uppercase().ifBlank { if (isRu) "А" else "A" },
-                                color = scheme.textPrimary,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selName,
-                            color = scheme.textPrimary,
-                            fontSize = 14.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = listOfNotNull(
-                                selectedPeer.previewHandle?.takeIf { it.isNotBlank() },
-                                selDist,
-                                strings.peerReadyToAdd
-                            ).joinToString(" • "),
-                            color = scheme.textSecondary,
-                            fontSize = 11.5.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = { triggerExchange(selectedPeer) },
-                    enabled = !isConnecting,
-                    shape = RoundedCornerShape(22.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = scheme.accent,
-                        contentColor = scheme.onAccent
-                    ),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(scheme.card.copy(alpha = 0.88f))
+                        .border(0.8.dp, scheme.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (isConnecting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = scheme.onAccent
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.connectingPeer, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                    } else {
-                        Text(strings.connectAndAddButton, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = scheme.accent
+                    )
+                    Text(
+                        text = strings.connectingPeer,
+                        color = scheme.textPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .safeNavigationBarPadding()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            } else {
                 Text(
-                    text = strings.activeRadarStatusSearching,
+                    text = if (mergedPeers.isEmpty()) {
+                        strings.activeRadarStatusSearching
+                    } else {
+                        strings.activeRadarStatusReceiving
+                    },
                     color = scheme.textSecondary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     textAlign = TextAlign.Center
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = scheme.textMuted,
-                        modifier = Modifier.size(12.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = if (hideOwnPhoto || hideOwnBio || hideOwnBirthday) {
-                            strings.privacyLocalBadgeHidden
-                        } else {
-                            strings.privacyLocalBadgeVisible
-                        },
-                        color = scheme.textMuted,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Lock,
+                    contentDescription = null,
+                    tint = scheme.textMuted,
+                    modifier = Modifier.size(12.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = if (hideOwnPhoto || hideOwnBio || hideOwnBirthday) {
+                        strings.privacyLocalBadgeHidden
+                    } else {
+                        strings.privacyLocalBadgeVisible
+                    },
+                    color = scheme.textMuted,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

@@ -96,15 +96,15 @@ class BleNearbyTransport(
     private val incomingWriteBuffers = ConcurrentHashMap<String, ByteArray>()
     private val chunkAssemblers = ConcurrentHashMap<String, ChunkAssembler>()
     private val clientMtuMap = ConcurrentHashMap<String, Int>()
+    private val notifyDeferredMap = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
+    private val serverConnBeaconMap = ConcurrentHashMap<String, String>()
+    private val notifyFailedAddrs = ConcurrentHashMap<String, Long>()
     private val deviceLocks = ConcurrentHashMap<String, Mutex>()
     private val notifyQueueLock = Mutex()
     private val peekedAddrs = ConcurrentHashMap.newKeySet<String>()
 
     private fun lockForAddress(addr: String): Mutex =
         deviceLocks.getOrPut(addr.uppercase()) { Mutex() }
-
-    @Volatile
-    private var activeNotifyDeferred: CompletableDeferred<Boolean>? = null
 
     fun updateLocalPacket(packet: NearbyContactPacket) {
         localPacket = packet
@@ -155,6 +155,10 @@ class BleNearbyTransport(
         incomingWriteBuffers.clear()
         chunkAssemblers.clear()
         clientMtuMap.clear()
+        notifyDeferredMap.values.forEach { it.complete(false) }
+        notifyDeferredMap.clear()
+        serverConnBeaconMap.clear()
+        notifyFailedAddrs.clear()
         peekedAddrs.clear()
         peersMap.clear()
         _peers.value = emptyList()
@@ -165,12 +169,42 @@ class BleNearbyTransport(
         var notifyCharacteristic: BluetoothGattCharacteristic? = null
 
         val callback = object : BluetoothGattServerCallback() {
+            override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                val addr = device.address
+                val addrKey = addr.uppercase()
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    clientMtuMap.putIfAbsent(addr, 23)
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    clientMtuMap.remove(addr)
+                    incomingWriteBuffers.remove(addr)
+                    chunkAssemblers.remove("srv_$addr")
+                    serverConnBeaconMap.remove(addr)
+                    notifyFailedAddrs.remove(addr)
+                    notifyDeferredMap.remove(addrKey)?.complete(false)
+                }
+            }
+
             override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-                clientMtuMap[device.address] = mtu
+                if (mtu >= 23) {
+                    clientMtuMap[device.address] = mtu
+                }
             }
 
             override fun onNotificationSent(device: BluetoothDevice, status: Int) {
-                activeNotifyDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
+                notifyDeferredMap.remove(device.address.uppercase())
+                    ?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            }
+
+            override fun onDescriptorReadRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                offset: Int,
+                descriptor: BluetoothGattDescriptor
+            ) {
+                val bytes = byteArrayOf(0x00, 0x00)
+                val slice = if (offset >= bytes.size) ByteArray(0)
+                else bytes.copyOfRange(offset, bytes.size)
+                gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
             }
 
             override fun onDescriptorWriteRequest(
@@ -266,6 +300,15 @@ class BleNearbyTransport(
         }.getOrNull()
     }
 
+    private fun applyMtuHint(addr: String, cmd: String) {
+        val hintMtu = cmd.substringAfter(':', "").toIntOrNull()?.takeIf { it in 23..517 } ?: return
+        val cur = clientMtuMap[addr]
+        clientMtuMap[addr] = when {
+            cur == null || cur == 23 -> hintMtu
+            else -> minOf(cur, hintMtu)
+        }
+    }
+
     private fun handleServerIncomingMessage(
         device: BluetoothDevice,
         ch: BluetoothGattCharacteristic?,
@@ -273,18 +316,28 @@ class BleNearbyTransport(
     ) {
         val addr = device.address
         val trimmed = rawMsg.trim()
-        if (trimmed == CMD_REQ_PEEK) {
+        if (trimmed == CMD_REQ_PEEK || trimmed.startsWith("$CMD_REQ_PEEK:")) {
+            applyMtuHint(addr, trimmed)
             scope.launch {
                 val pktJson = localPacket.toPreviewCopy().toJsonLine()
                 pushServerPayloadViaNotify(device, ch, pktJson)
             }
             return
         }
-        if (trimmed == CMD_REQ_FULL) {
+        if (trimmed == CMD_REQ_FULL || trimmed.startsWith("$CMD_REQ_FULL:")) {
+            applyMtuHint(addr, trimmed)
             scope.launch {
-                val knownPk = peersMap["ble_$addr"]?.previewPkHex.orEmpty()
+                val beaconHint = serverConnBeaconMap[addr]
+                val knownPk = peersMap["ble_$addr"]?.previewPkHex
+                    ?: beaconHint?.let { b ->
+                        peersMap.values.firstOrNull { it.beaconCode.equals(b, ignoreCase = true) }?.previewPkHex
+                    }.orEmpty()
                 val pktJson = (if (knownPk.isNotBlank()) localPacket.filteredForPeer(appContext, knownPk) else localPacket).toJsonLine()
-                pushServerPayloadViaNotify(device, ch, pktJson)
+                val ok = pushServerPayloadViaNotify(device, ch, pktJson)
+                if (!ok) {
+                    notifyFailedAddrs[addr] = System.currentTimeMillis()
+                    maybeTriggerReversePush(addr, knownPk)
+                }
             }
             return
         }
@@ -292,13 +345,17 @@ class BleNearbyTransport(
         val assembled = acceptFrame("srv_$addr", trimmed) ?: return
         val parsed = NearbyContactPacket.parseJsonOrNull(assembled) ?: return
         val beacon = parsed.sessionNonce.take(6).uppercase()
-        val existingPeer = peersMap["ble_$addr"]
+        serverConnBeaconMap[addr] = beacon
+        val existingByBeacon = peersMap.values.firstOrNull {
+            it.beaconCode.equals(beacon, ignoreCase = true)
+        }
+        val existingPeer = peersMap["ble_$addr"] ?: existingByBeacon
         val updatedPeer = NearbyDiscoveredPeer(
-            id = "ble_$addr",
+            id = existingPeer?.id ?: "ble_$addr",
             beaconCode = beacon,
             label = parsed.displayName.ifBlank { existingPeer?.label ?: "Bluetooth • $beacon" },
             transport = NearbyTransportKind.BLUETOOTH,
-            bleAddress = addr,
+            bleAddress = existingPeer?.bleAddress ?: addr,
             signalDbm = existingPeer?.signalDbm,
             previewName = parsed.displayName.takeIf { it.isNotBlank() },
             previewHandle = parsed.handle,
@@ -310,6 +367,31 @@ class BleNearbyTransport(
         _peers.value = peersMap.values.toList()
         if (!parsed.isPreviewOnly) {
             onIncomingPacket(updatedPeer, parsed)
+            maybeTriggerReversePush(addr, parsed.pkHex)
+        }
+    }
+
+    private fun maybeTriggerReversePush(connAddr: String, knownPk: String) {
+        val failedAt = notifyFailedAddrs[connAddr] ?: return
+        if (System.currentTimeMillis() - failedAt > 5_000L) {
+            notifyFailedAddrs.remove(connAddr)
+            return
+        }
+        val beacon = serverConnBeaconMap[connAddr] ?: return
+        val scannedTarget = peersMap.values.firstOrNull {
+            it.beaconCode.equals(beacon, ignoreCase = true) && !it.bleAddress.isNullOrBlank()
+        } ?: return
+        if (notifyFailedAddrs.remove(connAddr) == null) return
+        val targetAddr = scannedTarget.bleAddress ?: return
+        scope.launch {
+            val replyPkt = if (knownPk.isNotBlank()) {
+                localPacket.filteredForPeer(appContext, knownPk)
+            } else {
+                localPacket
+            }
+            lockForAddress(targetAddr).withLock {
+                pushFullPacketAsClient(scannedTarget, replyPkt)
+            }
         }
     }
 
@@ -317,31 +399,54 @@ class BleNearbyTransport(
         device: BluetoothDevice,
         ch: BluetoothGattCharacteristic?,
         payload: String
-    ) {
-        val server = gattServer ?: return
-        val characteristic = ch ?: return
-        val mtu = (clientMtuMap[device.address] ?: 185).coerceAtLeast(120)
-        val chunkLimit = (mtu - 28).coerceIn(80, 420)
-        val chunks = NearbyContactPacket.splitChunks(payload, chunkLimit)
-        notifyQueueLock.withLock {
+    ): Boolean {
+        val server = gattServer ?: return false
+        val characteristic = ch ?: return false
+        val addrKey = device.address.uppercase()
+        val mtu = clientMtuMap[device.address] ?: 23
+        val chunks = NearbyContactPacket.splitChunks(payload, mtuDataBudget(mtu))
+        if (chunks.isEmpty()) return true
+        var consecutiveMissedAcks = 0
+        return notifyQueueLock.withLock {
             for (chunk in chunks) {
                 val bytes = chunk.toByteArray(Charsets.UTF_8)
-                val waitAck = CompletableDeferred<Boolean>()
-                activeNotifyDeferred = waitAck
-                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    server.notifyCharacteristicChanged(device, characteristic, false, bytes) ==
-                        android.bluetooth.BluetoothStatusCodes.SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    characteristic.value = bytes
-                    @Suppress("DEPRECATION")
-                    server.notifyCharacteristicChanged(device, characteristic, false)
+                var sent = false
+                for (attempt in 0..2) {
+                    val waitAck = CompletableDeferred<Boolean>()
+                    notifyDeferredMap[addrKey] = waitAck
+                    val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        server.notifyCharacteristicChanged(device, characteristic, false, bytes) ==
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS
+                    } else {
+                        @Suppress("DEPRECATION")
+                        characteristic.value = bytes
+                        @Suppress("DEPRECATION")
+                        server.notifyCharacteristicChanged(device, characteristic, false)
+                    }
+                    if (!ok) {
+                        notifyDeferredMap.remove(addrKey)
+                        delay(25L)
+                        continue
+                    }
+                    val ackStatus = withTimeoutOrNull(280L) { waitAck.await() }
+                    notifyDeferredMap.remove(addrKey)
+                    if (ackStatus == true) {
+                        consecutiveMissedAcks = 0
+                        sent = true
+                        break
+                    }
+                    if (ackStatus == false) {
+                        return@withLock false
+                    }
+                    consecutiveMissedAcks++
+                    sent = true
+                    break
                 }
-                if (ok) {
-                    withTimeoutOrNull(260L) { waitAck.await() }
+                if (!sent || consecutiveMissedAcks >= 3) {
+                    return@withLock false
                 }
-                activeNotifyDeferred = null
             }
+            true
         }
     }
 
@@ -587,6 +692,121 @@ class BleNearbyTransport(
         } ?: Result.failure(IllegalStateException("RFCOMM timeout"))
     }
 
+    private fun mtuDataBudget(mtu: Int): Int =
+        ((mtu.coerceIn(23, 517) - 3).coerceIn(20, 490) - 14).coerceIn(6, 420)
+
+    private fun issueGattWrite(
+        gatt: BluetoothGatt,
+        ch: BluetoothGattCharacteristic,
+        bytes: ByteArray
+    ): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        gatt.writeCharacteristic(ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
+            android.bluetooth.BluetoothStatusCodes.SUCCESS
+    } else {
+        @Suppress("DEPRECATION")
+        ch.value = bytes
+        @Suppress("DEPRECATION")
+        ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        @Suppress("DEPRECATION")
+        gatt.writeCharacteristic(ch)
+    }
+
+    private suspend fun pushFullPacketAsClient(
+        peer: NearbyDiscoveredPeer,
+        packet: NearbyContactPacket
+    ): Boolean {
+        val addr = peer.bleAddress ?: return false
+        val bt = adapter ?: return false
+        if (!bt.isEnabled) return false
+        val device = runCatching { bt.getRemoteDevice(addr) }.getOrNull() ?: return false
+
+        val doneDeferred = CompletableDeferred<Boolean>()
+        val discoveryStarted = AtomicBoolean(false)
+        var writeDeferred: CompletableDeferred<Boolean>? = null
+        var activeMtu = 23
+        var gattRef: BluetoothGatt? = null
+
+        fun startDiscoveryOnce(gatt: BluetoothGatt) {
+            if (discoveryStarted.compareAndSet(false, true)) {
+                runCatching { gatt.discoverServices() }
+            }
+        }
+
+        val cb = object : BluetoothGattCallback() {
+            override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
+                if (status != BluetoothGatt.GATT_SUCCESS && newState != BluetoothProfile.STATE_CONNECTED) {
+                    doneDeferred.complete(false)
+                    return
+                }
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
+                    val mtuOk = runCatching { gatt.requestMtu(512) }.getOrDefault(false)
+                    if (!mtuOk) {
+                        startDiscoveryOnce(gatt)
+                    } else {
+                        scope.launch {
+                            delay(950L)
+                            if (!doneDeferred.isCompleted) startDiscoveryOnce(gatt)
+                        }
+                    }
+                } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+                    doneDeferred.complete(false)
+                }
+            }
+
+            override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+                if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
+                    activeMtu = mtu
+                }
+                startDiscoveryOnce(gatt)
+            }
+
+            override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+                if (status != BluetoothGatt.GATT_SUCCESS) {
+                    doneDeferred.complete(false)
+                    return
+                }
+                val ch = gatt.getService(SERVICE_UUID)?.getCharacteristic(CHAR_EXCHANGE_UUID)
+                if (ch == null) {
+                    doneDeferred.complete(false)
+                    return
+                }
+                scope.launch {
+                    val dataBudget = mtuDataBudget(activeMtu)
+                    var allOk = true
+                    for (frame in NearbyContactPacket.splitChunks(packet.toJsonLine(), dataBudget)) {
+                        val waitWrite = CompletableDeferred<Boolean>()
+                        writeDeferred = waitWrite
+                        val issued = issueGattWrite(gatt, ch, frame.toByteArray(Charsets.UTF_8))
+                        val ack = if (issued) withTimeoutOrNull(1_800L) { waitWrite.await() } ?: false else false
+                        writeDeferred = null
+                        if (!ack) {
+                            allOk = false
+                            break
+                        }
+                    }
+                    doneDeferred.complete(allOk)
+                }
+            }
+
+            override fun onCharacteristicWrite(
+                gatt: BluetoothGatt,
+                characteristic: BluetoothGattCharacteristic,
+                status: Int
+            ) {
+                writeDeferred?.complete(status == BluetoothGatt.GATT_SUCCESS)
+            }
+        }
+
+        gattRef = device.connectGatt(appContext, false, cb, BluetoothDevice.TRANSPORT_LE)
+        return try {
+            withTimeoutOrNull(7_000L) { doneDeferred.await() } ?: false
+        } finally {
+            runCatching { gattRef?.disconnect() }
+            runCatching { gattRef?.close() }
+        }
+    }
+
     private suspend fun runGattSession(
         peer: NearbyDiscoveredPeer,
         isPeekOnly: Boolean
@@ -598,9 +818,16 @@ class BleNearbyTransport(
             ?: return Result.failure(IllegalArgumentException("Device not found"))
 
         val incomingDeferred = CompletableDeferred<Result<NearbyContactPacket>>()
+        val discoveryStarted = AtomicBoolean(false)
         var writeDeferred: CompletableDeferred<Boolean>? = null
-        var activeMtu = 185
+        var activeMtu = 23
         var gattRef: BluetoothGatt? = null
+
+        fun startDiscoveryOnce(gatt: BluetoothGatt) {
+            if (discoveryStarted.compareAndSet(false, true)) {
+                runCatching { gatt.discoverServices() }
+            }
+        }
 
         val cb = object : BluetoothGattCallback() {
             override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
@@ -612,15 +839,25 @@ class BleNearbyTransport(
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     runCatching { gatt.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH) }
-                    gatt.requestMtu(512)
+                    val mtuOk = runCatching { gatt.requestMtu(512) }.getOrDefault(false)
+                    if (!mtuOk) {
+                        startDiscoveryOnce(gatt)
+                    } else {
+                        scope.launch {
+                            delay(950L)
+                            if (!incomingDeferred.isCompleted) startDiscoveryOnce(gatt)
+                        }
+                    }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED && !incomingDeferred.isCompleted) {
                     incomingDeferred.complete(Result.failure(IllegalStateException("Disconnected")))
                 }
             }
 
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-                activeMtu = mtu.coerceAtLeast(64)
-                gatt.discoverServices()
+                if (status == BluetoothGatt.GATT_SUCCESS && mtu >= 23) {
+                    activeMtu = mtu
+                }
+                startDiscoveryOnce(gatt)
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -636,13 +873,17 @@ class BleNearbyTransport(
                 gatt.setCharacteristicNotification(ch, true)
                 val cccd = ch.getDescriptor(CCCD_UUID)
                 if (cccd != null) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    val descOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        gatt.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) ==
+                            android.bluetooth.BluetoothStatusCodes.SUCCESS
                     } else {
                         @Suppress("DEPRECATION")
                         cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
                         @Suppress("DEPRECATION")
                         gatt.writeDescriptor(cccd)
+                    }
+                    if (!descOk) {
+                        startCommandFlow(gatt, ch)
                     }
                 } else {
                     startCommandFlow(gatt, ch)
@@ -656,15 +897,14 @@ class BleNearbyTransport(
 
             private fun startCommandFlow(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
                 scope.launch {
-                    val cmd = if (isPeekOnly) CMD_REQ_PEEK else CMD_REQ_FULL
+                    val cmd = "${if (isPeekOnly) CMD_REQ_PEEK else CMD_REQ_FULL}:$activeMtu"
                     sendChunkedClientWrite(gatt, ch, cmd)
                     if (!isPeekOnly) {
                         val outPkt = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
                             localPacket.filteredForPeer(appContext, pk)
                         } ?: localPacket
                         val localJson = outPkt.toJsonLine()
-                        val chunkLimit = (activeMtu - 28).coerceIn(80, 420)
-                        for (frame in NearbyContactPacket.splitChunks(localJson, chunkLimit)) {
+                        for (frame in NearbyContactPacket.splitChunks(localJson, mtuDataBudget(activeMtu))) {
                             sendChunkedClientWrite(gatt, ch, frame)
                         }
                     }
@@ -676,20 +916,9 @@ class BleNearbyTransport(
                 ch: BluetoothGattCharacteristic,
                 text: String
             ): Boolean {
-                val bytes = text.toByteArray(Charsets.UTF_8)
                 val waitWrite = CompletableDeferred<Boolean>()
                 writeDeferred = waitWrite
-                val issued = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    gatt.writeCharacteristic(ch, bytes, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) ==
-                        android.bluetooth.BluetoothStatusCodes.SUCCESS
-                } else {
-                    @Suppress("DEPRECATION")
-                    ch.value = bytes
-                    @Suppress("DEPRECATION")
-                    ch.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-                    @Suppress("DEPRECATION")
-                    gatt.writeCharacteristic(ch)
-                }
+                val issued = issueGattWrite(gatt, ch, text.toByteArray(Charsets.UTF_8))
                 if (!issued) {
                     writeDeferred = null
                     return false

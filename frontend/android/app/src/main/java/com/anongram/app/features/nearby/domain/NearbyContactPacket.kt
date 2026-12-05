@@ -516,18 +516,42 @@ data class NearbyContactPacket(
         fun isPreferredInitiator(localBeacon: String, remoteBeacon: String): Boolean =
             localBeacon.uppercase() < remoteBeacon.uppercase()
 
-        /** Разбивает payload на чанки для быстрой передачи по BLE GATT (учитывая лимит MTU). */
+        /** Разбивает payload на чанки для быстрой передачи по BLE GATT (учитывая лимит UTF-8 байт под MTU). */
         fun splitChunks(payload: String, maxChunkChars: Int = 380): List<String> {
             if (payload.isEmpty()) return emptyList()
-            val safeSize = maxChunkChars.coerceIn(100, 480)
-            val total = (payload.length + safeSize - 1) / safeSize
-            if (total <= 1 && payload.startsWith("{") && payload.length <= safeSize) {
+            val safeByteLimit = maxChunkChars.coerceIn(6, 480)
+            val totalUtf8 = payload.toByteArray(Charsets.UTF_8).size
+            if (totalUtf8 <= safeByteLimit && payload.startsWith("{")) {
                 return listOf(payload)
             }
-            return List(total) { idx ->
-                val start = idx * safeSize
-                val end = minOf(payload.length, start + safeSize)
-                "AGF|$idx|$total|${payload.substring(start, end)}"
+            val slices = mutableListOf<String>()
+            var idx = 0
+            val len = payload.length
+            while (idx < len) {
+                var end = idx
+                var bytesCount = 0
+                while (end < len) {
+                    val cp = payload.codePointAt(end)
+                    val charCount = Character.charCount(cp)
+                    val cpBytes = when {
+                        cp <= 0x7F -> 1
+                        cp <= 0x7FF -> 2
+                        cp <= 0xFFFF -> 3
+                        else -> 4
+                    }
+                    if (bytesCount > 0 && bytesCount + cpBytes > safeByteLimit) break
+                    bytesCount += cpBytes
+                    end += charCount
+                }
+                if (end == idx) {
+                    end += Character.charCount(payload.codePointAt(idx))
+                }
+                slices.add(payload.substring(idx, end))
+                idx = end
+            }
+            val total = slices.size
+            return slices.mapIndexed { partIdx, slice ->
+                "AGF|$partIdx|$total|$slice"
             }
         }
     }
