@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import com.anongram.app.features.settings.dev.i18n.DevModeI18n
 import com.anongram.app.features.settings.modules.i18n.ModulesI18n
 import dev.chrisbanes.haze.HazeProgressive
@@ -377,9 +378,11 @@ fun SettingsMainScreen(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
                         .size(38.dp)
-                        .clip(CircleShape)
-                        .background(scheme.card.copy(alpha = 0.72f))
-                        .border(0.8.dp, scheme.cardBorder, CircleShape)
+                        .settingsGlassPill(
+                            hazeState = hazeState,
+                            shape = CircleShape,
+                            glassBlurEnabled = animState.glassBlurEnabled
+                        )
                         .clickable { onNavigate(SettingsRoute.MyQr) },
                     contentAlignment = Alignment.Center
                 ) {
@@ -405,9 +408,11 @@ fun SettingsMainScreen(
                 Row(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(scheme.card.copy(alpha = 0.72f))
-                        .border(0.8.dp, scheme.cardBorder, RoundedCornerShape(22.dp))
+                        .settingsGlassPill(
+                            hazeState = hazeState,
+                            shape = RoundedCornerShape(22.dp),
+                            glassBlurEnabled = animState.glassBlurEnabled
+                        )
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

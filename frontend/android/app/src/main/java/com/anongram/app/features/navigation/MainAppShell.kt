@@ -118,6 +118,7 @@ fun MainAppShell(
 
     val scheme by themeController.scheme.collectAsState()
     val animState by AnimationsSettingsStore.state.collectAsState()
+    val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) {
         AnimationsSettingsStore.ensureInitialized(context)
         com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(context)
@@ -126,25 +127,35 @@ fun MainAppShell(
     }
 
     // Постоянная WebSocket-синхронизация чатов и мгновенный отзыв сеанса с любого активного устройства
-    androidx.compose.runtime.DisposableEffect(Unit) {
+    androidx.compose.runtime.DisposableEffect(activeAccountId) {
+        com.anongram.app.features.push.service.AnonChatSyncService.start(context)
         val revokedTriggered = java.util.concurrent.atomic.AtomicBoolean(false)
-        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.ensureStarted(context) {
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.ensureStarted(context) { reason ->
             if (revokedTriggered.compareAndSet(false, true)) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
                         com.anongram.app.core.i18n.AppLanguage.RU
-                    com.anongram.app.core.ui.AnonToastController.show(if (isRu) "Сеанс завершён" else "Session terminated", isLong = true)
+                    val toastText = if (reason == "account_burned") {
+                        if (isRu) "Аккаунт удалён на мастер-устройстве. Данные очищены"
+                        else "Account deleted on master device. Data wiped"
+                    } else {
+                        if (isRu) "Сеанс завершён" else "Session terminated"
+                    }
+                    com.anongram.app.core.ui.AnonToastController.show(toastText, isLong = true)
+                    com.anongram.app.features.push.service.AnonChatSyncService.stop(context)
                     onLogout()
                 }
             }
         }
         onDispose {
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.stop()
+            if (!com.anongram.app.features.push.service.AnonChatSyncService.isRunning) {
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.stop()
+            }
         }
     }
 
     // Монитор отзыва сеанса на связанных устройствах (HTTP-фолбэк на случай недоступности WS)
-    androidx.compose.runtime.LaunchedEffect(Unit) {
+    androidx.compose.runtime.LaunchedEffect(activeAccountId) {
         val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context)
         if (!vault.isMasterDevice()) {
             val identity = vault.loadIdentity()
@@ -169,7 +180,13 @@ fun MainAppShell(
                     if (revokedOnServer) {
                         val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
                             com.anongram.app.core.i18n.AppLanguage.RU
-                        com.anongram.app.core.ui.AnonToastController.show(if (isRu) "Сеанс завершён" else "Session terminated", isLong = true)
+                        val toastText = if (statusCode == 410) {
+                            if (isRu) "Аккаунт удалён на мастер-устройстве. Данные очищены"
+                            else "Account deleted on master device. Data wiped"
+                        } else {
+                            if (isRu) "Сеанс завершён" else "Session terminated"
+                        }
+                        com.anongram.app.core.ui.AnonToastController.show(toastText, isLong = true)
                         onLogout()
                         break
                     }
@@ -193,7 +210,6 @@ fun MainAppShell(
             isSystemGestureActive = isSystemGestureActive
         )
     }
-    val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
     val currentAccountKey = activeAccountId ?: com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
     val messagesRepository = remember(currentAccountKey) { InMemoryChatMessagesRepository() }
     val chatsRepository = remember(currentAccountKey, messagesRepository) { InMemoryChatListRepository(messagesRepository) }
@@ -442,7 +458,13 @@ fun MainAppShell(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(state = rootMenuHaze)
+                .then(
+                    if (activeLongPressMenu != IslandLongPressMenu.NONE) {
+                        Modifier.hazeSource(state = rootMenuHaze)
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
         Row(modifier = Modifier.fillMaxSize()) {
             Column(
@@ -962,6 +984,14 @@ fun MainAppShell(
             }
         }
 
+        androidx.compose.runtime.LaunchedEffect(Unit) {
+            com.anongram.app.core.db.schema.chats.ChatsDbDao.chatDeletedFlow.collect { deletedId ->
+                if (selectedSession?.id == deletedId) {
+                    selectedSession = null
+                }
+            }
+        }
+
         androidx.compose.runtime.LaunchedEffect(
             mainChatsState.sessions,
             mainChatsState.archivedSessions,
@@ -1036,6 +1066,52 @@ fun MainAppShell(
             MusicFullScreenPlayer(
                 controller = audioController,
                 onDismiss = { audioController.closeFullScreen() }
+            )
+        }
+
+        val needsNotifPermission = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        var showNotifPermissionSheet by remember { mutableStateOf(needsNotifPermission) }
+        val notifPermLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+            contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            showNotifPermissionSheet = false
+            if (granted) {
+                com.anongram.app.features.push.service.AnonChatSyncService.start(context)
+            }
+        }
+        if (showNotifPermissionSheet) {
+            com.anongram.app.features.push.ui.NotificationPermissionSheet(
+                onContinueClick = {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        val activity = context as? android.app.Activity
+                        val prefs = context.getSharedPreferences("anongram_push_prefs", android.content.Context.MODE_PRIVATE)
+                        val alreadyAsked = prefs.getBoolean("asked_notif_perm", false)
+                        val canShowRationale = activity != null &&
+                            androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                                activity,
+                                android.Manifest.permission.POST_NOTIFICATIONS
+                            )
+                        if (alreadyAsked && !canShowRationale) {
+                            showNotifPermissionSheet = false
+                            val settingsIntent = android.content.Intent(
+                                android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                            ).apply {
+                                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                            runCatching { context.startActivity(settingsIntent) }
+                        } else {
+                            prefs.edit().putBoolean("asked_notif_perm", true).apply()
+                            notifPermLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    } else {
+                        showNotifPermissionSheet = false
+                    }
+                },
+                onDismissClick = { showNotifPermissionSheet = false }
             )
         }
     }

@@ -36,10 +36,15 @@ fun AnonGramGlassHeaderBackdrop(
     val scheme = LocalAnonGramScheme.current
     val fraction = scrollFraction.coerceIn(0f, 1f)
 
+    val themedSurface = androidx.compose.ui.graphics.lerp(
+        scheme.surface,
+        scheme.accent,
+        if (scheme.isDark) 0.16f else 0.10f
+    )
     val tintColor = if (scheme.isDark) {
-        scheme.surface.copy(alpha = 0.28f + 0.16f * fraction)
+        themedSurface.copy(alpha = 0.34f + 0.16f * fraction)
     } else {
-        scheme.surface.copy(alpha = 0.40f + 0.16f * fraction)
+        themedSurface.copy(alpha = 0.42f + 0.16f * fraction)
     }
 
     val backdropModifier = if (glassBlurEnabled) {
@@ -50,8 +55,8 @@ fun AnonGramGlassHeaderBackdrop(
                 style = HazeStyle(
                     backgroundColor = scheme.background,
                     tint = HazeTint(color = tintColor),
-                    blurRadius = 18.dp,
-                    noiseFactor = 0.02f
+                    blurRadius = 24.dp,
+                    noiseFactor = 0.04f
                 )
             )
             .drawWithContent {
