@@ -34,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -150,22 +151,27 @@ internal fun UserProfileOverflowMenu(
                     }
                 )
             if (isContact) {
-                MenuRowItem(
-                    icon = Icons.Outlined.Edit,
-                    label = strings.menuEditContact,
-                    onClick = {
-                        onDismiss()
-                        onEditContact()
-                    }
-                )
-                MenuRowItem(
-                    icon = Icons.Outlined.DeleteOutline,
-                    label = strings.menuDeleteContact,
-                    onClick = {
-                        onDismiss()
-                        onDeleteContact()
-                    }
-                )
+                val devicePerms = com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState().value
+                if (devicePerms.canEditContacts) {
+                    MenuRowItem(
+                        icon = Icons.Outlined.Edit,
+                        label = strings.menuEditContact,
+                        onClick = {
+                            onDismiss()
+                            onEditContact()
+                        }
+                    )
+                }
+                if (devicePerms.canDeleteContacts) {
+                    MenuRowItem(
+                        icon = Icons.Outlined.DeleteOutline,
+                        label = strings.menuDeleteContact,
+                        onClick = {
+                            onDismiss()
+                            onDeleteContact()
+                        }
+                    )
+                }
             }
             MenuRowItem(
                 icon = Icons.Outlined.ContentCopy,

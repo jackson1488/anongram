@@ -16,10 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
@@ -81,8 +84,17 @@ fun PrivacySecuritySettingsScreen(
     }
 
     val policy by PrivacyPolicyStore.state.collectAsState()
+    val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+    val remoteStrings = com.anongram.app.features.settings.devices.remote.i18n.RemoteControlI18n.current
     var activeRule by remember { mutableStateOf<PrivacyRuleKey?>(null) }
     var showInactivityDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(devicePerms.canEditPrivacy) {
+        if (!devicePerms.canEditPrivacy) {
+            activeRule = null
+            showInactivityDialog = false
+        }
+    }
 
     LaunchedEffect(activeRule) {
         onInnerScreenActiveChange(activeRule != null)
@@ -166,24 +178,54 @@ fun PrivacySecuritySettingsScreen(
                 backContentDescription = strings.back,
                 onBack = onBack
             ) {
+                val canEditPrivacy = devicePerms.canEditPrivacy
+                fun openPrivacyRule(rule: PrivacyRuleKey) {
+                    if (canEditPrivacy) activeRule = rule
+                }
+                if (!canEditPrivacy) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(scheme.card)
+                            .border(1.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = null,
+                            tint = scheme.accent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = remoteStrings.restrictedPrivacyBanner,
+                            color = scheme.textSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
                 // Основная карточка правил конфиденциальности
                 PrivacySectionCard(header = strings.sectionPrivacy) {
                     PrivacyItemRow(
                         label = strings.lastSeen,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.LAST_SEEN).audience),
-                        onClick = { activeRule = PrivacyRuleKey.LAST_SEEN }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.LAST_SEEN) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.typingStatus,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.TYPING).audience),
-                        onClick = { activeRule = PrivacyRuleKey.TYPING }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.TYPING) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.profilePhotos,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.PROFILE_PHOTOS).audience),
-                        onClick = { activeRule = PrivacyRuleKey.PROFILE_PHOTOS }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.PROFILE_PHOTOS) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
@@ -197,37 +239,37 @@ fun PrivacySecuritySettingsScreen(
                     PrivacyItemRow(
                         label = strings.calls,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.CALLS).audience),
-                        onClick = { activeRule = PrivacyRuleKey.CALLS }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.CALLS) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.voiceMessages,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.VOICE_MESSAGES).audience),
-                        onClick = { activeRule = PrivacyRuleKey.VOICE_MESSAGES }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.VOICE_MESSAGES) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.videoMessages,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.VIDEO_MESSAGES).audience),
-                        onClick = { activeRule = PrivacyRuleKey.VIDEO_MESSAGES }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.VIDEO_MESSAGES) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.birthday,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.BIRTHDAY).audience),
-                        onClick = { activeRule = PrivacyRuleKey.BIRTHDAY }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.BIRTHDAY) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.bio,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.BIO).audience),
-                        onClick = { activeRule = PrivacyRuleKey.BIO }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.BIO) }
                     )
                     PrivacyDivider()
                     PrivacyItemRow(
                         label = strings.invites,
                         value = audienceLabel(policy.ruleOf(PrivacyRuleKey.INVITES).audience),
-                        onClick = { activeRule = PrivacyRuleKey.INVITES }
+                        onClick = { openPrivacyRule(PrivacyRuleKey.INVITES) }
                     )
                 }
 
@@ -247,7 +289,7 @@ fun PrivacySecuritySettingsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = canEditPrivacy) {
                                 PrivacyPolicyStore.updateReadReceiptsEnabled(context, !policy.readReceiptsEnabled)
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -262,6 +304,7 @@ fun PrivacySecuritySettingsScreen(
                         )
                         Switch(
                             checked = policy.readReceiptsEnabled,
+                            enabled = canEditPrivacy,
                             onCheckedChange = {
                                 PrivacyPolicyStore.updateReadReceiptsEnabled(context, it)
                             },
@@ -350,6 +393,7 @@ fun PrivacySecuritySettingsScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .clickable {
                                     PrivacyPolicyStore.updateInactivityMonths(context, months)
+                                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPrivacySync(context)
                                     showInactivityDialog = false
                                     scope.launch(Dispatchers.IO) {
                                         runCatching {
@@ -401,6 +445,7 @@ fun PrivacySecuritySettingsScreen(
                                 selected = policy.inactivityMonths == months,
                                 onClick = {
                                     PrivacyPolicyStore.updateInactivityMonths(context, months)
+                                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishPrivacySync(context)
                                     showInactivityDialog = false
                                 },
                                 colors = RadioButtonDefaults.colors(

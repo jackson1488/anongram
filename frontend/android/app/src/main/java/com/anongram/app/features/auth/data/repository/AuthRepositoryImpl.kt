@@ -350,7 +350,11 @@ class AuthRepositoryImpl(
                     deviceIdHex = bundle.deviceIdHex,
                     mldsaVkBase64 = bundle.mldsaVkBase64
                 )
-                com.anongram.app.features.auth.data.MultiAccountStore.prepareForNewAccount(appContext, identity)
+                com.anongram.app.features.auth.data.MultiAccountStore.prepareForNewAccount(
+                    context = appContext,
+                    newIdentity = identity,
+                    resetExistingDb = true
+                )
                 vault.saveLinkedIdentity(identity, bundle.deviceSeedHex, SeedLanguage.EN)
                 ProfileMetaStore.saveFields(
                     context = appContext,
@@ -424,17 +428,56 @@ class AuthRepositoryImpl(
     override suspend fun logout(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val currentIdentity = runCatching { vault.loadIdentity() }.getOrNull()
+            val isLinkedDevice = runCatching { !vault.isMasterDevice() }.getOrDefault(false)
             val currentScope = currentIdentity?.publicId
                 ?.let { AnonGramEncryptedDb.normalizeScope(it) }
+                ?: com.anongram.app.features.auth.data.MultiAccountStore.activeAccountId.value
                 ?: AnonGramEncryptedDb.activeAccountScope
+
+            // Если это связанное (не-мастер) устройство — уведомляем сервер о выходе,
+            // чтобы Master мгновенно увидел завершение сеанса и перенёс его в «Историю сеансов».
+            if (isLinkedDevice && currentIdentity != null) {
+                runCatching {
+                    kotlinx.coroutines.withTimeoutOrNull(2_500L) {
+                        com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
+                            .selfLogoutLinkedDevice(appContext)
+                    }
+                }
+            }
+
+            com.anongram.app.features.push.service.AnonChatSyncService.stop(appContext)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.stop()
+            AnonGramEncryptedDb.lock()
             PendingRegistrationSyncManager.clearPending(appContext, currentIdentity?.publicId)
             com.anongram.app.features.transfer.PendingOutboxStore.clearForAccount(appContext, currentScope)
-            val nextId = com.anongram.app.features.auth.data.MultiAccountStore
+            com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore
+                .clearForScope(appContext, currentIdentity?.publicId.orEmpty())
+
+            var switched = false
+            var candidateId = com.anongram.app.features.auth.data.MultiAccountStore
                 .removeAccountAndGetNext(appContext, currentScope, currentIdentity?.publicId)
-            if (nextId != null && com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(appContext, nextId)) {
+            while (candidateId != null) {
+                if (com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(
+                        appContext,
+                        candidateId,
+                        saveCurrentSnapshot = false
+                    )
+                ) {
+                    switched = true
+                    break
+                }
+                val deadId = candidateId
+                AccountWipeManager.shredSingleAccountArtifacts(appContext, deadId, deadId)
+                candidateId = com.anongram.app.features.auth.data.MultiAccountStore
+                    .removeAccountAndGetNext(appContext, deadId)
+            }
+            if (switched) {
                 AccountWipeManager.shredSingleAccountArtifacts(appContext, currentScope, currentIdentity?.publicId)
+                com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore
+                    .refreshForActiveAccount(appContext)
             } else {
                 com.anongram.app.features.auth.data.MultiAccountStore.clearAll(appContext)
+                AccountWipeManager.shredSingleAccountArtifacts(appContext, currentScope, currentIdentity?.publicId)
                 AccountWipeManager.lockAndClearVolatileState(appContext, destroyMasterKey = true)
                 _authState.value = AuthState.Unauthenticated
                 AccountWipeManager.launchBackgroundShred(appContext)

@@ -159,10 +159,9 @@ class UniversalQrAndDevicesUnitTest {
     }
 
     @Test
-    fun devModeDefaultsKeepInternetOnAndPasscodeUnchanged() {
+    fun devModeDefaultsKeepInternetOn() {
         val st = com.anongram.app.features.settings.dev.data.DevModeState()
         assertTrue(st.enabled)
         assertTrue(st.networkEnabled)
-        assertFalse(st.passcodeRemovedInDev)
     }
 }

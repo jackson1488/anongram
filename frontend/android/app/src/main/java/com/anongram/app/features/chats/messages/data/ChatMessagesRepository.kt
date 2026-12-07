@@ -23,9 +23,9 @@ interface ChatMessagesRepository {
     suspend fun addMessage(sessionId: String, message: ChatMessage)
     suspend fun updateStatus(sessionId: String, messageId: String, status: MessageStatus)
     suspend fun updateMessage(sessionId: String, message: ChatMessage)
-    suspend fun deleteMessage(sessionId: String, messageId: String)
+    suspend fun deleteMessage(sessionId: String, messageId: String, forEveryone: Boolean = false)
     suspend fun markAllRead(sessionId: String)
-    suspend fun clearHistory(sessionId: String)
+    suspend fun clearHistory(sessionId: String, forEveryone: Boolean = false)
 
     /** Демо-ответ собеседника (может быть голосовым); null — ответа нет. */
     suspend fun generateAutoReply(sessionId: String): ChatMessage?

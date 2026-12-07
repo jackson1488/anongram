@@ -90,6 +90,12 @@ data class ToolsI18nStrings(
     val deleteSinglePrompt: String,
     val alsoDeleteForPeer: (String) -> String,
     val alsoDeleteForEveryone: String,
+    // ClearHistoryDialog & DeleteChatDialog (внутри чата)
+    val clearHistoryTitle: String,
+    val clearHistoryPrompt: (String) -> String,
+    val alsoClearForPeer: (String) -> String,
+    val deleteChatTitle: String,
+    val deleteChatPrompt: (String) -> String,
     // ReactionChips / UnreadDivider
     val unreadMessages: String
 )
@@ -184,6 +190,11 @@ private val RuToolsStrings = ToolsI18nStrings(
     deleteSinglePrompt = "Вы точно хотите удалить это сообщение?",
     alsoDeleteForPeer = { peer -> "Также удалить для $peer" },
     alsoDeleteForEveryone = "Также удалить для всех",
+    clearHistoryTitle = "Очистить историю",
+    clearHistoryPrompt = { peer -> "Вы точно хотите очистить историю сообщений с $peer?" },
+    alsoClearForPeer = { peer -> "Также очистить для $peer" },
+    deleteChatTitle = "Удалить чат",
+    deleteChatPrompt = { peer -> "Вы точно хотите удалить чат с $peer?" },
     unreadMessages = "Непрочитанные сообщения"
 )
 
@@ -265,6 +276,11 @@ private val EnToolsStrings = ToolsI18nStrings(
     deleteSinglePrompt = "Are you sure you want to delete this message?",
     alsoDeleteForPeer = { peer -> "Also delete for $peer" },
     alsoDeleteForEveryone = "Also delete for everyone",
+    clearHistoryTitle = "Clear history",
+    clearHistoryPrompt = { peer -> "Are you sure you want to clear message history with $peer?" },
+    alsoClearForPeer = { peer -> "Also clear for $peer" },
+    deleteChatTitle = "Delete chat",
+    deleteChatPrompt = { peer -> "Are you sure you want to delete the chat with $peer?" },
     unreadMessages = "Unread messages"
 )
 

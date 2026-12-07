@@ -117,15 +117,21 @@ fun NearbyExchangePanel(
 
     val privacyState by PrivacyPolicyStore.state.collectAsState()
     val ownAvatar by ProfileAvatarStore.avatar.collectAsState()
+    val ownMeta by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
     val sessionNonce = remember { NearbyContactPacket.randomNonce() }
     val vault = remember { KeystoreVault(context) }
     val identity = remember { vault.loadIdentity() }
+
+    LaunchedEffect(Unit) {
+        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+        ProfileAvatarStore.ensureLoaded(context)
+    }
 
     val hideOwnPhoto = privacyState.ruleOf(PrivacyRuleKey.PROFILE_PHOTOS).audience == PrivacyAudience.NOBODY
     val hideOwnBio = privacyState.ruleOf(PrivacyRuleKey.BIO).audience == PrivacyAudience.NOBODY
     val hideOwnBirthday = privacyState.ruleOf(PrivacyRuleKey.BIRTHDAY).audience == PrivacyAudience.NOBODY
 
-    val localPacket = remember(privacyState, ownAvatar, sessionNonce) {
+    val localPacket = remember(privacyState, ownAvatar, ownMeta, sessionNonce) {
         NearbyContactPacket.buildLocal(
             context = context,
             sessionNonce = sessionNonce,
@@ -139,48 +145,85 @@ fun NearbyExchangePanel(
     var selectedPeerId by remember { mutableStateOf<String?>(null) }
     val lastDeliveredByPk = remember { ConcurrentHashMap<String, Long>() }
     val lastDeliveryTime = remember { AtomicLong(0L) }
+    val deliveryLock = remember { Any() }
     var pendingExchangeSignal by remember { mutableStateOf<CompletableDeferred<Unit>?>(null) }
+    var pendingExchangeBeacon by remember { mutableStateOf<String?>(null) }
+    var pendingExchangePk by remember { mutableStateOf<String?>(null) }
 
-    fun deliverConfirmedContact(profile: VerifiedContactProfile) {
-        val now = System.currentTimeMillis()
-        val key = profile.publicIdHex.lowercase()
-        val prev = lastDeliveredByPk[key]
-        if (prev != null && now - prev < 4_000L) {
+    fun deliverConfirmedContact(
+        profile: VerifiedContactProfile,
+        peerBeacon: String? = null,
+        bypassCooldown: Boolean = false
+    ) {
+        val matchesPending = pendingExchangeSignal != null && (
+            peerBeacon == null ||
+                pendingExchangeBeacon == null ||
+                peerBeacon.equals(pendingExchangeBeacon, ignoreCase = true) ||
+                (!pendingExchangePk.isNullOrBlank() && profile.publicIdHex.equals(pendingExchangePk, ignoreCase = true))
+            )
+        val shouldDeliver = synchronized(deliveryLock) {
+            val now = System.currentTimeMillis()
+            val key = profile.publicIdHex
+                .ifBlank { profile.masterVkHex.ifBlank { profile.handle.orEmpty() } }
+                .lowercase()
+            val prev = lastDeliveredByPk[key]
+            if (!bypassCooldown && prev != null && now - prev < 4_000L) {
+                false
+            } else {
+                lastDeliveredByPk[key] = now
+                lastDeliveryTime.set(now)
+                true
+            }
+        }
+        if (matchesPending) {
             isConnecting = false
             selectedPeerId = null
             pendingExchangeSignal?.complete(Unit)
-            return
         }
-        lastDeliveredByPk[key] = now
-        lastDeliveryTime.set(now)
+        if (!shouldDeliver) return
         isConnecting = false
         selectedPeerId = null
         pendingExchangeSignal?.complete(Unit)
         onContactConfirmed(profile)
     }
 
-    val wifiTransport = remember {
-        WifiLanNearbyTransport(
+    val bleTransport = remember {
+        BleNearbyTransport(
             context = context,
             initialLocalPacket = localPacket,
-            onIncomingPacket = { _, remote ->
+            onIncomingPacket = { peer, remote ->
                 scope.launch {
-                    val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
-                    deliverConfirmedContact(verifiedProfile)
+                    val hasPending = pendingExchangeSignal != null && (
+                        pendingExchangeBeacon == null ||
+                            peer.beaconCode.equals(pendingExchangeBeacon, ignoreCase = true)
+                        )
+                    if (hasPending) {
+                        val verifiedProfile = remote.toVerifiedProfile(isRu)
+                        deliverConfirmedContact(verifiedProfile, peer.beaconCode)
+                    }
                 }
             }
         )
     }
 
-    val bleTransport = remember {
-        BleNearbyTransport(
+    val wifiTransport = remember {
+        WifiLanNearbyTransport(
             context = context,
             initialLocalPacket = localPacket,
-            onIncomingPacket = { _, remote ->
+            onIncomingPacket = { peer, remote ->
                 scope.launch {
-                    val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
-                    deliverConfirmedContact(verifiedProfile)
+                    val hasPending = pendingExchangeSignal != null && (
+                        pendingExchangeBeacon == null ||
+                            peer.beaconCode.equals(pendingExchangeBeacon, ignoreCase = true)
+                        )
+                    if (hasPending) {
+                        val verifiedProfile = remote.toVerifiedProfile(isRu)
+                        deliverConfirmedContact(verifiedProfile, peer.beaconCode)
+                    }
                 }
+            },
+            onPeerLost = { beacon ->
+                bleTransport.evictPeerByBeacon(beacon)
             }
         )
     }
@@ -226,33 +269,51 @@ fun NearbyExchangePanel(
         }
     }
 
-    // Дедупликация пиров BLE + Wi-Fi NSD по эфемерному beaconCode с сохранением превью аватара/имени
-    val mergedPeers = remember(blePeers, wifiPeers) {
-        val byBeacon = LinkedHashMap<String, NearbyDiscoveredPeer>()
-        (blePeers + wifiPeers).forEach { candidate ->
-            val key = candidate.beaconCode.uppercase().ifBlank { candidate.id }
-            val existing = byBeacon[key]
+    // Дедупликация пиров BLE + Wi-Fi NSD: Bluetooth — основной канал, Wi-Fi — фолбэк (без чёрных «Анон» без превью)
+    val mergedPeers = remember(blePeers, wifiPeers, localPacket.pkHex) {
+        val localPk = localPacket.pkHex.trim()
+        val byKey = LinkedHashMap<String, NearbyDiscoveredPeer>()
+        val visibleWifiFallback = wifiPeers.filter {
+            !it.previewName.isNullOrBlank() ||
+                !it.previewPkHex.isNullOrBlank() ||
+                !it.previewAvatarSpec.isNullOrBlank()
+        }
+        (blePeers + visibleWifiFallback).forEach { candidate ->
+            val candidatePk = candidate.previewPkHex?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+            if (candidatePk != null && localPk.isNotBlank() && candidatePk.equals(localPk, ignoreCase = true)) {
+                return@forEach
+            }
+            val beaconKey = candidate.beaconCode.uppercase().ifBlank { candidate.id }
+            val key = if (candidatePk != null) "pk_$candidatePk" else "b_$beaconKey"
+            val existing = byKey[key]
+                ?: (if (candidatePk != null) byKey.remove("b_$beaconKey") else byKey.values.firstOrNull { it.beaconCode.equals(beaconKey, ignoreCase = true) })
             if (existing == null) {
-                byBeacon[key] = candidate
+                byKey[key] = candidate
             } else {
-                // Объединяем превью и предпочтение отдаём Wi-Fi TCP если оба канала активны, либо BLE с более свежим превью
                 val bestPreviewName = candidate.previewName ?: existing.previewName
                 val bestPreviewHandle = candidate.previewHandle ?: existing.previewHandle
                 val bestPreviewAv = candidate.previewAvatarSpec ?: existing.previewAvatarSpec
                 val bestPreviewBio = candidate.previewBio ?: existing.previewBio
                 val bestPreviewPk = candidate.previewPkHex ?: existing.previewPkHex
-                val chosen = if (candidate.transport == NearbyTransportKind.WIFI) candidate else existing
-                byBeacon[key] = chosen.copy(
+                val bestEphemeralX25519 = candidate.ephemeralX25519Hex ?: existing.ephemeralX25519Hex
+                val chosen = if (existing.transport == NearbyTransportKind.BLUETOOTH) existing
+                    else if (candidate.transport == NearbyTransportKind.BLUETOOTH) candidate
+                    else existing
+                byKey[key] = chosen.copy(
+                    bleAddress = candidate.bleAddress ?: existing.bleAddress,
+                    host = candidate.host ?: existing.host,
+                    port = if (candidate.port > 0) candidate.port else existing.port,
                     signalDbm = existing.signalDbm ?: candidate.signalDbm,
                     previewName = bestPreviewName,
                     previewHandle = bestPreviewHandle,
                     previewAvatarSpec = bestPreviewAv,
                     previewBio = bestPreviewBio,
-                    previewPkHex = bestPreviewPk
+                    previewPkHex = bestPreviewPk,
+                    ephemeralX25519Hex = bestEphemeralX25519
                 )
             }
         }
-        byBeacon.values.toList()
+        byKey.values.toList()
     }
 
     LaunchedEffect(mergedPeers, isConnecting) {
@@ -278,6 +339,8 @@ fun NearbyExchangePanel(
         val startedAt = System.currentTimeMillis()
         val signal = CompletableDeferred<Unit>()
         pendingExchangeSignal = signal
+        pendingExchangeBeacon = peer.beaconCode
+        pendingExchangePk = peer.previewPkHex
         scope.launch {
             val candidates = buildList {
                 blePeers.firstOrNull { it.beaconCode.equals(peer.beaconCode, ignoreCase = true) }?.let { add(it) }
@@ -300,16 +363,26 @@ fun NearbyExchangePanel(
                     }
                 }
             }
+            val signalWatcher = launch {
+                signal.await()
+                jobs.forEach { it.cancel() }
+                if (!winner.isCompleted) {
+                    winner.complete(Result.failure(CancellationException("Completed via incoming peer packet")))
+                }
+            }
             val res = winner.await()
+            signalWatcher.cancel()
             if (pendingExchangeSignal === signal) {
                 pendingExchangeSignal = null
+                pendingExchangeBeacon = null
+                pendingExchangePk = null
             }
             isConnecting = false
             selectedPeerId = null
             res.onSuccess { remote ->
                 jobs.forEach { it.cancel() }
-                val verifiedProfile = remote.toVerifiedProfileAsync(context, isRu)
-                deliverConfirmedContact(verifiedProfile)
+                val verifiedProfile = remote.toVerifiedProfile(isRu)
+                deliverConfirmedContact(verifiedProfile, peer.beaconCode, bypassCooldown = true)
             }.onFailure { err ->
                 if (lastDeliveryTime.get() < startedAt - 500L && err !is CancellationException) {
                     com.anongram.app.core.ui.AnonToastController.show(err.localizedMessage ?: "Connection failed")
@@ -455,7 +528,12 @@ fun NearbyExchangePanel(
         val peerGlowColor = scheme.accent.copy(alpha = 0.24f)
         peerLayouts.forEach { (peer, posPx, _) ->
             val isSelected = peer.id == selectedPeerId
-            val displayName = peer.effectiveDisplayName(isRu)
+            val savedContact = remember(peer.previewPkHex) {
+                peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
+                    com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(pk)
+                }
+            }
+            val displayName = savedContact?.name?.takeIf { it.isNotBlank() } ?: peer.effectiveDisplayName(isRu)
             val distLabel = estimateDistanceLabel(peer, isRu)
             Column(
                 modifier = Modifier
@@ -499,7 +577,7 @@ fun NearbyExchangePanel(
                         ),
                     contentAlignment = Alignment.Center
                 ) {
-                    val peerAv = peer.previewAvatarSpec
+                    val peerAv = peer.previewAvatarSpec?.takeIf { it.isNotBlank() } ?: savedContact?.avatarUri
                     if (!peerAv.isNullOrBlank()) {
                         AnonPeerAvatarContent(
                             title = displayName,

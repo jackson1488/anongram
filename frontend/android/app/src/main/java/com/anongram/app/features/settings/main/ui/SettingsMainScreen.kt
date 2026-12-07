@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,6 +113,7 @@ fun SettingsMainScreen(
     val currentLanguage by LanguageSettingsStore.language.collectAsState()
     val animState by AnimationsSettingsStore.state.collectAsState()
     val hazeState = remember { HazeState() }
+    val switchScope = androidx.compose.runtime.rememberCoroutineScope()
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         com.anongram.app.features.auth.data.MultiAccountStore.ensureInitialized(context)
@@ -216,7 +218,22 @@ fun SettingsMainScreen(
                 accounts = connectedAccounts,
                 onAccountClick = { item ->
                     if (!item.isCurrent) {
-                        com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(context, item.id)
+                        val appCtx = context.applicationContext
+                        switchScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val ok = com.anongram.app.features.auth.data.MultiAccountStore.switchAccount(appCtx, item.id)
+                            if (!ok) {
+                                // Зависший/отозванный аккаунт без валидного слота или БД -> очищаем из списка и диска
+                                com.anongram.app.features.auth.data.MultiAccountStore.purgeInactiveAccount(appCtx, item.id)
+                                com.anongram.app.features.auth.data.wipe.AccountWipeManager
+                                    .shredSingleAccountArtifacts(appCtx, item.id, item.id)
+                                val msg = if (currentLanguage == AppLanguage.RU) {
+                                    "Сеанс аккаунта завершён, локальные данные очищены"
+                                } else {
+                                    "Account session ended, local data wiped"
+                                }
+                                com.anongram.app.core.ui.AnonToastController.show(msg)
+                            }
+                        }
                     } else {
                         onNavigate(SettingsRoute.Account)
                     }
@@ -454,17 +471,65 @@ fun SettingsMainScreen(
             Spacer(modifier = Modifier.height(16.dp))
         }
 
-        // 3. Выпадающее меню «Выход» (Макет 2)
+        // 3. Выпадающее меню «Выход» (Макет 2) с чистым подтверждением
+        var showQuickLogoutDialog by remember { mutableStateOf(false) }
         SettingsOverflowMenu(
             expanded = overflowExpanded,
             onLogoutClick = {
                 overflowExpanded = false
-                onLogout()
+                showQuickLogoutDialog = true
             },
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .safeStatusBarPadding()
                 .padding(top = 46.dp, end = 16.dp)
         )
+
+        if (showQuickLogoutDialog) {
+            val isRu = currentLanguage == AppLanguage.RU
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showQuickLogoutDialog = false },
+                containerColor = scheme.card,
+                shape = RoundedCornerShape(24.dp),
+                title = {
+                    Text(
+                        text = if (isRu) "Выйти из аккаунта?" else "Log out of account?",
+                        color = scheme.textPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        text = if (isRu) {
+                            "Текущая сессия будет завершена, а локальная зашифрованная база данных этого аккаунта удалена с устройства."
+                        } else {
+                            "This session will be terminated and the local encrypted database for this account will be wiped from the device."
+                        },
+                        color = scheme.textSecondary,
+                        fontSize = 13.5.sp
+                    )
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            showQuickLogoutDialog = false
+                            onLogout()
+                        },
+                        shape = RoundedCornerShape(22.dp),
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = com.anongram.app.core.theme.CrimsonKillSwitch,
+                            contentColor = scheme.onAccent
+                        )
+                    ) {
+                        Text(if (isRu) "Выйти" else "Log out", fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { showQuickLogoutDialog = false }) {
+                        Text(if (isRu) "Отмена" else "Cancel", color = scheme.textPrimary)
+                    }
+                }
+            )
+        }
     }
 }

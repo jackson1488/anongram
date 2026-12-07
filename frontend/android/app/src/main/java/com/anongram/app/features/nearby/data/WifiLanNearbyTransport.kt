@@ -8,6 +8,9 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import com.anongram.app.features.nearby.domain.NearbyContactPacket
 import com.anongram.app.features.nearby.domain.NearbyDiscoveredPeer
+import com.anongram.app.features.nearby.domain.NearbyEphemeralEnvelope
+import com.anongram.app.features.nearby.domain.NearbyEphemeralHello
+import com.anongram.app.features.nearby.domain.NearbyEphemeralKeyPair
 import com.anongram.app.features.nearby.domain.NearbyTransportKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -49,7 +52,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class WifiLanNearbyTransport(
     context: Context,
     initialLocalPacket: NearbyContactPacket,
-    private val onIncomingPacket: (NearbyDiscoveredPeer, NearbyContactPacket) -> Unit
+    private val onIncomingPacket: (NearbyDiscoveredPeer, NearbyContactPacket) -> Unit,
+    private val onPeerLost: ((String) -> Unit)? = null
 ) {
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
@@ -59,8 +63,17 @@ class WifiLanNearbyTransport(
     @Volatile
     private var localPacket: NearbyContactPacket = initialLocalPacket
 
+    @Volatile
+    private var ephemeralKeyPair: NearbyEphemeralKeyPair = NearbyEphemeralKeyPair.generate()
+
     private val localBeacon get() = localPacket.sessionNonce.take(6).uppercase()
     private val localServiceName get() = "AG-$localBeacon"
+
+    private fun localHello(): NearbyEphemeralHello = NearbyEphemeralHello(
+        beaconCode = localBeacon,
+        sessionNonce = localPacket.sessionNonce,
+        ephemeralX25519Hex = ephemeralKeyPair.publicKeyHex
+    )
 
     fun updateLocalPacket(packet: NearbyContactPacket) {
         localPacket = packet
@@ -88,6 +101,7 @@ class WifiLanNearbyTransport(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
+        ephemeralKeyPair = NearbyEphemeralKeyPair.generate()
         runCatching {
             multicastLock = wifiManager?.createMulticastLock("anongram_nsd_lock")?.apply {
                 setReferenceCounted(false)
@@ -135,6 +149,7 @@ class WifiLanNearbyTransport(
         multicastLock = null
         peersMap.clear()
         _peers.value = emptyList()
+        ephemeralKeyPair.zeroize()
     }
 
     suspend fun connectAndExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> =
@@ -150,17 +165,33 @@ class WifiLanNearbyTransport(
                         socket.soTimeout = 5500
                         socket.connect(InetSocketAddress(host, peer.port), 2400)
                         socket.use { s ->
+                            val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                            val remoteEphHex = peer.ephemeralX25519Hex?.takeIf { it.length == 64 } ?: run {
+                                writer.write("PEEK\n")
+                                writer.flush()
+                                val helloLine = reader.readLine() ?: error("Empty hello from nearby peer")
+                                val hello = NearbyEphemeralHello.parseJsonOrNull(helloLine)
+                                    ?: error("Invalid ephemeral hello from nearby peer")
+                                hello.ephemeralX25519Hex
+                            }
                             val outPacket = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
                                 localPacket.filteredForPeer(appContext, pk)
                             } ?: localPacket
-                            val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                            writer.write(outPacket.toJsonLine())
+                            val envelope = NearbyEphemeralEnvelope.sealPacket(
+                                senderKeyPair = ephemeralKeyPair,
+                                recipientEphHex = remoteEphHex,
+                                packet = outPacket
+                            ) ?: error("Failed to seal nearby E2EE envelope")
+                            writer.write(envelope.toJsonLine())
                             writer.write("\n")
                             writer.flush()
 
-                            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
                             val line = reader.readLine() ?: error("Empty response from nearby peer")
-                            NearbyContactPacket.parseJsonOrNull(line) ?: error("Invalid contact packet")
+                            val respEnv = NearbyEphemeralEnvelope.parseJsonOrNull(line)
+                                ?: error("Invalid E2EE envelope from nearby peer")
+                            respEnv.decryptPacket(ephemeralKeyPair)
+                                ?: error("Failed to decrypt nearby E2EE contact packet")
                         }
                     }
                     if (res.isSuccess) return@runCatching res.getOrThrow()
@@ -176,37 +207,60 @@ class WifiLanNearbyTransport(
             socket.soTimeout = 5000
             socket.use { s ->
                 val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                val line = reader.readLine() ?: return
                 val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                if (line.trim() == "PEEK") {
-                    writer.write(localPacket.toPreviewCopy().toJsonLine())
+                while (true) {
+                    val line = reader.readLine() ?: return
+                    val trimmed = line.trim()
+                    if (trimmed == "PEEK" || trimmed.startsWith("PEEK:")) {
+                        writer.write(localHello().toJsonLine())
+                        writer.write("\n")
+                        val clientEphHex = trimmed.substringAfter(':', "").trim().lowercase()
+                        if (clientEphHex.length == 64) {
+                            val previewEnv = NearbyEphemeralEnvelope.sealPacket(
+                                senderKeyPair = ephemeralKeyPair,
+                                recipientEphHex = clientEphHex,
+                                packet = localPacket.toPreviewCopy()
+                            )
+                            if (previewEnv != null) {
+                                writer.write(previewEnv.toJsonLine())
+                                writer.write("\n")
+                            }
+                        }
+                        writer.flush()
+                        continue
+                    }
+                    val env = NearbyEphemeralEnvelope.parseJsonOrNull(line) ?: return
+                    val remote = env.decryptPacket(ephemeralKeyPair) ?: return
+
+                    val replyPacket = localPacket.filteredForPeer(appContext, remote.pkHex)
+                    val replyEnv = NearbyEphemeralEnvelope.sealPacket(
+                        senderKeyPair = ephemeralKeyPair,
+                        recipientEphHex = env.senderEphHex,
+                        packet = replyPacket
+                    ) ?: return
+                    writer.write(replyEnv.toJsonLine())
                     writer.write("\n")
                     writer.flush()
+
+                    val hostAddr = s.inetAddress?.hostAddress
+                    val beacon = remote.sessionNonce.take(6).uppercase()
+                    val peer = NearbyDiscoveredPeer(
+                        id = "wifi_$beacon",
+                        beaconCode = beacon,
+                        label = remote.displayName.ifBlank { "Wi-Fi • $beacon" },
+                        transport = NearbyTransportKind.WIFI,
+                        host = hostAddr,
+                        port = s.port,
+                        previewName = remote.displayName.takeIf { it.isNotBlank() },
+                        previewHandle = remote.handle,
+                        previewAvatarSpec = remote.avatarSpec,
+                        previewBio = remote.bio,
+                        previewPkHex = remote.pkHex,
+                        ephemeralX25519Hex = env.senderEphHex
+                    )
+                    onIncomingPacket(peer, remote)
                     return
                 }
-                val remote = NearbyContactPacket.parseJsonOrNull(line) ?: return
-
-                val replyPacket = localPacket.filteredForPeer(appContext, remote.pkHex)
-                writer.write(replyPacket.toJsonLine())
-                writer.write("\n")
-                writer.flush()
-
-                val hostAddr = s.inetAddress?.hostAddress
-                val beacon = remote.sessionNonce.take(6).uppercase()
-                val peer = NearbyDiscoveredPeer(
-                    id = "wifi_$beacon",
-                    beaconCode = beacon,
-                    label = remote.displayName.ifBlank { "Wi-Fi • $beacon" },
-                    transport = NearbyTransportKind.WIFI,
-                    host = hostAddr,
-                    port = s.port,
-                    previewName = remote.displayName.takeIf { it.isNotBlank() },
-                    previewHandle = remote.handle,
-                    previewAvatarSpec = remote.avatarSpec,
-                    previewBio = remote.bio,
-                    previewPkHex = remote.pkHex
-                )
-                onIncomingPacket(peer, remote)
             }
         }
     }
@@ -215,27 +269,39 @@ class WifiLanNearbyTransport(
         val host = peer.host ?: return
         if (peer.port <= 0) return
         scope.launch {
-            val preview = runCatching {
-                val socket = Socket()
-                socket.soTimeout = 2500
-                socket.connect(InetSocketAddress(host, peer.port), 2200)
-                socket.use { s ->
-                    val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
-                    writer.write("PEEK\n")
-                    writer.flush()
-                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-                    val line = reader.readLine() ?: return@runCatching null
-                    NearbyContactPacket.parseJsonOrNull(line)
-                }
-            }.getOrNull() ?: return@launch
-
+            val delays = longArrayOf(0L, 500L, 1_200L)
+            var result: Pair<NearbyEphemeralHello, NearbyContactPacket?>? = null
+            for (waitMs in delays) {
+                if (!started.get()) return@launch
+                if (waitMs > 0L) delay(waitMs)
+                result = runCatching {
+                    val socket = Socket()
+                    socket.soTimeout = 2500
+                    socket.connect(InetSocketAddress(host, peer.port), 2200)
+                    socket.use { s ->
+                        val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8))
+                        writer.write("PEEK:${ephemeralKeyPair.publicKeyHex}\n")
+                        writer.flush()
+                        val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                        val helloLine = reader.readLine() ?: return@runCatching null
+                        val hello = NearbyEphemeralHello.parseJsonOrNull(helloLine) ?: return@runCatching null
+                        val envLine = reader.readLine()
+                        val previewPkt = envLine?.let { NearbyEphemeralEnvelope.parseJsonOrNull(it) }
+                            ?.decryptPacket(ephemeralKeyPair)
+                        hello to previewPkt
+                    }
+                }.getOrNull()
+                if (result != null) break
+            }
+            val (hello, pkt) = result ?: return@launch
             peersMap[peer.id]?.let { current ->
                 peersMap[peer.id] = current.copy(
-                    label = preview.displayName.ifBlank { current.label },
-                    previewName = preview.displayName.takeIf { it.isNotBlank() },
-                    previewHandle = preview.handle,
-                    previewAvatarSpec = preview.avatarSpec,
-                    previewPkHex = preview.pkHex
+                    label = pkt?.displayName?.ifBlank { current.label } ?: current.label,
+                    previewName = pkt?.displayName?.takeIf { it.isNotBlank() } ?: current.previewName,
+                    previewHandle = pkt?.handle ?: current.previewHandle,
+                    previewAvatarSpec = pkt?.avatarSpec ?: current.previewAvatarSpec,
+                    previewPkHex = pkt?.pkHex ?: current.previewPkHex,
+                    ephemeralX25519Hex = hello.ephemeralX25519Hex
                 )
                 _peers.value = peersMap.values.toList()
             }
@@ -279,6 +345,7 @@ class WifiLanNearbyTransport(
                 if (peersMap.remove("wifi_$beacon") != null) {
                     _peers.value = peersMap.values.toList()
                 }
+                onPeerLost?.invoke(beacon)
             }
 
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -352,7 +419,7 @@ class WifiLanNearbyTransport(
         }
         peersMap[id] = peer
         _peers.value = peersMap.values.toList()
-        if (existing == null || existing.previewPkHex == null) {
+        if (existing == null || existing.ephemeralX25519Hex == null) {
             peekPeerPreview(peer)
         }
     }

@@ -123,12 +123,35 @@ fun UniversalQrResultHost(
         }
 
         val contactTarget = resolvedTarget as? ResolvedQrTarget.ContactProfile
+        val myIdentity = remember(context) {
+            com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
+        }
+        val myPublicId = myIdentity?.publicId?.removePrefix("0x")?.trim()?.lowercase().orEmpty()
+        val myMasterVk = (myIdentity?.masterVkHex?.takeIf { it.isNotBlank() } ?: myPublicId)
+            .removePrefix("0x").trim().lowercase()
+        val isOwnContact = contactTarget != null && (
+            contactTarget.profile.publicIdHex.removePrefix("0x").trim().lowercase().let { pid ->
+                pid.isNotBlank() && (pid == myPublicId || pid == myMasterVk)
+            } ||
+                contactTarget.profile.masterVkHex.removePrefix("0x").trim().lowercase().let { vk ->
+                    vk.isNotBlank() && (vk == myMasterVk || vk == myPublicId)
+                }
+            )
+        androidx.compose.runtime.LaunchedEffect(contactTarget, isOwnContact) {
+            if (contactTarget != null && isOwnContact) {
+                val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value == com.anongram.app.core.i18n.AppLanguage.RU
+                com.anongram.app.core.ui.AnonToastController.show(
+                    if (isRu) "Нельзя сканировать собственный QR-код" else "Cannot scan your own QR code"
+                )
+                onDismissTarget()
+            }
+        }
         AnimatedVisibility(
-            visible = contactTarget != null,
+            visible = contactTarget != null && !isOwnContact,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut()
         ) {
-            if (contactTarget != null) {
+            if (contactTarget != null && !isOwnContact) {
                 QrContactPreviewSheet(
                     profile = contactTarget.profile,
                     onAddToContacts = onAddContact,
@@ -215,10 +238,137 @@ fun UniversalQrResultHost(
                     onReject = {
                         scope.launch {
                             DeviceLinkCoordinator.rejectQrLink(context, sess.parsed.sessionId)
+                            com.anongram.app.features.transfer.offline.data.OfflineIssuedDevicesStore
+                                .recordRevokedSession(
+                                    context = context,
+                                    deviceIdHex = sess.parsed.sessionId.take(32),
+                                    deviceName = sess.deviceName,
+                                    platform = sess.platform.ifBlank { "android" },
+                                    appVersion = sess.appVersion,
+                                    startedAtSec = System.currentTimeMillis() / 1000L,
+                                    endedAtSec = System.currentTimeMillis() / 1000L,
+                                    linkMethod = "qr",
+                                    revokeReason = "cancelled_by_master"
+                                )
                             pinVerifiedForSessionId = null
                             onDismissTarget()
                             com.anongram.app.core.ui.AnonToastController.show(strings.linkRejectedToast)
                         }
+                    }
+                )
+            }
+        }
+
+        val isRestricted = resolvedTarget is ResolvedQrTarget.DeviceLinkingRestricted
+        AnimatedVisibility(
+            visible = isRestricted,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            if (isRestricted) {
+                com.anongram.app.features.settings.devices.ui.components.DeviceLinkingRestrictedSheet(
+                    onDismiss = onDismissTarget
+                )
+            }
+        }
+
+        val offlineTarget = resolvedTarget as? ResolvedQrTarget.OfflineDeviceLink
+        var senderOfflinePermsGranted by remember(offlineTarget?.target?.fingerprintHex) {
+            mutableStateOf(
+                com.anongram.app.features.transfer.offline.ui.hasOfflineTransferPermissions(context)
+            )
+        }
+        val offlineNeedsPin = offlineTarget != null &&
+            PasscodeStore.isPasscodeEnabled(context) &&
+            PasscodeStore.isQrPinCheckEnabled(context) &&
+            pinVerifiedForSessionId != offlineTarget.target.fingerprintHex
+
+        AnimatedVisibility(
+            visible = offlineTarget != null && offlineNeedsPin,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.zIndex(90f)
+        ) {
+            if (offlineTarget != null) {
+                PasscodeLockOverlay(
+                    mode = PasscodeScreenMode.UNLOCK,
+                    subtitleOverride = strings.qrPinPromptTitle,
+                    allowBack = true,
+                    onSuccess = {
+                        pinVerifiedForSessionId = offlineTarget.target.fingerprintHex
+                    },
+                    onBack = onDismissTarget
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = offlineTarget != null && !offlineNeedsPin && !senderOfflinePermsGranted,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            if (offlineTarget != null) {
+                com.anongram.app.features.transfer.offline.ui.OfflineTransferPermissionSheet(
+                    onGranted = { senderOfflinePermsGranted = true },
+                    onDismiss = {
+                        pinVerifiedForSessionId = null
+                        onDismissTarget()
+                    }
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = offlineTarget != null && !offlineNeedsPin && senderOfflinePermsGranted,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            if (offlineTarget != null) {
+                val isMasterNow = remember(context) {
+                    com.anongram.app.features.auth.data.crypto.KeystoreVault(context).isMasterDevice()
+                }
+                com.anongram.app.features.transfer.offline.ui.OfflineDeviceConfirmSheet(
+                    target = offlineTarget.target,
+                    isMasterDevice = isMasterNow,
+                    isBusy = isLinkingBusy,
+                    onApprove = { includeChats, allowManage ->
+                        isLinkingBusy = true
+                        scope.launch {
+                            com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator.resetSenderProgress()
+                            val res = com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator
+                                .sendAccountOfflineToPeer(
+                                    context = context,
+                                    target = offlineTarget.target,
+                                    includeChatsHistory = includeChats,
+                                    allowManageDevices = allowManage
+                                )
+                            isLinkingBusy = false
+                            res.fold(
+                                onSuccess = {
+                                    pinVerifiedForSessionId = null
+                                    onDismissTarget()
+                                    com.anongram.app.core.ui.AnonToastController.show(strings.linkSuccessToast)
+                                    onDeviceLinkedSuccess()
+                                },
+                                onFailure = { err ->
+                                    if (err.message == "device_linking_restricted") {
+                                        onDismissTarget()
+                                    } else {
+                                        com.anongram.app.core.ui.AnonToastController.show(
+                                            err.localizedMessage ?: "Offline transfer failed",
+                                            isLong = true
+                                        )
+                                    }
+                                }
+                            )
+                        }
+                    },
+                    onDismiss = {
+                        pinVerifiedForSessionId = null
+                        onDismissTarget()
                     }
                 )
             }

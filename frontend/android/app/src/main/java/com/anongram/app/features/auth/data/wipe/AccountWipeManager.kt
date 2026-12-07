@@ -1,6 +1,8 @@
 package com.anongram.app.features.auth.data.wipe
 
 import android.content.Context
+import android.os.SystemClock
+import android.provider.Settings
 import com.anongram.app.core.crypto.NativeCryptoBridge
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.KeystoreDbKeyProvider
@@ -22,6 +24,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.KeyStore
@@ -83,30 +86,269 @@ object AccountWipeManager {
     @Volatile
     var onVolatileLockHook: (() -> Unit)? = null
 
-    fun start24hBurnCooldown(context: Context, publicId: String): Long {
-        val appCtx = context.applicationContext
-        val pid = publicId.trim().lowercase()
-        val unlockAtMs = System.currentTimeMillis() + NON_MASTER_BURN_COOLDOWN_MS
-        val enc = KeystoreVault(appCtx).encryptAuxString(unlockAtMs.toString())
-        appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
-            .edit().putString("burn_at_$pid", enc).commit()
-        return unlockAtMs
+    private const val CLOCK_JUMP_TOLERANCE_MS = 120_000L
+    private const val REBOOT_CLOCK_JUMP_TOLERANCE_MS = 300_000L
+
+    data class NonMasterBurnCooldownStatus(
+        val unlockAtMs: Long,
+        val remainingMs: Long,
+        val isReady: Boolean,
+        val tamperDetected: Boolean,
+        val requiresServerTimeCheck: Boolean = false
+    )
+
+    private data class NonMasterBurnRecord(
+        val startWallMs: Long,
+        val startElapsedMs: Long,
+        val startBootCount: Int,
+        val accumulatedElapsedMs: Long,
+        val lastObservedWallMs: Long,
+        val lastObservedElapsedMs: Long,
+        val serverStartUnixMs: Long?,
+        val serverUnlockUnixMs: Long?,
+        val tamperDetected: Boolean = false
+    )
+
+    private fun getBootCount(context: Context): Int = runCatching {
+        Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
+
+    private fun loadBurnRecord(appCtx: Context, pid: String): NonMasterBurnRecord? {
+        val prefs = appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
+        val enc = prefs.getString("burn_record_$pid", null)
+        if (enc != null) {
+            val raw = KeystoreVault(appCtx).decryptAuxString(enc) ?: return null
+            return runCatching {
+                val obj = JSONObject(raw)
+                val serverStart = obj.optLong("serverStartUnixMs", -1L).takeIf { it > 0L }
+                val serverUnlock = obj.optLong("serverUnlockUnixMs", -1L).takeIf { it > 0L }
+                NonMasterBurnRecord(
+                    startWallMs = obj.getLong("startWallMs"),
+                    startElapsedMs = obj.getLong("startElapsedMs"),
+                    startBootCount = obj.getInt("startBootCount"),
+                    accumulatedElapsedMs = obj.optLong("accumulatedElapsedMs", 0L).coerceAtLeast(0L),
+                    lastObservedWallMs = obj.optLong("lastObservedWallMs", obj.getLong("startWallMs")),
+                    lastObservedElapsedMs = obj.optLong("lastObservedElapsedMs", obj.getLong("startElapsedMs")),
+                    serverStartUnixMs = serverStart,
+                    serverUnlockUnixMs = serverUnlock,
+                    tamperDetected = obj.optBoolean("tamperDetected", false)
+                )
+            }.getOrNull()
+        }
+        // Миграция устаревшей записи burn_at_<pid>: при наличии старой записи пересоздаём защищённый таймер с текущим elapsed
+        val legacyEnc = prefs.getString("burn_at_$pid", null) ?: return null
+        val legacyUnlock = KeystoreVault(appCtx).decryptAuxString(legacyEnc)?.toLongOrNull() ?: return null
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val remaining = (legacyUnlock - nowWall).coerceIn(0L, NON_MASTER_BURN_COOLDOWN_MS)
+        val elapsedAlready = (NON_MASTER_BURN_COOLDOWN_MS - remaining).coerceAtLeast(0L)
+        val migrated = NonMasterBurnRecord(
+            startWallMs = nowWall,
+            startElapsedMs = nowElapsed,
+            startBootCount = getBootCount(appCtx),
+            accumulatedElapsedMs = elapsedAlready,
+            lastObservedWallMs = nowWall,
+            lastObservedElapsedMs = nowElapsed,
+            serverStartUnixMs = null,
+            serverUnlockUnixMs = null,
+            tamperDetected = false
+        )
+        saveBurnRecord(appCtx, pid, migrated)
+        prefs.edit().remove("burn_at_$pid").commit()
+        return migrated
     }
 
-    fun get24hBurnUnlockAtMs(context: Context, publicId: String): Long? {
+    private fun saveBurnRecord(appCtx: Context, pid: String, record: NonMasterBurnRecord) {
+        val obj = JSONObject().apply {
+            put("startWallMs", record.startWallMs)
+            put("startElapsedMs", record.startElapsedMs)
+            put("startBootCount", record.startBootCount)
+            put("accumulatedElapsedMs", record.accumulatedElapsedMs)
+            put("lastObservedWallMs", record.lastObservedWallMs)
+            put("lastObservedElapsedMs", record.lastObservedElapsedMs)
+            if (record.serverStartUnixMs != null) put("serverStartUnixMs", record.serverStartUnixMs)
+            if (record.serverUnlockUnixMs != null) put("serverUnlockUnixMs", record.serverUnlockUnixMs)
+            put("tamperDetected", record.tamperDetected)
+        }
+        val enc = KeystoreVault(appCtx).encryptAuxString(obj.toString())
+        appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
+            .edit().putString("burn_record_$pid", enc).commit()
+    }
+
+    fun ensureNonMasterLoginCooldownStarted(context: Context, publicId: String) {
         val appCtx = context.applicationContext
         val pid = publicId.trim().lowercase()
-        val enc = appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
-            .getString("burn_at_$pid", null) ?: return null
-        val raw = KeystoreVault(appCtx).decryptAuxString(enc) ?: return null
-        return raw.toLongOrNull()
+        if (pid.isBlank() || pid == "default") return
+        if (loadBurnRecord(appCtx, pid) != null) return
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val record = NonMasterBurnRecord(
+            startWallMs = nowWall,
+            startElapsedMs = nowElapsed,
+            startBootCount = getBootCount(appCtx),
+            accumulatedElapsedMs = 0L,
+            lastObservedWallMs = nowWall,
+            lastObservedElapsedMs = nowElapsed,
+            serverStartUnixMs = null,
+            serverUnlockUnixMs = null,
+            tamperDetected = false
+        )
+        saveBurnRecord(appCtx, pid, record)
     }
+
+    suspend fun start24hBurnCooldown(context: Context, publicId: String): NonMasterBurnCooldownStatus =
+        withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
+            val pid = publicId.trim().lowercase()
+            val nowWall = System.currentTimeMillis()
+            val nowElapsed = SystemClock.elapsedRealtime()
+            val bootCount = getBootCount(appCtx)
+            val serverNowMs = AuthRemoteApi.fetchServerTimeMs(appCtx, pid)
+            val record = NonMasterBurnRecord(
+                startWallMs = nowWall,
+                startElapsedMs = nowElapsed,
+                startBootCount = bootCount,
+                accumulatedElapsedMs = 0L,
+                lastObservedWallMs = nowWall,
+                lastObservedElapsedMs = nowElapsed,
+                serverStartUnixMs = serverNowMs,
+                serverUnlockUnixMs = serverNowMs?.plus(NON_MASTER_BURN_COOLDOWN_MS),
+                tamperDetected = false
+            )
+            saveBurnRecord(appCtx, pid, record)
+            NonMasterBurnCooldownStatus(
+                unlockAtMs = nowWall + NON_MASTER_BURN_COOLDOWN_MS,
+                remainingMs = NON_MASTER_BURN_COOLDOWN_MS,
+                isReady = false,
+                tamperDetected = false,
+                requiresServerTimeCheck = false
+            )
+        }
+
+    fun get24hBurnCooldownStatus(
+        context: Context,
+        publicId: String,
+        serverNowMs: Long? = null
+    ): NonMasterBurnCooldownStatus? {
+        val appCtx = context.applicationContext
+        val pid = publicId.trim().lowercase()
+        val record = loadBurnRecord(appCtx, pid) ?: return null
+        val nowWall = System.currentTimeMillis()
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val currentBootCount = getBootCount(appCtx)
+        val sameBoot = currentBootCount != -1 && currentBootCount == record.startBootCount
+
+        // Вычисляем доверенное монотонное время с учётом возможной перезагрузки
+        val currentBootElapsed = if (sameBoot) {
+            (nowElapsed - record.startElapsedMs).coerceAtLeast(0L)
+        } else {
+            nowElapsed.coerceAtLeast(0L)
+        }
+        val prevBootElapsed = if (sameBoot) {
+            record.accumulatedElapsedMs
+        } else {
+            record.accumulatedElapsedMs + (record.lastObservedElapsedMs - record.startElapsedMs).coerceAtLeast(0L)
+        }
+        val totalMonotonicElapsed = prevBootElapsed + currentBootElapsed
+
+        // Детекция подмены системной даты/времени (прыжок вперёд или откат назад)
+        var tamper = record.tamperDetected
+        if (sameBoot) {
+            val monotonicSinceLast = (nowElapsed - record.lastObservedElapsedMs).coerceAtLeast(0L)
+            val wallSinceLast = nowWall - record.lastObservedWallMs
+            if (wallSinceLast > monotonicSinceLast + CLOCK_JUMP_TOLERANCE_MS ||
+                wallSinceLast < -CLOCK_JUMP_TOLERANCE_MS
+            ) {
+                tamper = true
+            }
+        } else {
+            val wallSinceLast = nowWall - record.lastObservedWallMs
+            if (wallSinceLast > nowElapsed + REBOOT_CLOCK_JUMP_TOLERANCE_MS ||
+                wallSinceLast < -CLOCK_JUMP_TOLERANCE_MS
+            ) {
+                tamper = true
+            }
+        }
+
+        if (serverNowMs != null) {
+            val serverStart = record.serverStartUnixMs ?: (serverNowMs - totalMonotonicElapsed)
+            val serverUnlock = record.serverUnlockUnixMs ?: (serverStart + NON_MASTER_BURN_COOLDOWN_MS)
+            val remainingMs = (serverUnlock - serverNowMs).coerceAtLeast(0L)
+            val isReady = remainingMs <= 0L
+            if (!isReady && (nowWall - record.startWallMs) >= NON_MASTER_BURN_COOLDOWN_MS) {
+                tamper = true
+            }
+            val updated = record.copy(
+                startBootCount = currentBootCount,
+                startElapsedMs = if (sameBoot) record.startElapsedMs else 0L,
+                accumulatedElapsedMs = prevBootElapsed,
+                lastObservedWallMs = nowWall,
+                lastObservedElapsedMs = nowElapsed,
+                serverStartUnixMs = serverStart,
+                serverUnlockUnixMs = serverUnlock,
+                tamperDetected = tamper
+            )
+            if (updated != record) {
+                saveBurnRecord(appCtx, pid, updated)
+            }
+            return NonMasterBurnCooldownStatus(
+                unlockAtMs = nowWall + remainingMs,
+                remainingMs = remainingMs,
+                isReady = isReady,
+                tamperDetected = tamper,
+                requiresServerTimeCheck = false
+            )
+        }
+
+        // Оффлайн-режим: полагаемся строго на монотонное время и счётчик загрузок
+        val remainingMs = (NON_MASTER_BURN_COOLDOWN_MS - totalMonotonicElapsed).coerceAtLeast(0L)
+        val isReady = remainingMs <= 0L
+        val requiresServerCheck = !sameBoot && !isReady
+        val shouldPersist = !sameBoot ||
+            tamper != record.tamperDetected ||
+            kotlin.math.abs(nowElapsed - record.lastObservedElapsedMs) >= 15_000L
+        if (shouldPersist) {
+            val updated = record.copy(
+                startBootCount = currentBootCount,
+                startElapsedMs = if (sameBoot) record.startElapsedMs else 0L,
+                accumulatedElapsedMs = prevBootElapsed,
+                lastObservedWallMs = nowWall,
+                lastObservedElapsedMs = nowElapsed,
+                tamperDetected = tamper
+            )
+            saveBurnRecord(appCtx, pid, updated)
+        }
+        return NonMasterBurnCooldownStatus(
+            unlockAtMs = nowWall + remainingMs,
+            remainingMs = remainingMs,
+            isReady = isReady,
+            tamperDetected = tamper,
+            requiresServerTimeCheck = requiresServerCheck
+        )
+    }
+
+    suspend fun refresh24hBurnCooldownStatus(
+        context: Context,
+        publicId: String
+    ): NonMasterBurnCooldownStatus? = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val pid = publicId.trim().lowercase()
+        if (loadBurnRecord(appCtx, pid) == null) return@withContext null
+        val serverNowMs = AuthRemoteApi.fetchServerTimeMs(appCtx, pid)
+        get24hBurnCooldownStatus(appCtx, pid, serverNowMs)
+    }
+
+    fun get24hBurnUnlockAtMs(context: Context, publicId: String): Long? =
+        get24hBurnCooldownStatus(context, publicId)?.unlockAtMs
 
     fun clear24hBurnCooldown(context: Context, publicId: String) {
         val appCtx = context.applicationContext
         val pid = publicId.trim().lowercase()
         appCtx.getSharedPreferences(NON_MASTER_BURN_PREFS, Context.MODE_PRIVATE)
-            .edit().remove("burn_at_$pid").commit()
+            .edit()
+            .remove("burn_record_$pid")
+            .remove("burn_at_$pid")
+            .commit()
     }
 
     /**
@@ -475,12 +717,22 @@ object AccountWipeManager {
 
     private fun finalizeBurnLocally(appCtx: Context, publicId: String) {
         val currentScope = AnonGramEncryptedDb.normalizeScope(publicId)
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.stop()
+        AnonGramEncryptedDb.lock()
         PendingRegistrationSyncManager.clearPending(appCtx, publicId)
         PendingOutboxStore.clearForAccount(appCtx, currentScope)
         clear24hBurnCooldown(appCtx, publicId)
 
-        val nextId = MultiAccountStore.removeAccountAndGetNext(appCtx, currentScope, publicId)
-        if (nextId != null && MultiAccountStore.switchAccount(appCtx, nextId)) {
+        var switched = false
+        var candidateId = MultiAccountStore.removeAccountAndGetNext(appCtx, currentScope, publicId)
+        while (candidateId != null) {
+            if (MultiAccountStore.switchAccount(appCtx, candidateId, saveCurrentSnapshot = false)) {
+                switched = true
+                break
+            }
+            candidateId = MultiAccountStore.removeAccountAndGetNext(appCtx, candidateId)
+        }
+        if (switched) {
             shredSingleAccountArtifacts(appCtx, currentScope, publicId)
         } else {
             MultiAccountStore.clearAll(appCtx)

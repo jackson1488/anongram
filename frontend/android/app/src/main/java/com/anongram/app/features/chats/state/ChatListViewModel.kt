@@ -135,6 +135,14 @@ class ChatListViewModel(private val repository: ChatListRepository) : ViewModel(
         }
     }
 
+    fun deleteSessions(ids: Collection<String>, forEveryone: Boolean = false) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            publish(repository.deleteSessions(ids, forEveryone))
+            _uiState.update { it.copy(deleteDialogFor = null, selectedIds = it.selectedIds - ids.toSet()) }
+        }
+    }
+
     fun dismissDeleteDialog() {
         _uiState.update { it.copy(deleteDialogFor = null) }
     }

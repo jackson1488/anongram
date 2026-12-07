@@ -325,7 +325,11 @@ internal fun UserProfileHeroHeader(
         remotePeer.handle.isNotBlank() -> remotePeer.handle.removePrefix("@")
         else -> session.title
     }
-    val liveOnline = if (isPeerDeleted) false else if (remotePeer.hasServerPresence) {
+    val devState by com.anongram.app.features.settings.dev.data.DevModeStore.state.collectAsState()
+    val deviceNetOnline by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.deviceNetworkOnlineFlow.collectAsState()
+    val wsHealthy by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.wsHealthyFlow.collectAsState()
+    val isLocalOnline = (!devState.enabled || devState.networkEnabled) && deviceNetOnline && wsHealthy
+    val liveOnline = if (isPeerDeleted || !isLocalOnline) false else if (remotePeer.hasServerPresence) {
         !remotePeer.peerHidesLastSeen && remotePeer.isOnline
     } else session.isOnline
     val initials = (session.avatarMonogram ?: liveTitle.take(2)).uppercase()
@@ -337,7 +341,8 @@ internal fun UserProfileHeroHeader(
         snapshot = peerStates,
         fallbackFingerprint = session.fingerprint,
         isRu = isRu,
-        isDeleted = isPeerDeleted
+        isDeleted = isPeerDeleted,
+        isLocalOnline = isLocalOnline
     )
     val avatarResIds = if (isPeerDeleted) emptyList() else session.avatarResIds
     val primaryAvatar = if (isPeerDeleted) null else (avatarResIds.firstOrNull() ?: session.avatarResId)

@@ -19,6 +19,8 @@ pub use crate::state::AppState;
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(auth_accounts::health))
+        .route("/.well-known/assetlinks.json", get(auth_accounts::android_assetlinks))
+        .route("/q/:kind", get(auth_accounts::qr_deep_link_trampoline))
         .route("/ws", get(ws::ws_handler))
         // Auth, identity directory, handles & passports
         .route("/api/v1/auth/challenge", get(auth_accounts::get_auth_challenge))
@@ -42,6 +44,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/account/:publicId/key-proof", get(auth_accounts::get_key_proof))
         .route("/api/v1/account/inactivity-ttl", post(auth_accounts::set_inactivity_ttl))
         .route("/api/v1/account/appearance", post(auth_accounts::set_account_appearance))
+        .route("/api/v1/account/profile", post(auth_accounts::update_account_profile))
+        .route("/api/v1/relay/send", post(auth_accounts::relay_send_http))
+        .route("/api/v1/relay/pull", post(auth_accounts::relay_pull_http))
+        .route("/api/v1/devices/permissions", post(auth_accounts::set_device_permissions))
+        .route(
+            "/api/v1/devices/activate-offline-cert",
+            post(device_link::activate_offline_cert),
+        )
         // Ephemeral E2EE media relay
         .route(
             "/api/v1/media/upload",
@@ -95,6 +105,7 @@ pub fn build_router(state: AppState) -> Router {
             post(device_link::update_device_capabilities),
         )
         .route("/api/v1/device/revoke", post(device_link::revoke_device))
+        .route("/api/v1/device/self-logout", post(device_link::device_self_logout))
         .route(
             "/api/v1/device/revoke-others",
             post(device_link::revoke_other_devices),
@@ -107,8 +118,52 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Automatically revokes linked devices whose custom per-device `session_expires_at` timer elapsed
+/// and immediately pushes `device_revoked` over WebSocket.
+pub async fn revoke_expired_device_timers(state: &AppState) -> usize {
+    let now = now_unix();
+    let expired: Vec<(String, String)> = state
+        .db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT public_id, device_id
+                 FROM devices
+                 WHERE revoked = 0 AND LOWER(role) != 'master' AND session_expires_at > 0 AND session_expires_at <= ?1",
+            )?;
+            let rows = stmt
+                .query_map(rusqlite::params![now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for (pub_id, dev_id) in &rows {
+                let _ = conn.execute(
+                    "UPDATE devices SET revoked = 1, revoked_at = ?3, session_expires_at = 0
+                     WHERE public_id = ?1 AND device_id = ?2",
+                    rusqlite::params![pub_id, dev_id, now],
+                );
+                let _ = conn.execute(
+                    "DELETE FROM offline_envelopes WHERE recipient_id = ?1 AND target_device_id = ?2",
+                    rusqlite::params![pub_id, dev_id],
+                );
+            }
+            Ok(rows)
+        })
+        .unwrap_or_default();
+
+    for (pub_id, dev_id) in &expired {
+        let notice = serde_json::json!({
+            "type": "device_revoked",
+            "publicId": pub_id,
+            "deviceId": dev_id,
+            "reason": "session_timer_expired"
+        })
+        .to_string();
+        state.ws_hub.send_to_device(pub_id, dev_id, &notice);
+    }
+    expired.len()
+}
+
 /// Cleans up expired challenges, expired transfer `.bin` files, and expired offline envelopes.
 pub async fn run_cleanup_once(state: &AppState) {
+    let _ = revoke_expired_device_timers(state).await;
     let now = now_unix();
     if let Ok((challenges, paths, envelopes)) = state.db.cleanup_expired(now) {
         for p in paths {

@@ -27,4 +27,16 @@ object ChatsMenuStringsEn : ChatsMenuI18nStrings {
     override val addAccount: String = "Add Account"
     override val addContact: String = "Add Contact"
     override val cancel: String = "Cancel"
+    override val clearHistoryTitle: String = "Clear history?"
+    override val clearHistorySingle: (String) -> String = { title -> "Chat history with \"$title\" will be cleared." }
+    override val clearHistoryMultiple: (Int) -> String = { count -> "History of $count chats will be cleared." }
+    override val alsoClearForPeer: String = "Also clear for the other person"
+    override val clearAction: String = "Clear"
+    override val deleteChatsTitle: String = "Delete chats?"
+    override val leaveGroupDesc: String = "You will leave this chat. History will remain for members."
+    override val burnOtpDesc: String = "Unused pad pages will be permanently burned."
+    override val deleteDirectDesc: String = "This chat will only be deleted for you."
+    override val selectedChatsCount: (Int) -> String = { count -> "Selected chats: $count" }
+    override val burnAction: String = "Burn"
+    override val alsoDeleteForPeer: String = "Also delete for the other person"
 }

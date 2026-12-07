@@ -315,7 +315,8 @@ object PeerPresenceStore {
         fallbackFingerprint: String = "",
         isRu: Boolean = true,
         isDeleted: Boolean = false,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        isLocalOnline: Boolean = true
     ): String {
         val remote = getPeerState(rawPeerId, fallbackFingerprint, snapshot)
         val effectiveDeleted = isDeleted ||
@@ -339,6 +340,10 @@ object PeerPresenceStore {
 
         if (!allowByMyPolicy || remote.peerHidesLastSeen) {
             return recentlyLabel
+        }
+
+        if (!isLocalOnline) {
+            return if (isRu) "ожидание сети" else "waiting for network"
         }
 
         val effectiveOnline = if (remote.hasServerPresence) remote.isOnline else isOnlineFallback

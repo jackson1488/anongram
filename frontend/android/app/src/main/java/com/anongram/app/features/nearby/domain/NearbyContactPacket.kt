@@ -1,6 +1,7 @@
 package com.anongram.app.features.nearby.domain
 
 import android.content.Context
+import android.util.Base64
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
@@ -16,11 +17,17 @@ import com.anongram.app.features.settings.dev.data.DevModeStore
 import com.anongram.app.features.settings.privacy.data.PrivacyAudience
 import com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
 import com.anongram.app.features.settings.privacy.data.PrivacyRuleKey
+import com.anongram.app.features.transfer.Ed25519ToX25519
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 enum class NearbyTransportKind {
     BLUETOOTH,
@@ -46,7 +53,8 @@ data class NearbyDiscoveredPeer(
     val previewHandle: String? = null,
     val previewAvatarSpec: String? = null,
     val previewBio: String? = null,
-    val previewPkHex: String? = null
+    val previewPkHex: String? = null,
+    val ephemeralX25519Hex: String? = null
 ) {
     fun effectiveDisplayName(isRu: Boolean): String {
         val raw = previewName?.trim()?.takeIf {
@@ -119,10 +127,11 @@ data class NearbyContactPacket(
 
     fun toPreviewCopy(): NearbyContactPacket {
         val photoAudience = PrivacyPolicyStore.state.value.ruleOf(PrivacyRuleKey.PROFILE_PHOTOS).audience
+        val compactAvatar = avatarSpec?.takeIf { it.isNotBlank() && it.length <= 600 }
         return copy(
             bio = null,
             birthday = null,
-            avatarSpec = if (photoAudience == PrivacyAudience.EVERYBODY) avatarSpec else null,
+            avatarSpec = if (photoAudience == PrivacyAudience.EVERYBODY) compactAvatar else null,
             isPreviewOnly = true,
             sigHex = ""
         )
@@ -562,3 +571,221 @@ data class PendingNearbyVerification(
     val remotePacket: NearbyContactPacket,
     val sasCode: String
 )
+
+/**
+ * Эфемерная пара ключей X25519 для одной сессии Nearby/BLE без привязки к постоянному ключу аккаунта.
+ */
+class NearbyEphemeralKeyPair(
+    val privateScalar: ByteArray,
+    val publicKeyBytes: ByteArray
+) {
+    val publicKeyHex: String = publicKeyBytes.joinToString("") { "%02x".format(it) }
+
+    fun zeroize() {
+        privateScalar.fill(0)
+    }
+
+    companion object {
+        fun generate(): NearbyEphemeralKeyPair {
+            val sk = Ed25519ToX25519.generateEphemeralX25519PrivateKey()
+            val pk = Ed25519ToX25519.x25519PublicKeyFromPrivate(sk)
+            return NearbyEphemeralKeyPair(sk, pk)
+        }
+    }
+}
+
+/**
+ * Минимальный открытый ответ на PEEK/Discovery:
+ * передаёт ТОЛЬКО эфемерный beaconCode, sessionNonce и эфемерный публичный ключ X25519.
+ * Никакие данные профиля (имя, @handle, аватар, bio, дата рождения, publicId/masterVk) в открытом виде не передаются.
+ */
+data class NearbyEphemeralHello(
+    val beaconCode: String,
+    val sessionNonce: String,
+    val ephemeralX25519Hex: String
+) {
+    fun toJsonLine(): String = JSONObject().apply {
+        put("v", 3)
+        put("peek", 1)
+        put("beacon", beaconCode.trim().uppercase())
+        put("nonce", sessionNonce.trim())
+        put("eph", ephemeralX25519Hex.trim().lowercase())
+    }.toString()
+
+    companion object {
+        fun parseJsonOrNull(raw: String): NearbyEphemeralHello? = runCatching {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+            val obj = JSONObject(trimmed)
+            if (obj.optInt("peek", 0) != 1) return null
+            val eph = obj.optString("eph", "").removePrefix("0x").trim().lowercase()
+            val nonce = obj.optString("nonce", "").trim()
+            val beacon = obj.optString("beacon", "").trim().uppercase()
+                .ifBlank { nonce.take(6).uppercase() }
+            if (eph.length != 64 || !eph.all { it in '0'..'9' || it in 'a'..'f' }) return null
+            if (beacon.isBlank() || nonce.isBlank()) return null
+            NearbyEphemeralHello(
+                beaconCode = beacon,
+                sessionNonce = nonce,
+                ephemeralX25519Hex = eph
+            )
+        }.getOrNull()
+    }
+}
+
+/**
+ * Временный End-to-End шифрованный конверт сессии Nearby (X25519 ECDH + HKDF-SHA256 + AES-256-GCM).
+ * Полная карточка контакта [NearbyContactPacket] запечатывается внутри шифротекста и привязывается к AAD и nonce сессии.
+ */
+data class NearbyEphemeralEnvelope(
+    val beaconCode: String,
+    val sessionNonce: String,
+    val senderEphHex: String,
+    val ivHex: String,
+    val ciphertextB64: String
+) {
+    fun toJsonLine(): String = JSONObject().apply {
+        put("v", 3)
+        put("e2ee", 1)
+        put("beacon", beaconCode.trim().uppercase())
+        put("nonce", sessionNonce.trim())
+        put("eph", senderEphHex.trim().lowercase())
+        put("iv", ivHex.trim().lowercase())
+        put("ct", ciphertextB64)
+    }.toString()
+
+    fun decryptPacket(recipientKeyPair: NearbyEphemeralKeyPair): NearbyContactPacket? {
+        val cleanSenderEph = senderEphHex.removePrefix("0x").trim().lowercase()
+        val cleanRecipientEph = recipientKeyPair.publicKeyHex.trim().lowercase()
+        val cleanIv = ivHex.trim().lowercase()
+        if (cleanSenderEph.length != 64 || cleanIv.length != 24 || ciphertextB64.isBlank() || sessionNonce.isBlank()) {
+            return null
+        }
+        return runCatching {
+            val senderEphBytes = KeyGenerator.hexToBytes(cleanSenderEph)
+            val ivBytes = KeyGenerator.hexToBytes(cleanIv)
+            val ctBytes = Base64.decode(ciphertextB64, Base64.DEFAULT)
+            val sharedSecret = Ed25519ToX25519.x25519SharedSecret(recipientKeyPair.privateScalar, senderEphBytes)
+                ?: return null
+            val salt = buildSessionSalt(senderEphBytes, cleanSenderEph, recipientKeyPair.publicKeyBytes, cleanRecipientEph)
+            val aesKey = hkdfSha256(salt = salt, ikm = sharedSecret, info = HKDF_INFO, length = 32)
+            try {
+                val aad = buildAad(sessionNonce, cleanSenderEph, cleanRecipientEph)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, ivBytes))
+                cipher.updateAAD(aad)
+                val plaintext = cipher.doFinal(ctBytes)
+                val json = String(plaintext, Charsets.UTF_8)
+                NearbyContactPacket.parseJsonOrNull(json)?.takeIf { !it.isPreviewOnly }
+            } finally {
+                sharedSecret.fill(0)
+                aesKey.fill(0)
+            }
+        }.getOrNull()
+    }
+
+    companion object {
+        const val AAD_CONTEXT = "anongram/nearby-e2ee/v1"
+        private val HKDF_INFO = AAD_CONTEXT.toByteArray(Charsets.UTF_8)
+        private val secureRandom = SecureRandom()
+
+        fun sealPacket(
+            senderKeyPair: NearbyEphemeralKeyPair,
+            recipientEphHex: String,
+            packet: NearbyContactPacket
+        ): NearbyEphemeralEnvelope? {
+            val cleanRecipientEph = recipientEphHex.removePrefix("0x").trim().lowercase()
+            if (cleanRecipientEph.length != 64 || !cleanRecipientEph.all { it in '0'..'9' || it in 'a'..'f' }) {
+                return null
+            }
+            val cleanSenderEph = senderKeyPair.publicKeyHex.trim().lowercase()
+            val nonce = packet.sessionNonce.trim().ifBlank { NearbyContactPacket.randomNonce() }
+            val beacon = nonce.take(6).uppercase()
+            return runCatching {
+                val recipientEphBytes = KeyGenerator.hexToBytes(cleanRecipientEph)
+                val sharedSecret = Ed25519ToX25519.x25519SharedSecret(senderKeyPair.privateScalar, recipientEphBytes)
+                    ?: return null
+                val salt = buildSessionSalt(senderKeyPair.publicKeyBytes, cleanSenderEph, recipientEphBytes, cleanRecipientEph)
+                val aesKey = hkdfSha256(salt = salt, ikm = sharedSecret, info = HKDF_INFO, length = 32)
+                try {
+                    val ivBytes = ByteArray(12).also { secureRandom.nextBytes(it) }
+                    val aad = buildAad(nonce, cleanSenderEph, cleanRecipientEph)
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(aesKey, "AES"), GCMParameterSpec(128, ivBytes))
+                    cipher.updateAAD(aad)
+                    val ctBytes = cipher.doFinal(packet.toJsonLine().toByteArray(Charsets.UTF_8))
+                    NearbyEphemeralEnvelope(
+                        beaconCode = beacon,
+                        sessionNonce = nonce,
+                        senderEphHex = cleanSenderEph,
+                        ivHex = ivBytes.joinToString("") { "%02x".format(it) },
+                        ciphertextB64 = Base64.encodeToString(ctBytes, Base64.NO_WRAP)
+                    )
+                } finally {
+                    sharedSecret.fill(0)
+                    aesKey.fill(0)
+                }
+            }.getOrNull()
+        }
+
+        fun parseJsonOrNull(raw: String): NearbyEphemeralEnvelope? = runCatching {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+            val obj = JSONObject(trimmed)
+            if (obj.optInt("e2ee", 0) != 1) return null
+            val eph = obj.optString("eph", "").removePrefix("0x").trim().lowercase()
+            val nonce = obj.optString("nonce", "").trim()
+            val beacon = obj.optString("beacon", "").trim().uppercase()
+                .ifBlank { nonce.take(6).uppercase() }
+            val iv = obj.optString("iv", "").trim().lowercase()
+            val ct = obj.optString("ct", "").trim()
+            if (eph.length != 64 || iv.length != 24 || ct.isBlank() || nonce.isBlank()) return null
+            NearbyEphemeralEnvelope(
+                beaconCode = beacon,
+                sessionNonce = nonce,
+                senderEphHex = eph,
+                ivHex = iv,
+                ciphertextB64 = ct
+            )
+        }.getOrNull()
+
+        private fun buildSessionSalt(
+            ephA: ByteArray,
+            ephAHex: String,
+            ephB: ByteArray,
+            ephBHex: String
+        ): ByteArray = if (ephAHex <= ephBHex) ephA + ephB else ephB + ephA
+
+        private fun buildAad(
+            sessionNonce: String,
+            senderEphHex: String,
+            recipientEphHex: String
+        ): ByteArray = "$AAD_CONTEXT|$sessionNonce|$senderEphHex|$recipientEphHex".toByteArray(Charsets.UTF_8)
+
+        private fun hkdfSha256(salt: ByteArray, ikm: ByteArray, info: ByteArray, length: Int): ByteArray {
+            val effectiveSalt = if (salt.isNotEmpty()) salt else ByteArray(32)
+            val prkMac = Mac.getInstance("HmacSHA256")
+            prkMac.init(SecretKeySpec(effectiveSalt, "HmacSHA256"))
+            val prk = prkMac.doFinal(ikm)
+
+            val out = ByteArray(length)
+            var t = ByteArray(0)
+            var offset = 0
+            var counter = 1
+            while (offset < length) {
+                val mac = Mac.getInstance("HmacSHA256")
+                mac.init(SecretKeySpec(prk, "HmacSHA256"))
+                mac.update(t)
+                mac.update(info)
+                mac.update(counter.toByte())
+                t = mac.doFinal()
+                val toCopy = minOf(t.size, length - offset)
+                System.arraycopy(t, 0, out, offset, toCopy)
+                offset += toCopy
+                counter++
+            }
+            prk.fill(0)
+            return out
+        }
+    }
+}

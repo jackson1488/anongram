@@ -55,6 +55,7 @@ import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
 import com.anongram.app.features.settings.account.ui.AccountSettingsScreen
+import com.anongram.app.features.settings.account.ui.DeleteAccountBySeedScreen
 import com.anongram.app.features.settings.battery.ui.BatterySettingsScreen
 import com.anongram.app.features.settings.chat_settings.ui.ChatAppearanceSettingsScreen
 import com.anongram.app.features.settings.chat_settings.ui.ChatThemeSettingsScreen
@@ -137,21 +138,6 @@ fun SettingsNavHost(
     var isResolvingQr by remember { mutableStateOf(false) }
     var resolvedQrTarget by remember { mutableStateOf<com.anongram.app.features.qr.domain.ResolvedQrTarget?>(null) }
 
-    fun handleScannedQr(raw: String) {
-        if (isResolvingQr) return
-        isResolvingQr = true
-        scope.launch {
-            val res = com.anongram.app.features.qr.domain.UniversalQrRouter.verifyAndResolve(context, raw)
-            isResolvingQr = false
-            when (res) {
-                is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
-                    com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
-                }
-                else -> resolvedQrTarget = res
-            }
-        }
-    }
-
     val animState by AnimationsSettingsStore.state.collectAsState()
     LaunchedEffect(Unit) {
         AnimationsSettingsStore.ensureInitialized(context)
@@ -173,6 +159,27 @@ fun SettingsNavHost(
     }
     val backStack = remember { mutableStateListOf<SettingsRoute>(SettingsRoute.Main) }
     val currentRoute = backStack.lastOrNull() ?: SettingsRoute.Main
+
+    fun handleScannedQr(raw: String) {
+        if (isResolvingQr) return
+        isResolvingQr = true
+        scope.launch {
+            val res = com.anongram.app.features.qr.domain.UniversalQrRouter.verifyAndResolve(context, raw)
+            isResolvingQr = false
+            when (res) {
+                is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
+                    com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
+                }
+                else -> {
+                    val top = backStack.lastOrNull()
+                    if (top == SettingsRoute.QrScanner || top == SettingsRoute.DeviceLinkQrScanner) {
+                        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                    }
+                    resolvedQrTarget = res
+                }
+            }
+        }
+    }
     var underlayRoute by remember { mutableStateOf<SettingsRoute?>(null) }
     var isExiting by remember { mutableStateOf(false) }
     var showAvatarPickerSheet by remember { mutableStateOf(false) }
@@ -384,7 +391,15 @@ fun SettingsNavHost(
                     onBack = popBack,
                     onLogout = onLogout,
                     onBurnAccountForever = onBurnAccountForever,
+                    onOpenDeleteBySeed = { navigateTo(SettingsRoute.DeleteAccountBySeed) },
                     onAddAccount = onAddAccount
+                )
+            }
+
+            SettingsRoute.DeleteAccountBySeed -> {
+                DeleteAccountBySeedScreen(
+                    onBack = popBack,
+                    onAccountBurned = onLogout
                 )
             }
 
@@ -463,7 +478,8 @@ fun SettingsNavHost(
 
             SettingsRoute.Notifications -> {
                 NotificationsSettingsScreen(
-                    onBack = popBack
+                    onBack = popBack,
+                    onInnerScreenActiveChange = { active -> hasInnerSubScreen = active }
                 )
             }
 
@@ -496,7 +512,8 @@ fun SettingsNavHost(
             SettingsRoute.Devices -> {
                 DevicesSettingsScreen(
                     onOpenQrScanner = { navigateTo(SettingsRoute.DeviceLinkQrScanner) },
-                    onBack = popBack
+                    onBack = popBack,
+                    onInnerScreenActiveChange = { active -> hasInnerSubScreen = active }
                 )
             }
 

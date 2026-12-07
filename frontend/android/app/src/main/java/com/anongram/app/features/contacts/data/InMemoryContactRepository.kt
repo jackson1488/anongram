@@ -90,8 +90,9 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
-        fun upsertSavedContact(contact: Contact) {
+        fun upsertSavedContact(contact: Contact, fromSync: Boolean = false) {
             ensureLoaded()
+            var syncedContact: Contact? = null
             synchronized(sharedLock) {
                 val cleanPid = contact.publicIdHex
                     .ifBlank { contact.fingerprint }
@@ -109,21 +110,32 @@ class InMemoryContactRepository : ContactRepository {
                             it.fingerprint.removePrefix("dm_").removePrefix("0x").equals(cleanPid, ignoreCase = true)
                         )) || it.id == normalizedContact.id
                 }
+                val presenceAvatar = if (cleanPid.isNotBlank()) {
+                    com.anongram.app.features.chats.direct.PeerPresenceStore
+                        .getPeerState(cleanPid, contact.fingerprint)
+                        .avatarSpec
+                        .takeIf { it.isNotBlank() && !it.equals("null", true) }
+                } else null
                 val merged = if (idx >= 0) {
                     val prev = sharedContacts[idx]
                     normalizedContact.copy(
-                        avatarUri = normalizedContact.avatarUri?.takeIf { it.isNotBlank() } ?: prev.avatarUri,
+                        avatarUri = normalizedContact.avatarUri?.takeIf { it.isNotBlank() }
+                            ?: prev.avatarUri?.takeIf { it.isNotBlank() }
+                            ?: presenceAvatar,
                         publicIdHex = normalizedContact.publicIdHex.ifBlank { prev.publicIdHex },
                         handle = normalizedContact.handle?.takeIf { it.isNotBlank() } ?: prev.handle
                     )
                 } else {
-                    normalizedContact
+                    normalizedContact.copy(
+                        avatarUri = normalizedContact.avatarUri?.takeIf { it.isNotBlank() } ?: presenceAvatar
+                    )
                 }
                 if (idx >= 0) {
                     sharedContacts[idx] = merged
                 } else {
                     sharedContacts.add(0, merged)
                 }
+                syncedContact = merged
                 persistLocked()
                 _contactsFlow.value = sharedContacts.toList()
 
@@ -145,6 +157,15 @@ class InMemoryContactRepository : ContactRepository {
                         com.anongram.app.core.db.schema.chats.ChatsDbDao.upsertChatMeta(updatedMeta)
                         com.anongram.app.core.db.schema.chats.ChatsDbDao.notifyChatUpdated(matchedChat.chatId)
                     }
+                }
+            }
+            if (!fromSync) {
+                val ctx = DevModeStore.getAppContextOrNull()
+                    ?: com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                val toPublish = syncedContact
+                if (ctx != null && toPublish != null) {
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager
+                        .publishContactUpsert(ctx, toPublish)
                 }
             }
         }
@@ -274,20 +295,43 @@ class InMemoryContactRepository : ContactRepository {
             }
         }
 
-        fun deleteContacts(ids: Set<String>, context: Context? = null) {
+        fun deleteContacts(ids: Set<String>, context: Context? = null, fromSync: Boolean = false) {
             if (ids.isEmpty()) return
+            if (!fromSync && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canDeleteContacts) {
+                return
+            }
             context?.let { DevModeStore.ensureInitialized(it) }
             ensureLoaded()
             val normIds = ids.map { it.trim().lowercase() }.toSet()
+            val removedKeys = LinkedHashSet<String>()
             synchronized(sharedLock) {
-                val removed = sharedContacts.removeAll { c ->
-                    c.id.trim().lowercase() in normIds ||
+                val iter = sharedContacts.iterator()
+                var removed = false
+                while (iter.hasNext()) {
+                    val c = iter.next()
+                    val match = c.id.trim().lowercase() in normIds ||
                         (c.publicIdHex.isNotBlank() && c.publicIdHex.trim().lowercase() in normIds) ||
                         (c.fingerprint.isNotBlank() && c.fingerprint.trim().lowercase() in normIds)
+                    if (match) {
+                        if (c.id.isNotBlank()) removedKeys += c.id
+                        if (c.publicIdHex.isNotBlank()) removedKeys += c.publicIdHex
+                        if (c.fingerprint.isNotBlank()) removedKeys += c.fingerprint
+                        iter.remove()
+                        removed = true
+                    }
                 }
                 if (removed) {
                     persistLocked()
                     _contactsFlow.value = sharedContacts.toList()
+                }
+            }
+            if (!fromSync && removedKeys.isNotEmpty()) {
+                val ctx = context?.applicationContext
+                    ?: DevModeStore.getAppContextOrNull()
+                    ?: com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                if (ctx != null) {
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager
+                        .publishContactDelete(ctx, removedKeys)
                 }
             }
         }

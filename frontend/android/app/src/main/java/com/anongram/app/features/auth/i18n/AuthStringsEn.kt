@@ -129,6 +129,12 @@ object AuthStringsEn : AuthStrings {
     override val qrLoginStageTransferring = "Receiving encrypted archive…"
     override val qrLoginStageImporting = "Decrypting profile and chats…"
     override val qrLoginStageDone = "Done"
+    override val qrLoginStageRetrying = "Retrying session transfer…"
+    override val qrLoginCancelledTitle = "Session Cancelled"
+    override val qrLoginCancelledSubtitle = "The primary device rejected the login or the session expired."
+    override val qrLoginFailedTitle = "Session Transfer Failed"
+    override val qrLoginFailedSubtitle = "Could not complete account transfer. Tap below to try signing in again."
+    override val qrLoginRetryButton = "Retry Sign-In"
     override val qrLoginErrorOffline = "Server unreachable — check your connection"
 
     override val burnWarningTitle = "Delete account forever"

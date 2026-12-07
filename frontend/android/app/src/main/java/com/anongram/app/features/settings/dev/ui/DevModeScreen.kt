@@ -187,57 +187,11 @@ fun DevModeScreen(
                     checked = devState.networkEnabled,
                     onCheckedChange = { enabled ->
                         DevModeStore.setNetworkEnabled(context, enabled)
+                        if (enabled) {
+                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.triggerPostOfflineSyncIfStarted(context)
+                        }
                     }
                 )
-
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            val appCtx = context.applicationContext
-                            PasscodeStore.clearPasscode(appCtx)
-                            PasscodeStore.setQrPinCheckEnabled(appCtx, false)
-                            KeystoreDbKeyProvider.clearBioDbKey(appCtx)
-                            appCtx.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
-                                .edit()
-                                .putBoolean("key_biometrics_enabled", false)
-                                .apply()
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val ksKey = KeystoreDbKeyProvider.getOrCreateKeyBytes(appCtx)
-                                    try {
-                                        AnonGramEncryptedDb.rekey(appCtx, ksKey)
-                                    } finally {
-                                        ksKey.fill(0)
-                                    }
-                                }
-                            }
-                            DevModeStore.setPasscodeRemovedInDev(appCtx, true)
-                            com.anongram.app.core.ui.AnonToastController.show(strings.devPasscodeRemovedToast)
-                        }
-                    },
-                    shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, scheme.accent.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.LockOpen,
-                        contentDescription = null,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(strings.devRemovePasscodeButton, color = scheme.accent, fontWeight = FontWeight.SemiBold)
-                }
-
-                if (devState.passcodeRemovedInDev) {
-                    TextButton(
-                        onClick = { DevModeStore.setPasscodeRemovedInDev(context, false) },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.align(Alignment.End)
-                    ) {
-                        Text(strings.devRestorePasscodePromptButton, color = scheme.textSecondary, fontSize = 12.sp)
-                    }
-                }
             }
 
             // 2. Выбор AI-модели и маршрута

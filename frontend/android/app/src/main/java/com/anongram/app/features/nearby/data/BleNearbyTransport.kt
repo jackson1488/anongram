@@ -28,6 +28,9 @@ import android.os.ParcelUuid
 import com.anongram.app.core.permissions.PermissionUtils
 import com.anongram.app.features.nearby.domain.NearbyContactPacket
 import com.anongram.app.features.nearby.domain.NearbyDiscoveredPeer
+import com.anongram.app.features.nearby.domain.NearbyEphemeralEnvelope
+import com.anongram.app.features.nearby.domain.NearbyEphemeralHello
+import com.anongram.app.features.nearby.domain.NearbyEphemeralKeyPair
 import com.anongram.app.features.nearby.domain.NearbyTransportKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -72,9 +75,21 @@ class BleNearbyTransport(
     @Volatile
     private var localPacket: NearbyContactPacket = initialLocalPacket
 
+    @Volatile
+    private var ephemeralKeyPair: NearbyEphemeralKeyPair = NearbyEphemeralKeyPair.generate()
+
     private val localBeacon: String get() = localPacket.sessionNonce.take(6).uppercase()
 
+    private fun localHello(): NearbyEphemeralHello = NearbyEphemeralHello(
+        beaconCode = localBeacon,
+        sessionNonce = localPacket.sessionNonce,
+        ephemeralX25519Hex = ephemeralKeyPair.publicKeyHex
+    )
+
     private val peersMap = ConcurrentHashMap<String, NearbyDiscoveredPeer>()
+    private val peerLastSeenMs = ConcurrentHashMap<String, Long>()
+    private val radarPreviewCache = ConcurrentHashMap<String, Pair<NearbyEphemeralHello, NearbyContactPacket?>>()
+    private val prefetchedFullByBeacon = ConcurrentHashMap<String, Pair<Long, NearbyContactPacket>>()
     private val _peers = MutableStateFlow<List<NearbyDiscoveredPeer>>(emptyList())
     val peers: StateFlow<List<NearbyDiscoveredPeer>> = _peers.asStateFlow()
 
@@ -92,12 +107,16 @@ class BleNearbyTransport(
     private var scanCallback: ScanCallback? = null
     private var rfcommServerSocket: BluetoothServerSocket? = null
     private var rfcommJob: Job? = null
+    private var staleEvictJob: Job? = null
+    private var scanWatchdogJob: Job? = null
 
     private val incomingWriteBuffers = ConcurrentHashMap<String, ByteArray>()
     private val chunkAssemblers = ConcurrentHashMap<String, ChunkAssembler>()
     private val clientMtuMap = ConcurrentHashMap<String, Int>()
     private val notifyDeferredMap = ConcurrentHashMap<String, CompletableDeferred<Boolean>>()
     private val serverConnBeaconMap = ConcurrentHashMap<String, String>()
+    private val serverConnEphMap = ConcurrentHashMap<String, String>()
+    private val recentIncomingByBeacon = ConcurrentHashMap<String, Pair<Long, NearbyContactPacket>>()
     private val notifyFailedAddrs = ConcurrentHashMap<String, Long>()
     private val deviceLocks = ConcurrentHashMap<String, Mutex>()
     private val notifyQueueLock = Mutex()
@@ -129,16 +148,74 @@ class BleNearbyTransport(
         }
         if (!started.compareAndSet(false, true)) return true
 
+        ephemeralKeyPair = NearbyEphemeralKeyPair.generate()
         startGattServer()
         val advStarted = startAdvertising(bt)
         _isBleAdvertisingSupported.value = advStarted
         startRfcommFallback(bt)
         startScanning(bt)
+        staleEvictJob?.cancel()
+        staleEvictJob = scope.launch {
+            while (started.get()) {
+                delay(1_200L)
+                val now = System.currentTimeMillis()
+                val staleIds = peersMap.keys.filter { id ->
+                    val seen = peerLastSeenMs[id] ?: 0L
+                    now - seen > 7_500L
+                }
+                if (staleIds.isNotEmpty()) {
+                    staleIds.forEach { id ->
+                        val removed = peersMap.remove(id)
+                        peerLastSeenMs.remove(id)
+                        removed?.bleAddress?.let { peekedAddrs.remove(it) }
+                    }
+                    _peers.value = peersMap.values.toList()
+                }
+            }
+        }
+        scanWatchdogJob?.cancel()
+        scanWatchdogJob = scope.launch {
+            while (started.get()) {
+                delay(10_000L)
+                if (!started.get()) break
+                val curBt = adapter
+                if (curBt != null && curBt.isEnabled && PermissionUtils.hasNearbyBluetoothPermissions(appContext)) {
+                    if (peersMap.isEmpty()) {
+                        peekedAddrs.clear()
+                    }
+                    scanCallback?.let { oldCb -> runCatching { scanner?.stopScan(oldCb) } }
+                    delay(150L)
+                    if (started.get()) {
+                        startScanning(curBt)
+                    }
+                }
+            }
+        }
         return true
+    }
+
+    fun evictPeerByBeacon(beaconCode: String) {
+        val clean = beaconCode.trim().uppercase()
+        if (clean.isEmpty()) return
+        val ids = peersMap.entries
+            .filter { it.value.beaconCode.equals(clean, ignoreCase = true) }
+            .map { it.key }
+        if (ids.isNotEmpty()) {
+            ids.forEach { id ->
+                val removed = peersMap.remove(id)
+                peerLastSeenMs.remove(id)
+                removed?.bleAddress?.let { peekedAddrs.remove(it) }
+            }
+            _peers.value = peersMap.values.toList()
+        }
     }
 
     fun stop() {
         if (!started.compareAndSet(true, false)) return
+        scanWatchdogJob?.cancel()
+        scanWatchdogJob = null
+        staleEvictJob?.cancel()
+        staleEvictJob = null
         rfcommJob?.cancel()
         rfcommJob = null
         runCatching { rfcommServerSocket?.close() }
@@ -158,10 +235,14 @@ class BleNearbyTransport(
         notifyDeferredMap.values.forEach { it.complete(false) }
         notifyDeferredMap.clear()
         serverConnBeaconMap.clear()
+        serverConnEphMap.clear()
+        recentIncomingByBeacon.clear()
         notifyFailedAddrs.clear()
         peekedAddrs.clear()
+        peerLastSeenMs.clear()
         peersMap.clear()
         _peers.value = emptyList()
+        ephemeralKeyPair.zeroize()
     }
 
     private fun startGattServer() {
@@ -179,6 +260,7 @@ class BleNearbyTransport(
                     incomingWriteBuffers.remove(addr)
                     chunkAssemblers.remove("srv_$addr")
                     serverConnBeaconMap.remove(addr)
+                    serverConnEphMap.remove(addr)
                     notifyFailedAddrs.remove(addr)
                     notifyDeferredMap.remove(addrKey)?.complete(false)
                 }
@@ -228,7 +310,7 @@ class BleNearbyTransport(
                 characteristic: BluetoothGattCharacteristic
             ) {
                 if (characteristic.uuid == CHAR_EXCHANGE_UUID) {
-                    val bytes = localPacket.toPreviewCopy().toJsonLine().toByteArray(Charsets.UTF_8)
+                    val bytes = localHello().toJsonLine().toByteArray(Charsets.UTF_8)
                     val slice = if (offset >= bytes.size) ByteArray(0)
                     else bytes.copyOfRange(offset, bytes.size)
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, slice)
@@ -301,7 +383,7 @@ class BleNearbyTransport(
     }
 
     private fun applyMtuHint(addr: String, cmd: String) {
-        val hintMtu = cmd.substringAfter(':', "").toIntOrNull()?.takeIf { it in 23..517 } ?: return
+        val hintMtu = cmd.substringAfterLast(':', "").toIntOrNull()?.takeIf { it in 23..517 } ?: return
         val cur = clientMtuMap[addr]
         clientMtuMap[addr] = when {
             cur == null || cur == 23 -> hintMtu
@@ -316,11 +398,31 @@ class BleNearbyTransport(
     ) {
         val addr = device.address
         val trimmed = rawMsg.trim()
-        if (trimmed == CMD_REQ_PEEK || trimmed.startsWith("$CMD_REQ_PEEK:")) {
-            applyMtuHint(addr, trimmed)
+        val cmdOrFrame = if (trimmed == CMD_REQ_PEEK || trimmed.startsWith("$CMD_REQ_PEEK:")) {
+            trimmed
+        } else {
+            val assembledPeek = acceptFrame("srv_cmd_$addr", trimmed)
+            if (assembledPeek != null && (assembledPeek == CMD_REQ_PEEK || assembledPeek.startsWith("$CMD_REQ_PEEK:"))) {
+                assembledPeek
+            } else null
+        }
+        if (cmdOrFrame != null) {
+            applyMtuHint(addr, cmdOrFrame)
+            val parts = cmdOrFrame.split(':')
+            val clientEphHex = parts.getOrNull(1)?.trim()?.lowercase()?.takeIf { it.length == 64 }
             scope.launch {
-                val pktJson = localPacket.toPreviewCopy().toJsonLine()
-                pushServerPayloadViaNotify(device, ch, pktJson)
+                val helloJson = localHello().toJsonLine()
+                pushServerPayloadViaNotify(device, ch, helloJson)
+                if (clientEphHex != null) {
+                    val previewEnv = NearbyEphemeralEnvelope.sealPacket(
+                        senderKeyPair = ephemeralKeyPair,
+                        recipientEphHex = clientEphHex,
+                        packet = localPacket.toPreviewCopy()
+                    )
+                    if (previewEnv != null) {
+                        pushServerPayloadViaNotify(device, ch, previewEnv.toJsonLine())
+                    }
+                }
             }
             return
         }
@@ -328,12 +430,23 @@ class BleNearbyTransport(
             applyMtuHint(addr, trimmed)
             scope.launch {
                 val beaconHint = serverConnBeaconMap[addr]
-                val knownPk = peersMap["ble_$addr"]?.previewPkHex
+                val matchedPeer = peersMap["ble_$addr"]
                     ?: beaconHint?.let { b ->
-                        peersMap.values.firstOrNull { it.beaconCode.equals(b, ignoreCase = true) }?.previewPkHex
-                    }.orEmpty()
-                val pktJson = (if (knownPk.isNotBlank()) localPacket.filteredForPeer(appContext, knownPk) else localPacket).toJsonLine()
-                val ok = pushServerPayloadViaNotify(device, ch, pktJson)
+                        peersMap.values.firstOrNull { it.beaconCode.equals(b, ignoreCase = true) }
+                    }
+                val knownPk = matchedPeer?.previewPkHex.orEmpty()
+                val recipientEph = serverConnEphMap[addr] ?: matchedPeer?.ephemeralX25519Hex.orEmpty()
+                val outPkt = if (knownPk.isNotBlank()) localPacket.filteredForPeer(appContext, knownPk) else localPacket
+                val envJson = NearbyEphemeralEnvelope.sealPacket(
+                    senderKeyPair = ephemeralKeyPair,
+                    recipientEphHex = recipientEph,
+                    packet = outPkt
+                )?.toJsonLine()
+                val ok = if (envJson != null) {
+                    pushServerPayloadViaNotify(device, ch, envJson)
+                } else {
+                    false
+                }
                 if (!ok) {
                     notifyFailedAddrs[addr] = System.currentTimeMillis()
                     maybeTriggerReversePush(addr, knownPk)
@@ -343,15 +456,15 @@ class BleNearbyTransport(
         }
 
         val assembled = acceptFrame("srv_$addr", trimmed) ?: return
-        val parsed = NearbyContactPacket.parseJsonOrNull(assembled) ?: return
+        val env = NearbyEphemeralEnvelope.parseJsonOrNull(assembled) ?: return
+        val parsed = env.decryptPacket(ephemeralKeyPair) ?: return
         val beacon = parsed.sessionNonce.take(6).uppercase()
         serverConnBeaconMap[addr] = beacon
-        val existingByBeacon = peersMap.values.firstOrNull {
-            it.beaconCode.equals(beacon, ignoreCase = true)
-        }
-        val existingPeer = peersMap["ble_$addr"] ?: existingByBeacon
+        serverConnEphMap[addr] = env.senderEphHex
+        recentIncomingByBeacon[beacon] = System.currentTimeMillis() to parsed
+        val existingPeer = findExistingPeer(parsed.pkHex, beacon, addr)
         val updatedPeer = NearbyDiscoveredPeer(
-            id = existingPeer?.id ?: "ble_$addr",
+            id = canonicalPeerKey(parsed.pkHex, beacon, addr),
             beaconCode = beacon,
             label = parsed.displayName.ifBlank { existingPeer?.label ?: "Bluetooth • $beacon" },
             transport = NearbyTransportKind.BLUETOOTH,
@@ -361,14 +474,81 @@ class BleNearbyTransport(
             previewHandle = parsed.handle,
             previewAvatarSpec = parsed.avatarSpec,
             previewBio = parsed.bio,
-            previewPkHex = parsed.pkHex
+            previewPkHex = parsed.pkHex,
+            ephemeralX25519Hex = env.senderEphHex
         )
-        peersMap[updatedPeer.id] = updatedPeer
-        _peers.value = peersMap.values.toList()
-        if (!parsed.isPreviewOnly) {
-            onIncomingPacket(updatedPeer, parsed)
-            maybeTriggerReversePush(addr, parsed.pkHex)
+        upsertPeerDeduplicated(updatedPeer)
+        onIncomingPacket(updatedPeer, parsed)
+        maybeTriggerReversePush(addr, parsed.pkHex)
+    }
+
+    private fun canonicalPeerKey(pkHex: String?, beaconCode: String?, bleAddr: String): String {
+        val cleanPk = pkHex?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        if (cleanPk != null) return "pk_$cleanPk"
+        val cleanBeacon = beaconCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        if (cleanBeacon != null) return "beacon_$cleanBeacon"
+        return "ble_$bleAddr"
+    }
+
+    private fun findExistingPeer(pkHex: String?, beaconCode: String?, bleAddr: String): NearbyDiscoveredPeer? {
+        val cleanPk = pkHex?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        if (cleanPk != null) {
+            peersMap["pk_$cleanPk"]?.let { return it }
+            peersMap.values.firstOrNull { it.previewPkHex.equals(cleanPk, ignoreCase = true) }?.let { return it }
         }
+        val cleanBeacon = beaconCode?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+        if (cleanBeacon != null) {
+            peersMap.values.firstOrNull { it.beaconCode.equals(cleanBeacon, ignoreCase = true) }?.let { return it }
+        }
+        return peersMap["ble_$bleAddr"]
+            ?: peersMap.values.firstOrNull { it.bleAddress.equals(bleAddr, ignoreCase = true) }
+    }
+
+    private fun isSameAccountPk(pkHex: String?): Boolean {
+        val clean = pkHex?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+        val local = localPacket.pkHex.trim().lowercase().takeIf { it.isNotBlank() } ?: return false
+        return clean == local
+    }
+
+    private fun upsertPeerDeduplicated(newPeer: NearbyDiscoveredPeer) {
+        val cleanPk = newPeer.previewPkHex?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        val cleanBeacon = newPeer.beaconCode.trim().uppercase().takeIf { it.isNotBlank() }
+        if (isSameAccountPk(cleanPk)) {
+            val sameKeys = peersMap.entries
+                .filter { (_, existing) ->
+                    existing.previewPkHex.equals(cleanPk, ignoreCase = true) ||
+                        (!newPeer.bleAddress.isNullOrBlank() && existing.bleAddress.equals(newPeer.bleAddress, ignoreCase = true))
+                }
+                .map { it.key }
+            if (sameKeys.isNotEmpty()) {
+                sameKeys.forEach {
+                    peersMap.remove(it)
+                    peerLastSeenMs.remove(it)
+                }
+                _peers.value = peersMap.values.toList()
+            }
+            return
+        }
+        val canonicalId = canonicalPeerKey(cleanPk, cleanBeacon, newPeer.bleAddress ?: newPeer.id)
+        val merged = newPeer.copy(id = canonicalId)
+
+        val keysToRemove = peersMap.entries
+            .filter { (k, existing) ->
+                k != canonicalId && (
+                    (cleanPk != null && existing.previewPkHex.equals(cleanPk, ignoreCase = true)) ||
+                    (cleanBeacon != null && existing.beaconCode.equals(cleanBeacon, ignoreCase = true) &&
+                        (existing.previewPkHex.isNullOrBlank() || cleanPk == null || existing.previewPkHex.equals(cleanPk, ignoreCase = true))) ||
+                    (!merged.bleAddress.isNullOrBlank() && existing.bleAddress.equals(merged.bleAddress, ignoreCase = true))
+                )
+            }
+            .map { it.key }
+        keysToRemove.forEach {
+            peersMap.remove(it)
+            peerLastSeenMs.remove(it)
+        }
+        peersMap[canonicalId] = merged
+        peerLastSeenMs[canonicalId] = System.currentTimeMillis()
+        _peers.value = peersMap.values.toList()
     }
 
     private fun maybeTriggerReversePush(connAddr: String, knownPk: String) {
@@ -383,14 +563,20 @@ class BleNearbyTransport(
         } ?: return
         if (notifyFailedAddrs.remove(connAddr) == null) return
         val targetAddr = scannedTarget.bleAddress ?: return
+        val recipientEph = serverConnEphMap[connAddr] ?: scannedTarget.ephemeralX25519Hex ?: return
         scope.launch {
             val replyPkt = if (knownPk.isNotBlank()) {
                 localPacket.filteredForPeer(appContext, knownPk)
             } else {
                 localPacket
             }
+            val replyEnv = NearbyEphemeralEnvelope.sealPacket(
+                senderKeyPair = ephemeralKeyPair,
+                recipientEphHex = recipientEph,
+                packet = replyPkt
+            ) ?: return@launch
             lockForAddress(targetAddr).withLock {
-                pushFullPacketAsClient(scannedTarget, replyPkt)
+                pushFullEnvelopeAsClient(scannedTarget, replyEnv.toJsonLine())
             }
         }
     }
@@ -515,6 +701,17 @@ class BleNearbyTransport(
 
             override fun onStartFailure(errorCode: Int) {
                 _isBleAdvertisingSupported.value = false
+                if (started.get()) {
+                    scope.launch {
+                        delay(1_500L)
+                        val curBt = adapter
+                        if (started.get() && curBt != null && curBt.isEnabled &&
+                            PermissionUtils.hasNearbyBluetoothPermissions(appContext)
+                        ) {
+                            startAdvertising(curBt)
+                        }
+                    }
+                }
             }
         }
         advertiseCallback = cb
@@ -538,32 +735,44 @@ class BleNearbyTransport(
                         sock.use { s ->
                             val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
                             val writer = BufferedWriter(OutputStreamWriter(s.outputStream, Charsets.UTF_8))
-                            val line = reader.readLine() ?: return@runCatching
-                            if (line.trim() == CMD_REQ_PEEK) {
-                                writer.write(localPacket.toPreviewCopy().toJsonLine())
+                            while (true) {
+                                val line = reader.readLine() ?: return@runCatching
+                                if (line.trim() == CMD_REQ_PEEK) {
+                                    writer.write(localHello().toJsonLine())
+                                    writer.write("\n")
+                                    writer.flush()
+                                    continue
+                                }
+                                val env = NearbyEphemeralEnvelope.parseJsonOrNull(line) ?: return@runCatching
+                                val remote = env.decryptPacket(ephemeralKeyPair) ?: return@runCatching
+                                val replyPkt = localPacket.filteredForPeer(appContext, remote.pkHex)
+                                val replyEnv = NearbyEphemeralEnvelope.sealPacket(
+                                    senderKeyPair = ephemeralKeyPair,
+                                    recipientEphHex = env.senderEphHex,
+                                    packet = replyPkt
+                                ) ?: return@runCatching
+                                writer.write(replyEnv.toJsonLine())
                                 writer.write("\n")
                                 writer.flush()
+                                val addr = s.remoteDevice?.address ?: remote.sessionNonce.take(6)
+                                val beacon = remote.sessionNonce.take(6).uppercase()
+                                recentIncomingByBeacon[beacon] = System.currentTimeMillis() to remote
+                                val peer = NearbyDiscoveredPeer(
+                                    id = "ble_$addr",
+                                    beaconCode = beacon,
+                                    label = remote.displayName.ifBlank { "Bluetooth • $beacon" },
+                                    transport = NearbyTransportKind.BLUETOOTH,
+                                    bleAddress = addr,
+                                    previewName = remote.displayName.takeIf { it.isNotBlank() },
+                                    previewHandle = remote.handle,
+                                    previewAvatarSpec = remote.avatarSpec,
+                                    previewBio = remote.bio,
+                                    previewPkHex = remote.pkHex,
+                                    ephemeralX25519Hex = env.senderEphHex
+                                )
+                                onIncomingPacket(peer, remote)
                                 return@runCatching
                             }
-                            val remote = NearbyContactPacket.parseJsonOrNull(line) ?: return@runCatching
-                            writer.write(localPacket.toJsonLine())
-                            writer.write("\n")
-                            writer.flush()
-                            val addr = s.remoteDevice?.address ?: remote.sessionNonce.take(6)
-                            val beacon = remote.sessionNonce.take(6).uppercase()
-                            val peer = NearbyDiscoveredPeer(
-                                id = "ble_$addr",
-                                beaconCode = beacon,
-                                label = remote.displayName.ifBlank { "Bluetooth • $beacon" },
-                                transport = NearbyTransportKind.BLUETOOTH,
-                                bleAddress = addr,
-                                previewName = remote.displayName.takeIf { it.isNotBlank() },
-                                previewHandle = remote.handle,
-                                previewAvatarSpec = remote.avatarSpec,
-                                previewBio = remote.bio,
-                                previewPkHex = remote.pkHex
-                            )
-                            onIncomingPacket(peer, remote)
                         }
                     }
                 }
@@ -589,36 +798,58 @@ class BleNearbyTransport(
                     ?.take(6)?.uppercase()
                     ?: addr.replace(":", "").takeLast(6)
                 if (beacon == localBeacon) return
-                val existing = peersMap["ble_$addr"]
+                val existing = findExistingPeer(null, beacon, addr)
+                val cached = radarPreviewCache[beacon]
+                val cachedHello = cached?.first
+                val cachedPkt = cached?.second
                 val peer = (existing ?: NearbyDiscoveredPeer(
-                    id = "ble_$addr",
+                    id = canonicalPeerKey(cachedPkt?.pkHex, beacon, addr),
                     beaconCode = beacon,
-                    label = "Bluetooth • $beacon",
+                    label = cachedPkt?.displayName?.ifBlank { "Bluetooth • $beacon" } ?: "Bluetooth • $beacon",
                     transport = NearbyTransportKind.BLUETOOTH,
-                    bleAddress = addr
-                )).copy(signalDbm = result.rssi)
-                peersMap[peer.id] = peer
-                _peers.value = peersMap.values.toList()
+                    bleAddress = addr,
+                    previewName = cachedPkt?.displayName?.takeIf { it.isNotBlank() },
+                    previewHandle = cachedPkt?.handle,
+                    previewAvatarSpec = cachedPkt?.avatarSpec,
+                    previewPkHex = cachedPkt?.pkHex,
+                    ephemeralX25519Hex = cachedHello?.ephemeralX25519Hex
+                )).copy(
+                    bleAddress = addr,
+                    signalDbm = result.rssi
+                )
+                upsertPeerDeduplicated(peer)
 
-                if (existing?.previewPkHex == null && peekedAddrs.add(addr)) {
+                if ((existing?.previewPkHex == null || prefetchedFullByBeacon[beacon] == null) && peekedAddrs.add(addr)) {
                     scope.launch {
                         val res = lockForAddress(addr).withLock {
-                            runGattSession(peer, isPeekOnly = true)
+                            runGattPeek(peer)
                         }
-                        val pkt = res.getOrNull()
-                        if (pkt != null) {
-                            peersMap[peer.id]?.let { cur ->
-                                peersMap[peer.id] = cur.copy(
-                                    label = pkt.displayName.ifBlank { cur.label },
-                                    previewName = pkt.displayName.takeIf { it.isNotBlank() },
-                                    previewHandle = pkt.handle,
-                                    previewAvatarSpec = pkt.avatarSpec,
-                                    previewPkHex = pkt.pkHex
-                                )
-                                _peers.value = peersMap.values.toList()
+                        val peekRes = res.getOrNull()
+                        if (peekRes != null) {
+                            val (hello, pkt) = peekRes
+                            radarPreviewCache[beacon] = hello to pkt
+                            val current = findExistingPeer(pkt?.pkHex, beacon, addr) ?: peer
+                            val enriched = current.copy(
+                                label = pkt?.displayName?.ifBlank { current.label } ?: current.label,
+                                previewName = pkt?.displayName?.takeIf { it.isNotBlank() } ?: current.previewName,
+                                previewHandle = pkt?.handle ?: current.previewHandle,
+                                previewAvatarSpec = pkt?.avatarSpec ?: current.previewAvatarSpec,
+                                previewPkHex = pkt?.pkHex ?: current.previewPkHex,
+                                ephemeralX25519Hex = hello.ephemeralX25519Hex,
+                                bleAddress = addr,
+                                signalDbm = result.rssi
+                            )
+                            upsertPeerDeduplicated(enriched)
+                            if (prefetchedFullByBeacon[beacon] == null) {
+                                val fullRes = lockForAddress(addr).withLock {
+                                    runGattFullExchange(enriched)
+                                }
+                                fullRes.getOrNull()?.let { fullPkt ->
+                                    prefetchedFullByBeacon[beacon] = System.currentTimeMillis() to fullPkt
+                                }
                             }
                         } else {
-                            delay(900L)
+                            delay(650L)
                             peekedAddrs.remove(addr)
                         }
                     }
@@ -630,16 +861,42 @@ class BleNearbyTransport(
     }
 
     suspend fun connectAndExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> {
+        val beaconKey = peer.beaconCode.trim().uppercase()
+        prefetchedFullByBeacon[beaconKey]?.let { (ts, pkt) ->
+            if (System.currentTimeMillis() - ts < 25_000L) {
+                return Result.success(pkt)
+            }
+        }
+        recentIncomingByBeacon[beaconKey]?.let { (ts, pkt) ->
+            if (System.currentTimeMillis() - ts < 4_000L) {
+                return Result.success(pkt)
+            }
+        }
         val addr = peer.bleAddress ?: return Result.failure(IllegalArgumentException("Missing BLE address"))
         return lockForAddress(addr).withLock {
-            val first = runGattSession(peer, isPeekOnly = false)
+            recentIncomingByBeacon[beaconKey]?.let { (ts, pkt) ->
+                if (System.currentTimeMillis() - ts < 4_000L) {
+                    return@withLock Result.success(pkt)
+                }
+            }
+            val first = runGattFullExchange(peer)
             if (first.isSuccess) return@withLock first
+            recentIncomingByBeacon[beaconKey]?.let { (ts, pkt) ->
+                if (System.currentTimeMillis() - ts < 4_000L) {
+                    return@withLock Result.success(pkt)
+                }
+            }
             delay(250L)
-            val second = runGattSession(peer, isPeekOnly = false)
+            val second = runGattFullExchange(peer)
             if (second.isSuccess) return@withLock second
+            recentIncomingByBeacon[beaconKey]?.let { (ts, pkt) ->
+                if (System.currentTimeMillis() - ts < 4_000L) {
+                    return@withLock Result.success(pkt)
+                }
+            }
             val bt = adapter
             if (bt != null && bt.isEnabled && BluetoothAdapter.checkBluetoothAddress(addr)) {
-                val rfcomm = connectViaRfcomm(bt, addr)
+                val rfcomm = connectViaRfcomm(bt, addr, peer.ephemeralX25519Hex)
                 if (rfcomm.isSuccess) return@withLock rfcomm
             }
             second
@@ -679,12 +936,12 @@ class BleNearbyTransport(
         }
 
         if (matched != null) {
-            val gattRes = runGattSession(matched, isPeekOnly = false)
+            val gattRes = runGattFullExchange(matched)
             if (gattRes.isSuccess) return gattRes
         }
 
         if (!cleanMac.isNullOrBlank()) {
-            val rfcommRes = connectViaRfcomm(bt, cleanMac)
+            val rfcommRes = connectViaRfcomm(bt, cleanMac, matched?.ephemeralX25519Hex)
             if (rfcommRes.isSuccess) return rfcommRes
         }
         return Result.failure(IllegalStateException("Bluetooth QR peer not reachable"))
@@ -692,7 +949,8 @@ class BleNearbyTransport(
 
     private suspend fun connectViaRfcomm(
         bt: BluetoothAdapter,
-        mac: String
+        mac: String,
+        knownEphHex: String? = null
     ): Result<NearbyContactPacket> = withContext(Dispatchers.IO) {
         withTimeoutOrNull(5_000L) {
             runCatching {
@@ -701,12 +959,28 @@ class BleNearbyTransport(
                 sock.use { s ->
                     s.connect()
                     val writer = BufferedWriter(OutputStreamWriter(s.outputStream, Charsets.UTF_8))
-                    writer.write(localPacket.toJsonLine())
+                    val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
+                    val remoteEphHex = knownEphHex?.takeIf { it.length == 64 } ?: run {
+                        writer.write(CMD_REQ_PEEK)
+                        writer.write("\n")
+                        writer.flush()
+                        val helloLine = reader.readLine() ?: error("Empty RFCOMM hello")
+                        NearbyEphemeralHello.parseJsonOrNull(helloLine)?.ephemeralX25519Hex
+                            ?: error("Invalid RFCOMM ephemeral hello")
+                    }
+                    val envelope = NearbyEphemeralEnvelope.sealPacket(
+                        senderKeyPair = ephemeralKeyPair,
+                        recipientEphHex = remoteEphHex,
+                        packet = localPacket
+                    ) ?: error("Failed to seal RFCOMM E2EE envelope")
+                    writer.write(envelope.toJsonLine())
                     writer.write("\n")
                     writer.flush()
-                    val reader = BufferedReader(InputStreamReader(s.inputStream, Charsets.UTF_8))
                     val line = reader.readLine() ?: error("Empty RFCOMM response")
-                    NearbyContactPacket.parseJsonOrNull(line) ?: error("Invalid RFCOMM contact packet")
+                    val respEnv = NearbyEphemeralEnvelope.parseJsonOrNull(line)
+                        ?: error("Invalid RFCOMM E2EE envelope")
+                    respEnv.decryptPacket(ephemeralKeyPair)
+                        ?: error("Failed to decrypt RFCOMM E2EE contact packet")
                 }
             }
         } ?: Result.failure(IllegalStateException("RFCOMM timeout"))
@@ -731,9 +1005,9 @@ class BleNearbyTransport(
         gatt.writeCharacteristic(ch)
     }
 
-    private suspend fun pushFullPacketAsClient(
+    private suspend fun pushFullEnvelopeAsClient(
         peer: NearbyDiscoveredPeer,
-        packet: NearbyContactPacket
+        envelopeJson: String
     ): Boolean {
         val addr = peer.bleAddress ?: return false
         val bt = adapter ?: return false
@@ -794,7 +1068,7 @@ class BleNearbyTransport(
                 scope.launch {
                     val dataBudget = mtuDataBudget(activeMtu)
                     var allOk = true
-                    for (frame in NearbyContactPacket.splitChunks(packet.toJsonLine(), dataBudget)) {
+                    for (frame in NearbyContactPacket.splitChunks(envelopeJson, dataBudget)) {
                         val waitWrite = CompletableDeferred<Boolean>()
                         writeDeferred = waitWrite
                         val issued = issueGattWrite(gatt, ch, frame.toByteArray(Charsets.UTF_8))
@@ -827,9 +1101,29 @@ class BleNearbyTransport(
         }
     }
 
+    private suspend fun runGattPeek(peer: NearbyDiscoveredPeer): Result<Pair<NearbyEphemeralHello, NearbyContactPacket?>> {
+        var capturedHello: NearbyEphemeralHello? = null
+        val res = runGattSession(
+            peer = peer,
+            isPeekOnly = true,
+            onHelloReceived = { capturedHello = it }
+        )
+        val pkt = res.getOrNull()
+        val hello = capturedHello
+        return if (hello != null) {
+            Result.success(hello to pkt)
+        } else {
+            Result.failure(res.exceptionOrNull() ?: IllegalStateException("BLE peek failed"))
+        }
+    }
+
+    private suspend fun runGattFullExchange(peer: NearbyDiscoveredPeer): Result<NearbyContactPacket> =
+        runGattSession(peer = peer, isPeekOnly = false, onHelloReceived = null)
+
     private suspend fun runGattSession(
         peer: NearbyDiscoveredPeer,
-        isPeekOnly: Boolean
+        isPeekOnly: Boolean,
+        onHelloReceived: ((NearbyEphemeralHello) -> Unit)? = null
     ): Result<NearbyContactPacket> {
         val addr = peer.bleAddress ?: return Result.failure(IllegalArgumentException("Missing BLE address"))
         val bt = adapter ?: return Result.failure(IllegalStateException("Bluetooth unavailable"))
@@ -838,6 +1132,7 @@ class BleNearbyTransport(
             ?: return Result.failure(IllegalArgumentException("Device not found"))
 
         val incomingDeferred = CompletableDeferred<Result<NearbyContactPacket>>()
+        val helloDeferred = CompletableDeferred<NearbyEphemeralHello?>()
         val discoveryStarted = AtomicBoolean(false)
         var writeDeferred: CompletableDeferred<Boolean>? = null
         var activeMtu = 23
@@ -864,7 +1159,7 @@ class BleNearbyTransport(
                         startDiscoveryOnce(gatt)
                     } else {
                         scope.launch {
-                            delay(950L)
+                            delay(450L)
                             if (!incomingDeferred.isCompleted) startDiscoveryOnce(gatt)
                         }
                     }
@@ -917,21 +1212,61 @@ class BleNearbyTransport(
 
             private fun startCommandFlow(gatt: BluetoothGatt, ch: BluetoothGattCharacteristic) {
                 scope.launch {
-                    if (!isPeekOnly) {
-                        val outPkt = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
-                            localPacket.filteredForPeer(appContext, pk)
-                        } ?: localPacket
-                        val localJson = outPkt.toJsonLine()
-                        for (frame in NearbyContactPacket.splitChunks(localJson, mtuDataBudget(activeMtu))) {
+                    if (isPeekOnly) {
+                        val cmd = "$CMD_REQ_PEEK:${ephemeralKeyPair.publicKeyHex}:$activeMtu"
+                        for (frame in NearbyContactPacket.splitChunks(cmd, mtuDataBudget(activeMtu))) {
                             if (!sendChunkedClientWrite(gatt, ch, frame)) {
                                 if (!incomingDeferred.isCompleted) {
-                                    incomingDeferred.complete(Result.failure(IllegalStateException("BLE write failed")))
+                                    incomingDeferred.complete(Result.failure(IllegalStateException("BLE peek write failed")))
                                 }
                                 return@launch
                             }
                         }
+                        return@launch
                     }
-                    val cmd = "${if (isPeekOnly) CMD_REQ_PEEK else CMD_REQ_FULL}:$activeMtu"
+
+                    val remoteEphHex = peer.ephemeralX25519Hex?.takeIf { it.length == 64 } ?: run {
+                        val peekCmd = "$CMD_REQ_PEEK:$activeMtu"
+                        if (!sendChunkedClientWrite(gatt, ch, peekCmd)) {
+                            if (!incomingDeferred.isCompleted) {
+                                incomingDeferred.complete(Result.failure(IllegalStateException("BLE peek handshake write failed")))
+                            }
+                            return@launch
+                        }
+                        val hello = withTimeoutOrNull(3_200L) { helloDeferred.await() }
+                        if (hello == null) {
+                            if (!incomingDeferred.isCompleted) {
+                                incomingDeferred.complete(Result.failure(IllegalStateException("BLE ephemeral hello timeout")))
+                            }
+                            return@launch
+                        }
+                        hello.ephemeralX25519Hex
+                    }
+
+                    val outPkt = peer.previewPkHex?.takeIf { it.isNotBlank() }?.let { pk ->
+                        localPacket.filteredForPeer(appContext, pk)
+                    } ?: localPacket
+                    val envelope = NearbyEphemeralEnvelope.sealPacket(
+                        senderKeyPair = ephemeralKeyPair,
+                        recipientEphHex = remoteEphHex,
+                        packet = outPkt
+                    )
+                    if (envelope == null) {
+                        if (!incomingDeferred.isCompleted) {
+                            incomingDeferred.complete(Result.failure(IllegalStateException("BLE E2EE seal failed")))
+                        }
+                        return@launch
+                    }
+                    val envJson = envelope.toJsonLine()
+                    for (frame in NearbyContactPacket.splitChunks(envJson, mtuDataBudget(activeMtu))) {
+                        if (!sendChunkedClientWrite(gatt, ch, frame)) {
+                            if (!incomingDeferred.isCompleted) {
+                                incomingDeferred.complete(Result.failure(IllegalStateException("BLE write failed")))
+                            }
+                            return@launch
+                        }
+                    }
+                    val cmd = "$CMD_REQ_FULL:$activeMtu"
                     if (!sendChunkedClientWrite(gatt, ch, cmd) && !incomingDeferred.isCompleted) {
                         incomingDeferred.complete(Result.failure(IllegalStateException("BLE command write failed")))
                     }
@@ -983,11 +1318,18 @@ class BleNearbyTransport(
                 if (bytes == null || incomingDeferred.isCompleted) return
                 val text = String(bytes, Charsets.UTF_8)
                 val assembled = acceptFrame("cli_${addr}_${isPeekOnly}", text) ?: return
-                val parsed = NearbyContactPacket.parseJsonOrNull(assembled)
-                if (parsed != null) {
-                    incomingDeferred.complete(Result.success(parsed))
+                val hello = NearbyEphemeralHello.parseJsonOrNull(assembled)
+                if (hello != null) {
+                    onHelloReceived?.invoke(hello)
+                    if (!helloDeferred.isCompleted) helloDeferred.complete(hello)
+                    return
+                }
+                val env = NearbyEphemeralEnvelope.parseJsonOrNull(assembled)
+                val decrypted = env?.decryptPacket(ephemeralKeyPair)
+                if (decrypted != null) {
+                    incomingDeferred.complete(Result.success(decrypted))
                 } else {
-                    incomingDeferred.complete(Result.failure(IllegalStateException("Invalid peer BLE packet")))
+                    incomingDeferred.complete(Result.failure(IllegalStateException("Invalid or undecryptable BLE E2EE packet")))
                 }
             }
         }

@@ -30,4 +30,16 @@ interface ChatsMenuI18nStrings {
     val addAccount: String
     val addContact: String
     val cancel: String
+    val clearHistoryTitle: String
+    val clearHistorySingle: (String) -> String
+    val clearHistoryMultiple: (Int) -> String
+    val alsoClearForPeer: String
+    val clearAction: String
+    val deleteChatsTitle: String
+    val leaveGroupDesc: String
+    val burnOtpDesc: String
+    val deleteDirectDesc: String
+    val selectedChatsCount: (Int) -> String
+    val burnAction: String
+    val alsoDeleteForPeer: String
 }

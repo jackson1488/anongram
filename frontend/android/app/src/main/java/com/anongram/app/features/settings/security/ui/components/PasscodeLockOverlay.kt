@@ -227,9 +227,9 @@ fun PasscodeLockOverlay(
         }
     }
 
-    fun rekeyDbInBackground(passcode: String) {
-        val appCtx = context.applicationContext
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+    suspend fun applyPasscodeAndRekey(passcode: String, chosenType: PasscodeType): Boolean =
+        withContext(Dispatchers.IO) {
+            val appCtx = context.applicationContext
             runCatching {
                 if (!AnonGramEncryptedDb.isUnlocked() && KeystoreDbKeyProvider.hasWrappedKey(appCtx)) {
                     val ksKey = KeystoreDbKeyProvider.getOrCreateKeyBytes(appCtx)
@@ -239,17 +239,28 @@ fun PasscodeLockOverlay(
                         ksKey.fill(0)
                     }
                 }
+                val hadDb = AnonGramEncryptedDb.isUnlocked()
+                PasscodeStore.setPasscode(appCtx, passcode, chosenType)
+                if (!hadDb) return@runCatching true
                 val dbKey = PasscodeStore.deriveDbKeyBytes(appCtx, passcode)
+                var rekeyed = false
                 try {
-                    AnonGramEncryptedDb.rekey(appCtx, dbKey)
-                    KeystoreDbKeyProvider.saveBioDbKey(appCtx, dbKey)
+                    rekeyed = AnonGramEncryptedDb.rekey(appCtx, dbKey)
+                    if (rekeyed) {
+                        KeystoreDbKeyProvider.saveBioDbKey(appCtx, dbKey)
+                    }
                 } finally {
                     dbKey.fill(0)
                 }
-                KeystoreDbKeyProvider.clearKey(appCtx)
-            }
+                if (rekeyed) {
+                    KeystoreDbKeyProvider.clearKey(appCtx)
+                    true
+                } else {
+                    PasscodeStore.clearPasscode(appCtx)
+                    false
+                }
+            }.getOrDefault(false)
         }
-    }
 
     fun launchBiometricPrompt() {
         if (lockoutRemainingSec > 0L) return
@@ -342,12 +353,19 @@ fun PasscodeLockOverlay(
             val target = firstStepPasscode!!
             if (input == target) {
                 val chosenType = selectedType
-                PasscodeStore.setPasscode(context, input, chosenType)
-                rekeyDbInBackground(input)
+                val confirmed = input
                 input = ""
                 firstStepPasscode = null
                 errorText = null
-                onSuccess()
+                scope.launch {
+                    val ok = applyPasscodeAndRekey(confirmed, chosenType)
+                    if (ok) {
+                        onSuccess()
+                    } else {
+                        errorText = if (isRu) "Не удалось перешифровать базу" else "Failed to rekey database"
+                        errorPulseCount += 1
+                    }
+                }
             } else if (input.length >= target.length) {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 input = ""
@@ -424,12 +442,18 @@ fun PasscodeLockOverlay(
         } else {
             if (current == firstStepPasscode) {
                 val chosenType = selectedType
-                PasscodeStore.setPasscode(context, current, chosenType)
-                rekeyDbInBackground(current)
                 input = ""
                 firstStepPasscode = null
                 errorText = null
-                onSuccess()
+                scope.launch {
+                    val ok = applyPasscodeAndRekey(current, chosenType)
+                    if (ok) {
+                        onSuccess()
+                    } else {
+                        errorText = if (isRu) "Не удалось перешифровать базу" else "Failed to rekey database"
+                        errorPulseCount += 1
+                    }
+                }
             } else {
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 input = ""

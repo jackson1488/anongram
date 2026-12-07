@@ -80,7 +80,17 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             ChatsDbDao.chatUpdatesFlow.collect { updatedChatId ->
                 if (AnonGramEncryptedDb.isUnlocked()) {
                     syncSessionWithDb(updatedChatId, force = true)
-                    _updatesFlow.tryEmit(updatedChatId)
+                    _updatesFlow.emit(updatedChatId)
+                    val aliasedKeys = synchronized(threads) {
+                        threads.keys.filter { k ->
+                            k != updatedChatId &&
+                                com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(k, updatedChatId)
+                        }
+                    }
+                    aliasedKeys.forEach { aliasKey ->
+                        syncSessionWithDb(aliasKey, force = true)
+                        _updatesFlow.emit(aliasKey)
+                    }
                 }
             }
         }
@@ -103,7 +113,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     private fun applyDeliveredInDbOnly(chatId: String, messageId: String) {
         val existing = ChatsDbDao.loadMessages(chatId, 1500).firstOrNull { it.id == messageId } ?: return
-        if (existing.status == MessageStatus.SENDING) {
+        if (existing.status == MessageStatus.SENDING || existing.status == MessageStatus.FAILED) {
             ChatsDbDao.upsertMessage(chatId, existing.copy(status = MessageStatus.SENT))
         }
     }
@@ -112,7 +122,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         synchronized(threads) {
             val list = threads[chatId]
             val idx = list?.indexOfFirst { it.id == messageId } ?: -1
-            if (list != null && idx >= 0 && list[idx].status == MessageStatus.SENDING) {
+            if (list != null && idx >= 0 && (list[idx].status == MessageStatus.SENDING || list[idx].status == MessageStatus.FAILED)) {
                 val updated = list[idx].copy(status = MessageStatus.SENT)
                 list[idx] = updated
                 ChatsDbDao.upsertMessage(chatId, updated)
@@ -143,6 +153,17 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             synchronized(dbHydratedSessions) { dbHydratedSessions.add(sessionId) }
         }
         val currentInMem = synchronized(threads) { threads[sessionId]?.toList().orEmpty() }
+        if (force) {
+            val fromDb = ChatsDbDao.loadMessages(sessionId, limit = 1500)
+            synchronized(threads) {
+                if (fromDb.isEmpty()) {
+                    threads.remove(sessionId)
+                } else {
+                    threads[sessionId] = fromDb.toMutableList()
+                }
+            }
+            return
+        }
         if (ChatsDbDao.hasMessages(sessionId)) {
             val fromDb = ChatsDbDao.loadMessages(sessionId, limit = 1500)
             if (fromDb.isNotEmpty()) {
@@ -274,11 +295,17 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         }
     }
 
-    override suspend fun deleteMessage(sessionId: String, messageId: String) {
+    override suspend fun deleteMessage(sessionId: String, messageId: String, forEveryone: Boolean) {
         thread(sessionId).removeAll { it.id == messageId }
+        _updatesFlow.tryEmit(sessionId)
         ioScope.launch {
+            ChatsDbDao.markMessageDeletedTombstone(sessionId, messageId)
             ChatsDbDao.markMessageDeleted(messageId)
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageDelete(sessionId, messageId)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageDelete(
+                sessionId,
+                messageId,
+                forEveryone
+            )
         }
     }
 
@@ -290,11 +317,18 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         ioScope.launch { ChatsDbDao.markAllRead(sessionId) }
     }
 
-    override suspend fun clearHistory(sessionId: String) {
+    override suspend fun clearHistory(sessionId: String, forEveryone: Boolean) {
+        val now = System.currentTimeMillis()
         thread(sessionId).clear()
+        _updatesFlow.tryEmit(sessionId)
         ioScope.launch {
-            ChatsDbDao.clearChatMessages(sessionId)
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatClear(sessionId)
+            ChatsDbDao.markChatClearedBefore(sessionId, now)
+            ChatsDbDao.deleteMessagesUpTo(sessionId, now)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatClear(
+                sessionId,
+                now,
+                forEveryone
+            )
         }
     }
 

@@ -56,11 +56,14 @@ object AnonBackgroundSyncScheduler {
                 runCatching {
                     cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                         override fun onAvailable(network: Network) {
+                            MultiDeviceChatSyncManager.flushPendingOutboxNow(appCtx)
                             triggerIfAnythingPending(appCtx)
                         }
 
                         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                            val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            if (hasInternet) {
+                                MultiDeviceChatSyncManager.flushPendingOutboxNow(appCtx)
                                 triggerIfAnythingPending(appCtx)
                             }
                         }
@@ -257,8 +260,18 @@ class AnonBackgroundSyncWorker(
                             )
                         } else {
                             val err = res.exceptionOrNull()?.message ?: "delivery_failed"
-                            PendingOutboxStore.markAttempt(appCtx, item.accountScope, item.chatId, item.messageId, err)
-                            needsRetry = true
+                            if (err == "device_revoked" || err == "account_burned" || err == "account_not_found") {
+                                PendingOutboxStore.removeAndMarkDelivered(
+                                    appCtx,
+                                    item.accountScope,
+                                    item.chatId,
+                                    item.messageId,
+                                    recordReceipt = false
+                                )
+                            } else {
+                                PendingOutboxStore.markAttempt(appCtx, item.accountScope, item.chatId, item.messageId, err)
+                                needsRetry = true
+                            }
                         }
                     }
                 }

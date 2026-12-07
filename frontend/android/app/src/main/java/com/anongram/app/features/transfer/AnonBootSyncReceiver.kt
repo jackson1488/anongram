@@ -12,7 +12,9 @@ class AnonBootSyncReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val action = intent?.action ?: return
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
-            AnonBackgroundSyncScheduler.triggerIfAnythingPending(context.applicationContext)
+            val appCtx = context.applicationContext
+            AnonBackgroundSyncScheduler.triggerIfAnythingPending(appCtx)
+            com.anongram.app.features.push.service.AnonChatSyncService.start(appCtx)
         }
     }
 }

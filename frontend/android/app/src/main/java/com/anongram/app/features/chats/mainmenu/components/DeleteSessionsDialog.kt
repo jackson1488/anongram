@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anongram.app.core.theme.FlameOrange
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.direct.DirectChatSession
@@ -51,17 +51,17 @@ internal fun DeleteSessionsDialog(
     val single = sessions.singleOrNull()
     val title = when {
         single != null -> "${single.deleteActionLabel}?"
-        else -> "Удалить чаты?"
+        else -> strings.deleteChatsTitle
     }
     val message = when {
-        single is GroupChatSession -> "Вы покинете этот чат. История останется у участников."
-        single is OtpBurnChatSession -> "Неиспользованные страницы пада будут сожжены безвозвратно."
-        single is DirectChatSession -> "Чат будет удалён только у вас."
-        else -> "Выбрано чатов: ${sessions.size}"
+        single is GroupChatSession -> strings.leaveGroupDesc
+        single is OtpBurnChatSession -> strings.burnOtpDesc
+        single is DirectChatSession -> strings.deleteDirectDesc
+        else -> strings.selectedChatsCount(sessions.size)
     }
     val confirmLabel = when (single) {
         is GroupChatSession -> strings.leaveGroup
-        is OtpBurnChatSession -> "Сжечь"
+        is OtpBurnChatSession -> strings.burnAction
         else -> strings.delete
     }
     val showPeerCheckbox = single is DirectChatSession
@@ -115,7 +115,7 @@ internal fun DeleteSessionsDialog(
                             )
                         )
                         Text(
-                            text = "Также удалить у собеседника",
+                            text = strings.alsoDeleteForPeer,
                             color = scheme.textPrimary,
                             fontSize = 13.sp
                         )
@@ -125,12 +125,12 @@ internal fun DeleteSessionsDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(alsoForPeer) }) {
-                Text(text = confirmLabel, color = FlameOrange, fontWeight = FontWeight.Bold)
+                Text(text = confirmLabel, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "Отмена", color = scheme.textSecondary)
+                Text(text = strings.cancel, color = scheme.textSecondary)
             }
         }
     )

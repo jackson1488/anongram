@@ -205,6 +205,8 @@ fun ProfileScreen(
 
     val storedProfile by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()
     val avatars by ProfileAvatarStore.avatars.collectAsState()
+    val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+    val remoteStrings = com.anongram.app.features.settings.devices.remote.i18n.RemoteControlI18n.current
     val primaryAvatar = avatars.firstOrNull() ?: ProfileAvatar.None
     val appearance by ProfileAppearanceStore.myAppearance.collectAsState()
     val animState by AnimationsSettingsStore.state.collectAsState()
@@ -467,7 +469,7 @@ fun ProfileScreen(
                                         if (hasMediaAvatar) {
                                             selectedAvatarIndex = 0
                                             isExpandedHero = true
-                                        } else {
+                                        } else if (devicePerms.canEditAvatars) {
                                             avatarPermCoordinator.openWallpaperFlow {
                                                 isAvatarPickerOpen = true
                                             }
@@ -627,25 +629,35 @@ fun ProfileScreen(
                                         icon = Icons.Outlined.AddAPhoto,
                                         label = strings.selectPhoto,
                                         onClick = {
-                                            avatarPermCoordinator.openWallpaperFlow {
-                                                isAvatarPickerOpen = true
+                                            if (devicePerms.canEditAvatars) {
+                                                avatarPermCoordinator.openWallpaperFlow {
+                                                    isAvatarPickerOpen = true
+                                                }
                                             }
                                         },
                                         overlayStyle = true,
                                         heroHaze = activePillHaze,
                                         glassBlurEnabled = animState.glassBlurEnabled,
                                         tintOverride = activeTintOverride,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .graphicsLayer { alpha = if (devicePerms.canEditAvatars) 1f else 0.42f }
                                     )
                                     ProfileActionPill(
                                         icon = Icons.Outlined.Edit,
                                         label = strings.edit,
-                                        onClick = { subOverlay = ProfileSubOverlay.AccountEdit },
+                                        onClick = {
+                                            if (devicePerms.canEditProfile) {
+                                                subOverlay = ProfileSubOverlay.AccountEdit
+                                            }
+                                        },
                                         overlayStyle = true,
                                         heroHaze = activePillHaze,
                                         glassBlurEnabled = animState.glassBlurEnabled,
                                         tintOverride = activeTintOverride,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .graphicsLayer { alpha = if (devicePerms.canEditProfile) 1f else 0.42f }
                                     )
                                     ProfileActionPill(
                                         icon = Icons.Outlined.Settings,
@@ -732,14 +744,16 @@ fun ProfileScreen(
                                             copyValue(bio)
                                         }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.editBioAction, color = scheme.textPrimary, fontSize = 14.sp) },
-                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp)) },
-                                        onClick = {
-                                            activeFieldMenu = null
-                                            subOverlay = ProfileSubOverlay.AccountEdit
-                                        }
-                                    )
+                                    if (devicePerms.canEditProfile) {
+                                        DropdownMenuItem(
+                                            text = { Text(strings.editBioAction, color = scheme.textPrimary, fontSize = 14.sp) },
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                activeFieldMenu = null
+                                                subOverlay = ProfileSubOverlay.AccountEdit
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
@@ -765,14 +779,16 @@ fun ProfileScreen(
                                             copyValue(handle)
                                         }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.editUsernameAction, color = scheme.textPrimary, fontSize = 14.sp) },
-                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp)) },
-                                        onClick = {
-                                            activeFieldMenu = null
-                                            showQuickUsernameEditor = true
-                                        }
-                                    )
+                                    if (devicePerms.canEditProfile) {
+                                        DropdownMenuItem(
+                                            text = { Text(strings.editUsernameAction, color = scheme.textPrimary, fontSize = 14.sp) },
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                activeFieldMenu = null
+                                                showQuickUsernameEditor = true
+                                            }
+                                        )
+                                    }
                                 }
                             }
 
@@ -798,24 +814,26 @@ fun ProfileScreen(
                                             copyValue(birthday)
                                         }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.editBirthdayAction, color = scheme.textPrimary, fontSize = 14.sp) },
-                                        leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp)) },
-                                        onClick = {
-                                            activeFieldMenu = null
-                                            showQuickBirthdaySheet = true
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.deleteBirthdayAction, color = CrimsonKillSwitch, fontSize = 14.sp) },
-                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = CrimsonKillSwitch, modifier = Modifier.size(18.dp)) },
-                                        onClick = {
-                                            activeFieldMenu = null
-                                            com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
-                                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
-                                            birthday = strings.defaultBirthday
-                                        }
-                                    )
+                                    if (devicePerms.canEditProfile) {
+                                        DropdownMenuItem(
+                                            text = { Text(strings.editBirthdayAction, color = scheme.textPrimary, fontSize = 14.sp) },
+                                            leadingIcon = { Icon(Icons.Outlined.Edit, null, tint = scheme.textSecondary, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                activeFieldMenu = null
+                                                showQuickBirthdaySheet = true
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(strings.deleteBirthdayAction, color = CrimsonKillSwitch, fontSize = 14.sp) },
+                                            leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = CrimsonKillSwitch, modifier = Modifier.size(18.dp)) },
+                                            onClick = {
+                                                activeFieldMenu = null
+                                                com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(context, birthday = "")
+                                                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishFullProfileSync(context)
+                                                birthday = strings.defaultBirthday
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -907,26 +925,28 @@ fun ProfileScreen(
                                     shape = RoundedCornerShape(18.dp),
                                     modifier = Modifier.border(0.8.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text(strings.changeProfileColor, color = scheme.textPrimary, fontSize = 14.sp) },
-                                        leadingIcon = {
-                                            Icon(Icons.Outlined.Palette, null, tint = scheme.accent, modifier = Modifier.size(19.dp))
-                                        },
-                                        onClick = {
-                                            menuOpen = false
-                                            subOverlay = ProfileSubOverlay.ColorEditor
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.changeName, color = scheme.textPrimary, fontSize = 14.sp) },
-                                        leadingIcon = {
-                                            Icon(Icons.Outlined.AlternateEmail, null, tint = scheme.textSecondary, modifier = Modifier.size(19.dp))
-                                        },
-                                        onClick = {
-                                            menuOpen = false
-                                            showQuickUsernameEditor = true
-                                        }
-                                    )
+                                    if (devicePerms.canEditProfile) {
+                                        DropdownMenuItem(
+                                            text = { Text(strings.changeProfileColor, color = scheme.textPrimary, fontSize = 14.sp) },
+                                            leadingIcon = {
+                                                Icon(Icons.Outlined.Palette, null, tint = scheme.accent, modifier = Modifier.size(19.dp))
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                subOverlay = ProfileSubOverlay.ColorEditor
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text(strings.changeName, color = scheme.textPrimary, fontSize = 14.sp) },
+                                            leadingIcon = {
+                                                Icon(Icons.Outlined.AlternateEmail, null, tint = scheme.textSecondary, modifier = Modifier.size(19.dp))
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                showQuickUsernameEditor = true
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text(strings.copyLink, color = scheme.textPrimary, fontSize = 14.sp) },
                                         leadingIcon = {
@@ -943,7 +963,7 @@ fun ProfileScreen(
                                     // Дополнительные пункты меню на 2-й ступени (без «Поделиться»)
                                     if (isHeroActive) {
                                         val activeAvatar = avatars.getOrNull(selectedAvatarIndex)
-                                        if (avatars.size >= 2 && selectedAvatarIndex != 0) {
+                                        if (devicePerms.canEditAvatars && avatars.size >= 2 && selectedAvatarIndex != 0) {
                                             DropdownMenuItem(
                                                 text = { Text(strings.menuSetPrimaryPhoto, color = scheme.textPrimary, fontSize = 14.sp) },
                                                 leadingIcon = {
@@ -974,16 +994,18 @@ fun ProfileScreen(
                                                     }
                                                 }
                                             )
-                                            DropdownMenuItem(
-                                                text = { Text(strings.menuDeletePhoto, color = CrimsonKillSwitch, fontSize = 14.sp) },
-                                                leadingIcon = {
-                                                    Icon(Icons.Outlined.DeleteOutline, null, tint = CrimsonKillSwitch, modifier = Modifier.size(19.dp))
-                                                },
-                                                onClick = {
-                                                    menuOpen = false
-                                                    deleteConfirmIndex = selectedAvatarIndex
-                                                }
-                                            )
+                                            if (devicePerms.canEditAvatars) {
+                                                DropdownMenuItem(
+                                                    text = { Text(strings.menuDeletePhoto, color = CrimsonKillSwitch, fontSize = 14.sp) },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Outlined.DeleteOutline, null, tint = CrimsonKillSwitch, modifier = Modifier.size(19.dp))
+                                                    },
+                                                    onClick = {
+                                                        menuOpen = false
+                                                        deleteConfirmIndex = selectedAvatarIndex
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }

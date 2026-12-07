@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anongram_relay::{build_router, db::Db, run_cleanup_once, AppState};
+use anongram_relay::{build_router, db::Db, revoke_expired_device_timers, run_cleanup_once, AppState};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -32,6 +32,16 @@ async fn main() {
         loop {
             interval.tick().await;
             run_cleanup_once(&cleanup_state).await;
+        }
+    });
+
+    // 5-секундный тикер индивидуальных таймеров отключения устройств (с мгновенным WS-пушем `device_revoked`)
+    let expiry_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            let _ = revoke_expired_device_timers(&expiry_state).await;
         }
     });
 

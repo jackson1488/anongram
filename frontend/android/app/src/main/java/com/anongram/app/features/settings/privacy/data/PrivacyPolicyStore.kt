@@ -211,6 +211,151 @@ object PrivacyPolicyStore {
     }
 
     /**
+     * Применяет флаги приватности собственного аккаунта из live WebSocket-события или HTTP-пулла,
+     * сохраняя локальные списки исключений (`alwaysAllow` / `alwaysDeny`) и `CONTACTS`-аудиторию.
+     */
+    fun applyRemoteSelfPrivacy(
+        context: Context,
+        hideLastSeen: Boolean? = null,
+        hideAvatar: Boolean? = null,
+        hideBio: Boolean? = null,
+        hideBirthday: Boolean? = null,
+        allowVoice: Boolean? = null,
+        allowVideo: Boolean? = null,
+        allowCalls: Boolean? = null,
+        allowTyping: Boolean? = null
+    ) {
+        val appCtx = context.applicationContext
+        load(appCtx)
+        val current = _state.value
+        val updatedRules = current.rules.toMutableMap()
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        val prefsEditor = appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+        var changed = false
+
+        fun applyFlag(key: PrivacyRuleKey, isHidden: Boolean) {
+            val prev = updatedRules[key] ?: PrivacyRuleConfig(PrivacyAudience.EVERYBODY)
+            val nextAud = if (isHidden) {
+                PrivacyAudience.NOBODY
+            } else if (prev.audience == PrivacyAudience.NOBODY) {
+                PrivacyAudience.EVERYBODY
+            } else {
+                prev.audience
+            }
+            if (nextAud != prev.audience) {
+                updatedRules[key] = prev.copy(audience = nextAud)
+                PrivacyDbDao.upsertRule(key.dbKey, nextAud.name, "{}")
+                prefsEditor.putString("rule_${key.dbKey}", nextAud.name)
+                changed = true
+            }
+        }
+
+        hideLastSeen?.let { applyFlag(PrivacyRuleKey.LAST_SEEN, it) }
+        hideAvatar?.let { applyFlag(PrivacyRuleKey.PROFILE_PHOTOS, it) }
+        hideBio?.let { applyFlag(PrivacyRuleKey.BIO, it) }
+        hideBirthday?.let { applyFlag(PrivacyRuleKey.BIRTHDAY, it) }
+        allowVoice?.let { applyFlag(PrivacyRuleKey.VOICE_MESSAGES, !it) }
+        allowVideo?.let { applyFlag(PrivacyRuleKey.VIDEO_MESSAGES, !it) }
+        allowCalls?.let { applyFlag(PrivacyRuleKey.CALLS, !it) }
+        allowTyping?.let { applyFlag(PrivacyRuleKey.TYPING, !it) }
+
+        if (changed) {
+            prefsEditor.apply()
+            _state.value = current.copy(rules = updatedRules)
+        }
+    }
+
+    fun exportSyncJson(context: Context): String {
+        val appCtx = context.applicationContext
+        load(appCtx)
+        val st = _state.value
+        val rulesObj = org.json.JSONObject()
+        PrivacyRuleKey.entries.forEach { key ->
+            val cfg = st.ruleOf(key)
+            val obj = org.json.JSONObject().apply {
+                put("audience", cfg.audience.name)
+                put("alwaysAllow", org.json.JSONArray(cfg.alwaysAllow.toList()))
+                put("alwaysDeny", org.json.JSONArray(cfg.alwaysDeny.toList()))
+            }
+            rulesObj.put(key.dbKey, obj)
+        }
+        return org.json.JSONObject().apply {
+            put("rules", rulesObj)
+            put("readReceiptsEnabled", st.readReceiptsEnabled)
+            put("inactivityMonths", st.inactivityMonths)
+            put("hideReadTime", st.hideReadTime)
+            put("callsP2pAudience", st.callsP2pAudience.name)
+        }.toString()
+    }
+
+    fun applyRemoteFullPolicyJson(context: Context, rawJson: String) {
+        val clean = rawJson.trim()
+        if (clean.isEmpty()) return
+        val obj = runCatching { org.json.JSONObject(clean) }.getOrNull() ?: return
+        val appCtx = context.applicationContext
+        load(appCtx)
+        val current = _state.value
+        val updatedRules = current.rules.toMutableMap()
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME)
+        val prefsEditor = appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+        val rulesObj = obj.optJSONObject("rules")
+        if (rulesObj != null) {
+            PrivacyRuleKey.entries.forEach { key ->
+                val item = rulesObj.optJSONObject(key.dbKey) ?: return@forEach
+                val aud = parseAudience(item.optString("audience"), PrivacyAudience.EVERYBODY)
+                val p2p = parseAudience(item.optString("callsP2pAudience"), PrivacyAudience.CONTACTS)
+                val hideRead = item.optBoolean("hideReadTime", false)
+                val allowArr = item.optJSONArray("alwaysAllow")
+                val denyArr = item.optJSONArray("alwaysDeny")
+                val allowSet = buildSet {
+                    if (allowArr != null) {
+                        for (i in 0 until allowArr.length()) {
+                            val v = allowArr.optString(i).trim().lowercase()
+                            if (v.isNotBlank()) add(v)
+                        }
+                    }
+                }
+                val denySet = buildSet {
+                    if (denyArr != null) {
+                        for (i in 0 until denyArr.length()) {
+                            val v = denyArr.optString(i).trim().lowercase()
+                            if (v.isNotBlank()) add(v)
+                        }
+                    }
+                }
+                updatedRules[key] = PrivacyRuleConfig(
+                    audience = aud,
+                    alwaysAllow = allowSet,
+                    alwaysDeny = denySet
+                )
+                val metaJson = org.json.JSONObject().apply {
+                    put("alwaysAllow", org.json.JSONArray(allowSet.toList()))
+                    put("alwaysDeny", org.json.JSONArray(denySet.toList()))
+                }.toString()
+                PrivacyDbDao.upsertRule(key.dbKey, aud.name, metaJson)
+                prefsEditor.putString("rule_${key.dbKey}", aud.name)
+                prefsEditor.putString("rule_meta_${key.dbKey}", metaJson)
+            }
+        }
+        val readReceipts = if (obj.has("readReceiptsEnabled")) obj.optBoolean("readReceiptsEnabled", current.readReceiptsEnabled) else current.readReceiptsEnabled
+        val inactivity = if (obj.has("inactivityMonths")) obj.optInt("inactivityMonths", current.inactivityMonths).coerceIn(1, 24) else current.inactivityMonths
+        val hideReadTime = if (obj.has("hideReadTime")) obj.optBoolean("hideReadTime", current.hideReadTime) else current.hideReadTime
+        val callsP2p = if (obj.has("callsP2pAudience")) parseAudience(obj.optString("callsP2pAudience"), current.callsP2pAudience) else current.callsP2pAudience
+        PrivacyDbDao.upsertRule("read_receipts_enabled", readReceipts.toString(), "{}")
+        PrivacyDbDao.upsertRule("inactivity_months", inactivity.toString(), "{}")
+        prefsEditor.putBoolean(KEY_READ_RECEIPTS, readReceipts)
+        prefsEditor.putInt(KEY_INACTIVITY_MONTHS, inactivity)
+        prefsEditor.apply()
+        _state.value = current.copy(
+            rules = updatedRules,
+            readReceiptsEnabled = readReceipts,
+            inactivityMonths = inactivity,
+            hideReadTime = hideReadTime,
+            callsP2pAudience = callsP2p
+        )
+    }
+
+    /**
      * Клиентская проверка разрешения для конкретного пира (Zero-Knowledge).
      * Приоритет: `alwaysDeny` -> `alwaysAllow` -> общее правило `EVERYBODY / CONTACTS / NOBODY`.
      */

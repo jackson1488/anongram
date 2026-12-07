@@ -330,27 +330,6 @@ fun QrDeviceConfirmSheet(
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.Lock, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = strings.acceptSecretChatsTitle,
-                            color = scheme.textPrimary,
-                            fontSize = 13.5.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Switch(
-                            checked = acceptSecretChats,
-                            onCheckedChange = { if (!isBusy) acceptSecretChats = it },
-                            colors = switchColors
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         Icon(Icons.Rounded.Call, contentDescription = null, tint = scheme.accent, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(

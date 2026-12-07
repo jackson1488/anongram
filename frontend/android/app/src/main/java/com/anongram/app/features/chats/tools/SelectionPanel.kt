@@ -23,6 +23,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +62,7 @@ internal fun SelectionPanel(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
+    val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
 
     Row(
         modifier = modifier
@@ -144,18 +147,20 @@ internal fun SelectionPanel(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onForward,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Reply,
-                            contentDescription = "Переслать",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .graphicsLayer { scaleX = -1f }
-                        )
+                    if (devicePerms.canForwardMessages) {
+                        IconButton(
+                            onClick = onForward,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                contentDescription = "Переслать",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer { scaleX = -1f }
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onShare,
@@ -168,16 +173,18 @@ internal fun SelectionPanel(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = "Удалить",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (devicePerms.canDeleteMessages) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = "Удалить",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
                 selectedCount == 1 && isVoice -> {
@@ -204,18 +211,20 @@ internal fun SelectionPanel(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onForward,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Reply,
-                            contentDescription = "Переслать",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .graphicsLayer { scaleX = -1f }
-                        )
+                    if (devicePerms.canForwardMessages) {
+                        IconButton(
+                            onClick = onForward,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                contentDescription = "Переслать",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer { scaleX = -1f }
+                            )
+                        }
                     }
                     IconButton(
                         onClick = onShare,
@@ -228,16 +237,18 @@ internal fun SelectionPanel(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = strings.delete,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (devicePerms.canDeleteMessages) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = strings.delete,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
                 else -> {
@@ -323,31 +334,35 @@ internal fun SelectionPanel(
                     }
 
                     // Переслать — чистая стрелка вправо как в Telegram
-                    IconButton(
-                        onClick = onForward,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Reply,
-                            contentDescription = strings.forward,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier
-                                .size(20.dp)
-                                .graphicsLayer { scaleX = -1f }
-                        )
+                    if (devicePerms.canForwardMessages) {
+                        IconButton(
+                            onClick = onForward,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                contentDescription = strings.forward,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer { scaleX = -1f }
+                            )
+                        }
                     }
 
                     // Удалить
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Delete,
-                            contentDescription = strings.delete,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    if (devicePerms.canDeleteMessages) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Delete,
+                                contentDescription = strings.delete,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }

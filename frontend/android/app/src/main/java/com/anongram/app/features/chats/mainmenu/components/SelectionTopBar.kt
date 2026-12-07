@@ -30,6 +30,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -156,12 +157,15 @@ internal fun SelectionTopBar(
                 tint = if (allMuted) scheme.accent else scheme.textPrimary,
                 onClick = onMute
             )
-            SelectionIcon(
-                icon = Icons.Outlined.Delete,
-                description = strings.delete,
-                tint = FlameOrange,
-                onClick = onDelete
-            )
+            val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+            if (devicePerms.canClearHistory) {
+                SelectionIcon(
+                    icon = Icons.Outlined.Delete,
+                    description = strings.delete,
+                    tint = FlameOrange,
+                    onClick = onDelete
+                )
+            }
 
             Box {
                 SelectionIcon(
@@ -192,12 +196,14 @@ internal fun SelectionTopBar(
                         menuOpen = false
                         onMarkRead()
                     }
-                    MenuAction(
-                        icon = Icons.Outlined.CleaningServices,
-                        label = strings.clearHistory
-                    ) {
-                        menuOpen = false
-                        onClearHistory()
+                    if (devicePerms.canClearHistory) {
+                        MenuAction(
+                            icon = Icons.Outlined.CleaningServices,
+                            label = strings.clearHistory
+                        ) {
+                            menuOpen = false
+                            onClearHistory()
+                        }
                     }
                 }
             }

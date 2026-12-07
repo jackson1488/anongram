@@ -209,10 +209,29 @@ impl Db {
             "ALTER TABLE devices ADD COLUMN accept_calls INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE device_link_sessions ADD COLUMN platform TEXT NOT NULL DEFAULT 'desktop'",
             "ALTER TABLE device_link_sessions ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE offline_envelopes ADD COLUMN client_msg_tag TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE offline_envelopes ADD COLUMN chat_tag TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE offline_envelopes ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE devices ADD COLUMN can_send INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE devices ADD COLUMN can_delete_everyone INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE devices ADD COLUMN can_manage_devices INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE devices ADD COLUMN can_manage_explicit INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE devices ADD COLUMN added_by_device_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE devices ADD COLUMN revoked_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE devices ADD COLUMN policy_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE devices ADD COLUMN session_expires_at INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE pending_read_receipts ADD COLUMN read_ids_json TEXT NOT NULL DEFAULT '[]'",
         ];
         for sql in migrations {
             let _ = conn.execute_batch(sql);
         }
+        // Гарантируем, что у всех не-мастер устройств без явного разрешения Master право подключения ВЫКЛ,
+        // а нулевые временные метки added_at / revoked_at восстановлены для точного таймера сеансов.
+        let _ = conn.execute_batch(
+            "UPDATE devices SET can_manage_devices = 0 WHERE LOWER(role) != 'master' AND can_manage_explicit = 0;
+             UPDATE devices SET added_at = last_seen_at WHERE added_at = 0 AND last_seen_at > 0;
+             UPDATE devices SET revoked_at = last_seen_at WHERE revoked = 1 AND revoked_at = 0 AND last_seen_at > 0;",
+        );
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -303,11 +322,6 @@ impl Db {
                 )?;
             }
 
-            let envelopes = conn.execute(
-                "DELETE FROM offline_envelopes WHERE expires_at < ?1",
-                params![now],
-            )?;
-
             let mut media_stmt = conn.prepare(
                 "SELECT file_path FROM media_blobs WHERE expires_at < ?1 OR remaining_acks <= 0",
             )?;
@@ -328,7 +342,8 @@ impl Db {
             // Auto-terminate linked devices inactive longer than the account's configured TTL
             let _ = conn.execute(
                 "UPDATE devices
-                 SET revoked = 1
+                 SET revoked = 1,
+                     revoked_at = CASE WHEN revoked_at > 0 THEN revoked_at ELSE ?1 END
                  WHERE revoked = 0
                    AND role != 'master'
                    AND EXISTS (
@@ -339,6 +354,19 @@ impl Db {
                    )",
                 params![now],
             );
+
+            // Active devices retain queued offline_envelopes indefinitely until explicitly ACKed.
+            // Only purge envelopes belonging to revoked/terminated devices or burned accounts.
+            let envelopes = conn.execute(
+                "DELETE FROM offline_envelopes
+                 WHERE EXISTS (
+                     SELECT 1 FROM devices d
+                     WHERE d.public_id = offline_envelopes.recipient_id
+                       AND d.device_id = offline_envelopes.target_device_id
+                       AND d.revoked = 1
+                 )",
+                [],
+            )?;
 
             // Auto-burn accounts inactive longer than their configured inactivity_ttl_secs
             let mut stale_stmt = conn.prepare(

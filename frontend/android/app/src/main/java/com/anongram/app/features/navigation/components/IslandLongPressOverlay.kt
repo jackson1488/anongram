@@ -210,7 +210,7 @@ fun IslandLongPressOverlay(
                                     ) {
                                         Box(
                                             modifier = Modifier
-                                                .size(34.dp)
+                                                .size(36.dp)
                                                 .clip(CircleShape)
                                                 .background(scheme.accentSoft)
                                                 .then(
@@ -219,9 +219,16 @@ fun IslandLongPressOverlay(
                                                 ),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            if (isCurrent && currentProfileAvatar !is ProfileAvatar.None) {
+                                            val resolvedAvatar = if (isCurrent && currentProfileAvatar !is ProfileAvatar.None) {
+                                                currentProfileAvatar
+                                            } else {
+                                                acc.avatarSpec?.takeIf { it.isNotBlank() }?.let {
+                                                    com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it)
+                                                } ?: ProfileAvatar.None
+                                            }
+                                            if (resolvedAvatar !is ProfileAvatar.None) {
                                                 ProfileAvatarView(
-                                                    avatar = currentProfileAvatar,
+                                                    avatar = resolvedAvatar,
                                                     displayName = acc.displayName,
                                                     monogramFontSize = 13.sp,
                                                     emojiFontSize = 16.sp,
@@ -238,14 +245,32 @@ fun IslandLongPressOverlay(
                                             }
                                         }
                                         Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = acc.displayName,
-                                            color = scheme.textPrimary,
-                                            fontSize = 15.sp,
-                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val primaryName = acc.displayName
+                                                .takeIf { it.isNotBlank() && !it.equals("Anon", true) }
+                                                ?: acc.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
+                                                ?: acc.nickname.takeIf { it.isNotBlank() }
+                                                ?: "Anon"
+                                            Text(
+                                                text = primaryName,
+                                                color = scheme.textPrimary,
+                                                fontSize = 15.sp,
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            val subLabel = acc.handle?.takeIf { it.isNotBlank() }
+                                                ?: acc.id.take(12).let { if (acc.id.length > 12) "$it…" else it }
+                                            if (subLabel.isNotBlank()) {
+                                                Text(
+                                                    text = subLabel,
+                                                    color = scheme.textSecondary,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

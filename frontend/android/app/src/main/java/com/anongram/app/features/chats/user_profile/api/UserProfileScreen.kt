@@ -371,7 +371,8 @@ fun UserProfileScreen(
                             UserProfileActionsRow(
                                 isMuted = isMutedLocal,
                                 isSoundMuted = isSoundMutedLocal,
-                                allowCalls = !isPeerDeleted && !isBlocked && !remotePeerState.isBlockedByPeer && remotePeerState.allowCalls,
+                                allowCalls = com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState().value.acceptCalls &&
+                                    !isPeerDeleted && !isBlocked && !remotePeerState.isBlockedByPeer && remotePeerState.allowCalls,
                                 strings = strings,
                                 hazeState = actionHaze,
                                 isMuteMenuExpanded = isMuteMenuOpen,
@@ -435,7 +436,8 @@ fun UserProfileScreen(
                             username = effectiveUsername,
                             bio = effectiveBio,
                             contactNote = if (isPeerDeleted) null else resolvedContactNote,
-                            canEditNote = !isPeerDeleted,
+                            canEditNote = !isPeerDeleted &&
+                                com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState().value.canEditContacts,
                             birthday = effectiveBirthday,
                             securityLabel = session.securityLabel,
                             strings = strings,
@@ -867,8 +869,14 @@ fun UserProfileScreen(
                             isNewContactSheetOpen = true
                         },
                         onDeleteContact = {
-                            addedToContactsLocal = false
-                            onDeleteChat?.invoke()
+                            if (com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canDeleteContacts) {
+                                val delIds = listOf(session.id, session.fingerprint, remotePeerState.publicId)
+                                    .filter { it.isNotBlank() }
+                                    .toSet()
+                                com.anongram.app.features.contacts.data.InMemoryContactRepository.deleteContacts(delIds, context)
+                                addedToContactsLocal = false
+                                onDeleteChat?.invoke()
+                            }
                         },
                         onRestrictCopying = {
                             showBanner(Icons.Outlined.ContentCopy, strings.restrictCopyToast)

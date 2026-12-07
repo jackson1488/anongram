@@ -291,12 +291,15 @@ internal fun MessageContextMenu(
                             onClick = { onEdit(); onDismiss() }
                         )
                     }
-                    ContextMenuRow(
-                        icon = Icons.Outlined.Reply,
-                        label = strings.forward,
-                        flipIcon = true,
-                        onClick = { onForward(); onDismiss() }
-                    )
+                    val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+                    if (devicePerms.canForwardMessages) {
+                        ContextMenuRow(
+                            icon = Icons.Outlined.Reply,
+                            label = strings.forward,
+                            flipIcon = true,
+                            onClick = { onForward(); onDismiss() }
+                        )
+                    }
                     if (showShare) {
                         ContextMenuRow(
                             icon = Icons.Outlined.Share,
@@ -309,17 +312,19 @@ internal fun MessageContextMenu(
                         label = if (isPinned) strings.unpin else strings.pin,
                         onClick = { onPin(); onDismiss() }
                     )
-                    HorizontalDivider(
-                        color = scheme.divider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    )
-                    ContextMenuRow(
-                        icon = Icons.Outlined.Delete,
-                        label = strings.delete,
-                        color = Color(0xFFFF5252),
-                        onClick = { onDelete(); onDismiss() }
-                    )
+                    if (devicePerms.canDeleteMessages) {
+                        HorizontalDivider(
+                            color = scheme.divider,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(vertical = 1.dp)
+                        )
+                        ContextMenuRow(
+                            icon = Icons.Outlined.Delete,
+                            label = strings.delete,
+                            color = Color(0xFFFF5252),
+                            onClick = { onDelete(); onDismiss() }
+                        )
+                    }
                 }
             }
         }

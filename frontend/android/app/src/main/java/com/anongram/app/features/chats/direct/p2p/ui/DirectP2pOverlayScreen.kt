@@ -384,6 +384,9 @@ fun DirectP2pOverlayScreen(
                 }
             }
 
+            var universalQrTarget by remember { mutableStateOf<com.anongram.app.features.qr.domain.ResolvedQrTarget?>(null) }
+            var universalQrResolving by remember { mutableStateOf(false) }
+
             if (showScanner) {
                 Box(modifier = Modifier.fillMaxSize().zIndex(20f)) {
                     QrCameraScannerScreen(
@@ -399,11 +402,31 @@ fun DirectP2pOverlayScreen(
                                     }
                                 }
                             } else {
-                                com.anongram.app.core.ui.AnonToastController.show(strings.connectFailedToast)
+                                // Любой другой QR AnonGram (локальный оффлайн-вход, онлайн-вход устройства, контакт)
+                                // идёт через единый UniversalQrRouter!
+                                universalQrResolving = true
+                                scope.launch {
+                                    val res = UniversalQrRouter.verifyAndResolve(context, rawQr)
+                                    universalQrResolving = false
+                                    when (res) {
+                                        is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error ->
+                                            com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
+                                        else -> universalQrTarget = res
+                                    }
+                                }
                             }
                         }
                     )
                 }
+            }
+
+            if (universalQrResolving || universalQrTarget != null) {
+                com.anongram.app.features.qr.ui.UniversalQrResultHost(
+                    isResolving = universalQrResolving,
+                    resolvedTarget = universalQrTarget,
+                    onDismissTarget = { universalQrTarget = null },
+                    modifier = Modifier.zIndex(30f)
+                )
             }
         }
     }

@@ -27,4 +27,16 @@ object ChatsMenuStringsRu : ChatsMenuI18nStrings {
     override val addAccount: String = "Добавить аккаунт"
     override val addContact: String = "Добавить контакт"
     override val cancel: String = "Отмена"
+    override val clearHistoryTitle: String = "Очистить историю?"
+    override val clearHistorySingle: (String) -> String = { title -> "История чата «$title» будет очищена." }
+    override val clearHistoryMultiple: (Int) -> String = { count -> "История $count чатов будет очищена." }
+    override val alsoClearForPeer: String = "Также очистить у собеседника"
+    override val clearAction: String = "Очистить"
+    override val deleteChatsTitle: String = "Удалить чаты?"
+    override val leaveGroupDesc: String = "Вы покинете этот чат. История останется у участников."
+    override val burnOtpDesc: String = "Неиспользованные страницы пада будут сожжены безвозвратно."
+    override val deleteDirectDesc: String = "Чат будет удалён только у вас."
+    override val selectedChatsCount: (Int) -> String = { count -> "Выбрано чатов: $count" }
+    override val burnAction: String = "Сжечь"
+    override val alsoDeleteForPeer: String = "Также удалить у собеседника"
 }

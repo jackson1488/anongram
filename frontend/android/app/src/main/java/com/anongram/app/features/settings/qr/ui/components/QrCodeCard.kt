@@ -111,7 +111,10 @@ fun QrCodeCard(
         if (rawPk.isNotBlank()) UniversalQrRouter.formatShortFingerprint(rawPk) else ""
     }
 
-    val bitMatrix = rememberEncodedQrMatrix(effectivePayload)
+    val cameraPayload = remember(effectivePayload) {
+        UniversalQrRouter.toCameraAppLink(effectivePayload)
+    }
+    val bitMatrix = rememberEncodedQrMatrix(cameraPayload)
 
     Column(
         modifier = modifier

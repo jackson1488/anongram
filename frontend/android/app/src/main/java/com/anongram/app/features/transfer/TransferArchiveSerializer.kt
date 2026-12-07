@@ -363,8 +363,15 @@ object TransferArchiveSerializer {
         if (mid.isBlank()) return null
         val dir = runCatching { MessageDirection.valueOf((m["direction"] as? String).orEmpty()) }
             .getOrDefault(MessageDirection.INCOMING)
-        val status = runCatching { MessageStatus.valueOf((m["status"] as? String).orEmpty()) }
+        val rawStatus = runCatching { MessageStatus.valueOf((m["status"] as? String).orEmpty()) }
             .getOrDefault(MessageStatus.READ)
+        val status = if (dir == MessageDirection.OUTGOING &&
+            (rawStatus == MessageStatus.SENDING || rawStatus == MessageStatus.FAILED)
+        ) {
+            MessageStatus.SENT
+        } else {
+            rawStatus
+        }
         val reactions = (m["reactions"] as? Map<String, Any?>)?.entries?.associate { (k, v) ->
             k to ((v as? Number)?.toInt() ?: 1)
         }.orEmpty()

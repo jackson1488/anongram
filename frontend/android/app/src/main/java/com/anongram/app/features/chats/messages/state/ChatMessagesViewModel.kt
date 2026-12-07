@@ -89,9 +89,17 @@ class ChatMessagesViewModel(
                 )
             }
             if (isScreenActive) {
-                loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
-                    lastAckedIncomingId = lastIn.id
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+                val incomingIds = loaded
+                    .filter { it.direction == MessageDirection.INCOMING }
+                    .takeLast(150)
+                    .map { it.id }
+                incomingIds.lastOrNull()?.let { lastId ->
+                    lastAckedIncomingId = lastId
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(
+                        sessionId,
+                        lastId,
+                        incomingIds
+                    )
                 }
                 if (initialFirstUnreadId != null) {
                     repository.markAllRead(sessionId)
@@ -106,7 +114,9 @@ class ChatMessagesViewModel(
         }
         viewModelScope.launch {
             repository.updatesFlow.collect { updatedSessionId ->
-                if (updatedSessionId == sessionId) {
+                if (updatedSessionId == sessionId ||
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(updatedSessionId, sessionId)
+                ) {
                     val refreshed = repository.loadMessages(sessionId)
                     if (isScreenActive && refreshed.any { it.isUnread }) {
                         repository.markAllRead(sessionId)
@@ -122,8 +132,30 @@ class ChatMessagesViewModel(
                         next
                     }
                     if (isScreenActive && hasNewIncoming && lastIn != null) {
+                        val incomingIds = refreshed
+                            .filter { it.direction == MessageDirection.INCOMING }
+                            .takeLast(150)
+                            .map { it.id }
                         lastAckedIncomingId = lastIn.id
-                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(
+                            sessionId,
+                            lastIn.id,
+                            incomingIds
+                        )
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.anongram.app.features.transfer.AnonBackgroundSyncScheduler.deliveredFlow.collect { notice ->
+                val matchesChat = notice.chatId == sessionId ||
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(notice.chatId, sessionId)
+                if (matchesChat &&
+                    notice.accountScope == com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+                ) {
+                    val currentMsg = _uiState.value.messages.firstOrNull { it.id == notice.messageId }
+                    if (currentMsg == null || currentMsg.status == MessageStatus.SENDING || currentMsg.status == MessageStatus.FAILED) {
+                        setStatus(notice.messageId, MessageStatus.SENT)
                     }
                 }
             }
@@ -149,25 +181,32 @@ class ChatMessagesViewModel(
                 }
             }
         }
-        // Живой статус прочтения (2 галочки только если readReceiptsEnabled == true)
+        // Живой статус прочтения (2 галочки СТРОГО по подтверждённым readIds, никогда не ставим READ недошедшим/SENDING)
         viewModelScope.launch {
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerReadFlow.collect { (from, _) ->
-                if (com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(from, sessionId) &&
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerReadFlow.collect { ev ->
+                if (com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(ev.from, sessionId) &&
                     com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
                 ) {
-                    val toReadIds = _uiState.value.messages
-                        .filter { it.direction == MessageDirection.OUTGOING && (it.status == MessageStatus.SENT || it.status == MessageStatus.SENDING) }
-                        .map { it.id }
-                    val updated = _uiState.value.messages.map { m ->
-                        if (m.direction == MessageDirection.OUTGOING &&
-                            (m.status == MessageStatus.SENT || m.status == MessageStatus.SENDING)
-                        ) {
-                            m.copy(status = MessageStatus.READ)
-                        } else m
+                    val allowedIds = buildSet {
+                        ev.readIds.forEach { id -> id.trim().takeIf { it.isNotEmpty() }?.let(::add) }
+                        ev.lastReadId.trim().takeIf { it.isNotEmpty() }?.let(::add)
                     }
-                    _uiState.update { it.copy(messages = updated) }
-                    toReadIds.forEach { msgId ->
-                        repository.updateStatus(sessionId, msgId, MessageStatus.READ)
+                    if (allowedIds.isEmpty()) return@collect
+                    val toReadIds = _uiState.value.messages
+                        .filter {
+                            it.direction == MessageDirection.OUTGOING &&
+                                it.status == MessageStatus.SENT &&
+                                it.id in allowedIds
+                        }
+                        .map { it.id }
+                    if (toReadIds.isNotEmpty()) {
+                        val updated = _uiState.value.messages.map { m ->
+                            if (m.id in toReadIds) m.copy(status = MessageStatus.READ) else m
+                        }
+                        _uiState.update { it.copy(messages = updated) }
+                        toReadIds.forEach { msgId ->
+                            repository.updateStatus(sessionId, msgId, MessageStatus.READ)
+                        }
                     }
                 }
             }
@@ -188,9 +227,17 @@ class ChatMessagesViewModel(
                     firstUnreadId = firstUnread
                 )
             }
-            loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
-                lastAckedIncomingId = lastIn.id
-                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+            val incomingIds = loaded
+                .filter { it.direction == MessageDirection.INCOMING }
+                .takeLast(150)
+                .map { it.id }
+            incomingIds.lastOrNull()?.let { lastId ->
+                lastAckedIncomingId = lastId
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(
+                    sessionId,
+                    lastId,
+                    incomingIds
+                )
             }
             repository.markAllRead(sessionId)
             chatsRepository.markAsRead(listOf(sessionId))
@@ -229,8 +276,16 @@ class ChatMessagesViewModel(
             if (loaded != _uiState.value.messages) {
                 _uiState.update { it.copy(messages = loaded) }
             }
-            loaded.lastOrNull { it.direction == MessageDirection.INCOMING }?.let { lastIn ->
-                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(sessionId, lastIn.id)
+            val incomingIds = loaded
+                .filter { it.direction == MessageDirection.INCOMING }
+                .takeLast(150)
+                .map { it.id }
+            incomingIds.lastOrNull()?.let { lastId ->
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(
+                    sessionId,
+                    lastId,
+                    incomingIds
+                )
             }
         }
     }
@@ -451,8 +506,12 @@ class ChatMessagesViewModel(
             if (msg != null) {
                 com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageUpsert(
                     sessionId,
-                    msg.copy(status = MessageStatus.SENDING)
+                    msg.copy(status = MessageStatus.SENDING),
+                    forceRetry = true
                 )
+            }
+            com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { ctx ->
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.flushPendingOutboxNow(ctx, forceHttp = true)
             }
             runDeliveryLifecycle(messageId)
         }
@@ -537,6 +596,17 @@ class ChatMessagesViewModel(
                     peerActivity = null,
                     messages = cleaned
                 )
+            }
+            return
+        }
+
+        // Для реальных чатов: если сервер не подтвердил приём (`server_ack`) за 20с — показываем FAILED с кнопкой Retry
+        // (запись при этом остаётся в PendingOutboxStore и уйдёт автоматически при появлении сети).
+        viewModelScope.launch {
+            delay(20_000L)
+            val current = _uiState.value.messages.firstOrNull { it.id == messageId }
+            if (current != null && current.status == MessageStatus.SENDING) {
+                setStatus(messageId, MessageStatus.FAILED)
             }
         }
     }
@@ -979,18 +1049,26 @@ class ChatMessagesViewModel(
         _uiState.update { it.copy(selection = newSelection, actionMenuFor = null) }
     }
 
+    private fun initialOutgoingStatus(targetChatId: String): MessageStatus =
+        if (!DevAiChatEngine.isDevSession(targetChatId) && targetChatId != "0" && !targetChatId.startsWith("otp_")) {
+            MessageStatus.SENDING
+        } else {
+            MessageStatus.SENT
+        }
+
     // --- Пересылка (в выбранный чат или «Избранное») ---
 
     fun sendForwardedMessages(messages: List<ChatMessage>) {
         if (messages.isEmpty()) return
         viewModelScope.launch {
             val now = System.currentTimeMillis()
+            val initialStatus = initialOutgoingStatus(sessionId)
             val copies = messages.map { original ->
                 original.copy(
                     id = "fwd_${System.nanoTime()}_${original.id}",
                     direction = MessageDirection.OUTGOING,
                     epochMs = now,
-                    status = MessageStatus.SENT,
+                    status = initialStatus,
                     forwardedFrom = null,
                     reactions = emptyMap(),
                     myReaction = null,
@@ -1018,16 +1096,20 @@ class ChatMessagesViewModel(
                 direction = MessageDirection.OUTGOING,
                 text = comment,
                 epochMs = now,
-                status = MessageStatus.SENT,
+                status = MessageStatus.SENDING,
                 attachment = MessageAttachment.Contact(
                     name = name,
                     fingerprint = fingerprint
                 )
             )
             targetSessionIds.forEach { targetId ->
-                repository.addMessage(targetId, contactMsg.copy(id = "contact_${System.nanoTime()}_$targetId"))
+                val perTargetMsg = contactMsg.copy(
+                    id = "contact_${System.nanoTime()}_$targetId",
+                    status = initialOutgoingStatus(targetId)
+                )
+                repository.addMessage(targetId, perTargetMsg)
                 if (targetId == sessionId) {
-                    _uiState.update { it.copy(messages = it.messages + contactMsg) }
+                    _uiState.update { it.copy(messages = it.messages + perTargetMsg) }
                 }
             }
         }
@@ -1063,6 +1145,7 @@ class ChatMessagesViewModel(
             val musicIndicesByMsgId = parseSubIndices("music")
 
             val copies = mutableListOf<ChatMessage>()
+            val initialStatus = initialOutgoingStatus(targetSessionId)
             for (original in _uiState.value.messages) {
                 // AnonGram — полная анонимность пересылки (сообщение отправляется от себя без отметки автора)
                 val fwdAuthor: String? = null
@@ -1072,7 +1155,7 @@ class ChatMessagesViewModel(
                             id = "fwd_${System.nanoTime()}_${original.id}",
                             direction = MessageDirection.OUTGOING,
                             epochMs = now,
-                            status = MessageStatus.SENT,
+                            status = initialStatus,
                             forwardedFrom = fwdAuthor,
                             reactions = emptyMap(),
                             myReaction = null,
@@ -1092,7 +1175,7 @@ class ChatMessagesViewModel(
                                     id = "fwd_${System.nanoTime()}_${original.id}",
                                     direction = MessageDirection.OUTGOING,
                                     epochMs = now,
-                                    status = MessageStatus.SENT,
+                                    status = initialStatus,
                                     forwardedFrom = fwdAuthor,
                                     attachment = MessageAttachment.Photo(
                                         label = "",
@@ -1113,7 +1196,7 @@ class ChatMessagesViewModel(
                                     id = "fwd_${System.nanoTime()}_${original.id}",
                                     direction = MessageDirection.OUTGOING,
                                     epochMs = now,
-                                    status = MessageStatus.SENT,
+                                    status = initialStatus,
                                     forwardedFrom = fwdAuthor,
                                     attachment = album.copy(
                                         items = chosenItems,
@@ -1138,7 +1221,7 @@ class ChatMessagesViewModel(
                                     id = "fwd_${System.nanoTime()}_${original.id}",
                                     direction = MessageDirection.OUTGOING,
                                     epochMs = now,
-                                    status = MessageStatus.SENT,
+                                    status = initialStatus,
                                     forwardedFrom = fwdAuthor,
                                     attachment = chosenItems[0],
                                     reactions = emptyMap(),
@@ -1153,7 +1236,7 @@ class ChatMessagesViewModel(
                                     id = "fwd_${System.nanoTime()}_${original.id}",
                                     direction = MessageDirection.OUTGOING,
                                     epochMs = now,
-                                    status = MessageStatus.SENT,
+                                    status = initialStatus,
                                     forwardedFrom = fwdAuthor,
                                     attachment = MessageAttachment.FileGroup(chosenItems),
                                     reactions = emptyMap(),
@@ -1175,7 +1258,7 @@ class ChatMessagesViewModel(
                                     id = "fwd_${System.nanoTime()}_${original.id}",
                                     direction = MessageDirection.OUTGOING,
                                     epochMs = now,
-                                    status = MessageStatus.SENT,
+                                    status = initialStatus,
                                     forwardedFrom = fwdAuthor,
                                     attachment = chosenItems[0],
                                     reactions = emptyMap(),
@@ -1190,7 +1273,7 @@ class ChatMessagesViewModel(
                                     id = "fwd_${System.nanoTime()}_${original.id}",
                                     direction = MessageDirection.OUTGOING,
                                     epochMs = now,
-                                    status = MessageStatus.SENT,
+                                    status = initialStatus,
                                     forwardedFrom = fwdAuthor,
                                     attachment = MessageAttachment.MusicGroup(chosenItems),
                                     reactions = emptyMap(),
@@ -1250,7 +1333,7 @@ class ChatMessagesViewModel(
             val updatedMessages = mutableListOf<ChatMessage>()
             for (msg in _uiState.value.messages) {
                 if (msg.id in fullDeleteIds) {
-                    repository.deleteMessage(sessionId, msg.id)
+                    repository.deleteMessage(sessionId, msg.id, forEveryone)
                     continue
                 }
                 val photoIndicesToDelete = photoDeletesByMsgId[msg.id]?.toSet()
@@ -1264,7 +1347,7 @@ class ChatMessagesViewModel(
                             when {
                                 remaining.isEmpty() -> {
                                     fullDeleteIds.add(msg.id)
-                                    repository.deleteMessage(sessionId, msg.id)
+                                    repository.deleteMessage(sessionId, msg.id, forEveryone)
                                 }
                                 remaining.size == 1 -> {
                                     val single = remaining[0]
@@ -1301,7 +1384,7 @@ class ChatMessagesViewModel(
                             when {
                                 remaining.isEmpty() -> {
                                     fullDeleteIds.add(msg.id)
-                                    repository.deleteMessage(sessionId, msg.id)
+                                    repository.deleteMessage(sessionId, msg.id, forEveryone)
                                 }
                                 remaining.size == 1 -> {
                                     val modified = msg.copy(attachment = remaining[0])
@@ -1324,7 +1407,7 @@ class ChatMessagesViewModel(
                             when {
                                 remaining.isEmpty() -> {
                                     fullDeleteIds.add(msg.id)
-                                    repository.deleteMessage(sessionId, msg.id)
+                                    repository.deleteMessage(sessionId, msg.id, forEveryone)
                                 }
                                 remaining.size == 1 -> {
                                     val modified = msg.copy(attachment = remaining[0])
@@ -1361,11 +1444,49 @@ class ChatMessagesViewModel(
     fun dismissDeleteDialog() =
         _uiState.update { it.copy(deleteDialogFor = null) }
 
+    fun deleteMessages(ids: Collection<String>, forEveryone: Boolean = false) {
+        if (ids.isEmpty()) return
+        val idSet = ids.toSet()
+        viewModelScope.launch {
+            idSet.forEach { messageId ->
+                repository.deleteMessage(sessionId, messageId, forEveryone)
+            }
+            _uiState.update { state ->
+                state.copy(
+                    messages = state.messages.filterNot { it.id in idSet },
+                    deleteDialogFor = null,
+                    selection = state.selection - idSet,
+                    pinnedId = state.pinnedId?.takeUnless { it in idSet }
+                )
+            }
+        }
+    }
+
     // --- История и удаление чата ---
 
-    fun clearHistory() {
+    fun clearHistory(forEveryone: Boolean = false) {
         viewModelScope.launch {
-            repository.clearHistory(sessionId)
+            repository.clearHistory(sessionId, forEveryone)
+            _uiState.update {
+                it.copy(messages = emptyList(), pinnedId = null, firstUnreadId = null, unreadBadge = 0)
+            }
+        }
+    }
+
+    fun deleteChat(forEveryone: Boolean = false) {
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            if (sessionId != "0") {
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.markChatClearedBefore(sessionId, now)
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.deleteChatCompletely(sessionId)
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatDelete(
+                    sessionId,
+                    now,
+                    forEveryone
+                )
+            } else {
+                repository.clearHistory(sessionId, forEveryone)
+            }
             _uiState.update {
                 it.copy(messages = emptyList(), pinnedId = null, firstUnreadId = null, unreadBadge = 0)
             }

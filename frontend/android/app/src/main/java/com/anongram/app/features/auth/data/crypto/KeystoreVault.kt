@@ -103,6 +103,8 @@ class KeystoreVault(private val context: Context) {
             putString(KEY_ENCRYPTED_DEVICE_SEED, encryptedDeviceSeed)
             apply()
         }
+        com.anongram.app.features.auth.data.wipe.AccountWipeManager
+            .ensureNonMasterLoginCooldownStarted(context, identity.publicId)
     }
 
     fun updateHandle(handle: String?) {
@@ -207,6 +209,47 @@ class KeystoreVault(private val context: Context) {
         return prefs.getString(KEY_HANDLE, null)?.takeIf { it.isNotBlank() }
     }
 
+    fun savePendingOfflineCertJson(rawJson: String) {
+        if (rawJson.isBlank()) {
+            prefs.edit().remove(KEY_PENDING_OFFLINE_CERT).apply()
+        } else {
+            prefs.edit().putString(KEY_PENDING_OFFLINE_CERT, encryptString(rawJson)).apply()
+        }
+    }
+
+    fun loadPendingOfflineCertJson(): String? {
+        val enc = prefs.getString(KEY_PENDING_OFFLINE_CERT, null) ?: return null
+        return decryptString(enc)?.takeIf { it.isNotBlank() }
+    }
+
+    fun clearPendingOfflineCertJson() {
+        prefs.edit().remove(KEY_PENDING_OFFLINE_CERT).apply()
+    }
+
+    fun saveDelegationCertJson(rawJson: String) {
+        if (rawJson.isBlank()) {
+            prefs.edit().remove(KEY_DELEGATION_CERT).apply()
+        } else {
+            prefs.edit().putString(KEY_DELEGATION_CERT, encryptString(rawJson)).apply()
+        }
+    }
+
+    fun loadDelegationCertJson(): String? {
+        val enc = prefs.getString(KEY_DELEGATION_CERT, null) ?: return null
+        return decryptString(enc)?.takeIf { it.isNotBlank() }
+    }
+
+    fun loadDelegationCert(): com.anongram.app.features.transfer.offline.domain.DelegationCert? {
+        val raw = loadDelegationCertJson() ?: return null
+        return runCatching {
+            com.anongram.app.features.transfer.offline.domain.DelegationCert.fromJson(org.json.JSONObject(raw))
+        }.getOrNull()
+    }
+
+    fun clearDelegationCert() {
+        prefs.edit().remove(KEY_DELEGATION_CERT).apply()
+    }
+
     /**
      * Удаляет мастер-ключ шифрования `anongram_master_key_v1` из Android Keystore.
      */
@@ -239,6 +282,8 @@ class KeystoreVault(private val context: Context) {
             put(KEY_SEED_LANGUAGE, prefs.getString(KEY_SEED_LANGUAGE, SeedLanguage.EN.code))
             prefs.getString(KEY_ENCRYPTED_SEED, null)?.let { put(KEY_ENCRYPTED_SEED, it) }
             prefs.getString(KEY_ENCRYPTED_DEVICE_SEED, null)?.let { put(KEY_ENCRYPTED_DEVICE_SEED, it) }
+            prefs.getString(KEY_PENDING_OFFLINE_CERT, null)?.let { put(KEY_PENDING_OFFLINE_CERT, it) }
+            prefs.getString(KEY_DELEGATION_CERT, null)?.let { put(KEY_DELEGATION_CERT, it) }
         }
     }
 
@@ -267,6 +312,10 @@ class KeystoreVault(private val context: Context) {
                 ?.let { putString(KEY_ENCRYPTED_SEED, it) }
             snap.optString(KEY_ENCRYPTED_DEVICE_SEED, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?.let { putString(KEY_ENCRYPTED_DEVICE_SEED, it) }
+            snap.optString(KEY_PENDING_OFFLINE_CERT, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_PENDING_OFFLINE_CERT, it) }
+            snap.optString(KEY_DELEGATION_CERT, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_DELEGATION_CERT, it) }
             commit()
         }
         return true
@@ -396,5 +445,7 @@ class KeystoreVault(private val context: Context) {
         private const val KEY_SEED_LANGUAGE = "vault_seed_language"
         private const val KEY_ENCRYPTED_SEED = "vault_encrypted_seed"
         private const val KEY_ENCRYPTED_DEVICE_SEED = "vault_encrypted_device_seed"
+        private const val KEY_PENDING_OFFLINE_CERT = "vault_pending_offline_cert"
+        private const val KEY_DELEGATION_CERT = "vault_delegation_cert"
     }
 }

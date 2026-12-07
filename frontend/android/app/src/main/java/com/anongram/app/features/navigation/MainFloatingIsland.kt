@@ -60,8 +60,10 @@ fun MainFloatingIsland(
     val scheme = LocalAnonGramScheme.current
     val context = LocalContext.current
     LaunchedEffect(Unit) {
-        ProfileAvatarStore.ensureLoaded(context)
-        com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            ProfileAvatarStore.ensureLoaded(context)
+            com.anongram.app.features.profile.data.ProfileMetaStore.ensureLoaded(context)
+        }
     }
     val profileAvatar by ProfileAvatarStore.avatar.collectAsState()
     val storedProfile by com.anongram.app.features.profile.data.ProfileMetaStore.profileFlow.collectAsState()

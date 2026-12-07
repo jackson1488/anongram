@@ -13,6 +13,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.core.ui.safeStatusBarPadding
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -37,6 +39,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Bluetooth
+import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -184,8 +187,25 @@ fun ContactsScreen(
         ?: identity?.masterVkHex?.takeIf { it.isNotBlank() }
         ?: "8f91c2a0b47d12e8903fa12b94c8e391"
 
-    BackHandler(enabled = showBluetoothPreGate || exchangeInitialTab != null || isSearchExpanded || previewServerProfile != null) {
+    val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+    val isRu = lang == com.anongram.app.core.i18n.AppLanguage.RU
+    var selectedContactIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showDeleteContactsConfirm by remember { mutableStateOf(false) }
+    var editingContact by remember { mutableStateOf<Contact?>(null) }
+    var editContactName by remember { mutableStateOf("") }
+    var editContactNote by remember { mutableStateOf("") }
+
+    BackHandler(
+        enabled = editingContact != null ||
+            selectedContactIds.isNotEmpty() ||
+            showBluetoothPreGate ||
+            exchangeInitialTab != null ||
+            isSearchExpanded ||
+            previewServerProfile != null
+    ) {
         when {
+            editingContact != null -> editingContact = null
+            selectedContactIds.isNotEmpty() -> selectedContactIds = emptySet()
             previewServerProfile != null -> previewServerProfile = null
             showBluetoothPreGate -> showBluetoothPreGate = false
             exchangeInitialTab != null -> exchangeInitialTab = null
@@ -205,9 +225,6 @@ fun ContactsScreen(
                 it.fingerprint.lowercase().contains(q)
         }
     }
-
-    var selectedContactIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var showDeleteContactsConfirm by remember { mutableStateOf(false) }
     var activeP2pContact by remember { mutableStateOf<Contact?>(null) }
     val contactsHazeState = remember { dev.chrisbanes.haze.HazeState() }
 
@@ -253,22 +270,56 @@ fun ContactsScreen(
                         modifier = Modifier.weight(1f)
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .settingsGlassPill(
-                                hazeState = contactsHazeState,
-                                shape = CircleShape
+                    val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+                    if (devicePerms.canEditContacts && selectedContactIds.size == 1) {
+                        val singleSelected = filteredLocalContacts.firstOrNull { it.id in selectedContactIds }
+                        if (singleSelected != null) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .settingsGlassPill(
+                                        hazeState = contactsHazeState,
+                                        shape = CircleShape
+                                    )
+                                    .clickable {
+                                        editingContact = singleSelected
+                                        editContactName = singleSelected.name
+                                        editContactNote = com.anongram.app.features.contacts.data.ContactNotesStore.resolveNote(
+                                            primaryId = singleSelected.publicIdHex,
+                                            fallbackId = singleSelected.fingerprint
+                                        ) ?: singleSelected.note.orEmpty()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Brush,
+                                    contentDescription = if (isRu) "Редактировать" else "Edit",
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                    }
+
+                    if (devicePerms.canDeleteContacts) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .settingsGlassPill(
+                                    hazeState = contactsHazeState,
+                                    shape = CircleShape
+                                )
+                                .clickable { showDeleteContactsConfirm = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = if (isRu) "Удалить" else "Delete",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
                             )
-                            .clickable { showDeleteContactsConfirm = true },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Удалить",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        }
                     }
                 }
             } else {
@@ -691,6 +742,218 @@ fun ContactsScreen(
                 )
             }
         }
+
+        val targetEdit = editingContact
+        AnimatedVisibility(
+            visible = targetEdit != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 6 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 6 },
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(45f)
+        ) {
+            if (targetEdit != null) {
+                BackHandler { editingContact = null }
+                com.anongram.app.core.ui.AnonGramScreenSurface(
+                    applySystemBarsPadding = false,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .safeStatusBarPadding()
+                            .safeNavigationBarPadding()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.card)
+                                    .border(0.8.dp, scheme.islandBorder, CircleShape)
+                                    .clickable { editingContact = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = if (isRu) "Назад" else "Back",
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isRu) "Изменить контакт" else "Edit contact",
+                                color = scheme.textPrimary,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(modifier = Modifier.size(40.dp))
+                        }
+
+                        // Шапка с аватаром, именем и @handle
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.card)
+                                .border(1.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val parsedAv = targetEdit.avatarUri?.takeIf { it.isNotBlank() }?.let {
+                                com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.accent.copy(alpha = 0.18f))
+                                    .border(1.5.dp, scheme.accent, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (parsedAv != null) {
+                                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                                        avatar = parsedAv,
+                                        displayName = editContactName.ifBlank { targetEdit.name },
+                                        monogramFontSize = 24.sp,
+                                        emojiFontSize = 30.sp,
+                                        playVideo = false,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    val mono = editContactName.ifBlank { targetEdit.name }
+                                        .trim().split(" ").filter { it.isNotBlank() }.take(2)
+                                        .joinToString("") { it.first().uppercaseChar().toString() }
+                                        .ifBlank { "A" }
+                                    Text(
+                                        text = mono,
+                                        color = scheme.accent,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (!targetEdit.handle.isNullOrBlank()) {
+                                Text(
+                                    text = targetEdit.handle,
+                                    color = scheme.accent,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            val idLabel = targetEdit.publicIdHex.ifBlank { targetEdit.fingerprint }
+                            if (idLabel.isNotBlank()) {
+                                Text(
+                                    text = idLabel.take(16) + if (idLabel.length > 16) "…" else "",
+                                    color = scheme.textMuted,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+
+                        // Поле имени
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.card)
+                                .border(1.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (isRu) "Имя контакта" else "Contact name",
+                                color = scheme.textMuted,
+                                fontSize = 11.5.sp
+                            )
+                            BasicTextField(
+                                value = editContactName,
+                                onValueChange = { editContactName = it.take(64) },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(color = scheme.textPrimary, fontSize = 15.sp),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.accent),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Поле заметки
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.card)
+                                .border(1.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (isRu) "Локальная заметка (видна только вам)" else "Local note (only visible to you)",
+                                color = scheme.textMuted,
+                                fontSize = 11.5.sp
+                            )
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                if (editContactNote.isEmpty()) {
+                                    Text(
+                                        text = if (isRu) "Добавить заметку..." else "Add a note...",
+                                        color = scheme.textMuted,
+                                        fontSize = 14.sp
+                                    )
+                                }
+                                BasicTextField(
+                                    value = editContactNote,
+                                    onValueChange = { editContactNote = it.take(140) },
+                                    minLines = 3,
+                                    maxLines = 5,
+                                    textStyle = androidx.compose.ui.text.TextStyle(color = scheme.textPrimary, fontSize = 14.5.sp),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.accent),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        Button(
+                            onClick = {
+                                val cleanName = editContactName.trim().ifBlank { targetEdit.name }
+                                val savedNote = com.anongram.app.features.contacts.data.ContactNotesStore.saveNote(
+                                    context = context,
+                                    primaryId = targetEdit.publicIdHex,
+                                    fallbackId = targetEdit.fingerprint,
+                                    rawNote = editContactNote
+                                )
+                                com.anongram.app.features.contacts.data.InMemoryContactRepository.upsertSavedContact(
+                                    targetEdit.copy(name = cleanName, note = savedNote)
+                                )
+                                editingContact = null
+                                selectedContactIds = emptySet()
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = scheme.accent,
+                                contentColor = scheme.onAccent
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                        ) {
+                            Text(
+                                text = if (isRu) "Сохранить" else "Save",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showDeleteContactsConfirm && selectedContactIds.isNotEmpty()) {
@@ -735,7 +998,7 @@ fun ContactsScreen(
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { showDeleteContactsConfirm = false }) {
-                    Text("Отмена", color = scheme.textSecondary)
+                    Text(if (isRu) "Отмена" else "Cancel", color = scheme.textSecondary)
                 }
             }
         )

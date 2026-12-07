@@ -55,5 +55,17 @@ object ChatsTableSchema : DbSchemaModule {
             )
             """.trimIndent()
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS chat_tombstones (
+                chat_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                ts INTEGER NOT NULL,
+                PRIMARY KEY(chat_id, item_id, kind)
+            )
+            """.trimIndent()
+        )
     }
 }

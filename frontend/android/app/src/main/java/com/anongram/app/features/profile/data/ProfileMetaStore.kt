@@ -124,6 +124,7 @@ object ProfileMetaStore {
         val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS_NAME, curScope)
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val fromDb = UserProfileDao.get("self")
+        if (AnonGramEncryptedDb.activeAccountScope != curScope) return
         val legacyName = prefs.getString("display_name", null)
         val legacyHandle = prefs.getString("handle", null)
         val legacyBio = prefs.getString("bio", null)

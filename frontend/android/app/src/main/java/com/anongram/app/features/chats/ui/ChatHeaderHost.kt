@@ -194,12 +194,8 @@ internal fun ChatFloatingTopHeader(
                         viewModel.setSelfDestruct(next)
                     },
                     onClearHistory = viewModel::clearHistory,
-                    onDeleteChat = {
-                        viewModel.clearHistory()
-                        if (session.id != "0") {
-                            com.anongram.app.core.db.schema.chats.ChatsDbDao.deleteChatMeta(session.id)
-                            com.anongram.app.core.db.schema.chats.ChatsDbDao.notifyChatMetaUpdated()
-                        }
+                    onDeleteChat = { forEveryone ->
+                        viewModel.deleteChat(forEveryone)
                         onBack()
                     },
                     onOpenNotifications = viewModel::openNotifications,

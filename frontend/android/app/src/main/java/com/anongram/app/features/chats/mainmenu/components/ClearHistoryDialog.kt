@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -22,10 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anongram.app.core.theme.FlameOrange
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.direct.DirectChatSession
+import com.anongram.app.features.chats.mainmenu.i18n.ChatsMenuI18n
 
 /**
  * Диалог очистки истории: локально или (только для одиночного чата 1-на-1,
@@ -39,12 +40,13 @@ internal fun ClearHistoryDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
+    val strings = ChatsMenuI18n.current
     var forEveryone by remember { mutableStateOf(false) }
 
     val single = sessions.singleOrNull()
     val message = when {
-        single != null -> "История чата «${single.title}» будет очищена."
-        else -> "История ${sessions.size} чатов будет очищена."
+        single != null -> strings.clearHistorySingle(single.title)
+        else -> strings.clearHistoryMultiple(sessions.size)
     }
     val showPeerCheckbox = single is DirectChatSession
 
@@ -53,7 +55,7 @@ internal fun ClearHistoryDialog(
         containerColor = scheme.card,
         title = {
             Text(
-                text = "Очистить историю?",
+                text = strings.clearHistoryTitle,
                 color = scheme.textPrimary,
                 fontWeight = FontWeight.Bold,
                 fontSize = 16.sp
@@ -81,7 +83,7 @@ internal fun ClearHistoryDialog(
                             )
                         )
                         Text(
-                            text = "Также очистить у собеседника",
+                            text = strings.alsoClearForPeer,
                             color = scheme.textPrimary,
                             fontSize = 13.sp
                         )
@@ -91,12 +93,12 @@ internal fun ClearHistoryDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(forEveryone) }) {
-                Text(text = "Очистить", color = FlameOrange, fontWeight = FontWeight.Bold)
+                Text(text = strings.clearAction, color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "Отмена", color = scheme.textSecondary)
+                Text(text = strings.cancel, color = scheme.textSecondary)
             }
         }
     )

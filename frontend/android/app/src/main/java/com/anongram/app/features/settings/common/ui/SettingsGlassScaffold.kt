@@ -99,7 +99,8 @@ fun SettingsGlassBackButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     contentDescription: String = "Назад",
-    size: Dp = 40.dp
+    size: Dp = 40.dp,
+    icon: androidx.compose.ui.graphics.vector.ImageVector = Icons.AutoMirrored.Filled.ArrowBack
 ) {
     val scheme = LocalAnonGramScheme.current
     Box(
@@ -110,7 +111,7 @@ fun SettingsGlassBackButton(
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+            imageVector = icon,
             contentDescription = contentDescription,
             tint = scheme.textPrimary,
             modifier = Modifier.size(20.dp)
@@ -130,6 +131,7 @@ fun SettingsGlassScaffold(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     backContentDescription: String = "Назад",
+    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector = Icons.AutoMirrored.Filled.ArrowBack,
     scrollState: ScrollState = rememberScrollState(),
     contentHorizontalPadding: Dp = 14.dp,
     contentBottomPadding: Dp = 32.dp,
@@ -191,6 +193,7 @@ fun SettingsGlassScaffold(
                     hazeState = hazeState,
                     onClick = onBack,
                     contentDescription = backContentDescription,
+                    icon = leadingIcon,
                     modifier = Modifier.align(Alignment.CenterStart)
                 )
 

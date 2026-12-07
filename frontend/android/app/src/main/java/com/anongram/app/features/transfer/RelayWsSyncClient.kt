@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -192,12 +194,14 @@ internal class RelayWsSyncClient(
 
     private data class QueuedFrame(
         val raw: String,
-        val trackingId: String? = null
+        val trackingId: String? = null,
+        val clientMsgId: String? = null
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val outbox = ConcurrentLinkedQueue<QueuedFrame>()
     private val awaitingAckIds = ConcurrentLinkedQueue<String>()
+    private val awaitingAckByClientMsgId = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val writeLock = Any()
     private val flushLock = Any()
 
@@ -210,10 +214,41 @@ internal class RelayWsSyncClient(
     @Volatile
     private var started = false
 
+    @Volatile
+    private var lastInboundAtMs = 0L
+
     private val _isAuthed = MutableStateFlow(false)
     val isAuthed: StateFlow<Boolean> = _isAuthed.asStateFlow()
 
+    private val reconnectSignal = Channel<Unit>(Channel.CONFLATED)
     private var connectionJob: Job? = null
+
+    fun notifyNetworkLost() {
+        _isAuthed.value = false
+        closeActiveSocket()
+    }
+
+    fun notifyNetworkAvailable() {
+        if (!started) return
+        val now = System.currentTimeMillis()
+        val possiblyStale = lastInboundAtMs == 0L || (now - lastInboundAtMs) > 4_000L
+        if (!_isAuthed.value || possiblyStale) {
+            _isAuthed.value = false
+            closeActiveSocket()
+            reconnectSignal.trySend(Unit)
+        }
+    }
+
+    fun forceReconnectIfNeeded() {
+        if (!started) return
+        val now = System.currentTimeMillis()
+        val stale = _isAuthed.value && lastInboundAtMs > 0L && (now - lastInboundAtMs) > 20_000L
+        if (!_isAuthed.value || stale) {
+            _isAuthed.value = false
+            closeActiveSocket()
+            reconnectSignal.trySend(Unit)
+        }
+    }
 
     fun start() {
         if (started) return
@@ -226,6 +261,8 @@ internal class RelayWsSyncClient(
                     if (!netOn) {
                         _isAuthed.value = false
                         closeActiveSocket()
+                    } else {
+                        reconnectSignal.trySend(Unit)
                     }
                 }
         }
@@ -234,13 +271,14 @@ internal class RelayWsSyncClient(
             while (isActive && started) {
                 if (!DevModeStore.isNetworkEnabled()) {
                     _isAuthed.value = false
-                    delay(1_000L)
+                    withTimeoutOrNull(1_000L) { reconnectSignal.receive() }
+                    backoffMs = 1_000L
                     continue
                 }
                 val creds = credentialsProvider()
                 if (creds == null) {
                     _isAuthed.value = false
-                    delay(2_000L)
+                    withTimeoutOrNull(2_000L) { reconnectSignal.receive() }
                     continue
                 }
                 val connectedCleanly = runCatching {
@@ -249,7 +287,10 @@ internal class RelayWsSyncClient(
                 _isAuthed.value = false
                 if (!started) break
                 backoffMs = if (connectedCleanly) 1_500L else (backoffMs * 2).coerceAtMost(15_000L)
-                delay(backoffMs)
+                val wokenEarly = withTimeoutOrNull(backoffMs) { reconnectSignal.receive() } != null
+                if (wokenEarly) {
+                    backoffMs = 1_000L
+                }
             }
         }
     }
@@ -261,15 +302,59 @@ internal class RelayWsSyncClient(
         closeActiveSocket()
         outbox.clear()
         awaitingAckIds.clear()
+        awaitingAckByClientMsgId.clear()
         scope.cancel()
     }
 
-    fun enqueueJson(obj: JSONObject, trackingId: String? = null) {
+    fun sendAckUpTo(serverSeq: Long) {
+        if (!_isAuthed.value || serverSeq <= 0L) return
+        scope.launch {
+            sendTextNow(
+                JSONObject()
+                    .put("type", "ack_up_to")
+                    .put("serverSeq", serverSeq)
+                    .toString()
+            )
+        }
+    }
+
+    fun sendAckEnvelopes(seqs: List<Long>) {
+        val clean = seqs.filter { it > 0L }.distinct()
+        if (!_isAuthed.value || clean.isEmpty()) return
+        scope.launch {
+            val arr = org.json.JSONArray()
+            clean.forEach { arr.put(it) }
+            sendTextNow(
+                JSONObject()
+                    .put("type", "ack_envelopes")
+                    .put("seqs", arr)
+                    .toString()
+            )
+        }
+    }
+
+    fun sendSyncSince(sinceSeq: Long) {
+        if (!_isAuthed.value) return
+        scope.launch {
+            sendTextNow(
+                JSONObject()
+                    .put("type", "sync_since")
+                    .put("sinceSeq", sinceSeq)
+                    .toString()
+            )
+        }
+    }
+
+    fun enqueueJson(
+        obj: JSONObject,
+        trackingId: String? = null,
+        clientMsgId: String? = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() }
+    ) {
         val raw = obj.toString()
         if (outbox.size >= 256) {
             outbox.poll()
         }
-        outbox.offer(QueuedFrame(raw, trackingId))
+        outbox.offer(QueuedFrame(raw, trackingId, clientMsgId))
         if (_isAuthed.value) {
             scope.launch { flushOutbox() }
         }
@@ -295,11 +380,18 @@ internal class RelayWsSyncClient(
             while (_isAuthed.value) {
                 val next = outbox.peek() ?: break
                 val tid = next.trackingId
-                if (tid != null) awaitingAckIds.offer(tid)
+                val cid = next.clientMsgId
+                if (tid != null) {
+                    if (cid != null) awaitingAckByClientMsgId[cid] = tid
+                    else awaitingAckIds.offer(tid)
+                }
                 if (sendTextNow(next.raw)) {
                     outbox.poll()
                 } else {
-                    if (tid != null) awaitingAckIds.remove(tid)
+                    if (tid != null) {
+                        if (cid != null) awaitingAckByClientMsgId.remove(cid)
+                        else awaitingAckIds.remove(tid)
+                    }
                     break
                 }
             }
@@ -336,11 +428,24 @@ internal class RelayWsSyncClient(
                     }.toString()
                 )
 
+                lastInboundAtMs = System.currentTimeMillis()
                 pingJob = scope.launch {
                     while (isActive && started) {
-                        delay(25_000L)
+                        delay(5_000L)
                         if (_isAuthed.value) {
-                            sendTextNow(JSONObject().put("type", "ping").toString())
+                            val now = System.currentTimeMillis()
+                            if (lastInboundAtMs > 0L && (now - lastInboundAtMs) > 22_000L) {
+                                _isAuthed.value = false
+                                closeActiveSocket()
+                                reconnectSignal.trySend(Unit)
+                                break
+                            }
+                            if (!sendTextNow(JSONObject().put("type", "ping").toString())) {
+                                _isAuthed.value = false
+                                closeActiveSocket()
+                                reconnectSignal.trySend(Unit)
+                                break
+                            }
                         }
                     }
                 }
@@ -358,7 +463,9 @@ internal class RelayWsSyncClient(
                                 }
                             }
                         }
-                        WsFrameCodec.OP_PONG -> Unit
+                        WsFrameCodec.OP_PONG -> {
+                            lastInboundAtMs = System.currentTimeMillis()
+                        }
                         WsFrameCodec.OP_CLOSE -> break
                         WsFrameCodec.OP_TEXT, WsFrameCodec.OP_BINARY, WsFrameCodec.OP_CONTINUATION -> {
                             val assembled: ByteArray? = if (frame.opcode == WsFrameCodec.OP_CONTINUATION) {
@@ -398,6 +505,7 @@ internal class RelayWsSyncClient(
         }
 
     private fun handleServerText(raw: String, creds: Credentials) {
+        lastInboundAtMs = System.currentTimeMillis()
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val topError = obj.optString("error", "")
         when (obj.optString("type")) {
@@ -418,12 +526,17 @@ internal class RelayWsSyncClient(
                 )
             }
             "auth_ack" -> {
+                if (obj.has("policy")) {
+                    onEnvelope(obj)
+                }
                 _isAuthed.value = true
                 flushOutbox()
                 onConnected()
             }
             "ack" -> {
-                awaitingAckIds.poll()?.let { trackingId ->
+                val cid = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() }
+                val trackingId = if (cid != null) awaitingAckByClientMsgId.remove(cid) else awaitingAckIds.poll()
+                if (trackingId != null) {
                     onEnvelopeAckResult(trackingId, true, null)
                 }
             }
@@ -434,6 +547,11 @@ internal class RelayWsSyncClient(
                     started = false
                     onRevoked("device_revoked")
                 }
+            }
+            "account_burned" -> {
+                _isAuthed.value = false
+                started = false
+                onRevoked("account_burned")
             }
             "auth_error" -> {
                 val err = obj.optString("error", "")
@@ -448,9 +566,12 @@ internal class RelayWsSyncClient(
             "typing", "read_receipt", "account_deleted",
             "peer_presence", "peer_privacy_updated", "peer_handle_updated",
             "peer_profile_updated", "presence_snapshot", "profile_sync_ack",
-            "peer_acl_updated" -> onEnvelope(obj)
+            "peer_acl_updated", "self_privacy_sync", "sync_complete",
+            "device_permissions_updated" -> onEnvelope(obj)
             "" -> if (topError.isNotBlank()) {
-                awaitingAckIds.poll()?.let { trackingId ->
+                val cid = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() }
+                val trackingId = if (cid != null) awaitingAckByClientMsgId.remove(cid) else awaitingAckIds.poll()
+                if (trackingId != null) {
                     onEnvelopeAckResult(trackingId, false, topError)
                 }
             }
@@ -458,7 +579,7 @@ internal class RelayWsSyncClient(
     }
 
     companion object {
-        private fun openWsSocket(wsUrl: String, timeoutMs: Int = 70_000): Socket {
+        private fun openWsSocket(wsUrl: String, timeoutMs: Int = 20_000): Socket {
             val uri = URI(wsUrl)
             val isTls = uri.scheme.equals("wss", ignoreCase = true)
             val host = uri.host ?: throw IllegalArgumentException("Missing WS host")

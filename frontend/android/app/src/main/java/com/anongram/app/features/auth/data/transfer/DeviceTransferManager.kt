@@ -64,14 +64,29 @@ object DeviceLinkCoordinator {
         val appVersion: String = "",
         val lastSeenAtSec: Long = addedAtSec,
         val acceptSecretChats: Boolean = true,
-        val acceptCalls: Boolean = true
+        val acceptCalls: Boolean = true,
+        val canSend: Boolean = true,
+        val canDeleteEveryone: Boolean = true,
+        val canManageDevices: Boolean = false,
+        val addedByDeviceId: String = "",
+        val linkMethod: String = "qr",
+        val isLocallyIssuedOffline: Boolean = false,
+        val revokedAtSec: Long = 0L,
+        val policy: com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy =
+            com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy(
+                canManageDevices = canManageDevices,
+                acceptCalls = acceptCalls,
+                canSend = canSend,
+                canDeleteMessages = canDeleteEveryone
+            )
     ) {
         val isMaster: Boolean get() = role.equals("master", ignoreCase = true)
     }
 
     data class DevicesSnapshot(
         val devices: List<RemoteDeviceItem>,
-        val sessionAutoTerminateSecs: Long = 15_552_000L
+        val sessionAutoTerminateSecs: Long = 15_552_000L,
+        val revokedDevices: List<RemoteDeviceItem> = emptyList()
     )
 
     fun buildQrLinkUri(sessionId: String, fingerprintHex: String): String {
@@ -122,11 +137,42 @@ object DeviceLinkCoordinator {
             val devJson = devRes.getOrNull()
             if (devJson != null) {
                 val arr = devJson.optJSONArray("devices")
+                val revArr = devJson.optJSONArray("revokedDevices")
                 val ttl = devJson.optLong("sessionAutoTerminateSecs", 15_552_000L)
                 if (arr != null) {
-                    val list = parseDevicesArray(arr)
+                    val rawList = parseDevicesArray(arr)
+                    val isMaster = vault.isMasterDevice()
+                    val currentDevId = vault.loadDeviceIdHex()
+                    val list = rawList.map { item ->
+                        if (isMaster && !item.isMaster) {
+                            val pending = com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
+                                .getPendingPolicy(appCtx, identity.publicId, item.deviceIdHex)
+                            if (pending != null) {
+                                item.copy(
+                                    canManageDevices = pending.canManageDevices,
+                                    acceptCalls = pending.acceptCalls,
+                                    canSend = pending.canSend,
+                                    canDeleteEveryone = pending.canDeleteMessages,
+                                    policy = pending
+                                )
+                            } else item
+                        } else item
+                    }
+                    // На не-мастер устройстве сразу синхронизируем локальную политику текущего устройства
+                    if (!isMaster && currentDevId.isNotBlank()) {
+                        list.firstOrNull { it.deviceIdHex.equals(currentDevId, ignoreCase = true) }
+                            ?.let { selfDev ->
+                                com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore
+                                    .applyRemotePolicy(appCtx, identity.publicId, selfDev.policy)
+                            }
+                    }
+                    val revList = if (revArr != null) parseDevicesArray(revArr, defaultRevoked = true) else emptyList()
                     return@withContext Result.success(
-                        DevicesSnapshot(devices = list, sessionAutoTerminateSecs = ttl)
+                        DevicesSnapshot(
+                            devices = list,
+                            sessionAutoTerminateSecs = ttl,
+                            revokedDevices = revList
+                        )
                     )
                 }
             }
@@ -184,9 +230,18 @@ object DeviceLinkCoordinator {
         val identity = vault.loadIdentity()
             ?: return@withContext Result.failure(IllegalStateException("Нет активной сессии"))
         val seedPhrase = vault.loadSeedPhrase()
-            ?: return@withContext Result.failure(
-                IllegalStateException("Подтвердить привязку можно только с Master-устройства")
-            )
+        val isDelegatedApprover = seedPhrase == null
+        val approverDeviceIdHex = vault.loadDeviceIdHex().trim().lowercase()
+        val approverDeviceSeedHex = vault.loadDeviceSeedHex()?.trim().orEmpty()
+        if (isDelegatedApprover) {
+            val canDelegateNow = vault.loadDelegationCert() != null ||
+                com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canManageDevices
+            if (!canDelegateNow || approverDeviceIdHex.isBlank() || approverDeviceSeedHex.length != 64) {
+                return@withContext Result.failure(
+                    IllegalStateException("Подключение новых устройств не разрешено Master-устройством")
+                )
+            }
+        }
 
         onProgress("session")
         val sessionRes = AuthRemoteApi.fetchLinkSession(appCtx, parsed.sessionId)
@@ -244,60 +299,95 @@ object DeviceLinkCoordinator {
         val sealedB64 = Base64.getEncoder().encodeToString(sealedBytes)
 
         onProgress("passport")
-        val currentPassport = AuthRemoteApi.fetchPassport(appCtx, identity.publicId).getOrNull()
-        val currentVersion = currentPassport?.optLong("version", 1L) ?: 1L
-        val nextVersion = currentVersion + 1L
-        val existingDevices = fetchDevicesSnapshot(appCtx).getOrNull()?.devices
-            ?: currentPassport?.let { parseDevicesFromPassportResponse(it) }.orEmpty()
+        val approveResult: Result<Unit> = if (seedPhrase != null) {
+            val currentPassport = AuthRemoteApi.fetchPassport(appCtx, identity.publicId).getOrNull()
+            val currentVersion = currentPassport?.optLong("version", 1L) ?: 1L
+            val nextVersion = currentVersion + 1L
+            val existingDevices = fetchDevicesSnapshot(appCtx).getOrNull()?.devices
+                ?: currentPassport?.let { parseDevicesFromPassportResponse(it) }.orEmpty()
 
-        val newDevice = RemoteDeviceItem(
-            deviceIdHex = linkedDeviceIdHex,
-            deviceName = remoteDeviceName,
-            role = "linked",
-            addedAtSec = System.currentTimeMillis() / 1000L,
-            revoked = false,
-            ed25519VkHex = linkedVkHex,
-            platform = remotePlatform.ifBlank { "desktop" },
-            appVersion = remoteAppVer,
-            acceptSecretChats = acceptSecretChats,
-            acceptCalls = acceptCalls
-        )
-        val updatedDevices = (existingDevices.filterNot { it.deviceIdHex == linkedDeviceIdHex } + newDevice)
-        val passportBlobB64 = buildSignedPassportBlobB64(
-            identity = identity,
-            seedPhrase = seedPhrase,
-            version = nextVersion,
-            devices = updatedDevices
-        )
+            val newDevice = RemoteDeviceItem(
+                deviceIdHex = linkedDeviceIdHex,
+                deviceName = remoteDeviceName,
+                role = "linked",
+                addedAtSec = System.currentTimeMillis() / 1000L,
+                revoked = false,
+                ed25519VkHex = linkedVkHex,
+                platform = remotePlatform.ifBlank { "desktop" },
+                appVersion = remoteAppVer,
+                acceptSecretChats = acceptSecretChats,
+                acceptCalls = acceptCalls
+            )
+            val updatedDevices = (existingDevices.filterNot { it.deviceIdHex == linkedDeviceIdHex } + newDevice)
+            val passportBlobB64 = buildSignedPassportBlobB64(
+                identity = identity,
+                seedPhrase = seedPhrase,
+                version = nextVersion,
+                devices = updatedDevices
+            )
 
-        val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "update_passport")
-            .getOrElse { return@withContext Result.failure(it) }
-        val signPayload = KeyGenerator.buildAuthSigningMessage(
-            action = "update_passport",
-            publicId = identity.publicId,
-            nonce = nonce,
-            extra = nextVersion.toString()
-        )
-        val hybridSig = KeyGenerator.signHybridWithSeedPhrase(seedPhrase, signPayload)
+            val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "update_passport")
+                .getOrElse { return@withContext Result.failure(it) }
+            val signPayload = KeyGenerator.buildAuthSigningMessage(
+                action = "update_passport",
+                publicId = identity.publicId,
+                nonce = nonce,
+                extra = nextVersion.toString()
+            )
+            val hybridSig = KeyGenerator.signHybridWithSeedPhrase(seedPhrase, signPayload)
 
-        onProgress("upload")
-        AuthRemoteApi.approveDeviceLink(
-            context = appCtx,
-            sessionId = parsed.sessionId,
-            publicId = identity.publicId,
-            nonce = nonce,
-            ed25519Hex = hybridSig.ed25519Hex,
-            mldsaBase64 = hybridSig.mldsaBase64,
-            passportBlobBase64 = passportBlobB64,
-            newDeviceIdHex = linkedDeviceIdHex,
-            newDevicePkHex = linkedVkHex,
-            newDeviceName = remoteDeviceName,
-            encryptedArchiveB64 = sealedB64,
-            platform = remotePlatform,
-            appVersion = remoteAppVer,
-            acceptSecretChats = acceptSecretChats,
-            acceptCalls = acceptCalls
-        ).onSuccess {
+            onProgress("upload")
+            AuthRemoteApi.approveDeviceLink(
+                context = appCtx,
+                sessionId = parsed.sessionId,
+                publicId = identity.publicId,
+                nonce = nonce,
+                ed25519Hex = hybridSig.ed25519Hex,
+                mldsaBase64 = hybridSig.mldsaBase64,
+                passportBlobBase64 = passportBlobB64,
+                newDeviceIdHex = linkedDeviceIdHex,
+                newDevicePkHex = linkedVkHex,
+                newDeviceName = remoteDeviceName,
+                encryptedArchiveB64 = sealedB64,
+                platform = remotePlatform,
+                appVersion = remoteAppVer,
+                acceptSecretChats = acceptSecretChats,
+                acceptCalls = acceptCalls
+            )
+        } else {
+            // Делегированное подключение (Master -> B -> C, глубина 1; C получает canManageDevices = false)
+            val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "approve_link_delegated")
+                .getOrElse { return@withContext Result.failure(it) }
+            val extra = "${parsed.sessionId.trim().lowercase()}|${linkedDeviceIdHex.lowercase()}|${linkedVkHex.lowercase()}"
+            val signPayload = KeyGenerator.buildAuthSigningMessage(
+                action = "approve_link_delegated",
+                publicId = identity.publicId,
+                nonce = nonce,
+                extra = extra
+            )
+            val sigBytes = KeyGenerator.signEd25519(KeyGenerator.hexToBytes(approverDeviceSeedHex), signPayload)
+            val sigHex = KeyGenerator.bytesToHex(sigBytes)
+
+            onProgress("upload")
+            AuthRemoteApi.approveDeviceLinkDelegated(
+                context = appCtx,
+                sessionId = parsed.sessionId,
+                publicId = identity.publicId,
+                nonce = nonce,
+                approverDeviceIdHex = approverDeviceIdHex,
+                approverEd25519Hex = sigHex,
+                newDeviceIdHex = linkedDeviceIdHex,
+                newDevicePkHex = linkedVkHex,
+                newDeviceName = remoteDeviceName,
+                encryptedArchiveB64 = sealedB64,
+                platform = remotePlatform,
+                appVersion = remoteAppVer,
+                acceptSecretChats = acceptSecretChats,
+                acceptCalls = acceptCalls
+            )
+        }
+
+        approveResult.onSuccess {
             // Сохраняем регион ТОЛЬКО локально на устройстве — сервер об этом не знает
             if (localRegionLabel.isNotBlank()) {
                 LocalDeviceGeoStore.saveRegion(
@@ -344,6 +434,159 @@ object DeviceLinkCoordinator {
         AuthRemoteApi.updateDeviceCapabilities(
             appCtx, identity.publicId, deviceIdHex, acceptSecretChats, acceptCalls,
             nonce, sig.ed25519Hex, sig.mldsaBase64
+        )
+    }
+
+    suspend fun updateDevicePermissions(
+        context: Context,
+        deviceIdHex: String,
+        canSend: Boolean,
+        canDeleteEveryone: Boolean,
+        canManageDevices: Boolean
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val vault = KeystoreVault(appCtx)
+        val identity = vault.loadIdentity()
+            ?: return@withContext Result.failure(IllegalStateException("Нет активной сессии"))
+        val seedPhrase = vault.loadSeedPhrase()
+            ?: return@withContext Result.failure(IllegalStateException("Только Master-устройство может менять права сеанса"))
+        val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "device_permissions")
+            .getOrElse { return@withContext Result.failure(it) }
+        val msg = KeyGenerator.buildAuthSigningMessage(
+            action = "device_permissions",
+            publicId = identity.publicId,
+            nonce = nonce,
+            extra = deviceIdHex.trim().lowercase()
+        )
+        val sig = KeyGenerator.signHybridWithSeedPhrase(seedPhrase, msg)
+        AuthRemoteApi.setDevicePermissions(
+            context = appCtx,
+            publicId = identity.publicId,
+            targetDeviceIdHex = deviceIdHex.trim().lowercase(),
+            canSend = canSend,
+            canDeleteEveryone = canDeleteEveryone,
+            canManageDevices = canManageDevices,
+            nonce = nonce,
+            ed25519Hex = sig.ed25519Hex,
+            mldsaBase64 = sig.mldsaBase64
+        )
+    }
+
+    /**
+     * Обновляет полную гранулярную политику [DeviceRemotePolicy] для связанного устройства.
+     * Возвращает `Result.success(true)` при немедленной отправке на сервер,
+     * либо `Result.success(false)` если Master сейчас оффлайн и изменение поставлено в [PendingDevicePolicyQueue].
+     */
+    suspend fun updateDeviceRemotePolicy(
+        context: Context,
+        deviceIdHex: String,
+        policy: com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy,
+        targetDevicePkHex: String = "",
+        enqueueOnNetworkError: Boolean = true
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val vault = KeystoreVault(appCtx)
+        val identity = vault.loadIdentity()
+            ?: return@withContext Result.failure(IllegalStateException("Нет активной сессии"))
+        val seedPhrase = vault.loadSeedPhrase()
+            ?: return@withContext Result.failure(IllegalStateException("Только Master-устройство может менять права сеанса"))
+        val targetId = deviceIdHex.trim().lowercase()
+        val stampedPolicy = policy.copy(
+            policyVersion = maxOf(policy.policyVersion + 1L, System.currentTimeMillis() / 1000L)
+        )
+
+        val nonceRes = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "device_permissions")
+        val nonce = nonceRes.getOrElse { err ->
+            if (enqueueOnNetworkError && AuthRemoteApi.isNetworkFailure(err)) {
+                com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue.enqueue(
+                    context = appCtx,
+                    publicId = identity.publicId,
+                    targetDeviceIdHex = targetId,
+                    targetDevicePkHex = targetDevicePkHex,
+                    policy = stampedPolicy
+                )
+                return@withContext Result.success(false)
+            }
+            return@withContext Result.failure(err)
+        }
+
+        val msg = KeyGenerator.buildAuthSigningMessage(
+            action = "device_permissions",
+            publicId = identity.publicId,
+            nonce = nonce,
+            extra = targetId
+        )
+        val sig = KeyGenerator.signHybridWithSeedPhrase(seedPhrase, msg)
+        val sendRes = AuthRemoteApi.setDevicePermissions(
+            context = appCtx,
+            publicId = identity.publicId,
+            targetDeviceIdHex = targetId,
+            canSend = stampedPolicy.canSend,
+            canDeleteEveryone = stampedPolicy.canDeleteMessages,
+            canManageDevices = stampedPolicy.canManageDevices,
+            nonce = nonce,
+            ed25519Hex = sig.ed25519Hex,
+            mldsaBase64 = sig.mldsaBase64,
+            policy = stampedPolicy
+        )
+        sendRes.fold(
+            onSuccess = {
+                com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue.remove(
+                    appCtx,
+                    identity.publicId,
+                    targetId
+                )
+                Result.success(true)
+            },
+            onFailure = { err ->
+                if (enqueueOnNetworkError && AuthRemoteApi.isNetworkFailure(err)) {
+                    com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue.enqueue(
+                        context = appCtx,
+                        publicId = identity.publicId,
+                        targetDeviceIdHex = targetId,
+                        targetDevicePkHex = targetDevicePkHex,
+                        policy = stampedPolicy
+                    )
+                    Result.success(false)
+                } else {
+                    Result.failure(err)
+                }
+            }
+        )
+    }
+
+    /**
+     * Добровольный выход связанного (не-мастер) устройства с уведомлением сервера (`POST /api/v1/device/self-logout`),
+     * чтобы Master-устройство сразу увидело завершение сеанса и его переход в «Историю сеансов».
+     */
+    suspend fun selfLogoutLinkedDevice(context: Context): Result<Unit> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val vault = KeystoreVault(appCtx)
+        if (vault.isMasterDevice()) return@withContext Result.success(Unit)
+        val identity = vault.loadIdentity()
+            ?: return@withContext Result.failure(IllegalStateException("Нет активной сессии"))
+        val deviceIdHex = vault.loadDeviceIdHex().trim().lowercase()
+        val deviceSeedHex = vault.loadDeviceSeedHex()?.trim().orEmpty()
+        if (deviceIdHex.isBlank() || deviceSeedHex.length != 64) {
+            return@withContext Result.failure(IllegalStateException("Отсутствует ключ устройства"))
+        }
+        val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "device_self_logout")
+            .getOrElse { return@withContext Result.failure(it) }
+        val signPayload = KeyGenerator.buildAuthSigningMessage(
+            action = "device_self_logout",
+            publicId = identity.publicId,
+            nonce = nonce,
+            extra = deviceIdHex
+        )
+        val sigHex = KeyGenerator.bytesToHex(
+            KeyGenerator.signEd25519(KeyGenerator.hexToBytes(deviceSeedHex), signPayload)
+        )
+        AuthRemoteApi.selfLogoutLinkedDevice(
+            context = appCtx,
+            publicId = identity.publicId,
+            deviceIdHex = deviceIdHex,
+            nonce = nonce,
+            ed25519Hex = sigHex
         )
     }
 
@@ -521,25 +764,61 @@ object DeviceLinkCoordinator {
         return emptyList()
     }
 
-    private fun parseDevicesArray(arr: JSONArray): List<RemoteDeviceItem> {
+    private fun parseDevicesArray(arr: JSONArray, defaultRevoked: Boolean = false): List<RemoteDeviceItem> {
         val out = ArrayList<RemoteDeviceItem>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             val id = o.optString("deviceIdHex", o.optString("device_id", ""))
             if (id.isBlank()) continue
             val addedAt = o.optLong("addedAtSec", o.optLong("addedAt", o.optLong("added_at", 0L)))
+            val revokedAt = o.optLong("revokedAt", o.optLong("revoked_at", 0L))
+            val lastSeen = o.optLong("lastSeenAt", if (revokedAt > 0L) revokedAt else addedAt)
+            val roleStr = o.optString("role", "linked")
+            val isMaster = roleStr.equals("master", true)
+            val acceptCalls = o.optBoolean("acceptCalls", true)
+            val canSend = o.optBoolean("canSend", true)
+            val canDel = o.optBoolean("canDeleteEveryone", true)
+            val canManage = if (isMaster) true else o.optBoolean("canManageDevices", false)
+            val parsedPolicy = if (isMaster) {
+                com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy.ALL_ALLOWED
+            } else {
+                val polObj = o.optJSONObject("policy")
+                if (polObj != null) {
+                    com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy.fromJson(
+                        obj = polObj,
+                        fallbackCanManage = canManage,
+                        fallbackAcceptCalls = acceptCalls,
+                        fallbackCanSend = canSend,
+                        fallbackCanDeleteEveryone = canDel
+                    )
+                } else {
+                    com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy.fromJsonString(
+                        raw = o.optString("policyJson", ""),
+                        fallbackCanManage = canManage,
+                        fallbackAcceptCalls = acceptCalls,
+                        fallbackCanSend = canSend,
+                        fallbackCanDeleteEveryone = canDel
+                    )
+                }
+            }
             out += RemoteDeviceItem(
                 deviceIdHex = id,
                 deviceName = o.optString("deviceName", o.optString("device_name", "Device")),
-                role = o.optString("role", "linked"),
-                addedAtSec = addedAt,
-                revoked = o.optBoolean("revoked", false),
+                role = roleStr,
+                addedAtSec = if (addedAt > 0L) addedAt else lastSeen,
+                revoked = o.optBoolean("revoked", defaultRevoked),
                 ed25519VkHex = o.optString("devicePkHex", o.optString("ed25519VkHex", "")),
                 platform = o.optString("platform", "android"),
                 appVersion = o.optString("appVersion", ""),
-                lastSeenAtSec = o.optLong("lastSeenAt", addedAt),
+                lastSeenAtSec = lastSeen,
                 acceptSecretChats = o.optBoolean("acceptSecretChats", true),
-                acceptCalls = o.optBoolean("acceptCalls", true)
+                acceptCalls = parsedPolicy.acceptCalls,
+                canSend = parsedPolicy.canSend,
+                canDeleteEveryone = parsedPolicy.canDeleteMessages,
+                canManageDevices = parsedPolicy.canManageDevices,
+                addedByDeviceId = o.optString("addedByDeviceId", ""),
+                revokedAtSec = revokedAt,
+                policy = parsedPolicy
             )
         }
         return out

@@ -40,9 +40,6 @@ interface DevModeStrings {
     val devNetworkTitle: String
     val devNetworkToggleTitle: String
     val devNetworkToggleDesc: String
-    val devRemovePasscodeButton: String
-    val devPasscodeRemovedToast: String
-    val devRestorePasscodePromptButton: String
 }
 
 object DevModeStringsRu : DevModeStrings {
@@ -79,9 +76,6 @@ object DevModeStringsRu : DevModeStrings {
     override val devNetworkTitle = "Временные инструменты разработки"
     override val devNetworkToggleTitle = "Доступ к интернету и серверу"
     override val devNetworkToggleDesc = "Базово включён. Выключите для имитации 100% оффлайна без отключения Wi-Fi и ADB."
-    override val devRemovePasscodeButton = "Убрать код-пароль и блокировку (Dev)"
-    override val devPasscodeRemovedToast = "Код-пароль снят и база перешифрована для быстрой разработки"
-    override val devRestorePasscodePromptButton = "Сбросить скрытие подсказки пароля"
 }
 
 object DevModeStringsEn : DevModeStrings {
@@ -118,9 +112,6 @@ object DevModeStringsEn : DevModeStrings {
     override val devNetworkTitle = "Temporary Dev Testing Tools"
     override val devNetworkToggleTitle = "Internet & Server Access"
     override val devNetworkToggleDesc = "ON by default. Turn off to simulate 100% offline mode without disabling Wi-Fi or ADB."
-    override val devRemovePasscodeButton = "Remove Passcode Lock (Dev)"
-    override val devPasscodeRemovedToast = "Passcode cleared and DB unlocked for fast development"
-    override val devRestorePasscodePromptButton = "Restore passcode prompt"
 }
 
 object DevModeI18n {

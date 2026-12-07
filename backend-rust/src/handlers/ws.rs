@@ -71,7 +71,12 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     let mut pending: Option<PendingChallenge> = None;
     let mut authed: Option<AuthSession> = None;
 
-    while let Some(Ok(msg)) = ws_receiver.next().await {
+    while let Ok(Some(Ok(msg))) = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        ws_receiver.next(),
+    )
+    .await
+    {
         let text = match msg {
             Message::Text(t) => t,
             Message::Binary(b) => match String::from_utf8(b) {
@@ -234,19 +239,62 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             presence_active: false,
                         });
 
-                        let _ = state.db.with_conn(|conn| {
-                            conn.execute(
-                                "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
-                                params![now, public_id],
-                            )?;
-                            Ok(())
-                        });
+                        let effective_policy: Value = state
+                            .db
+                            .with_conn(|conn| {
+                                conn.execute(
+                                    "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
+                                    params![now, public_id],
+                                )?;
+                                conn.execute(
+                                    "UPDATE devices SET last_seen_at = ?1 WHERE public_id = ?2 AND device_id = ?3",
+                                    params![now, public_id, device_id],
+                                )?;
+                                let row: Option<(String, i64, i64, i64, i64, String)> = conn
+                                    .query_row(
+                                        "SELECT role, can_manage_devices, accept_calls, can_send, can_delete_everyone, policy_json
+                                         FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                                        params![public_id, device_id],
+                                        |r| {
+                                            Ok((
+                                                r.get(0)?,
+                                                r.get(1)?,
+                                                r.get(2)?,
+                                                r.get(3)?,
+                                                r.get(4)?,
+                                                r.get(5)?,
+                                            ))
+                                        },
+                                    )
+                                    .optional()?;
+                                let pol = if let Some((role, manage, calls, send, del, pjson)) = row {
+                                    crate::handlers::auth_accounts::build_effective_device_policy(
+                                        &role,
+                                        manage != 0,
+                                        calls != 0,
+                                        send != 0,
+                                        del != 0,
+                                        &pjson,
+                                    )
+                                } else {
+                                    crate::handlers::auth_accounts::build_effective_device_policy(
+                                        "master", true, true, true, true, "{}",
+                                    )
+                                };
+                                Ok(pol)
+                            })
+                            .unwrap_or_else(|_| {
+                                crate::handlers::auth_accounts::build_effective_device_policy(
+                                    "master", true, true, true, true, "{}",
+                                )
+                            });
 
                         let _ = tx.send(
                             json!({
                                 "type": "auth_ack",
                                 "publicId": public_id,
-                                "deviceId": device_id
+                                "deviceId": device_id,
+                                "policy": effective_policy
                             })
                             .to_string(),
                         );
@@ -268,6 +316,54 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     continue;
                 };
                 handle_multi_envelope(&state, sess, &val, &tx);
+            }
+
+            "ack_up_to" => {
+                let Some(ref sess) = authed else {
+                    continue;
+                };
+                let ack_seq = val.get("serverSeq").and_then(Value::as_i64).unwrap_or(0);
+                if ack_seq > 0 {
+                    ack_offline_envelopes_up_to(&state, &sess.public_id, &sess.device_id, ack_seq);
+                }
+            }
+
+            "ack_envelopes" => {
+                let Some(ref sess) = authed else {
+                    continue;
+                };
+                let seqs: Vec<i64> = val
+                    .get("seqs")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(Value::as_i64).filter(|&s| s > 0).collect())
+                    .unwrap_or_default();
+                if !seqs.is_empty() {
+                    ack_offline_envelopes_by_ids(&state, &sess.public_id, &sess.device_id, &seqs);
+                }
+            }
+
+            "sync_since" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                let since_seq = val.get("sinceSeq").and_then(Value::as_i64).unwrap_or(0);
+                let (frames, has_more) = fetch_offline_envelopes_paged(
+                    &state,
+                    &sess.public_id,
+                    &sess.device_id,
+                    Some(since_seq),
+                    None,
+                    None,
+                    200,
+                );
+                for frame in frames {
+                    let _ = tx.send(frame.to_string());
+                }
+                let _ = tx.send(json!({
+                    "type": "sync_complete",
+                    "hasMore": has_more
+                }).to_string());
             }
 
             "envelope" => {
@@ -330,26 +426,61 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 if !target_id.is_empty() {
                     let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                     let last_read_id = val.get("lastReadId").and_then(Value::as_str).unwrap_or("");
+                    let read_ids: Vec<String> = val
+                        .get("readIds")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .take(200)
+                                .map(ToString::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     let read_at = val.get("readAt").and_then(Value::as_i64).unwrap_or_else(now_unix);
                     let frame = json!({
                         "type": "read_receipt",
                         "from": sess.public_id,
                         "fromMasterVkHex": master_vk_hex,
                         "lastReadId": last_read_id,
+                        "readIds": read_ids,
                         "readAt": read_at
                     })
                     .to_string();
                     let delivered = state.ws_hub.send_to_account_devices(&target_id, &frame);
                     if delivered.is_empty() {
                         let _ = state.db.with_conn(|conn| {
+                            let existing_json: Option<String> = conn
+                                .query_row(
+                                    "SELECT read_ids_json FROM pending_read_receipts WHERE target_id = ?1 AND from_id = ?2",
+                                    params![target_id, sess.public_id],
+                                    |r| r.get(0),
+                                )
+                                .optional()?;
+                            let mut merged: Vec<String> = existing_json
+                                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                                .unwrap_or_default();
+                            for id in &read_ids {
+                                if !merged.contains(id) {
+                                    merged.push(id.clone());
+                                }
+                            }
+                            if merged.len() > 250 {
+                                let drain_n = merged.len() - 250;
+                                merged.drain(0..drain_n);
+                            }
+                            let merged_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_string());
                             conn.execute(
-                                "INSERT INTO pending_read_receipts(target_id, from_id, from_master_vk_hex, last_read_id, read_at)
-                                 VALUES(?1, ?2, ?3, ?4, ?5)
+                                "INSERT INTO pending_read_receipts(target_id, from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json)
+                                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)
                                  ON CONFLICT(target_id, from_id) DO UPDATE SET
                                     from_master_vk_hex = excluded.from_master_vk_hex,
                                     last_read_id = excluded.last_read_id,
-                                    read_at = excluded.read_at",
-                                params![target_id, sess.public_id, master_vk_hex, last_read_id, read_at],
+                                    read_at = excluded.read_at,
+                                    read_ids_json = excluded.read_ids_json",
+                                params![target_id, sess.public_id, master_vk_hex, last_read_id, read_at, merged_json],
                             )?;
                             Ok(())
                         });
@@ -401,6 +532,16 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     true,
                     now,
                 );
+                if let Some(policy_json) = val.get("policyJson").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    let sync_frame = json!({
+                        "type": "self_privacy_sync",
+                        "publicId": sess.public_id,
+                        "senderDeviceId": sess.device_id,
+                        "policyJson": policy_json
+                    })
+                    .to_string();
+                    state.ws_hub.send_to_account_devices(&sess.public_id, &sync_frame);
+                }
             }
 
             "peer_acl_sync" => {
@@ -419,6 +560,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 };
                 sess.presence_active = true;
                 let online = val.get("online").and_then(Value::as_bool).unwrap_or(true);
+                state.ws_hub.set_device_foreground(
+                    &sess.public_id,
+                    &sess.device_id,
+                    sess.conn_id,
+                    online,
+                );
+                let effective_online = state.ws_hub.is_account_online(&sess.public_id);
                 let explicit_hide_ls = val.get("hideLastSeen").and_then(Value::as_bool);
                 let now = now_unix();
                 let _ = state.db.with_conn(|conn| {
@@ -433,6 +581,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                             params![now, sess.public_id],
                         )?;
                     }
+                    conn.execute(
+                        "UPDATE devices SET last_seen_at = ?1 WHERE public_id = ?2 AND device_id = ?3",
+                        params![now, sess.public_id, sess.device_id],
+                    )?;
                     Ok(())
                 });
                 let (master_vk_hex, db_hide_ls) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
@@ -442,7 +594,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     &sess.public_id,
                     Some(sess.conn_id),
                     &master_vk_hex,
-                    online,
+                    effective_online,
                     hide_last_seen,
                     now,
                 );
@@ -640,18 +792,26 @@ fn verify_ws_device_auth(
                 return Err(AppError::Gone("account_burned".to_string()));
             }
 
-            let dev: Option<(String, String, i64)> = conn
+            let dev: Option<(String, String, i64, i64)> = conn
                 .query_row(
-                    "SELECT device_pk_hex, role, revoked
+                    "SELECT device_pk_hex, role, revoked, session_expires_at
                      FROM devices WHERE public_id = ?1 AND device_id = ?2",
                     params![public_id, device_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let Some((dpk, role, revoked)) = dev else {
+            let Some((dpk, role, revoked, session_expires_at)) = dev else {
                 return Err(AppError::NotFound("device_not_found".to_string()));
             };
             if revoked != 0 {
+                return Err(AppError::Forbidden("device_revoked".to_string()));
+            }
+            if !role.eq_ignore_ascii_case("master") && session_expires_at > 0 && session_expires_at <= now {
+                let _ = conn.execute(
+                    "UPDATE devices SET revoked = 1, revoked_at = CASE WHEN revoked_at > 0 THEN revoked_at ELSE ?3 END
+                     WHERE public_id = ?1 AND device_id = ?2",
+                    params![public_id, device_id, now],
+                );
                 return Err(AppError::Forbidden("device_revoked".to_string()));
             }
 
@@ -721,52 +881,102 @@ fn verify_ws_device_auth(
     Ok(())
 }
 
-fn flush_offline_envelopes(
+pub(crate) fn ack_offline_envelopes_up_to(
     state: &AppState,
     public_id: &str,
     device_id: &str,
-    tx: &mpsc::UnboundedSender<String>,
+    ack_seq: i64,
 ) {
-    let now = now_unix();
+    if ack_seq <= 0 {
+        return;
+    }
+    let _ = state.db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM offline_envelopes WHERE recipient_id = ?1 AND target_device_id = ?2 AND id <= ?3",
+            params![public_id, device_id, ack_seq],
+        )?;
+        Ok(())
+    });
+}
+
+pub(crate) fn ack_offline_envelopes_by_ids(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    seqs: &[i64],
+) {
+    if seqs.is_empty() {
+        return;
+    }
+    let _ = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "DELETE FROM offline_envelopes WHERE recipient_id = ?1 AND target_device_id = ?2 AND id = ?3",
+        )?;
+        for &seq in seqs {
+            if seq > 0 {
+                stmt.execute(params![public_id, device_id, seq])?;
+            }
+        }
+        Ok(())
+    });
+}
+
+pub(crate) fn fetch_offline_envelopes_paged(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    since_seq: Option<i64>,
+    ack_up_to: Option<i64>,
+    ack_seqs: Option<&[i64]>,
+    limit: usize,
+) -> (Vec<Value>, bool) {
+    if let Some(seqs) = ack_seqs {
+        ack_offline_envelopes_by_ids(state, public_id, device_id, seqs);
+    }
+    if let Some(ack_seq) = ack_up_to {
+        ack_offline_envelopes_up_to(state, public_id, device_id, ack_seq);
+    }
+    let since = since_seq.unwrap_or(0);
+    let safe_limit = limit.clamp(1, 500) as i64;
+    let query_limit = safe_limit + 1;
     let rows = state.db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at
+            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_id
              FROM offline_envelopes
-             WHERE recipient_id = ?1 AND target_device_id = ?2
-             ORDER BY id ASC",
+             WHERE recipient_id = ?1 AND target_device_id = ?2 AND id > ?3
+             ORDER BY id ASC
+             LIMIT ?4",
         )?;
-        let items: Vec<(i64, String, String, String, String, String, i64, i64)> = stmt
-            .query_map(params![public_id, device_id], |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                ))
-            })?
+        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, String, String, String, i64, i64, String)> {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+                r.get(7)?,
+                r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+            ))
+        };
+        let items: Vec<_> = stmt
+            .query_map(params![public_id, device_id, since, query_limit], mapper)?
             .collect::<Result<Vec<_>, _>>()?;
-        drop(stmt);
-
-        if !items.is_empty() {
-            conn.execute(
-                "DELETE FROM offline_envelopes WHERE recipient_id = ?1 AND target_device_id = ?2",
-                params![public_id, device_id],
-            )?;
-        }
         Ok(items)
     });
 
-    if let Ok(items) = rows {
-        for (_id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at) in items {
-            if expires_at < now {
-                continue;
-            }
-            let frame = json!({
+    let mut out = Vec::new();
+    let mut has_more = false;
+    if let Ok(mut items) = rows {
+        if items.len() > safe_limit as usize {
+            has_more = true;
+            items.truncate(safe_limit as usize);
+        }
+        for (id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, _expires_at, client_msg_id) in items {
+            let mut obj = json!({
                 "type": "envelope",
+                "serverSeq": id,
                 "recipientId": public_id,
                 "targetDeviceId": device_id,
                 "senderId": sender_id,
@@ -775,10 +985,45 @@ fn flush_offline_envelopes(
                 "wrappedCekB64": wrapped_cek_b64,
                 "ciphertextB64": ciphertext_b64,
                 "timestamp": created_at
-            })
-            .to_string();
-            let _ = tx.send(frame);
+            });
+            if !client_msg_id.is_empty() {
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert("clientMsgId".to_string(), json!(client_msg_id));
+                }
+            }
+            out.push(obj);
         }
+    }
+    (out, has_more)
+}
+
+pub(crate) fn fetch_offline_envelopes(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    since_seq: Option<i64>,
+    ack_up_to: Option<i64>,
+) -> Vec<Value> {
+    fetch_offline_envelopes_paged(state, public_id, device_id, since_seq, ack_up_to, None, 200).0
+}
+
+pub(crate) fn pop_offline_envelopes(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+) -> Vec<Value> {
+    // Non-destructive read: envelopes remain queued until explicitly ACKed after local DB commit.
+    fetch_offline_envelopes_paged(state, public_id, device_id, Some(0), None, None, 200).0
+}
+
+fn flush_offline_envelopes(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    for frame in pop_offline_envelopes(state, public_id, device_id) {
+        let _ = tx.send(frame.to_string());
     }
 }
 
@@ -798,12 +1043,12 @@ fn is_recipient_active(state: &AppState, recipient_id: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn handle_multi_envelope(
+pub(crate) fn deliver_multi_envelope(
     state: &AppState,
-    sess: &AuthSession,
+    sender_id: &str,
+    sender_device_id: &str,
     val: &Value,
-    tx: &mpsc::UnboundedSender<String>,
-) {
+) -> Result<(usize, usize), &'static str> {
     let raw_recipient_id = val
         .get("recipientId")
         .and_then(Value::as_str)
@@ -819,25 +1064,97 @@ fn handle_multi_envelope(
         .and_then(Value::as_str)
         .unwrap_or("");
     let wraps_val = val.get("wraps").cloned().unwrap_or(Value::Null);
-    let wraps: Vec<WrapEntry> = match serde_json::from_value(wraps_val) {
-        Ok(w) => w,
-        Err(_) => {
-            let _ = tx.send(json!({ "error": "invalid_wraps" }).to_string());
-            return;
-        }
-    };
+    let wraps: Vec<WrapEntry> = serde_json::from_value(wraps_val).map_err(|_| "invalid_wraps")?;
 
     if recipient_id.is_empty() || ciphertext_b64.is_empty() || wraps.is_empty() {
-        let _ = tx.send(json!({ "error": "invalid_multi_envelope" }).to_string());
-        return;
+        return Err("invalid_multi_envelope");
     }
     if !is_recipient_active(state, &recipient_id) {
-        let _ = tx.send(json!({ "error": "recipient_unavailable" }).to_string());
-        return;
+        return Err("recipient_unavailable");
     }
 
     let now = now_unix();
     let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
+    let client_msg_tag = val
+        .get("clientMsgTag")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let chat_tag = val
+        .get("chatTag")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let retract_msg_tag = val
+        .get("retractMsgTag")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let retract_chat_tag = val
+        .get("retractChatTag")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let retract_before_ts = val
+        .get("retractBeforeTs")
+        .and_then(Value::as_i64)
+        .unwrap_or(now);
+
+    if !retract_msg_tag.is_empty() {
+        let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND client_msg_tag = ?3",
+                params![sender_id, recipient_id, retract_msg_tag],
+            )?;
+            Ok(())
+        });
+    }
+    if !retract_chat_tag.is_empty() {
+        let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND chat_tag = ?3 AND created_at <= ?4",
+                params![sender_id, recipient_id, retract_chat_tag, retract_before_ts],
+            )?;
+            Ok(())
+        });
+    }
+
+    let client_msg_id = val
+        .get("clientMsgId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let is_retract = !retract_msg_tag.is_empty() || !retract_chat_tag.is_empty();
+    let master_dev_id: String = sender_id.chars().take(32).collect();
+    if sender_device_id != "master" && sender_device_id != master_dev_id {
+        let perm_err = state.db.with_conn(|conn| {
+            let row: Option<(i64, i64, i64)> = conn
+                .query_row(
+                    "SELECT revoked, can_send, can_delete_everyone FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                    params![sender_id, sender_device_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            Ok(row)
+        });
+        if let Ok(Some((revoked, can_send, can_delete_everyone))) = perm_err {
+            if revoked != 0 {
+                return Err("device_revoked");
+            }
+            if can_send == 0 {
+                return Err("forbidden_device_cannot_send");
+            }
+            if is_retract && can_delete_everyone == 0 {
+                return Err("forbidden_device_cannot_delete");
+            }
+        }
+    }
+
     let mut delivered_count = 0usize;
     let mut queued_count = 0usize;
 
@@ -847,18 +1164,67 @@ fn handle_multi_envelope(
             continue;
         }
 
-        let outbound = json!({
+        let seq_res = state.db.with_conn(|conn| {
+            if !client_msg_id.is_empty() {
+                let existing: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM offline_envelopes
+                         WHERE sender_id = ?1 AND recipient_id = ?2 AND target_device_id = ?3 AND client_msg_id = ?4
+                         LIMIT 1",
+                        params![sender_id, recipient_id, target_device_id, client_msg_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(existing_id) = existing {
+                    return Ok(existing_id);
+                }
+            }
+            conn.execute(
+                "INSERT INTO offline_envelopes(
+                    recipient_id, target_device_id, sender_id, sender_device_id,
+                    shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at,
+                    client_msg_tag, chat_tag, client_msg_id
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    recipient_id,
+                    target_device_id,
+                    sender_id,
+                    sender_device_id,
+                    shield_level,
+                    wrap.wrapped_cek_b64,
+                    ciphertext_b64,
+                    now,
+                    expires_at,
+                    client_msg_tag,
+                    chat_tag,
+                    client_msg_id
+                ],
+            )?;
+            Ok(conn.last_insert_rowid())
+        });
+
+        let Ok(server_seq) = seq_res else {
+            continue;
+        };
+
+        let mut outbound_val = json!({
             "type": "envelope",
+            "serverSeq": server_seq,
             "recipientId": recipient_id,
             "targetDeviceId": target_device_id,
-            "senderId": sess.public_id,
-            "senderDeviceId": sess.device_id,
+            "senderId": sender_id,
+            "senderDeviceId": sender_device_id,
             "shieldLevel": shield_level,
             "wrappedCekB64": wrap.wrapped_cek_b64,
             "ciphertextB64": ciphertext_b64,
             "timestamp": now
-        })
-        .to_string();
+        });
+        if !client_msg_id.is_empty() {
+            if let Some(m) = outbound_val.as_object_mut() {
+                m.insert("clientMsgId".to_string(), json!(client_msg_id));
+            }
+        }
+        let outbound = outbound_val.to_string();
 
         if state
             .ws_hub
@@ -866,41 +1232,49 @@ fn handle_multi_envelope(
         {
             delivered_count += 1;
         } else {
-            let stored = state.db.with_conn(|conn| {
-                conn.execute(
-                    "INSERT INTO offline_envelopes(
-                        recipient_id, target_device_id, sender_id, sender_device_id,
-                        shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at
-                     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![
-                        recipient_id,
-                        target_device_id,
-                        sess.public_id,
-                        sess.device_id,
-                        shield_level,
-                        wrap.wrapped_cek_b64,
-                        ciphertext_b64,
-                        now,
-                        expires_at
-                    ],
-                )?;
-                Ok(())
-            });
-            if stored.is_ok() {
-                queued_count += 1;
-            }
+            queued_count += 1;
         }
     }
 
-    let _ = tx.send(
-        json!({
-            "type": "ack",
-            "delivered": delivered_count > 0,
-            "deliveredCount": delivered_count,
-            "queuedCount": queued_count
-        })
-        .to_string(),
-    );
+    Ok((delivered_count, queued_count))
+}
+
+fn handle_multi_envelope(
+    state: &AppState,
+    sess: &AuthSession,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let client_msg_id = val
+        .get("clientMsgId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    match deliver_multi_envelope(state, &sess.public_id, &sess.device_id, val) {
+        Ok((delivered_count, queued_count)) => {
+            let mut ack = json!({
+                "type": "ack",
+                "delivered": delivered_count > 0,
+                "deliveredCount": delivered_count,
+                "queuedCount": queued_count
+            });
+            if !client_msg_id.is_empty() {
+                if let Some(m) = ack.as_object_mut() {
+                    m.insert("clientMsgId".to_string(), json!(client_msg_id));
+                }
+            }
+            let _ = tx.send(ack.to_string());
+        }
+        Err(err) => {
+            let mut err_obj = json!({ "error": err });
+            if !client_msg_id.is_empty() {
+                if let Some(m) = err_obj.as_object_mut() {
+                    m.insert("clientMsgId".to_string(), json!(client_msg_id));
+                }
+            }
+            let _ = tx.send(err_obj.to_string());
+        }
+    }
 }
 
 fn handle_legacy_envelope(
@@ -1202,18 +1576,19 @@ pub(crate) fn broadcast_avatar_per_viewer(
     for (viewer_id, tx) in state.ws_hub.list_connected_sessions(None) {
         let is_self = viewer_id == owner_id;
         let hide_av = if is_self {
-            false
+            db_hide_av
         } else if let Some(acl) = acls.get(&viewer_id) {
             acl.blocked || acl.hide_av
         } else {
             db_hide_av
         };
+        let mask_av = !is_self && hide_av;
         let frame = json!({
             "type": "profile_avatar_updated",
             "publicId": owner_id,
             "masterVkHex": master_vk_hex,
-            "avatarSpec": if hide_av { "" } else { spec },
-            "avatarsJson": if hide_av { "[]" } else { avatars_json },
+            "avatarSpec": if mask_av { "" } else { spec },
+            "avatarsJson": if mask_av { "[]" } else { avatars_json },
             "hideAvatar": hide_av,
             "updatedAt": updated_at
         })
@@ -1302,29 +1677,49 @@ pub(crate) fn broadcast_peer_profile_per_viewer(
         let acl_opt = if is_self { None } else { acls.get(&viewer_id) };
         let is_blocked = acl_opt.map(|a| a.blocked).unwrap_or(false);
         let hide_ls = if is_self {
-            false
+            row.hide_last_seen != 0
         } else {
             is_blocked || acl_opt.map(|a| a.hide_ls).unwrap_or(row.hide_last_seen != 0)
         };
         let hide_av = if is_self {
-            false
+            row.hide_avatar != 0
         } else {
             is_blocked || acl_opt.map(|a| a.hide_av).unwrap_or(row.hide_avatar != 0)
         };
         let hide_b = if is_self {
-            false
+            row.hide_bio != 0
         } else {
             is_blocked || acl_opt.map(|a| a.hide_b).unwrap_or(row.hide_bio != 0)
         };
         let hide_bd = if is_self {
-            false
+            row.hide_birthday != 0
         } else {
             is_blocked || acl_opt.map(|a| a.hide_bd).unwrap_or(row.hide_birthday != 0)
         };
-        let allow_voice = is_self || (!is_blocked && acl_opt.map(|a| a.allow_voice).unwrap_or(row.allow_voice != 0));
-        let allow_video = is_self || (!is_blocked && acl_opt.map(|a| a.allow_video).unwrap_or(row.allow_video != 0));
-        let allow_calls = is_self || (!is_blocked && acl_opt.map(|a| a.allow_calls).unwrap_or(row.allow_calls != 0));
-        let allow_typing = is_self || (!is_blocked && acl_opt.map(|a| a.allow_typing).unwrap_or(row.allow_typing != 0));
+        let allow_voice = if is_self {
+            row.allow_voice != 0
+        } else {
+            !is_blocked && acl_opt.map(|a| a.allow_voice).unwrap_or(row.allow_voice != 0)
+        };
+        let allow_video = if is_self {
+            row.allow_video != 0
+        } else {
+            !is_blocked && acl_opt.map(|a| a.allow_video).unwrap_or(row.allow_video != 0)
+        };
+        let allow_calls = if is_self {
+            row.allow_calls != 0
+        } else {
+            !is_blocked && acl_opt.map(|a| a.allow_calls).unwrap_or(row.allow_calls != 0)
+        };
+        let allow_typing = if is_self {
+            row.allow_typing != 0
+        } else {
+            !is_blocked && acl_opt.map(|a| a.allow_typing).unwrap_or(row.allow_typing != 0)
+        };
+        let mask_ls = !is_self && hide_ls;
+        let mask_av = !is_self && hide_av;
+        let mask_b = !is_self && hide_b;
+        let mask_bd = !is_self && hide_bd;
 
         let frame = json!({
             "type": "peer_profile_updated",
@@ -1332,11 +1727,11 @@ pub(crate) fn broadcast_peer_profile_per_viewer(
             "masterVkHex": row.master_vk_hex,
             "displayName": if is_blocked { "" } else { row.display_name.as_str() },
             "handle": if is_blocked { "" } else { handle_str.as_str() },
-            "bio": if hide_b { "" } else { row.bio.as_str() },
-            "birthday": if hide_bd { "" } else { row.birthday.as_str() },
-            "avatarSpec": if hide_av { "" } else { row.avatar_spec.as_str() },
-            "online": !hide_ls && online_account,
-            "lastSeenSec": if hide_ls { 0 } else { row.last_active_at.max(now) },
+            "bio": if mask_b { "" } else { row.bio.as_str() },
+            "birthday": if mask_bd { "" } else { row.birthday.as_str() },
+            "avatarSpec": if mask_av { "" } else { row.avatar_spec.as_str() },
+            "online": !mask_ls && online_account,
+            "lastSeenSec": if mask_ls { 0 } else { row.last_active_at.max(now) },
             "hideLastSeen": hide_ls,
             "hideAvatar": hide_av,
             "hideBio": hide_b,
@@ -1529,17 +1924,23 @@ fn flush_pending_read_receipts(
     public_id: &str,
     tx: &mpsc::UnboundedSender<String>,
 ) {
-    let rows: Vec<(String, String, String, i64)> = state
+    let rows: Vec<(String, String, String, i64, String)> = state
         .db
         .with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT from_id, from_master_vk_hex, last_read_id, read_at
+                "SELECT from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json
                  FROM pending_read_receipts
                  WHERE target_id = ?1",
             )?;
             let mapped = stmt
                 .query_map(params![public_id], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get::<_, Option<String>>(4)?.unwrap_or_else(|| "[]".to_string()),
+                    ))
                 })?
                 .filter_map(Result::ok)
                 .collect();
@@ -1551,12 +1952,14 @@ fn flush_pending_read_receipts(
         })
         .unwrap_or_default();
 
-    for (from_id, vk, last_read_id, read_at) in rows {
+    for (from_id, vk, last_read_id, read_at, read_ids_json) in rows {
+        let read_ids: Vec<String> = serde_json::from_str(&read_ids_json).unwrap_or_default();
         let frame = json!({
             "type": "read_receipt",
             "from": from_id,
             "fromMasterVkHex": vk,
             "lastReadId": last_read_id,
+            "readIds": read_ids,
             "readAt": read_at
         })
         .to_string();

@@ -306,6 +306,43 @@ object ProfileAvatarStore {
         }
     }
 
+    /**
+     * Применяет актуальный аватар собственного аккаунта из live WebSocket-события или HTTP-пулла,
+     * даже если локально уже был задан предыдущий аватар.
+     */
+    fun applyRemoteSelfAvatar(context: Context, primarySpec: String?, avatarsJson: String?) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val parsed = buildList {
+            if (!avatarsJson.isNullOrBlank()) {
+                runCatching {
+                    val arr = JSONArray(avatarsJson)
+                    for (i in 0 until arr.length()) {
+                        val spec = arr.optString(i, "").trim()
+                        if (spec.isNotBlank() && !spec.equals("null", true)) {
+                            add(parseContactAvatarSpec(spec))
+                        }
+                    }
+                }
+            }
+            if (isEmpty() && !primarySpec.isNullOrBlank() && !primarySpec.equals("null", true)) {
+                add(parseContactAvatarSpec(primarySpec))
+            }
+        }
+        val current = _avatars.value
+        if (parsed == current) return
+        loaded = true
+        applyList(parsed)
+        val raw = encodeList(parsed)
+        if (AnonGramEncryptedDb.isUnlocked()) {
+            SecureKvDao.put(DB_KEY_AVATARS_JSON, raw)
+        } else {
+            val prefsName = AnonGramEncryptedDb.scopedPrefsName(PREFS)
+            appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                .edit().putString(KEY_AVATARS_JSON, raw).apply()
+        }
+    }
+
     fun parseContactAvatarSpec(spec: String): ProfileAvatar {
         val clean = spec.trim()
         if (clean.startsWith("emoji|")) {

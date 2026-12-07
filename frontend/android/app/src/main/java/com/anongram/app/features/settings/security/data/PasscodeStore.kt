@@ -208,7 +208,7 @@ object PasscodeStore {
             .putInt(KEY_PASSCODE_ITERATIONS, VERIFY_ITERATIONS)
             .putString(KEY_PASSCODE_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString(KEY_PASSCODE_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
-            .apply()
+            .commit()
         resetFailedAttempts(context)
         hash.fill(0)
         salt.fill(0)

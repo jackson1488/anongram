@@ -121,6 +121,12 @@ interface LoginStrings {
     val qrLoginStageTransferring: String
     val qrLoginStageImporting: String
     val qrLoginStageDone: String
+    val qrLoginStageRetrying: String
+    val qrLoginCancelledTitle: String
+    val qrLoginCancelledSubtitle: String
+    val qrLoginFailedTitle: String
+    val qrLoginFailedSubtitle: String
+    val qrLoginRetryButton: String
     val qrLoginErrorOffline: String
 }
 

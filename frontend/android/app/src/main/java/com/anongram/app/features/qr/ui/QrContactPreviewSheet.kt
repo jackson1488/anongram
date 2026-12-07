@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -201,7 +202,7 @@ fun QrContactPreviewSheet(
                 }
             }
 
-            // Анти-MITM статус локальной проверки ключа
+            // Статус защиты от MITM-атаки сразу под аватаркой, именем и @username
             val mitmColor = when (profile.mitmStatus) {
                 MitmStatus.VERIFIED, MitmStatus.VERIFIED_OFFLINE -> scheme.accent
                 MitmStatus.MISMATCH -> CrimsonKillSwitch
@@ -216,19 +217,20 @@ fun QrContactPreviewSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(mitmColor.copy(alpha = 0.12f))
-                    .border(1.dp, mitmColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .border(1.dp, mitmColor.copy(alpha = 0.42f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.Center
             ) {
                 Icon(
                     imageVector = if (profile.mitmStatus == MitmStatus.MISMATCH) Icons.Rounded.GppMaybe else Icons.Rounded.VerifiedUser,
                     contentDescription = null,
                     tint = mitmColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = mitmText,
                     color = mitmColor,

@@ -118,8 +118,8 @@ class InMemoryChatListRepository(
                 val idx = sessions.indexOfFirst { it.id == cid }
                 if (idx >= 0) {
                     val cur = sessions[idx]
-                    if (hydrated.lastMessageEpochMs > cur.lastMessageEpochMs ||
-                        (hydrated.lastMessagePreview.isNotBlank() && cur.lastMessagePreview.isBlank()) ||
+                    if (hydrated.lastMessageEpochMs != cur.lastMessageEpochMs ||
+                        hydrated.lastMessagePreview != cur.lastMessagePreview ||
                         hydrated.unreadCount != cur.unreadCount ||
                         hydrated.isPinned != cur.isPinned ||
                         hydrated.isArchived != cur.isArchived ||
@@ -147,26 +147,32 @@ class InMemoryChatListRepository(
         val latest = ChatsDbDao.loadMessages(chatId, 1500).lastOrNull()
         synchronized(sessions) {
             val idx = sessions.indexOfFirst { it.id == chatId }
+            if (meta == null || meta.isDeleted) {
+                if (idx >= 0 && chatId != "0" && !DevAiChatEngine.isDevSession(chatId)) {
+                    sessions.removeAt(idx)
+                    sortSessionsLocked()
+                    _sessionsFlow.value = sessions.toList()
+                }
+                return
+            }
             if (idx >= 0) {
                 val base = sessions[idx]
-                val refreshedBase = if (meta != null) metaToSession(meta) else base
+                val refreshedBase = metaToSession(meta)
                 val updated = if (latest != null) {
                     refreshedBase.withLastMessage(
                         latest.text.ifBlank { attachmentPreview(latest.attachment) },
                         latest.epochMs,
                         latest.attachment
                     )
-                } else if (meta != null) {
-                    refreshedBase
                 } else {
-                    base
+                    refreshedBase.withLastMessage("", 0L, null)
                 }
                 if (updated != base) {
                     sessions[idx] = updated
                     sortSessionsLocked()
                     _sessionsFlow.value = sessions.toList()
                 }
-            } else if (meta != null && !meta.isDeleted) {
+            } else {
                 val created = if (latest != null) {
                     metaToSession(meta).withLastMessage(
                         latest.text.ifBlank { attachmentPreview(latest.attachment) },
@@ -256,6 +262,11 @@ class InMemoryChatListRepository(
                 .thenByDescending { it.isPinned }
                 .thenByDescending { it.lastMessageEpochMs }
         )
+    }
+
+    fun reloadFromDb() {
+        hydrateFromDbLocked()
+        syncDevAiSessions(DevModeStore.state.value.enabled)
     }
 
     override suspend fun loadSessions(): List<IChatSession> {
@@ -353,22 +364,22 @@ class InMemoryChatListRepository(
         sessionIds: Collection<String>,
         forEveryone: Boolean
     ): List<IChatSession> {
+        val now = System.currentTimeMillis()
         synchronized(sessions) {
             mutateAll(sessionIds) { it.withHistoryCleared().also(::persistSessionMeta) }
             if (AnonGramEncryptedDb.isUnlocked()) {
-                sessionIds.forEach { cid -> ChatsDbDao.clearChatMessages(cid) }
-            }
-        }
-        if (forEveryone) {
-            DevModeStore.getAppContextOrNull()?.let { ctx ->
-                sessionIds.filter { it != "0" }.forEach { cid ->
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
-                        ctx,
-                        cid,
-                        "chat_clear"
-                    )
+                sessionIds.forEach { cid ->
+                    ChatsDbDao.markChatClearedBefore(cid, now)
+                    ChatsDbDao.deleteMessagesUpTo(cid, now)
                 }
             }
+        }
+        sessionIds.filter { it != "0" }.forEach { cid ->
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatClear(
+                cid,
+                now,
+                forEveryone
+            )
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
@@ -378,22 +389,20 @@ class InMemoryChatListRepository(
         sessionIds: Collection<String>,
         alsoForPeer: Boolean
     ): List<IChatSession> {
-        if (alsoForPeer) {
-            DevModeStore.getAppContextOrNull()?.let { ctx ->
-                sessionIds.filter { it != "0" }.forEach { cid ->
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
-                        ctx,
-                        cid,
-                        "chat_delete"
-                    )
-                }
-            }
+        val now = System.currentTimeMillis()
+        sessionIds.filter { it != "0" }.forEach { cid ->
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatDelete(
+                cid,
+                now,
+                alsoForPeer
+            )
         }
         synchronized(sessions) {
             sessions.removeAll { it.id in sessionIds && it.id != "0" }
             if (AnonGramEncryptedDb.isUnlocked()) {
                 sessionIds.filter { it != "0" }.forEach { cid ->
-                    ChatsDbDao.deleteChatMeta(cid)
+                    ChatsDbDao.markChatClearedBefore(cid, now)
+                    ChatsDbDao.deleteChatCompletely(cid)
                 }
             }
         }

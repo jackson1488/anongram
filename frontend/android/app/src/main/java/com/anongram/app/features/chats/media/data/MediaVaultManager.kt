@@ -329,7 +329,7 @@ object MediaVaultManager {
                 if (c.moveToFirst()) encPath = c.getString(0)
             }
             if (!encPath.isNullOrBlank()) {
-                File(encPath!!).delete()
+                com.anongram.app.core.db.SecureWipeEngine.shredFile(File(encPath!!))
             }
             db.delete("media_index", "file_id = ?", arrayOf(fileId))
         }
@@ -342,7 +342,7 @@ object MediaVaultManager {
                 db.query("SELECT file_id, enc_path FROM media_index WHERE chat_id = ?", arrayOf(chatId)).use { c ->
                     while (c.moveToNext()) {
                         thumbCache.remove(c.getString(0))
-                        File(c.getString(1)).delete()
+                        com.anongram.app.core.db.SecureWipeEngine.shredFile(File(c.getString(1)))
                     }
                 }
                 db.delete("media_index", "chat_id = ?", arrayOf(chatId))
@@ -351,7 +351,7 @@ object MediaVaultManager {
         val safeChat = sanitizeSegment(chatId)
         MediaVaultCategory.entries.forEach { cat ->
             val chatDir = File(File(accountMediaRoot(context), cat.folderName), safeChat)
-            if (chatDir.exists()) chatDir.deleteRecursively()
+            if (chatDir.exists()) com.anongram.app.core.db.SecureWipeEngine.shredDirectory(chatDir)
         }
     }
 

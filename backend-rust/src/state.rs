@@ -15,6 +15,7 @@ pub type DeviceKey = (String, String);
 struct DeviceSession {
     conn_id: u64,
     tx: mpsc::UnboundedSender<String>,
+    foreground_online: bool,
 }
 
 /// In-memory WebSocket connection hub & device-link watcher registry.
@@ -49,7 +50,14 @@ impl WsHub {
         let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
         let key = (public_id.to_string(), device_id.to_string());
         if let Ok(mut guard) = self.devices.lock() {
-            if let Some(prev) = guard.insert(key, DeviceSession { conn_id, tx }) {
+            if let Some(prev) = guard.insert(
+                key,
+                DeviceSession {
+                    conn_id,
+                    tx,
+                    foreground_online: false,
+                },
+            ) {
                 let _ = prev.tx.send(
                     json!({
                         "type": "session_replaced",
@@ -169,9 +177,28 @@ impl WsHub {
     }
 
     /// Returns true if at least one device for `public_id` currently holds an active WS session.
+    pub fn set_device_foreground(
+        &self,
+        public_id: &str,
+        device_id: &str,
+        conn_id: u64,
+        online: bool,
+    ) {
+        let key = (public_id.to_string(), device_id.to_string());
+        if let Ok(mut guard) = self.devices.lock() {
+            if let Some(sess) = guard.get_mut(&key) {
+                if sess.conn_id == conn_id {
+                    sess.foreground_online = online;
+                }
+            }
+        }
+    }
+
     pub fn is_account_online(&self, public_id: &str) -> bool {
         if let Ok(guard) = self.devices.lock() {
-            guard.keys().any(|(pid, _)| pid == public_id)
+            guard
+                .iter()
+                .any(|((pid, _), s)| pid == public_id && s.foreground_online)
         } else {
             false
         }

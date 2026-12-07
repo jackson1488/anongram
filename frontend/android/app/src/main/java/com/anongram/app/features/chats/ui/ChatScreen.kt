@@ -418,8 +418,44 @@ fun ChatScreen(
             snapshot = peerStates
         )
         val isBlockedByPeer = remotePeer.isBlockedByPeer
+        val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
+        val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
+            com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
+            com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(remotePeer.publicId) in deletedIds
 
-        if (isPeerBlocked) {
+        if (isPeerDeleted) {
+            val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+            val deletedLabel = if (lang == com.anongram.app.core.i18n.AppLanguage.RU) {
+                "Аккаунт удалён"
+            } else {
+                "Account deleted"
+            }
+            Box(
+                modifier = Modifier
+                    .zIndex(3f)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .safeNavigationBarPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(scheme.card.copy(alpha = 0.78f))
+                        .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(26.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = deletedLabel,
+                        color = scheme.textSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        } else if (isPeerBlocked) {
             val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
             val unblockLabel = remember(lang) {
                 com.anongram.app.features.chats.user_profile.i18n.UserProfileI18n.forLanguage(lang).unblockButton
@@ -481,6 +517,35 @@ fun ChatScreen(
                         color = scheme.textSecondary,
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        } else if (!com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState().value.canSend) {
+            val restrictedSendingLabel = com.anongram.app.features.settings.devices.remote.i18n.RemoteControlI18n.current.restrictedSendingBanner
+            Box(
+                modifier = Modifier
+                    .zIndex(3f)
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .safeNavigationBarPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(scheme.card.copy(alpha = 0.88f))
+                        .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
+                        .padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = restrictedSendingLabel,
+                        color = scheme.textSecondary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
                     )
                 }
             }
@@ -711,7 +776,7 @@ fun ChatScreen(
                         },
                         onDeleteChat = {
                             isUserProfileOpen = false
-                            viewModel.clearHistory()
+                            viewModel.deleteChat(forEveryone = false)
                             onBack()
                         },
                         activeSessions = activeSessions,

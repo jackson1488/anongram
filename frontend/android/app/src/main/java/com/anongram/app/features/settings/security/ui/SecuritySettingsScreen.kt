@@ -103,6 +103,7 @@ fun SecuritySettingsScreen(
     val scheme = LocalAnonGramScheme.current
     val lang by LanguageSettingsStore.language.collectAsState()
     val isRu = lang == AppLanguage.RU
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     val prefs = remember {
         context.applicationContext.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
@@ -563,23 +564,32 @@ fun SecuritySettingsScreen(
                     .background(scheme.card)
                     .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(20.dp))
                     .clickable {
-                        PasscodeStore.clearPasscode(context)
                         val appCtx = context.applicationContext
-                        com.anongram.app.core.db.KeystoreDbKeyProvider.clearBioDbKey(appCtx)
-                        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                            runCatching {
-                                val ksKey = com.anongram.app.core.db.KeystoreDbKeyProvider.getOrCreateKeyBytes(appCtx)
-                                try {
-                                    com.anongram.app.core.db.AnonGramEncryptedDb.rekey(appCtx, ksKey)
-                                } finally {
-                                    ksKey.fill(0)
-                                }
+                        scope.launch {
+                            val rekeyed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching {
+                                    if (!com.anongram.app.core.db.AnonGramEncryptedDb.isUnlocked()) return@runCatching true
+                                    val ksKey = com.anongram.app.core.db.KeystoreDbKeyProvider.getOrCreateKeyBytes(appCtx)
+                                    try {
+                                        com.anongram.app.core.db.AnonGramEncryptedDb.rekey(appCtx, ksKey)
+                                    } finally {
+                                        ksKey.fill(0)
+                                    }
+                                }.getOrDefault(false)
+                            }
+                            if (rekeyed) {
+                                PasscodeStore.clearPasscode(context)
+                                com.anongram.app.core.db.KeystoreDbKeyProvider.clearBioDbKey(appCtx)
+                                passcodeEnabled = false
+                                biometricsEnabled = false
+                                prefs.edit().putBoolean("key_biometrics_enabled", false).apply()
+                                subScreen = SecuritySubScreen.MAIN
+                            } else {
+                                com.anongram.app.core.ui.AnonToastController.show(
+                                    if (isRu) "Не удалось снять код-пароль с базы" else "Failed to rekey database"
+                                )
                             }
                         }
-                        passcodeEnabled = false
-                        biometricsEnabled = false
-                        prefs.edit().putBoolean("key_biometrics_enabled", false).apply()
-                        subScreen = SecuritySubScreen.MAIN
                     }
                     .padding(horizontal = 16.dp, vertical = 15.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -759,6 +769,65 @@ fun SecuritySettingsScreen(
                             PasscodeStore.setQrPinCheckEnabled(context, enabled)
                         },
                         colors = qrSwitchColors
+                    )
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(visible = !passcodeEnabled) {
+                var reminderEnabled by remember {
+                    mutableStateOf(
+                        context.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
+                            .getBoolean("key_passcode_prompt_banner", false)
+                    )
+                }
+                val remSwitchColors = SwitchDefaults.colors(
+                    checkedThumbColor = scheme.onAccent,
+                    checkedTrackColor = scheme.accent,
+                    uncheckedThumbColor = scheme.textSecondary,
+                    uncheckedTrackColor = scheme.surface,
+                    uncheckedBorderColor = scheme.cardBorder
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val next = !reminderEnabled
+                            reminderEnabled = next
+                            context.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("key_passcode_prompt_banner", next)
+                                .apply()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = if (isRu) "Напоминание о код-пароле" else "Passcode reminder banner",
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (isRu) {
+                                "Показывать нижнюю плашку при входе, если код-пароль не задан"
+                            } else {
+                                "Show bottom reminder card on launch when passcode is not set"
+                            },
+                            color = scheme.textSecondary,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    Switch(
+                        checked = reminderEnabled,
+                        onCheckedChange = { enabled ->
+                            reminderEnabled = enabled
+                            context.getSharedPreferences("anongram_security_settings", Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("key_passcode_prompt_banner", enabled)
+                                .apply()
+                        },
+                        colors = remSwitchColors
                     )
                 }
             }

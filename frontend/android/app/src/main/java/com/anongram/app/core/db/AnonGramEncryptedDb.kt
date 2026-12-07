@@ -112,6 +112,12 @@ object AnonGramEncryptedDb {
     private var activeHelper: SupportSQLiteOpenHelper? = null
 
     @Volatile
+    private var activeDb: SupportSQLiteDatabase? = null
+
+    @Volatile
+    private var activeHelperScope: String? = null
+
+    @Volatile
     private var activeKeyBytes: ByteArray? = null
 
     @Volatile
@@ -161,8 +167,30 @@ object AnonGramEncryptedDb {
     }
 
     @Synchronized
+    fun resetDbForFreshLogin(context: Context, rawAccountId: String?) {
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val target = normalizeScope(rawAccountId)
+        lock()
+        activeAccountScope = target
+        val currentDbName = dbNameForScope(target)
+        val dbFile = appCtx.getDatabasePath(currentDbName)
+        runCatching { dbFile.delete() }
+        listOf("-wal", "-shm", "-journal").forEach { suffix ->
+            runCatching { File(dbFile.parentFile, currentDbName + suffix).delete() }
+        }
+        runCatching { PasscodeStore.clearPasscode(appCtx, target) }
+        dispatchScopeReset(target, true)
+    }
+
+    @Synchronized
     fun ensureOpenWithoutPasscode(context: Context): SupportSQLiteDatabase? {
-        activeHelper?.let { return it.writableDatabase }
+        if (activeHelperScope == activeAccountScope) {
+            activeHelper?.let { existing ->
+                val db = runCatching { existing.writableDatabase }.getOrNull()
+                if (db != null) return db
+            }
+        }
         if (PasscodeStore.isPasscodeEnabled(context, activeAccountScope)) return null
         val key = KeystoreDbKeyProvider.getOrCreateKeyBytes(context, activeAccountScope)
         return try {
@@ -172,9 +200,30 @@ object AnonGramEncryptedDb {
         }
     }
 
-    @Synchronized
     fun getDbOrNull(): SupportSQLiteDatabase? =
-        runCatching { activeHelper?.writableDatabase }.getOrNull()
+        activeDb?.takeIf { runCatching { it.isOpen }.getOrDefault(false) }
+
+    private fun enableSecureDelete(db: SupportSQLiteDatabase) {
+        runCatching {
+            db.query("PRAGMA secure_delete = ON;").use { it.moveToFirst() }
+        }.onFailure {
+            runCatching { db.execSQL("PRAGMA secure_delete = ON;") }
+        }
+    }
+
+    fun runCheckpointTruncate() {
+        val db = getDbOrNull() ?: return
+        runCatching {
+            db.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
+        }.onFailure {
+            runCatching { db.execSQL("PRAGMA wal_checkpoint(TRUNCATE);") }
+        }
+    }
+
+    fun runSecureVacuum() {
+        val db = getDbOrNull() ?: return
+        SecureWipeEngine.secureVacuum(db)
+    }
 
     private fun deleteDbFiles(context: Context) {
         val appCtx = context.applicationContext
@@ -191,10 +240,14 @@ object AnonGramEncryptedDb {
         appContext = context.applicationContext
         ensureNativeLoaded()
         activeHelper?.let { existing ->
-            val existingDb = runCatching { existing.writableDatabase }.getOrNull()
-            if (existingDb != null) return existingDb
+            if (activeHelperScope == activeAccountScope) {
+                val existingDb = runCatching { existing.writableDatabase }.getOrNull()
+                if (existingDb != null) return existingDb
+            }
+            activeDb = null
             runCatching { existing.close() }
             activeHelper = null
+            activeHelperScope = null
         }
 
         val keyCopy = keyBytes.copyOf()
@@ -207,6 +260,16 @@ object AnonGramEncryptedDb {
             val config = SupportSQLiteOpenHelper.Configuration.builder(context.applicationContext)
                 .name(currentDbName)
                 .callback(object : SupportSQLiteOpenHelper.Callback(DB_VERSION) {
+                    override fun onConfigure(db: SupportSQLiteDatabase) {
+                        super.onConfigure(db)
+                        enableSecureDelete(db)
+                    }
+
+                    override fun onOpen(db: SupportSQLiteDatabase) {
+                        super.onOpen(db)
+                        enableSecureDelete(db)
+                    }
+
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         modulesSnapshot.forEach { it.onCreate(db) }
                     }
@@ -231,13 +294,44 @@ object AnonGramEncryptedDb {
             helper.writableDatabase
         } catch (t: Throwable) {
             runCatching { helper.close() }
-            // Если старый файл anongram_secure.db/anongram.db зашифрован несовместимым ключом (code 26),
-            // пересоздаём чистую зашифрованную anongram.db актуальным ключом без падения приложения.
-            deleteDbFiles(context)
-            helper = buildHelper(keyBytes.copyOf())
-            helper.writableDatabase
+            // Авто-восстановление баз, которые ранее были перешифрованы через PRAGMA rekey = "x'...'" (сырой ключ без PBKDF2)
+            val legacyRawHex = "x'${keyBytes.joinToString("") { "%02x".format(it) }}'"
+            val legacyKeyBytes = legacyRawHex.toByteArray(Charsets.US_ASCII)
+            val recoveredHelper = buildHelper(legacyKeyBytes)
+            val recoveredDb = runCatching { recoveredHelper.writableDatabase }.getOrNull()
+            if (recoveredDb != null) {
+                runCatching {
+                    recoveredDb.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
+                }
+                val migrated = runCatching {
+                    val cipherDb = recoveredDb as? net.zetetic.database.sqlcipher.SQLiteDatabase
+                    if (cipherDb != null) {
+                        cipherDb.changePassword(keyBytes)
+                        true
+                    } else false
+                }.getOrDefault(false)
+                if (migrated) {
+                    runCatching { recoveredHelper.close() }
+                    helper = buildHelper(keyBytes.copyOf())
+                    helper.writableDatabase
+                } else {
+                    helper = recoveredHelper
+                    recoveredDb
+                }
+            } else {
+                runCatching { recoveredHelper.close() }
+                val dbFile = context.applicationContext.getDatabasePath(currentDbName)
+                if (PasscodeStore.isPasscodeEnabled(context, activeAccountScope) || (dbFile.exists() && dbFile.length() > 0L)) {
+                    throw t
+                }
+                deleteDbFiles(context)
+                helper = buildHelper(keyBytes.copyOf())
+                helper.writableDatabase
+            }
         }
         activeHelper = helper
+        activeDb = writable
+        activeHelperScope = activeAccountScope
         // Гарантируем, что таблицы модулей, добавленных после первого создания, также существуют.
         modulesSnapshot.forEach { it.onCreate(writable) }
         _unlockedFlow.value = true
@@ -246,25 +340,38 @@ object AnonGramEncryptedDb {
     }
 
     @Synchronized
-    fun rekey(context: Context, newKeyBytes: ByteArray) {
+    fun rekey(context: Context, newKeyBytes: ByteArray): Boolean {
         ensureNativeLoaded()
-        val hex = newKeyBytes.joinToString("") { "%02x".format(it) }
-        val db = activeHelper?.writableDatabase ?: openWithKey(context, newKeyBytes)
-        db.execSQL("PRAGMA rekey = \"x'$hex'\"")
-        activeKeyBytes?.fill(0)
-        activeKeyBytes = newKeyBytes.copyOf()
-        _unlockedFlow.value = true
-        _scopeStateFlow.value = DbScopeEvent(scopeEpoch.incrementAndGet(), activeAccountScope, true)
+        val db = activeHelper?.writableDatabase ?: return false
+        runCatching {
+            db.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
+        }
+        val cipherDb = db as? net.zetetic.database.sqlcipher.SQLiteDatabase ?: return false
+        val ok = runCatching {
+            cipherDb.changePassword(newKeyBytes)
+            true
+        }.getOrDefault(false)
+        if (!ok) return false
+        activeDb = null
+        runCatching { activeHelper?.close() }
+        activeHelper = null
+        activeHelperScope = null
+        return runCatching {
+            openWithKey(context, newKeyBytes)
+            true
+        }.getOrDefault(false)
     }
 
-    @Synchronized
-    fun isUnlocked(): Boolean = activeHelper != null
+    fun isUnlocked(): Boolean = activeDb != null
 
     @Synchronized
     fun lock() {
         _unlockedFlow.value = false
+        activeDb = null
+        activeDb = null
         runCatching { activeHelper?.close() }
         activeHelper = null
+        activeHelperScope = null
         activeKeyBytes?.fill(0)
         activeKeyBytes = null
         dispatchScopeReset(activeAccountScope, true)

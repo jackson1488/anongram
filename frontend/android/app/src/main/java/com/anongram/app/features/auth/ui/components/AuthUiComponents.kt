@@ -766,22 +766,31 @@ object QrMatrixGenerator {
         margin: Int = 2,
         errorCorrection: ErrorCorrectionLevel = ErrorCorrectionLevel.M
     ): QrMatrixData {
-        val hints = mapOf(
-            EncodeHintType.ERROR_CORRECTION to errorCorrection,
-            EncodeHintType.MARGIN to margin,
-            EncodeHintType.CHARACTER_SET to "UTF-8"
-        )
-        val bitMatrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 0, 0, hints)
-        val w = bitMatrix.width
-        val h = bitMatrix.height
-        val size = maxOf(w, h)
-        val modules = BooleanArray(size * size)
-        for (y in 0 until h) {
-            for (x in 0 until w) {
-                modules[y * size + x] = bitMatrix.get(x, y)
+        val levels = listOf(errorCorrection, ErrorCorrectionLevel.M, ErrorCorrectionLevel.L).distinct()
+        var lastErr: Throwable? = null
+        for (level in levels) {
+            try {
+                val hints = mapOf(
+                    EncodeHintType.ERROR_CORRECTION to level,
+                    EncodeHintType.MARGIN to margin,
+                    EncodeHintType.CHARACTER_SET to "UTF-8"
+                )
+                val bitMatrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 0, 0, hints)
+                val w = bitMatrix.width
+                val h = bitMatrix.height
+                val size = maxOf(w, h)
+                val modules = BooleanArray(size * size)
+                for (y in 0 until h) {
+                    for (x in 0 until w) {
+                        modules[y * size + x] = bitMatrix.get(x, y)
+                    }
+                }
+                return QrMatrixData(size = size, modules = modules)
+            } catch (t: Throwable) {
+                lastErr = t
             }
         }
-        return QrMatrixData(size = size, modules = modules)
+        throw lastErr ?: IllegalStateException("qr_encode_failed")
     }
 }
 
@@ -796,9 +805,12 @@ fun CleanLoginQrCard(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
-    val qrMatrix = remember(payload) {
+    val cameraPayload = remember(payload) {
+        com.anongram.app.features.qr.domain.UniversalQrRouter.toCameraAppLink(payload)
+    }
+    val qrMatrix = remember(cameraPayload) {
         QrMatrixGenerator.encode(
-            payload = payload,
+            payload = cameraPayload,
             margin = 0,
             errorCorrection = ErrorCorrectionLevel.H
         )
@@ -819,7 +831,7 @@ fun CleanLoginQrCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
-                .padding(18.dp),
+                .padding(20.dp),
             contentAlignment = Alignment.Center
         ) {
             Canvas(
@@ -840,28 +852,28 @@ fun CleanLoginQrCard(
                         color = qrDarkModules,
                         topLeft = Offset(left, top),
                         size = Size(outerSize, outerSize),
-                        cornerRadius = CornerRadius(cell * 1.45f, cell * 1.45f)
+                        cornerRadius = CornerRadius(cell * 1.15f, cell * 1.15f)
                     )
                     drawRoundRect(
                         color = qrLightSurface,
                         topLeft = Offset(left + cell, top + cell),
                         size = Size(cell * 5f, cell * 5f),
-                        cornerRadius = CornerRadius(cell * 0.95f, cell * 0.95f)
+                        cornerRadius = CornerRadius(cell * 0.75f, cell * 0.75f)
                     )
                     drawRoundRect(
                         color = qrDarkModules,
                         topLeft = Offset(left + cell * 2f, top + cell * 2f),
                         size = Size(cell * 3f, cell * 3f),
-                        cornerRadius = CornerRadius(cell * 0.7f, cell * 0.7f)
+                        cornerRadius = CornerRadius(cell * 0.55f, cell * 0.55f)
                     )
                 }
 
-                // Скруглённые модули вокруг центральной зоны (отодвигаем модули от щита)
+                // Чёткие модули вокруг компактной центральной зоны щита (не повреждают alignment pattern!)
                 val centerCoord = n / 2f
-                val centerCutoutRadius = n * 0.19f
-                val dotGap = cell * 0.11f
+                val centerCutoutRadius = n * 0.125f
+                val dotGap = cell * 0.04f
                 val dotSize = cell - dotGap * 2f
-                val dotCorner = CornerRadius(dotSize * 0.36f, dotSize * 0.36f)
+                val dotCorner = CornerRadius(dotSize * 0.22f, dotSize * 0.22f)
                 for (y in 0 until n) {
                     for (x in 0 until n) {
                         val inTopLeft = x < 8 && y < 8
@@ -885,20 +897,20 @@ fun CleanLoginQrCard(
                 }
             }
 
-            // Центральный значок щита AnonGram (модули уже расчищены вокруг него)
+            // Компактный центральный значок щита AnonGram (не перекрывает модули выравнивания QR)
             Box(
                 modifier = Modifier
-                    .size(56.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(scheme.accent)
-                    .border(3.dp, qrLightSurface, CircleShape),
+                    .border(2.5.dp, qrLightSurface, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     painter = painterResource(id = R.drawable.ic_stat_anongram),
                     contentDescription = null,
                     tint = scheme.onAccent,
-                    modifier = Modifier.size(30.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }

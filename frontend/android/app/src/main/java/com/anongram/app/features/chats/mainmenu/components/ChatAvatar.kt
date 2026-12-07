@@ -57,17 +57,23 @@ internal fun ChatAvatar(
     val isPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in deletedIds ||
         com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
         (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
-    val liveOnline = if (isPeerDeleted) false else if (remotePeer.hasServerPresence) {
-        !remotePeer.peerHidesLastSeen && remotePeer.isOnline
-    } else session.isOnline
+    val deviceNetOnline by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.deviceNetworkOnlineFlow.collectAsState()
+    val devState by com.anongram.app.features.settings.dev.data.DevModeStore.state.collectAsState()
+    val isLocalOnline = (!devState.enabled || devState.networkEnabled) && deviceNetOnline
+    val liveOnline = !isPeerDeleted &&
+        isLocalOnline &&
+        session.id != "0" &&
+        !session.id.startsWith("otp_") &&
+        remotePeer.hasServerPresence &&
+        !remotePeer.peerHidesLastSeen &&
+        remotePeer.isOnline
 
     Box(modifier = modifier) {
         if (isPeerDeleted) {
             com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
                 modifier = Modifier.size(46.dp)
             )
-            return@Box
-        }
+        } else {
         Box(
             modifier = Modifier
                 .size(46.dp)
@@ -124,14 +130,15 @@ internal fun ChatAvatar(
                 )
             }
         }
+        }
 
-        if (liveOnline && session.avatarGlyph == SessionGlyph.MONOGRAM && !isSelected) {
+        if (liveOnline && !isSelected) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .size(11.dp)
                     .clip(CircleShape)
-                    .background(if (scheme.isDark) NeonEmerald else Color(0xFF059669))
+                    .background(scheme.accent)
                     .border(2.dp, scheme.background, CircleShape)
             )
         }

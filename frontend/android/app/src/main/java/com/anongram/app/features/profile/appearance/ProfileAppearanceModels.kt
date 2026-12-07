@@ -140,6 +140,26 @@ object ProfileAppearanceStore {
             .apply()
     }
 
+    /**
+     * Применяет актуальное оформление собственного профиля из live WebSocket-события или HTTP-пулла.
+     */
+    fun applyRemoteSelfAppearance(context: Context, rawJson: String) {
+        val appCtx = context.applicationContext
+        ensureLoaded(appCtx)
+        val parsed = decodeAppearanceJson(rawJson) ?: ProfileAppearanceState()
+        if (_myAppearance.value == parsed) return
+        val curScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+        loaded = true
+        loadedScope = curScope
+        _myAppearance.value = parsed
+        val prefsName = com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName(PREFS, curScope)
+        appCtx.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+            .putString(KEY_COLOR, parsed.colorPresetId)
+            .putString(KEY_EMOJI, parsed.backgroundEmoji)
+            .putString(KEY_NAME_COLOR, parsed.nameColorPresetId)
+            .apply()
+    }
+
     fun encodeAppearanceJson(state: ProfileAppearanceState): String {
         return org.json.JSONObject().apply {
             if (!state.colorPresetId.isNullOrBlank()) put("colorPresetId", state.colorPresetId)

@@ -127,6 +127,7 @@ class MainActivity : FragmentActivity() {
         com.anongram.app.features.transfer.AnonBackgroundSyncScheduler.ensureStarted(applicationContext)
         com.anongram.app.features.chats.media.data.TempCacheSweeper.sweepStaleCachesAsync(applicationContext)
         handleShareIntent(intent)
+        handleDeepLinkIntent(intent)
 
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
@@ -180,8 +181,6 @@ class MainActivity : FragmentActivity() {
                         is AuthState.Authenticated -> {
                             val lang by LanguageSettingsStore.language.collectAsState()
                             val isRu = lang == AppLanguage.RU
-                            val devState by com.anongram.app.features.settings.dev.data.DevModeStore.state.collectAsState()
-                            val devPasscodeSuppressed = devState.enabled && devState.passcodeRemovedInDev
                             val activeAccountScopeId by com.anongram.app.features.auth.data.MultiAccountStore
                                 .activeAccountId.collectAsState()
                             val secPrefs = remember {
@@ -200,6 +199,9 @@ class MainActivity : FragmentActivity() {
                             var blurInRecents by remember {
                                 mutableStateOf(secPrefs.getBoolean("key_blur_in_recents", true))
                             }
+                            var passcodePromptBannerEnabled by remember {
+                                mutableStateOf(secPrefs.getBoolean("key_passcode_prompt_banner", false))
+                            }
                             var autoLockOption by remember {
                                 mutableStateOf(secPrefs.getString("key_autolock_option", "через 1 мин.") ?: "через 1 мин.")
                             }
@@ -210,6 +212,9 @@ class MainActivity : FragmentActivity() {
                                     when (key) {
                                         "key_blur_in_recents" -> {
                                             blurInRecents = prefs.getBoolean("key_blur_in_recents", true)
+                                        }
+                                        "key_passcode_prompt_banner" -> {
+                                            passcodePromptBannerEnabled = prefs.getBoolean("key_passcode_prompt_banner", false)
                                         }
                                         "key_autolock_option" -> {
                                             autoLockOption = prefs.getString("key_autolock_option", "через 1 мин.")
@@ -237,8 +242,14 @@ class MainActivity : FragmentActivity() {
                                                 if (event == Lifecycle.Event.ON_START) {
                                                     showEnablePrompt = true
                                                 }
+                                                com.anongram.app.features.transfer.MultiDeviceChatSyncManager
+                                                    .triggerForegroundCatchUp(applicationContext)
                                             } else {
                                                 lastInteractionMs = System.currentTimeMillis()
+                                                if (isUnlocked) {
+                                                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager
+                                                        .triggerForegroundCatchUp(applicationContext)
+                                                }
                                             }
                                         }
                                         Lifecycle.Event.ON_PAUSE -> {
@@ -284,10 +295,20 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
-                            LaunchedEffect(passcodeEnabled) {
+                            LaunchedEffect(passcodeEnabled, state.identity.publicId, activeAccountScopeId) {
+                                // Не позволяем устаревшему state.identity откатывать DB-scope назад на старый аккаунт в момент переключения!
+                                val stateScope = AnonGramEncryptedDb.normalizeScope(state.identity.publicId)
+                                if (!activeAccountScopeId.isNullOrBlank() && activeAccountScopeId != stateScope) {
+                                    return@LaunchedEffect
+                                }
                                 if (!passcodeEnabled) {
                                     withContext(Dispatchers.IO) {
                                         runCatching {
+                                            AnonGramEncryptedDb.setActiveAccountScope(
+                                                applicationContext,
+                                                state.identity.publicId,
+                                                lockCurrent = false
+                                            )
                                             AnonGramEncryptedDb.ensureOpenWithoutPasscode(applicationContext)
                                         }
                                     }
@@ -361,9 +382,9 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
 
-                                // Нижняя карточка-напоминание при каждом входе, если код-пароль ещё не задан
+                                // Нижняя карточка-напоминание (по умолчанию выключена, управляется в Настройки -> Безопасность)
                                 AnimatedVisibility(
-                                    visible = !passcodeEnabled && showEnablePrompt && !isCreatingPasscode && !devPasscodeSuppressed,
+                                    visible = !passcodeEnabled && showEnablePrompt && passcodePromptBannerEnabled && !isCreatingPasscode,
                                     enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
                                     exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
                                     modifier = Modifier
@@ -443,7 +464,7 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
 
-                                if (passcodeEnabled && !isUnlocked && !devPasscodeSuppressed) {
+                                if (passcodeEnabled && !isUnlocked) {
                                     PasscodeLockOverlay(
                                         mode = PasscodeScreenMode.UNLOCK,
                                         allowBack = false,
@@ -474,6 +495,21 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleShareIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: android.content.Intent?) {
+        if (intent?.action != android.content.Intent.ACTION_VIEW) return
+        val data = intent.data ?: return
+        val raw = data.toString()
+        val isCustomScheme = data.scheme.equals("anongram", ignoreCase = true)
+        val isAppLink = (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) &&
+            (data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||
+                data.host.equals("anongram.kairat.engineer", ignoreCase = true)) &&
+            data.path.orEmpty().startsWith("/q/", ignoreCase = true)
+        if (isCustomScheme || isAppLink) {
+            com.anongram.app.core.navigation.PendingDeepLinkBus.emit(raw)
+        }
     }
 
     @Suppress("DEPRECATION")

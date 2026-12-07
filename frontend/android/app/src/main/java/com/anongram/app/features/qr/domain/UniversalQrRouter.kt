@@ -28,6 +28,9 @@ enum class MitmStatus {
 
 sealed interface QrScanPayload {
     data class DeviceLink(val parsed: DeviceLinkCoordinator.QrLinkParsed) : QrScanPayload
+    data class OfflineDeviceLink(
+        val target: com.anongram.app.features.transfer.offline.domain.OfflineLinkUri
+    ) : QrScanPayload
 
     data class ContactUser(
         val publicIdHex: String = "",
@@ -107,6 +110,10 @@ data class VerifiedContactProfile(
 
 sealed interface ResolvedQrTarget {
     data class DeviceLink(val session: VerifiedDeviceSession) : ResolvedQrTarget
+    data class OfflineDeviceLink(
+        val target: com.anongram.app.features.transfer.offline.domain.OfflineLinkUri
+    ) : ResolvedQrTarget
+    data object DeviceLinkingRestricted : ResolvedQrTarget
     data class ContactProfile(val profile: VerifiedContactProfile) : ResolvedQrTarget
     data class EncryptionVerification(
         val peerPublicId: String,
@@ -125,11 +132,63 @@ sealed interface ResolvedQrTarget {
  */
 object UniversalQrRouter {
 
-    fun parse(raw: String): QrScanPayload {
+    /**
+     * Проверяет, принадлежит ли отсканированная строка официальным форматам QR-кодов AnonGram
+     * (онлайн-вход, локальный оффлайн-вход Bluetooth/Wi-Fi Direct, контакт, проверка шифрования, Direct P2P, @handle, hex-ключ).
+     * Любые сторонние QR-коды (ссылки сайтов, Wi-Fi, чеки, штрихкоды) строго отфильтровываются.
+     */
+    const val APP_LINK_HOST = "api.anongram.kairat.engineer"
+    const val APP_LINK_BASE = "https://api.anongram.kairat.engineer/q/"
+
+    /**
+     * Конвертирует внутренний URI `anongram://<kind>?<query>` в системный Android App Link
+     * `https://api.anongram.kairat.engineer/q/<kind>?<query>`, который штатная камера Android/iOS
+     * распознаёт как кликабельную ссылку и мгновенно открывает приложение AnonGram без браузера.
+     */
+    fun toCameraAppLink(rawUri: String): String {
+        val trimmed = rawUri.trim()
+        if (!trimmed.startsWith("anongram://", ignoreCase = true)) return trimmed
+        val rest = trimmed.substring("anongram://".length).trimStart('/')
+        return if (rest.isBlank()) trimmed else "$APP_LINK_BASE$rest"
+    }
+
+    /**
+     * Разворачивает системный App Link `https://api.anongram.kairat.engineer/q/<kind>?<query>`
+     * обратно в канонический `anongram://<kind>?<query>` (работает полностью оффлайн!).
+     */
+    fun normalizeAppLinkToScheme(rawUri: String): String {
+        val trimmed = rawUri.trim()
+        val prefixes = listOf(
+            "https://api.anongram.kairat.engineer/q/",
+            "http://api.anongram.kairat.engineer/q/",
+            "https://anongram.kairat.engineer/q/",
+            "http://anongram.kairat.engineer/q/"
+        )
+        for (prefix in prefixes) {
+            if (trimmed.startsWith(prefix, ignoreCase = true)) {
+                val tail = trimmed.substring(prefix.length).trimStart('/')
+                if (tail.isNotBlank()) return "anongram://$tail"
+            }
+        }
+        return trimmed
+    }
+
+    fun isSupportedAnonGramQr(raw: String): Boolean {
         val trimmed = raw.trim()
+        if (trimmed.isBlank()) return false
+        return parse(trimmed) !is QrScanPayload.Unsupported
+    }
+
+    fun parse(raw: String): QrScanPayload {
+        val trimmed = normalizeAppLinkToScheme(raw)
         if (trimmed.isBlank()) return QrScanPayload.Unsupported(raw)
 
-        // 1. Device-link URI
+        // 1. Offline direct P2P Device-link URI (`anongram://p2p-link?...`)
+        com.anongram.app.features.transfer.offline.domain.OfflineLinkUri.parse(trimmed)?.let {
+            return QrScanPayload.OfflineDeviceLink(it)
+        }
+
+        // 1b. Online Device-link URI (`anongram://link?sid=...&fp=...`)
         DeviceLinkCoordinator.parseQrLinkUri(trimmed)?.let {
             return QrScanPayload.DeviceLink(it)
         }
@@ -205,7 +264,34 @@ object UniversalQrRouter {
     suspend fun verifyAndResolve(context: Context, rawQr: String): ResolvedQrTarget =
         withContext(Dispatchers.IO) {
             when (val parsed = parse(rawQr)) {
-                is QrScanPayload.DeviceLink -> resolveDeviceLink(context, parsed.parsed)
+                is QrScanPayload.DeviceLink -> {
+                    val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context.applicationContext)
+                    val perms = com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current()
+                    if (!vault.isMasterDevice() && vault.loadDelegationCert() == null && !perms.canManageDevices) {
+                        ResolvedQrTarget.DeviceLinkingRestricted
+                    } else {
+                        resolveDeviceLink(context, parsed.parsed)
+                    }
+                }
+                is QrScanPayload.OfflineDeviceLink -> {
+                    if (parsed.target.isMasterHost) {
+                        val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value == com.anongram.app.core.i18n.AppLanguage.RU
+                        ResolvedQrTarget.Error(
+                            if (isRu) {
+                                "Этот QR-код Master-хоста нужно сканировать на новом устройстве в разделе «Оффлайн-вход → Подключиться к Master»"
+                            } else {
+                                "Scan this Master Host QR on the new device under Offline Sign-In → Connect to Master"
+                            }
+                        )
+                    } else {
+                        val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context.applicationContext)
+                        if (!vault.isMasterDevice() && vault.loadDelegationCert() == null) {
+                            ResolvedQrTarget.DeviceLinkingRestricted
+                        } else {
+                            ResolvedQrTarget.OfflineDeviceLink(parsed.target)
+                        }
+                    }
+                }
                 is QrScanPayload.ContactUser -> resolveContactUser(context, parsed)
                 is QrScanPayload.NearbyBtOffer -> resolveContactUser(context, parsed.contactUser)
                 is QrScanPayload.EncryptionVerify -> resolveEncryptionVerify(context, parsed)
@@ -673,6 +759,22 @@ object UniversalQrRouter {
         val cleanDisplay = matchedDisplayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         val cleanHandle = matchedHandle?.takeIf { it.isNotBlank() && !it.equals("null", true) && !it.equals("@null", true) }
         val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value == com.anongram.app.core.i18n.AppLanguage.RU
+
+        val myIdentity = com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
+        val myPublicId = myIdentity?.publicId?.removePrefix("0x")?.trim()?.lowercase().orEmpty()
+        val myMasterVk = (myIdentity?.masterVkHex?.takeIf { it.isNotBlank() } ?: myPublicId)
+            .removePrefix("0x").trim().lowercase()
+        val myHandle = myIdentity?.handle?.removePrefix("@")?.trim()?.lowercase().orEmpty()
+        val cleanTargetHandle = cleanHandle?.removePrefix("@")?.trim()?.lowercase().orEmpty()
+        val isOwnAccount = (matchedPublicId.isNotBlank() && (matchedPublicId == myPublicId || matchedPublicId == myMasterVk)) ||
+            (matchedKeyHex.isNotBlank() && (matchedKeyHex == myMasterVk || matchedKeyHex == myPublicId)) ||
+            (matchedPublicId.isBlank() && matchedKeyHex.isBlank() && myHandle.isNotBlank() && cleanTargetHandle == myHandle)
+        if (isOwnAccount) {
+            return ResolvedQrTarget.Error(
+                if (isRu) "Нельзя сканировать собственный QR-код" else "Cannot scan your own QR code"
+            )
+        }
+
         val resolvedName = cleanDisplay
             ?: cleanHandle?.removePrefix("@")
             ?: if (isRu) "Анон" else "Anon"

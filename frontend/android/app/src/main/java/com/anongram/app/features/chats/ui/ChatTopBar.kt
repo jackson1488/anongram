@@ -87,8 +87,8 @@ internal fun ChatTopBar(
     onOpenChatTheme: () -> Unit = {},
     onOpenKeyCheck: () -> Unit,
     onSelfDestruct: () -> Unit,
-    onClearHistory: () -> Unit,
-    onDeleteChat: () -> Unit,
+    onClearHistory: (forEveryone: Boolean) -> Unit,
+    onDeleteChat: (forEveryone: Boolean) -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenProfile: () -> Unit = {},
     onOpenDirectP2p: () -> Unit = {},
@@ -132,6 +132,10 @@ internal fun ChatTopBar(
                 val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
                 val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
                 val isRu = appLang == com.anongram.app.core.i18n.AppLanguage.RU
+                val devState by com.anongram.app.features.settings.dev.data.DevModeStore.state.collectAsState()
+                val deviceNetOnline by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.deviceNetworkOnlineFlow.collectAsState()
+                val wsHealthy by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.wsHealthyFlow.collectAsState()
+                val isLocalOnline = (!devState.enabled || devState.networkEnabled) && deviceNetOnline && wsHealthy
 
                 val remotePeer = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(
                     rawPeerId = session.id,
@@ -220,7 +224,8 @@ internal fun ChatTopBar(
                                 snapshot = peerStates,
                                 fallbackFingerprint = session.fingerprint,
                                 isRu = isRu,
-                                isDeleted = true
+                                isDeleted = true,
+                                isLocalOnline = isLocalOnline
                             )
                             isSyncingChat -> transferStrings.chatSyncingSubtitle
                             peerActivity != null -> peerActivity
@@ -234,7 +239,8 @@ internal fun ChatTopBar(
                                 snapshot = peerStates,
                                 fallbackFingerprint = session.fingerprint,
                                 isRu = isRu,
-                                isDeleted = false
+                                isDeleted = false,
+                                isLocalOnline = isLocalOnline
                             )
                         }
                         val isOnlineHighlight = resolvedStatus == "в сети" || resolvedStatus == "online"
@@ -346,7 +352,8 @@ internal fun ChatTopBar(
         val topBarPeerDeleted = com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.id) in topBarDeletedIds ||
             com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in topBarDeletedIds ||
             (topBarRemotePeer.publicId.isNotBlank() && topBarRemotePeer.publicId in topBarDeletedIds)
-        val canCallPeer = !topBarPeerDeleted && !topBarRemotePeer.isBlockedByPeer && topBarRemotePeer.allowCalls
+        val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+        val canCallPeer = devicePerms.acceptCalls && !topBarPeerDeleted && !topBarRemotePeer.isBlockedByPeer && topBarRemotePeer.allowCalls
         TopPill(modifier = Modifier.height(50.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -395,10 +402,11 @@ private fun ChatMenu(
     onCycleWallpaper: () -> Unit,
     onOpenChatTheme: () -> Unit,
     onOpenNotifications: () -> Unit,
-    onClearHistory: () -> Unit,
-    onDeleteChat: () -> Unit
+    onClearHistory: (forEveryone: Boolean) -> Unit,
+    onDeleteChat: (forEveryone: Boolean) -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
+    val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
     var isNotificationsSubmenu by remember { mutableStateOf(false) }
     var showMuteDurationSheet by remember { mutableStateOf(false) }
@@ -439,11 +447,13 @@ private fun ChatMenu(
                 }
 
                 // 2. Видеозвонок
-                MenuAction(
-                    painter = painterResource(id = R.drawable.ic_video),
-                    label = "Видеозвонок"
-                ) {
-                    menuOpen = false
+                if (devicePerms.acceptCalls) {
+                    MenuAction(
+                        painter = painterResource(id = R.drawable.ic_video),
+                        label = "Видеозвонок"
+                    ) {
+                        menuOpen = false
+                    }
                 }
 
                 // 3. Поиск
@@ -473,23 +483,25 @@ private fun ChatMenu(
                     onCycleWallpaper()
                 }
 
-                // 5. Очистить историю
-                MenuAction(
-                    painter = painterResource(id = R.drawable.ic_broom),
-                    label = "Очистить историю"
-                ) {
-                    menuOpen = false
-                    showClearHistoryDialog = true
-                }
+                if (devicePerms.canClearHistory) {
+                    // 5. Очистить историю
+                    MenuAction(
+                        painter = painterResource(id = R.drawable.ic_broom),
+                        label = "Очистить историю"
+                    ) {
+                        menuOpen = false
+                        showClearHistoryDialog = true
+                    }
 
-                // 6. Удалить чат
-                MenuAction(
-                    painter = painterResource(id = R.drawable.ic_trash),
-                    label = "Удалить чат",
-                    tint = Color(0xFFFF5252)
-                ) {
-                    menuOpen = false
-                    showDeleteChatDialog = true
+                    // 6. Удалить чат
+                    MenuAction(
+                        painter = painterResource(id = R.drawable.ic_trash),
+                        label = "Удалить чат",
+                        tint = Color(0xFFFF5252)
+                    ) {
+                        menuOpen = false
+                        showDeleteChatDialog = true
+                    }
                 }
             } else {
                 // Подменю «Уведомления» (Фото 2)
@@ -554,20 +566,12 @@ private fun ChatMenu(
     }
 
     // Диалог подтверждения очистки истории
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     if (showClearHistoryDialog) {
         ClearHistoryDialog(
             peerName = session.title,
             onConfirm = { alsoForPeer ->
                 showClearHistoryDialog = false
-                if (alsoForPeer) {
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
-                        ctx,
-                        session.id,
-                        "chat_clear"
-                    )
-                }
-                onClearHistory()
+                onClearHistory(alsoForPeer)
             },
             onDismiss = { showClearHistoryDialog = false }
         )
@@ -582,14 +586,7 @@ private fun ChatMenu(
             avatarUri = session.avatarUri,
             onConfirm = { alsoForPeer ->
                 showDeleteChatDialog = false
-                if (alsoForPeer) {
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatActionForPeer(
-                        ctx,
-                        session.id,
-                        "chat_delete"
-                    )
-                }
-                onDeleteChat()
+                onDeleteChat(alsoForPeer)
             },
             onDismiss = { showDeleteChatDialog = false }
         )
@@ -606,7 +603,8 @@ private fun ClearHistoryDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
-    var alsoDeleteForPeer by remember { mutableStateOf(true) }
+    val strings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
+    var alsoDeleteForPeer by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -614,7 +612,7 @@ private fun ClearHistoryDialog(
         containerColor = scheme.card,
         title = {
             Text(
-                text = "Очистить историю",
+                text = strings.clearHistoryTitle,
                 color = scheme.textPrimary,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold
@@ -623,7 +621,7 @@ private fun ClearHistoryDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Вы точно хотите очистить историю сообщений с $peerName?",
+                    text = strings.clearHistoryPrompt(peerName),
                     color = scheme.textSecondary,
                     fontSize = 14.sp
                 )
@@ -647,7 +645,7 @@ private fun ClearHistoryDialog(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Также очистить для $peerName",
+                        text = strings.alsoClearForPeer(peerName),
                         color = scheme.textPrimary,
                         fontSize = 13.sp
                     )
@@ -657,15 +655,15 @@ private fun ClearHistoryDialog(
         confirmButton = {
             TextButton(onClick = { onConfirm(alsoDeleteForPeer) }) {
                 Text(
-                    text = "Очистить",
-                    color = Color(0xFFFF5252),
+                    text = strings.clear,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.error,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "Отмена", color = scheme.textSecondary)
+                Text(text = strings.cancel, color = scheme.textSecondary)
             }
         }
     )
@@ -684,7 +682,8 @@ private fun DeleteChatDialog(
     onDismiss: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
-    var alsoDeleteForPeer by remember { mutableStateOf(true) }
+    val strings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
+    var alsoDeleteForPeer by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -704,7 +703,7 @@ private fun DeleteChatDialog(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "Удалить чат",
+                    text = strings.deleteChatTitle,
                     color = scheme.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -715,7 +714,7 @@ private fun DeleteChatDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Вы точно хотите удалить чат с $peerName?",
+                    text = strings.deleteChatPrompt(peerName),
                     color = scheme.textSecondary,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
@@ -741,7 +740,7 @@ private fun DeleteChatDialog(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Также удалить для $peerName",
+                        text = strings.alsoDeleteForPeer(peerName),
                         color = scheme.textPrimary,
                         fontSize = 13.sp
                     )
@@ -751,15 +750,15 @@ private fun DeleteChatDialog(
         confirmButton = {
             TextButton(onClick = { onConfirm(alsoDeleteForPeer) }) {
                 Text(
-                    text = "Удалить",
-                    color = Color(0xFFFF5252),
+                    text = strings.delete,
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.error,
                     fontWeight = FontWeight.SemiBold
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text(text = "Отмена", color = scheme.textSecondary)
+                Text(text = strings.cancel, color = scheme.textSecondary)
             }
         }
     )

@@ -61,6 +61,46 @@ object AuthRemoteApi {
         }
     }
 
+    /**
+     * Получает доверенное серверное время (мс UTC) из ответа challenge/meta или HTTP-заголовка Date.
+     * Возвращает null, если сеть недоступна или dev-режим симулирует оффлайн.
+     */
+    suspend fun fetchServerTimeMs(
+        context: Context,
+        publicId: String = "time_sync"
+    ): Long? = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext null
+        }
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val path = "/api/v1/auth/challenge?publicId=${urlEncode(publicId.ifBlank { "time_sync" })}&action=burn_cooldown"
+            val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+                if (code in 200..299 && raw.isNotBlank()) {
+                    val json = runCatching { JSONObject(raw) }.getOrNull()
+                    if (json != null) {
+                        val msField = json.optLong("serverTimeMs", 0L)
+                        if (msField > 1_000_000_000_000L) return@runCatching msField
+                        val unixSec = json.optLong("now_unix", json.optLong("nowUnix", 0L))
+                        if (unixSec > 1_000_000_000L) return@runCatching unixSec * 1000L
+                    }
+                }
+                val headerDateMs = conn.date
+                if (headerDateMs > 1_000_000_000_000L) headerDateMs else null
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
     suspend fun checkHandle(
         context: Context,
         normalizedHandle: String
@@ -327,6 +367,40 @@ object AuthRemoteApi {
         postJson(context, "/api/v1/device-link/approve", body).map { Unit }
     }
 
+    suspend fun approveDeviceLinkDelegated(
+        context: Context,
+        sessionId: String,
+        publicId: String,
+        nonce: String,
+        approverDeviceIdHex: String,
+        approverEd25519Hex: String,
+        newDeviceIdHex: String,
+        newDevicePkHex: String,
+        newDeviceName: String,
+        encryptedArchiveB64: String,
+        platform: String = "",
+        appVersion: String = "",
+        acceptSecretChats: Boolean = true,
+        acceptCalls: Boolean = true
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("sessionId", sessionId)
+            put("publicId", publicId)
+            put("nonce", nonce)
+            put("approverDeviceIdHex", approverDeviceIdHex)
+            put("approverEd25519Hex", approverEd25519Hex)
+            put("newDeviceIdHex", newDeviceIdHex)
+            put("newDevicePkHex", newDevicePkHex)
+            if (newDeviceName.isNotBlank()) put("newDeviceName", newDeviceName)
+            if (platform.isNotBlank()) put("platform", platform)
+            if (appVersion.isNotBlank()) put("appVersion", appVersion)
+            put("acceptSecretChats", acceptSecretChats)
+            put("acceptCalls", acceptCalls)
+            put("encryptedArchiveB64", encryptedArchiveB64)
+        }
+        postJson(context, "/api/v1/device-link/approve", body).map { Unit }
+    }
+
     suspend fun fetchAccountDevices(
         context: Context,
         publicId: String
@@ -356,6 +430,91 @@ object AuthRemoteApi {
             })
         }
         postJson(context, "/api/v1/device/capabilities", body).map { Unit }
+    }
+
+    suspend fun setDevicePermissions(
+        context: Context,
+        publicId: String,
+        targetDeviceIdHex: String,
+        canSend: Boolean,
+        canDeleteEveryone: Boolean,
+        canManageDevices: Boolean,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        policy: com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("targetDeviceId", targetDeviceIdHex)
+            put("canSend", policy?.canSend ?: canSend)
+            put("canDeleteEveryone", policy?.canDeleteMessages ?: canDeleteEveryone)
+            put("canManageDevices", policy?.canManageDevices ?: canManageDevices)
+            if (policy != null) {
+                put("acceptCalls", policy.acceptCalls)
+                put("canDeleteMessages", policy.canDeleteMessages)
+                put("canClearHistory", policy.canClearHistory)
+                put("canForwardMessages", policy.canForwardMessages)
+                put("canDeleteContacts", policy.canDeleteContacts)
+                put("canEditContacts", policy.canEditContacts)
+                put("canEditPrivacy", policy.canEditPrivacy)
+                put("canEditProfile", policy.canEditProfile)
+                put("canEditAvatars", policy.canEditAvatars)
+                put("sessionExpiresAtSec", policy.sessionExpiresAtSec)
+                put("policyJson", policy.toJsonString())
+            }
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+        }
+        postJson(context, "/api/v1/devices/permissions", body).map { Unit }
+    }
+
+    suspend fun activateOfflineCert(
+        context: Context,
+        cert: com.anongram.app.features.transfer.offline.domain.OfflineDeviceCert,
+        nonce: String,
+        deviceNonceEd25519Hex: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", cert.publicId)
+            put("deviceIdHex", cert.deviceIdHex)
+            put("devicePkHex", cert.devicePkHex)
+            put("deviceName", cert.deviceName)
+            put("platform", cert.platform)
+            put("appVersion", cert.appVersion)
+            put("issuedAt", cert.issuedAtSec)
+            put("expiresAt", cert.expiresAtSec)
+            put("canSend", cert.canSend)
+            put("canDeleteEveryone", cert.canDeleteEveryone)
+            put("canManageDevices", cert.canManageDevices)
+            put("certEd25519Hex", cert.certEd25519Hex)
+            if (cert.certMldsaBase64.isNotBlank()) {
+                put("certMldsaBase64", cert.certMldsaBase64)
+            }
+            cert.delegationCert?.let { put("delegationCert", it.toJson()) }
+            put("nonce", nonce)
+            put("deviceNonceEd25519Hex", deviceNonceEd25519Hex)
+        }
+        postJson(context, "/api/v1/devices/activate-offline-cert", body)
+    }
+
+    suspend fun selfLogoutLinkedDevice(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        ed25519Hex: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("deviceIdHex", deviceIdHex)
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+        }
+        postJson(context, "/api/v1/device/self-logout", body).map { Unit }
     }
 
     suspend fun revokeOtherDevices(
@@ -622,6 +781,112 @@ object AuthRemoteApi {
             if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
         }
         postJson(context, "/api/v1/account/appearance", body).map { Unit }
+    }
+
+    suspend fun publishAccountProfile(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        displayName: String? = null,
+        handle: String? = null,
+        bio: String? = null,
+        birthday: String? = null,
+        hideLastSeen: Boolean? = null,
+        hideAvatar: Boolean? = null,
+        hideBio: Boolean? = null,
+        hideBirthday: Boolean? = null,
+        allowVoice: Boolean? = null,
+        allowVideo: Boolean? = null,
+        allowCalls: Boolean? = null,
+        allowTyping: Boolean? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            displayName?.let { put("displayName", it) }
+            handle?.let { put("handle", it) }
+            bio?.let { put("bio", it) }
+            birthday?.let { put("birthday", it) }
+            hideLastSeen?.let { put("hideLastSeen", it) }
+            hideAvatar?.let { put("hideAvatar", it) }
+            hideBio?.let { put("hideBio", it) }
+            hideBirthday?.let { put("hideBirthday", it) }
+            allowVoice?.let { put("allowVoice", it) }
+            allowVideo?.let { put("allowVideo", it) }
+            allowCalls?.let { put("allowCalls", it) }
+            allowTyping?.let { put("allowTyping", it) }
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+            if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
+        }
+        postJson(context, "/api/v1/account/profile", body).map { Unit }
+    }
+
+    suspend fun sendRelayEnvelopeHttp(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        envelope: JSONObject,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            put("envelope", envelope)
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+            if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
+        }
+        postJson(context, "/api/v1/relay/send", body)
+    }
+
+    data class RelayPullPage(
+        val envelopes: List<JSONObject>,
+        val hasMore: Boolean
+    )
+
+    suspend fun pullRelayEnvelopesHttp(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String,
+        sinceSeq: Long? = null,
+        ackUpTo: Long? = null,
+        ackSeqs: List<Long>? = null
+    ): Result<RelayPullPage> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
+            put("nonce", nonce)
+            put("ed25519Hex", ed25519Hex)
+            if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
+            if (sinceSeq != null) put("sinceSeq", sinceSeq)
+            if (ackUpTo != null && ackUpTo > 0L) put("ackUpTo", ackUpTo)
+            if (!ackSeqs.isNullOrEmpty()) {
+                val arr = org.json.JSONArray()
+                ackSeqs.filter { it > 0L }.distinct().forEach { arr.put(it) }
+                if (arr.length() > 0) put("ackSeqs", arr)
+            }
+        }
+        postJson(context, "/api/v1/relay/pull", body).map { resp ->
+            val arr = resp.optJSONArray("envelopes") ?: org.json.JSONArray()
+            val list = buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let(::add)
+                }
+            }
+            RelayPullPage(
+                envelopes = list,
+                hasMore = resp.optBoolean("hasMore", false)
+            )
+        }
     }
 
     suspend fun uploadEncryptedMedia(

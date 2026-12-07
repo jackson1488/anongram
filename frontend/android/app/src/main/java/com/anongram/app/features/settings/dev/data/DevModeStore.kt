@@ -16,7 +16,6 @@ data class DevModeState(
     val randomMediaEnabled: Boolean = true,
     val multiVoiceTtsEnabled: Boolean = true,
     val networkEnabled: Boolean = true,
-    val passcodeRemovedInDev: Boolean = false,
     val customEndpointUrl: String = "",
     val customApiKey: String = "",
     val availableModels: List<String> = DEFAULT_MODELS
@@ -127,7 +126,6 @@ object DevModeStore {
                 randomMediaEnabled = prefs.getBoolean(KEY_RANDOM_MEDIA, true),
                 multiVoiceTtsEnabled = prefs.getBoolean(KEY_MULTI_VOICE, true),
                 networkEnabled = prefs.getBoolean(KEY_NETWORK_ENABLED, true),
-                passcodeRemovedInDev = prefs.getBoolean(KEY_PASSCODE_REMOVED_DEV, false),
                 customEndpointUrl = customUrl,
                 customApiKey = prefs.getString(KEY_API_KEY, "") ?: ""
             )
@@ -141,11 +139,6 @@ object DevModeStore {
         if (context != null) ensureInitialized(context)
         val st = _state.value
         return if (!st.enabled) true else st.networkEnabled
-    }
-
-    fun isPasscodeSuppressedInDev(context: Context? = appContext): Boolean {
-        if (context != null) ensureInitialized(context)
-        return _state.value.enabled && _state.value.passcodeRemovedInDev
     }
 
     fun modelForSession(sessionId: String): String {
@@ -239,12 +232,5 @@ object DevModeStore {
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_NETWORK_ENABLED, enabled).apply()
         _state.update { it.copy(networkEnabled = enabled) }
-    }
-
-    fun setPasscodeRemovedInDev(context: Context, removed: Boolean) {
-        ensureInitialized(context)
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_PASSCODE_REMOVED_DEV, removed).apply()
-        _state.update { it.copy(passcodeRemovedInDev = removed) }
     }
 }

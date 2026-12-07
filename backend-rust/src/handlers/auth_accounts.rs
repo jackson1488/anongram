@@ -980,14 +980,33 @@ pub fn sync_passport_devices_tx(
         let revoked_flag = if d.revoked { 1i64 } else { 0i64 };
         if d.revoked {
             revoked_ids.push(did.clone());
+            tx.execute(
+                "DELETE FROM offline_envelopes WHERE recipient_id = ?1 AND target_device_id = ?2",
+                params![public_id, did],
+            )?;
         }
+        let effective_added = if (d.added_at as i64) > 0 {
+            d.added_at as i64
+        } else {
+            now
+        };
+        let effective_revoked_at = if d.revoked { now } else { 0i64 };
         tx.execute(
-            "INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, revoked, added_at, last_seen_at)
-             VALUES(?1, ?2, ?3, 'Linked Device', 'linked', ?4, ?5, ?6)
+            "INSERT INTO devices(
+                public_id, device_id, device_pk_hex, device_name, role, revoked,
+                added_at, last_seen_at, can_manage_devices, can_manage_explicit, revoked_at
+             )
+             VALUES(?1, ?2, ?3, 'Linked Device', 'linked', ?4, ?5, ?6, 0, 0, ?7)
              ON CONFLICT(public_id, device_id) DO UPDATE SET
                 device_pk_hex = excluded.device_pk_hex,
-                revoked = CASE WHEN devices.revoked = 1 THEN 1 ELSE excluded.revoked END",
-            params![public_id, did, dpk, revoked_flag, d.added_at as i64, now],
+                added_at = CASE WHEN devices.added_at > 0 THEN devices.added_at ELSE excluded.added_at END,
+                revoked = CASE WHEN devices.revoked = 1 THEN 1 ELSE excluded.revoked END,
+                revoked_at = CASE
+                    WHEN devices.revoked_at > 0 THEN devices.revoked_at
+                    WHEN excluded.revoked = 1 THEN excluded.revoked_at
+                    ELSE 0
+                END",
+            params![public_id, did, dpk, revoked_flag, effective_added, now, effective_revoked_at],
         )?;
     }
     Ok(revoked_ids)
@@ -1389,26 +1408,62 @@ pub async fn get_account_avatar(
             let is_self = !viewer_id.is_empty()
                 && (viewer_id == r.public_id || viewer_id == r.master_vk_hex);
             let is_blocked = !is_self && acl_opt.map(|a| a.8 != 0).unwrap_or(false);
-            let hide_ls = !is_self && (is_blocked || acl_opt.map(|a| a.4 != 0).unwrap_or(r.hide_last_seen != 0));
-            let hide_av = !is_self && (is_blocked || acl_opt.map(|a| a.5 != 0).unwrap_or(r.hide_avatar != 0));
-            let hide_b = !is_self && (is_blocked || acl_opt.map(|a| a.6 != 0).unwrap_or(r.hide_bio != 0));
-            let hide_bd = !is_self && (is_blocked || acl_opt.map(|a| a.7 != 0).unwrap_or(r.hide_birthday != 0));
-            let allow_voice = is_self || (!is_blocked && acl_opt.map(|a| a.0 != 0).unwrap_or(r.allow_voice != 0));
-            let allow_video = is_self || (!is_blocked && acl_opt.map(|a| a.1 != 0).unwrap_or(r.allow_video != 0));
-            let allow_calls = is_self || (!is_blocked && acl_opt.map(|a| a.2 != 0).unwrap_or(r.allow_calls != 0));
-            let allow_typing = is_self || (!is_blocked && acl_opt.map(|a| a.3 != 0).unwrap_or(r.allow_typing != 0));
-            let is_online = !hide_ls && state.ws_hub.is_account_online(&r.public_id);
-            let effective_last_seen = if hide_ls { 0 } else { r.last_active_at };
+            let hide_ls = if is_self {
+                r.hide_last_seen != 0
+            } else {
+                is_blocked || acl_opt.map(|a| a.4 != 0).unwrap_or(r.hide_last_seen != 0)
+            };
+            let hide_av = if is_self {
+                r.hide_avatar != 0
+            } else {
+                is_blocked || acl_opt.map(|a| a.5 != 0).unwrap_or(r.hide_avatar != 0)
+            };
+            let hide_b = if is_self {
+                r.hide_bio != 0
+            } else {
+                is_blocked || acl_opt.map(|a| a.6 != 0).unwrap_or(r.hide_bio != 0)
+            };
+            let hide_bd = if is_self {
+                r.hide_birthday != 0
+            } else {
+                is_blocked || acl_opt.map(|a| a.7 != 0).unwrap_or(r.hide_birthday != 0)
+            };
+            let allow_voice = if is_self {
+                r.allow_voice != 0
+            } else {
+                !is_blocked && acl_opt.map(|a| a.0 != 0).unwrap_or(r.allow_voice != 0)
+            };
+            let allow_video = if is_self {
+                r.allow_video != 0
+            } else {
+                !is_blocked && acl_opt.map(|a| a.1 != 0).unwrap_or(r.allow_video != 0)
+            };
+            let allow_calls = if is_self {
+                r.allow_calls != 0
+            } else {
+                !is_blocked && acl_opt.map(|a| a.2 != 0).unwrap_or(r.allow_calls != 0)
+            };
+            let allow_typing = if is_self {
+                r.allow_typing != 0
+            } else {
+                !is_blocked && acl_opt.map(|a| a.3 != 0).unwrap_or(r.allow_typing != 0)
+            };
+            let mask_ls = !is_self && hide_ls;
+            let mask_av = !is_self && hide_av;
+            let mask_b = !is_self && hide_b;
+            let mask_bd = !is_self && hide_bd;
+            let is_online = !mask_ls && state.ws_hub.is_account_online(&r.public_id);
+            let effective_last_seen = if mask_ls { 0 } else { r.last_active_at };
 
             Ok(Json(json!({
                 "publicId": r.public_id,
                 "masterVkHex": r.master_vk_hex,
                 "displayName": if is_blocked { "" } else { r.display_name.as_str() },
                 "handle": if is_blocked { "" } else { r.handle.as_deref().unwrap_or("") },
-                "bio": if hide_b { "" } else { r.bio.as_str() },
-                "birthday": if hide_bd { "" } else { r.birthday.as_str() },
-                "avatarSpec": if hide_av { "" } else { r.avatar_spec.as_str() },
-                "avatarsJson": if hide_av { "[]" } else { r.avatars_json.as_str() },
+                "bio": if mask_b { "" } else { r.bio.as_str() },
+                "birthday": if mask_bd { "" } else { r.birthday.as_str() },
+                "avatarSpec": if mask_av { "" } else { r.avatar_spec.as_str() },
+                "avatarsJson": if mask_av { "[]" } else { r.avatars_json.as_str() },
                 "profileAppearanceJson": r.appearance_json,
                 "avatarUpdatedAt": r.avatar_updated_at,
                 "online": is_online,
@@ -1811,4 +1866,757 @@ pub async fn set_inactivity_ttl(
         "publicId": public_id,
         "inactivityTtlSecs": ttl_secs
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProfileHttpRequest {
+    pub public_id: String,
+    pub device_id_hex: Option<String>,
+    pub display_name: Option<String>,
+    pub handle: Option<String>,
+    pub bio: Option<String>,
+    pub birthday: Option<String>,
+    pub hide_last_seen: Option<bool>,
+    pub hide_avatar: Option<bool>,
+    pub hide_bio: Option<bool>,
+    pub hide_birthday: Option<bool>,
+    pub allow_voice: Option<bool>,
+    pub allow_video: Option<bool>,
+    pub allow_calls: Option<bool>,
+    pub allow_typing: Option<bool>,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+fn verify_account_or_device_action(
+    state: &AppState,
+    public_id: &str,
+    device_id: &str,
+    action: &str,
+    nonce: &str,
+    extra: &str,
+    ed_hex: &str,
+    ml_b64: &str,
+    meta: &crate::db::AccountMeta,
+) -> Result<String, AppError> {
+    if ed_hex.is_empty() {
+        return Err(AppError::BadRequest("missing_signature".to_string()));
+    }
+    if !ml_b64.is_empty() {
+        let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+        verify_hybrid_auth_signature(
+            &master_vk,
+            action,
+            public_id,
+            nonce,
+            extra,
+            ed_hex,
+            ml_b64,
+        )?;
+        return Ok(if device_id.is_empty() {
+            "master".to_string()
+        } else {
+            device_id.to_string()
+        });
+    }
+    if device_id.is_empty() {
+        return Err(AppError::Unauthorized("missing_device_id".to_string()));
+    }
+    let dev: Option<(String, String, i64)> = state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT device_pk_hex, role, revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+            params![public_id, device_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+    let (dev_pk, role, revoked) = dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+    if revoked != 0 {
+        return Err(AppError::Forbidden("device_revoked".to_string()));
+    }
+    if verify_device_ed25519_action(&dev_pk, action, public_id, nonce, extra, ed_hex).is_err() {
+        if role == "master" {
+            verify_device_ed25519_action(&meta.master_ed25519_hex, action, public_id, nonce, extra, ed_hex)?;
+        } else {
+            return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
+        }
+    }
+    Ok(device_id.to_string())
+}
+
+/// `POST /api/v1/account/profile`
+/// HTTP fallback for profile/privacy updates when WebSocket is disconnected.
+pub async fn update_account_profile(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateProfileHttpRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let device_id = req
+        .device_id_hex
+        .as_deref()
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let (ed_hex, ml_b64) = if let Some(sig) = &req.signature {
+        (sig.ed25519_hex.as_str(), sig.mldsa_base64.as_str())
+    } else {
+        (
+            req.ed25519_hex.as_deref().unwrap_or(""),
+            req.mldsa_base64.as_deref().unwrap_or(""),
+        )
+    };
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+    let now = now_unix();
+    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "profile_sync", now)?;
+    verify_account_or_device_action(
+        &state,
+        &public_id,
+        &device_id,
+        "profile_sync",
+        req.nonce.trim(),
+        actor_tag,
+        ed_hex,
+        ml_b64,
+        &meta,
+    )?;
+
+    let mut handle_accepted = true;
+    state.db.with_conn(|conn| {
+        if let Some(ref dn) = req.display_name {
+            let clean: String = dn.trim().chars().take(64).collect();
+            conn.execute(
+                "UPDATE accounts SET display_name = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![clean, now, public_id],
+            )?;
+        }
+        if let Some(ref b) = req.bio {
+            let clean: String = b.trim().chars().take(280).collect();
+            conn.execute(
+                "UPDATE accounts SET bio = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![clean, now, public_id],
+            )?;
+        }
+        if let Some(ref bd) = req.birthday {
+            let clean: String = bd.trim().chars().take(32).collect();
+            conn.execute(
+                "UPDATE accounts SET birthday = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![clean, now, public_id],
+            )?;
+        }
+        if let Some(hls) = req.hide_last_seen {
+            conn.execute(
+                "UPDATE accounts SET hide_last_seen = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hls as i64, now, public_id],
+            )?;
+        }
+        if let Some(hav) = req.hide_avatar {
+            conn.execute(
+                "UPDATE accounts SET hide_avatar = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hav as i64, now, public_id],
+            )?;
+        }
+        if let Some(hb) = req.hide_bio {
+            conn.execute(
+                "UPDATE accounts SET hide_bio = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hb as i64, now, public_id],
+            )?;
+        }
+        if let Some(hbd) = req.hide_birthday {
+            conn.execute(
+                "UPDATE accounts SET hide_birthday = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![hbd as i64, now, public_id],
+            )?;
+        }
+        if let Some(av) = req.allow_voice {
+            conn.execute(
+                "UPDATE accounts SET allow_voice = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![av as i64, now, public_id],
+            )?;
+        }
+        if let Some(avid) = req.allow_video {
+            conn.execute(
+                "UPDATE accounts SET allow_video = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![avid as i64, now, public_id],
+            )?;
+        }
+        if let Some(ac) = req.allow_calls {
+            conn.execute(
+                "UPDATE accounts SET allow_calls = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![ac as i64, now, public_id],
+            )?;
+        }
+        if let Some(at) = req.allow_typing {
+            conn.execute(
+                "UPDATE accounts SET allow_typing = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![at as i64, now, public_id],
+            )?;
+        }
+        if let Some(ref raw_h) = req.handle {
+            let stripped = raw_h.trim().trim_start_matches('@').trim();
+            if stripped.is_empty() {
+                conn.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+            } else if let Ok(norm_h) = validate_and_normalize_handle(stripped) {
+                let owner: Option<String> = conn
+                    .query_row(
+                        "SELECT public_id FROM handles WHERE handle_norm = ?1",
+                        params![norm_h.norm],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(ref existing_owner) = owner {
+                    if existing_owner != &public_id {
+                        handle_accepted = false;
+                    }
+                }
+                if handle_accepted {
+                    conn.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+                    conn.execute(
+                        "INSERT INTO handles(handle_norm, handle_display, public_id, updated_at)
+                         VALUES(?1, ?2, ?3, ?4)",
+                        params![norm_h.norm, norm_h.display, public_id, now],
+                    )?;
+                }
+            } else {
+                handle_accepted = false;
+            }
+        }
+        Ok(())
+    })?;
+
+    crate::handlers::ws::broadcast_peer_profile_per_viewer(
+        &state,
+        &public_id,
+        None,
+        state.ws_hub.is_account_online(&public_id),
+        now,
+    );
+
+    Ok(Json(json!({
+        "status": "saved",
+        "publicId": public_id,
+        "handleAccepted": handle_accepted,
+        "updatedAt": now
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelaySendHttpRequest {
+    pub public_id: String,
+    pub device_id_hex: Option<String>,
+    pub envelope: Value,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+/// `POST /api/v1/relay/send`
+/// HTTP fallback for delivering E2EE `multi_envelope` payloads when WebSocket is disconnected.
+pub async fn relay_send_http(
+    State(state): State<AppState>,
+    Json(req): Json<RelaySendHttpRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let device_id = req
+        .device_id_hex
+        .as_deref()
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let (ed_hex, ml_b64) = if let Some(sig) = &req.signature {
+        (sig.ed25519_hex.as_str(), sig.mldsa_base64.as_str())
+    } else {
+        (
+            req.ed25519_hex.as_deref().unwrap_or(""),
+            req.mldsa_base64.as_deref().unwrap_or(""),
+        )
+    };
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+    let now = now_unix();
+    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "relay_send", now)?;
+    let sender_device_id = verify_account_or_device_action(
+        &state,
+        &public_id,
+        &device_id,
+        "relay_send",
+        req.nonce.trim(),
+        actor_tag,
+        ed_hex,
+        ml_b64,
+        &meta,
+    )?;
+
+    let (delivered_count, queued_count) =
+        crate::handlers::ws::deliver_multi_envelope(&state, &public_id, &sender_device_id, &req.envelope)
+            .map_err(|e| {
+                if e.starts_with("forbidden_") || e == "device_revoked" {
+                    AppError::Forbidden(e.to_string())
+                } else {
+                    AppError::BadRequest(e.to_string())
+                }
+            })?;
+
+    Ok(Json(json!({
+        "status": "ok",
+        "delivered": delivered_count > 0,
+        "deliveredCount": delivered_count,
+        "queuedCount": queued_count
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayPullHttpRequest {
+    pub public_id: String,
+    pub device_id_hex: Option<String>,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+    pub since_seq: Option<i64>,
+    pub ack_up_to: Option<i64>,
+    pub ack_seqs: Option<Vec<i64>>,
+}
+
+/// `POST /api/v1/relay/pull`
+/// HTTP fallback for draining queued `offline_envelopes` when WebSocket is disconnected or stalled.
+pub async fn relay_pull_http(
+    State(state): State<AppState>,
+    Json(req): Json<RelayPullHttpRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+    let device_id = req
+        .device_id_hex
+        .as_deref()
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let (ed_hex, ml_b64) = if let Some(sig) = &req.signature {
+        (sig.ed25519_hex.as_str(), sig.mldsa_base64.as_str())
+    } else {
+        (
+            req.ed25519_hex.as_deref().unwrap_or(""),
+            req.mldsa_base64.as_deref().unwrap_or(""),
+        )
+    };
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+    let now = now_unix();
+    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "relay_pull", now)?;
+    let target_device_id = verify_account_or_device_action(
+        &state,
+        &public_id,
+        &device_id,
+        "relay_pull",
+        req.nonce.trim(),
+        actor_tag,
+        ed_hex,
+        ml_b64,
+        &meta,
+    )?;
+
+    let (envelopes, has_more) = {
+        let target = if target_device_id == "master" {
+            public_id.chars().take(32).collect::<String>()
+        } else {
+            target_device_id
+        };
+        crate::handlers::ws::fetch_offline_envelopes_paged(
+            &state,
+            &public_id,
+            &target,
+            req.since_seq,
+            req.ack_up_to,
+            req.ack_seqs.as_deref(),
+            200,
+        )
+    };
+    Ok(Json(json!({
+        "status": "ok",
+        "envelopes": envelopes,
+        "hasMore": has_more
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePermissionsRequest {
+    pub public_id: String,
+    pub target_device_id: String,
+    pub can_send: Option<bool>,
+    pub can_delete_everyone: Option<bool>,
+    pub can_manage_devices: Option<bool>,
+    pub accept_calls: Option<bool>,
+    pub can_delete_messages: Option<bool>,
+    pub can_clear_history: Option<bool>,
+    pub can_forward_messages: Option<bool>,
+    pub can_delete_contacts: Option<bool>,
+    pub can_edit_contacts: Option<bool>,
+    pub can_edit_privacy: Option<bool>,
+    pub can_edit_profile: Option<bool>,
+    pub can_edit_avatars: Option<bool>,
+    pub session_expires_at_sec: Option<i64>,
+    pub policy_json: Option<String>,
+    pub nonce: String,
+    pub signature: Option<SignatureDto>,
+    pub ed25519_hex: Option<String>,
+    pub mldsa_base64: Option<String>,
+}
+
+/// Builds the canonical policy JSON object for a device row, merging `policy_json`
+/// with the legacy boolean columns and guaranteeing full permissions for `master`.
+pub fn build_effective_device_policy(
+    role: &str,
+    can_manage_devices: bool,
+    accept_calls: bool,
+    can_send: bool,
+    can_delete_everyone: bool,
+    raw_policy_json: &str,
+) -> Value {
+    let is_master = role.eq_ignore_ascii_case("master");
+    if is_master {
+        return json!({
+            "canManageDevices": true,
+            "acceptCalls": true,
+            "canSend": true,
+            "canDeleteMessages": true,
+            "canClearHistory": true,
+            "canForwardMessages": true,
+            "canDeleteContacts": true,
+            "canEditContacts": true,
+            "canEditPrivacy": true,
+            "canEditProfile": true,
+            "canEditAvatars": true,
+            "sessionExpiresAtSec": 0,
+            "policyVersion": 0
+        });
+    }
+    let parsed: serde_json::Map<String, Value> = serde_json::from_str::<Value>(raw_policy_json)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let read_bool = |key: &str, fallback: bool| -> bool {
+        parsed
+            .get(key)
+            .and_then(Value::as_bool)
+            .unwrap_or(fallback)
+    };
+    let policy_version = parsed
+        .get("policyVersion")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let session_expires_at_sec = parsed
+        .get("sessionExpiresAtSec")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    json!({
+        "canManageDevices": can_manage_devices,
+        "acceptCalls": accept_calls,
+        "canSend": can_send,
+        "canDeleteMessages": read_bool("canDeleteMessages", can_delete_everyone),
+        "canClearHistory": read_bool("canClearHistory", true),
+        "canForwardMessages": read_bool("canForwardMessages", true),
+        "canDeleteContacts": read_bool("canDeleteContacts", true),
+        "canEditContacts": read_bool("canEditContacts", true),
+        "canEditPrivacy": read_bool("canEditPrivacy", true),
+        "canEditProfile": read_bool("canEditProfile", true),
+        "canEditAvatars": read_bool("canEditAvatars", true),
+        "sessionExpiresAtSec": session_expires_at_sec,
+        "policyVersion": policy_version
+    })
+}
+
+/// `POST /api/v1/devices/permissions`
+/// Master-only endpoint to update granular permissions of a linked device and push live over WS.
+pub async fn set_device_permissions(
+    State(state): State<AppState>,
+    Json(req): Json<DevicePermissionsRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    let target_device_id = normalize_hex_id(&req.target_device_id);
+    if public_id.is_empty() || target_device_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_ids".to_string()));
+    }
+    let (ed_hex, ml_b64) = if let Some(sig) = &req.signature {
+        (sig.ed25519_hex.as_str(), sig.mldsa_base64.as_str())
+    } else {
+        (
+            req.ed25519_hex.as_deref().unwrap_or(""),
+            req.mldsa_base64.as_deref().unwrap_or(""),
+        )
+    };
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+    let now = now_unix();
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "device_permissions", now)?;
+    let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+    verify_hybrid_auth_signature(
+        &master_vk,
+        "device_permissions",
+        &public_id,
+        req.nonce.trim(),
+        &target_device_id,
+        ed_hex,
+        ml_b64,
+    )?;
+
+    let incoming_policy_map: serde_json::Map<String, Value> = req
+        .policy_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+
+    let updated_policy = state.db.with_conn(|conn| {
+        let existing: Option<(String, i64, i64, i64, i64, String)> = conn
+            .query_row(
+                "SELECT role, can_send, can_delete_everyone, can_manage_devices, accept_calls, policy_json
+                 FROM devices WHERE public_id = ?1 AND device_id = ?2",
+                params![public_id, target_device_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?;
+        let Some((role, cur_send, cur_del_all, cur_manage, cur_calls, cur_policy_json)) = existing else {
+            return Err(AppError::NotFound("device_not_found".to_string()));
+        };
+
+        let cur = build_effective_device_policy(
+            &role,
+            cur_manage != 0,
+            cur_calls != 0,
+            cur_send != 0,
+            cur_del_all != 0,
+            &cur_policy_json,
+        );
+        let cur_bool = |key: &str, fallback: bool| -> bool {
+            cur.get(key).and_then(Value::as_bool).unwrap_or(fallback)
+        };
+        let pick_bool = |explicit: Option<bool>, key: &str, fallback: bool| -> bool {
+            explicit
+                .or_else(|| incoming_policy_map.get(key).and_then(Value::as_bool))
+                .unwrap_or_else(|| cur_bool(key, fallback))
+        };
+
+        let can_manage_devices = pick_bool(req.can_manage_devices, "canManageDevices", false);
+        let accept_calls = pick_bool(req.accept_calls, "acceptCalls", true);
+        let can_send = pick_bool(req.can_send, "canSend", true);
+        let can_delete_messages = pick_bool(
+            req.can_delete_messages.or(req.can_delete_everyone),
+            "canDeleteMessages",
+            true,
+        );
+        let can_clear_history = pick_bool(req.can_clear_history, "canClearHistory", true);
+        let can_forward_messages = pick_bool(req.can_forward_messages, "canForwardMessages", true);
+        let can_delete_contacts = pick_bool(req.can_delete_contacts, "canDeleteContacts", true);
+        let can_edit_contacts = pick_bool(req.can_edit_contacts, "canEditContacts", true);
+        let can_edit_privacy = pick_bool(req.can_edit_privacy, "canEditPrivacy", true);
+        let can_edit_profile = pick_bool(req.can_edit_profile, "canEditProfile", true);
+        let can_edit_avatars = pick_bool(req.can_edit_avatars, "canEditAvatars", true);
+        let cur_exp = cur
+            .get("sessionExpiresAtSec")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let raw_exp = req
+            .session_expires_at_sec
+            .or_else(|| incoming_policy_map.get("sessionExpiresAtSec").and_then(Value::as_i64))
+            .unwrap_or(cur_exp);
+        // Ограничиваем кастомный таймер отключения максимумом 60 дней от текущего момента (0 = выкл)
+        let max_exp = now + 60 * 86_400;
+        let session_expires_at_sec = if raw_exp <= 0 || role.eq_ignore_ascii_case("master") {
+            0
+        } else {
+            raw_exp.min(max_exp)
+        };
+        let prev_ver = cur.get("policyVersion").and_then(Value::as_i64).unwrap_or(0);
+        let next_ver = (prev_ver + 1).max(now);
+
+        let merged_policy = json!({
+            "canManageDevices": can_manage_devices,
+            "acceptCalls": accept_calls,
+            "canSend": can_send,
+            "canDeleteMessages": can_delete_messages,
+            "canClearHistory": can_clear_history,
+            "canForwardMessages": can_forward_messages,
+            "canDeleteContacts": can_delete_contacts,
+            "canEditContacts": can_edit_contacts,
+            "canEditPrivacy": can_edit_privacy,
+            "canEditProfile": can_edit_profile,
+            "canEditAvatars": can_edit_avatars,
+            "sessionExpiresAtSec": session_expires_at_sec,
+            "policyVersion": next_ver
+        });
+        let merged_json_str = merged_policy.to_string();
+
+        conn.execute(
+            "UPDATE devices
+             SET can_send = ?1,
+                 can_delete_everyone = ?2,
+                 can_manage_devices = ?3,
+                 accept_calls = ?4,
+                 policy_json = ?5,
+                 session_expires_at = ?6,
+                 can_manage_explicit = 1
+             WHERE public_id = ?7 AND device_id = ?8",
+            params![
+                can_send as i64,
+                can_delete_messages as i64,
+                can_manage_devices as i64,
+                accept_calls as i64,
+                merged_json_str,
+                session_expires_at_sec,
+                public_id,
+                target_device_id
+            ],
+        )?;
+        Ok(merged_policy)
+    })?;
+
+    // Immediately notify the target linked device over WebSocket if online.
+    let ws_notice = json!({
+        "type": "device_permissions_updated",
+        "publicId": public_id,
+        "deviceId": target_device_id,
+        "policy": updated_policy
+    })
+    .to_string();
+    let pushed_live = state
+        .ws_hub
+        .send_to_device(&public_id, &target_device_id, &ws_notice);
+
+    Ok(Json(json!({
+        "status": "ok",
+        "targetDeviceId": target_device_id,
+        "canSend": updated_policy["canSend"],
+        "canDeleteEveryone": updated_policy["canDeleteMessages"],
+        "canManageDevices": updated_policy["canManageDevices"],
+        "acceptCalls": updated_policy["acceptCalls"],
+        "policy": updated_policy,
+        "pushedLive": pushed_live
+    })))
+}
+
+/// `GET /.well-known/assetlinks.json`
+/// Digital Asset Links manifest enabling zero-browser Android App Links for `https://api.anongram.kairat.engineer/q/...`.
+pub async fn android_assetlinks() -> Json<Value> {
+    Json(json!([
+        {
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {
+                "namespace": "android_app",
+                "package_name": "com.anongram.app",
+                "sha256_cert_fingerprints": [
+                    "64:6D:AC:B4:54:71:7F:D7:10:B6:98:D6:46:87:0F:C5:12:E8:F8:ED:E4:76:1C:5F:FD:4F:F3:0C:13:71:5C:37"
+                ]
+            }
+        }
+    ]))
+}
+
+/// `GET /q/:kind`
+/// Lightweight instant deep-link trampoline if a camera/browser opens `https://api.anongram.kairat.engineer/q/<kind>?...`
+/// before Android App Links autoVerify finishes.
+pub async fn qr_deep_link_trampoline(
+    Path(raw_kind): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+) -> axum::response::Html<String> {
+    let safe_kind: String = raw_kind
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(32)
+        .collect();
+    let kind = if safe_kind.is_empty() {
+        "user".to_string()
+    } else {
+        safe_kind.to_ascii_lowercase()
+    };
+    let query_part = raw_query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    let scheme_url = format!("anongram://{kind}{query_part}");
+    let intent_url = format!(
+        "intent://{kind}{query_part}#Intent;scheme=anongram;package=com.anongram.app;end"
+    );
+    let escaped_scheme = scheme_url.replace('"', "&quot;").replace('<', "&lt;");
+    let escaped_intent = intent_url.replace('"', "&quot;").replace('<', "&lt;");
+    let html = format!(
+        r#"<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>AnonGram</title>
+<style>
+body{{margin:0;background:#0D0D12;color:#F4F4F8;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;box-sizing:border-box;text-align:center}}
+.card{{max-width:340px;width:100%;background:#171722;border:1px solid #2A2A3B;border-radius:24px;padding:28px 22px}}
+h1{{margin:0 0 10px;font-size:20px}}
+p{{margin:0 0 22px;color:#A7A7BC;font-size:14px;line-height:1.45}}
+a.btn{{display:inline-block;width:100%;box-sizing:border-box;padding:14px 18px;border-radius:24px;background:#8B5CF6;color:#FFFFFF;font-weight:600;text-decoration:none;font-size:15px}}
+</style>
+<script>
+(function(){{
+  var intentUrl = "{escaped_intent}";
+  var schemeUrl = "{escaped_scheme}";
+  window.location.replace(intentUrl);
+  setTimeout(function(){{ window.location.href = schemeUrl; }}, 450);
+}})();
+</script>
+</head>
+<body>
+<div class="card">
+  <h1>AnonGram</h1>
+  <p>Открытие ссылки в приложении AnonGram…</p>
+  <a class="btn" href="{escaped_intent}">Открыть в AnonGram</a>
+</div>
+</body>
+</html>"#
+    );
+    axum::response::Html(html)
 }

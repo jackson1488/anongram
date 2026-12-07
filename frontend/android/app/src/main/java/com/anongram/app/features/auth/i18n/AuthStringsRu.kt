@@ -129,6 +129,12 @@ object AuthStringsRu : AuthStrings {
     override val qrLoginStageTransferring = "Получаем зашифрованный архив…"
     override val qrLoginStageImporting = "Расшифровываем профиль и чаты…"
     override val qrLoginStageDone = "Готово"
+    override val qrLoginStageRetrying = "Повторяем передачу сессии…"
+    override val qrLoginCancelledTitle = "Сессия отменена"
+    override val qrLoginCancelledSubtitle = "Основное устройство отклонило вход или время сессии истекло."
+    override val qrLoginFailedTitle = "Ошибка передачи сессии"
+    override val qrLoginFailedSubtitle = "Не удалось завершить перенос данных. Нажмите кнопку ниже для повторной попытки входа."
+    override val qrLoginRetryButton = "Повторить попытку входа"
     override val qrLoginErrorOffline = "Нет связи с сервером — проверьте интернет"
 
     override val burnWarningTitle = "Удалить аккаунт навсегда"

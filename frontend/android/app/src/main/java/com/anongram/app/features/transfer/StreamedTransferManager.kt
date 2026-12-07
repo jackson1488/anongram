@@ -38,6 +38,58 @@ object StreamedTransferManager {
     private const val KIND_CHAT_BATCH = "CHAT_BATCH"
     private const val KIND_MEDIA_PART = "MEDIA_PART"
     private const val KIND_DONE = "DONE"
+    private const val PENDING_RX_PREFS = "anongram_pending_stream_rx"
+
+    private fun savePendingRxState(
+        context: Context,
+        sessionId: String,
+        streamKeyB64: String,
+        expectedChunks: Int,
+        afterSeq: Long,
+        profileAvatarsJson: String
+    ) {
+        context.applicationContext
+            .getSharedPreferences(PENDING_RX_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("sid", sessionId)
+            .putString("key", streamKeyB64)
+            .putInt("total", expectedChunks)
+            .putLong("after_seq", afterSeq)
+            .putString("avatars", profileAvatarsJson)
+            .apply()
+    }
+
+    private fun clearPendingRxState(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PENDING_RX_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
+    /**
+     * Возобновляет прерванную докачку чанков чатов/медиа после перезапуска приложения или восстановления сети.
+     */
+    fun resumePendingReceiverLoopIfNeeded(context: Context) {
+        val appCtx = context.applicationContext
+        if (activeReceiverJob?.isActive == true) return
+        val prefs = appCtx.getSharedPreferences(PENDING_RX_PREFS, Context.MODE_PRIVATE)
+        val sid = prefs.getString("sid", "").orEmpty()
+        val key = prefs.getString("key", "").orEmpty()
+        val total = prefs.getInt("total", 0)
+        val afterSeq = prefs.getLong("after_seq", -1L)
+        val avatars = prefs.getString("avatars", "").orEmpty()
+        if (sid.isBlank() || key.isBlank() || total <= 0) return
+        startReceiverLoopInternal(
+            appCtx = appCtx,
+            sessionId = sid,
+            streamKeyB64 = key,
+            expectedChunks = total,
+            initialAfterSeq = afterSeq,
+            profileAvatarsJson = avatars,
+            initialChatIds = mutableSetOf()
+        )
+    }
 
     private val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -410,26 +462,52 @@ object StreamedTransferManager {
     ) {
         val appCtx = context.applicationContext
         if (bootstrap.expectedStreamChunks <= 0 || bootstrap.streamKeyB64.isBlank()) {
+            clearPendingRxState(appCtx)
             streamScope.launch {
                 runCatching { AuthRemoteApi.ackDeviceLink(appCtx, sessionId) }
             }
             return
         }
+        savePendingRxState(
+            context = appCtx,
+            sessionId = sessionId,
+            streamKeyB64 = bootstrap.streamKeyB64,
+            expectedChunks = bootstrap.expectedStreamChunks,
+            afterSeq = -1L,
+            profileAvatarsJson = bootstrap.profileAvatarsJson
+        )
+        startReceiverLoopInternal(
+            appCtx = appCtx,
+            sessionId = sessionId,
+            streamKeyB64 = bootstrap.streamKeyB64,
+            expectedChunks = bootstrap.expectedStreamChunks,
+            initialAfterSeq = -1L,
+            profileAvatarsJson = bootstrap.profileAvatarsJson,
+            initialChatIds = bootstrap.chatSkeletons.map { it.chatId }.toMutableSet()
+        )
+    }
 
-        val streamKeyB64 = bootstrap.streamKeyB64
+    private fun startReceiverLoopInternal(
+        appCtx: Context,
+        sessionId: String,
+        streamKeyB64: String,
+        expectedChunks: Int,
+        initialAfterSeq: Long,
+        profileAvatarsJson: String,
+        initialChatIds: MutableSet<String>
+    ) {
         activeReceiverJob?.cancel()
         activeReceiverJob = streamScope.launch {
-            val chatIds = bootstrap.chatSkeletons.map { it.chatId }.toMutableSet()
             TransferProgressRegistry.start(
                 role = TransferRole.RECEIVER,
                 sessionId = sessionId,
-                totalChunks = bootstrap.expectedStreamChunks,
-                initialChatIds = chatIds
+                totalChunks = expectedChunks,
+                initialChatIds = initialChatIds
             )
             val rxDir = File(appCtx.cacheDir, "transfer_rx/$sessionId").apply { mkdirs() }
             val assembledByChat = mutableMapOf<String, Int>()
             try {
-                var afterSeq = -1L
+                var afterSeq = initialAfterSeq
                 var emptyPolls = 0
                 var finished = false
                 while (isActive && !finished) {
@@ -439,6 +517,7 @@ object StreamedTransferManager {
                         val err = res.exceptionOrNull()
                         val code = (err as? com.anongram.app.features.auth.data.remote.HttpApiException)?.statusCode
                         if (code == 404 || code == 410) {
+                            clearPendingRxState(appCtx)
                             break
                         }
                         emptyPolls++
@@ -450,7 +529,10 @@ object StreamedTransferManager {
                     val sessStatus = json.optString("sessionStatus", "")
                     val chunksArr = json.optJSONArray("chunks") ?: JSONArray()
                     if (chunksArr.length() == 0) {
-                        if (sessStatus == "missing" && emptyPolls > 15) break
+                        if (sessStatus == "missing" && emptyPolls > 15) {
+                            clearPendingRxState(appCtx)
+                            break
+                        }
                         emptyPolls++
                         if (emptyPolls > 180) break
                         delay(500L)
@@ -507,8 +589,8 @@ object StreamedTransferManager {
                                             )
                                         }
                                         partFile.delete()
-                                        if (part.chatId == "__profile_avatar__" && bootstrap.profileAvatarsJson.isNotBlank()) {
-                                            ProfileAvatarStore.importRawJsonAndReload(appCtx, bootstrap.profileAvatarsJson)
+                                        if (part.chatId == "__profile_avatar__" && profileAvatarsJson.isNotBlank()) {
+                                            ProfileAvatarStore.importRawJsonAndReload(appCtx, profileAvatarsJson)
                                         } else if (part.chatId.isNotBlank()) {
                                             ChatsDbDao.notifyChatUpdated(part.chatId)
                                         }
@@ -527,11 +609,15 @@ object StreamedTransferManager {
 
                     if (highestSeq > afterSeq) {
                         afterSeq = highestSeq
+                        savePendingRxState(appCtx, sessionId, streamKeyB64, expectedChunks, afterSeq, profileAvatarsJson)
                         runCatching { AuthRemoteApi.ackTransferChunks(appCtx, sessionId, highestSeq) }
                     }
                     delay(120L)
                 }
 
+                if (finished) {
+                    clearPendingRxState(appCtx)
+                }
                 TransferProgressRegistry.finish()
                 ChatsDbDao.notifyChatMetaUpdated()
                 runCatching { AuthRemoteApi.ackDeviceLink(appCtx, sessionId) }
