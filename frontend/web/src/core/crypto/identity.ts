@@ -3,7 +3,7 @@ import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
-import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
+import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 
@@ -195,6 +195,23 @@ export async function signHybridAuth(
     ed25519Hex: bytesToHex(sig.ed25519),
     mldsaBase64: bytesToBase64(sig.mldsa),
   };
+}
+
+/**
+ * Signs an `ANONGRAM_AUTH_V1` challenge with a per-device Ed25519 seed (hex),
+ * framed with `anongram/sig/v1`.
+ */
+export function signDeviceAuthHex(
+  seedHex: string,
+  action: string,
+  publicId: string,
+  nonce: string,
+  extra: string,
+): string {
+  const seed = hexToBytes(seedHex.trim().replace(/^0x/i, ''));
+  const message = utf8ToBytes(`ANONGRAM_AUTH_V1|${action}|${publicId}|${nonce}|${extra}`);
+  const framed = concatBytes(SIG_DOMAIN, message);
+  return bytesToHex(ed25519.sign(framed, seed));
 }
 
 /**

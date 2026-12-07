@@ -2,6 +2,7 @@ import { i18nStore } from '../../core/i18n/i18nStore';
 import { clear, el } from '../../core/ui/dom';
 import { icons } from '../../core/ui/icons';
 import { showToast } from '../../core/ui/toast';
+import { AuthRemoteApi } from '../auth/api/AuthRemoteApi';
 import { chatStore } from '../chats/chatStore';
 import { openQrHubOverlay } from '../qr/QrHubOverlay';
 import { createContactDetailsView } from './ContactDetailsModal';
@@ -16,6 +17,29 @@ type ModalMode =
   | { type: 'edit'; contact: Contact }
   | { type: 'details'; contact: Contact };
 
+interface DirectoryHit {
+  publicId: string;
+  displayName: string;
+  handle: string;
+}
+
+function parseDirectoryHits(raw: Array<Record<string, unknown>>): DirectoryHit[] {
+  const hits: DirectoryHit[] = [];
+  for (const item of raw) {
+    const publicId = typeof item.publicId === 'string' ? item.publicId.trim() : '';
+    if (!publicId) continue;
+    const rawHandle =
+      typeof item.handle === 'string' && item.handle.trim() && item.handle.trim().toLowerCase() !== 'null'
+        ? item.handle.trim()
+        : '';
+    const handle = rawHandle ? (rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`) : '';
+    const rawName = typeof item.displayName === 'string' ? item.displayName.trim() : '';
+    const displayName = rawName || (handle ? handle.replace(/^@+/, '') : publicId.slice(0, 12));
+    hits.push({ publicId, displayName, handle });
+  }
+  return hits;
+}
+
 export function openContactsOverlay(onOpenChat: (chatId: string) => void): void {
   const overlay = el('div', {
     class: 'ag-modal-overlay',
@@ -26,6 +50,11 @@ export function openContactsOverlay(onOpenChat: (chatId: string) => void): void 
 
   let query = '';
   let mode: ModalMode = { type: 'list' };
+  let directoryResults: DirectoryHit[] = [];
+  let directoryLoading = false;
+  let directoryError = false;
+  let searchTimer: number | null = null;
+  let searchSeq = 0;
   const box = el('div', { class: 'ag-card ag-contacts-modal' });
   overlay.appendChild(box);
 
@@ -33,6 +62,11 @@ export function openContactsOverlay(onOpenChat: (chatId: string) => void): void 
   let unsubI18n: (() => void) | null = null;
 
   const closeOverlay = () => {
+    if (searchTimer !== null) {
+      window.clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    searchSeq += 1;
     unsubContacts?.();
     unsubI18n?.();
     overlay.remove();
@@ -42,6 +76,22 @@ export function openContactsOverlay(onOpenChat: (chatId: string) => void): void 
     const id = isOtp
       ? chatStore.ensureChat(`otp_${c.id}`, `${c.name} (OTP)`, '🔥', c.color, true)
       : chatStore.ensureChat(c.id, c.name, c.emoji || contactMonogram(c.name), c.color, false);
+    closeOverlay();
+    onOpenChat(id);
+  };
+
+  const openChatForDirectoryUser = (hit: DirectoryHit) => {
+    const existing = chatStore.getThread(hit.publicId);
+    if (existing?.isArchived) {
+      chatStore.toggleArchive(existing.id);
+    }
+    const id = chatStore.ensureChat(
+      hit.publicId,
+      hit.displayName,
+      contactMonogram(hit.displayName),
+      '#6366F1',
+      false,
+    );
     closeOverlay();
     onOpenChat(id);
   };
@@ -122,13 +172,20 @@ export function openContactsOverlay(onOpenChat: (chatId: string) => void): void 
 
     const renderList = () => {
       clear(list);
+      const curStrings = contactsT();
       const items = contactsStore.search(query);
-      if (items.length === 0) {
+      const trimmedQuery = query.trim();
+      const showDirectorySection = trimmedQuery.length >= 2;
+
+      if (
+        items.length === 0 &&
+        (!showDirectorySection || (!directoryLoading && !directoryError && directoryResults.length === 0))
+      ) {
         list.appendChild(
           el(
             'div',
             { style: 'text-align:center;padding:28px 12px;color:var(--ag-text-muted);font-size:13px;' },
-            s.emptyList,
+            curStrings.emptyList,
           ),
         );
         return;
@@ -174,25 +231,131 @@ export function openContactsOverlay(onOpenChat: (chatId: string) => void): void 
                     openChatForContact(c, false);
                   },
                 },
-                s.chatBtn,
+                curStrings.chatBtn,
               ),
               el(
                 'button',
                 {
                   class: 'ag-chip',
-                  title: s.otpTooltip,
+                  title: curStrings.otpTooltip,
                   onClick: (e: Event) => {
                     e.stopPropagation();
                     openChatForContact(c, true);
                   },
                 },
                 icons.flame(13),
-                s.otpBtn,
+                curStrings.otpBtn,
               ),
             ),
           ),
         );
       }
+
+      if (showDirectorySection && (directoryLoading || directoryError || directoryResults.length > 0)) {
+        list.appendChild(el('div', { class: 'ag-contacts-section-title' }, curStrings.networkDirectoryTitle));
+
+        if (directoryLoading) {
+          list.appendChild(
+            el(
+              'div',
+              { style: 'padding:10px 12px;color:var(--ag-text-muted);font-size:13px;' },
+              curStrings.networkSearching,
+            ),
+          );
+          return;
+        }
+
+        if (directoryError) {
+          list.appendChild(
+            el(
+              'div',
+              { style: 'padding:10px 12px;color:var(--ag-text-muted);font-size:13px;' },
+              curStrings.networkSearchError,
+            ),
+          );
+          return;
+        }
+
+        for (const hit of directoryResults) {
+          const idPrefix = `${hit.publicId.slice(0, 12)}…`;
+          const subText = hit.handle ? `${hit.handle} • ${idPrefix}` : idPrefix;
+          list.appendChild(
+            el(
+              'div',
+              {
+                class: 'ag-contact-row',
+                onClick: () => openChatForDirectoryUser(hit),
+              },
+              el('div', { class: 'ag-contact-avatar' }, contactMonogram(hit.displayName)),
+              el(
+                'div',
+                { class: 'ag-contact-row__body' },
+                el(
+                  'div',
+                  { class: 'ag-contact-row__name-wrap' },
+                  el('span', { class: 'ag-contact-row__name' }, hit.displayName),
+                ),
+                el('div', { class: 'ag-contact-row__sub' }, subText),
+              ),
+              el(
+                'div',
+                { class: 'ag-contact-row__actions' },
+                el(
+                  'button',
+                  {
+                    class: 'ag-chip',
+                    onClick: (e: Event) => {
+                      e.stopPropagation();
+                      openChatForDirectoryUser(hit);
+                    },
+                  },
+                  curStrings.openDirectoryChat,
+                ),
+              ),
+            ),
+          );
+        }
+      }
+    };
+
+    const scheduleDirectorySearch = (rawQuery: string) => {
+      if (searchTimer !== null) {
+        window.clearTimeout(searchTimer);
+        searchTimer = null;
+      }
+      const trimmed = rawQuery.trim();
+      const seq = ++searchSeq;
+
+      if (trimmed.length < 2) {
+        directoryResults = [];
+        directoryLoading = false;
+        directoryError = false;
+        renderList();
+        return;
+      }
+
+      directoryLoading = true;
+      directoryError = false;
+      renderList();
+
+      searchTimer = window.setTimeout(() => {
+        searchTimer = null;
+        void AuthRemoteApi.searchDirectory(trimmed)
+          .then((raw) => {
+            if (seq !== searchSeq) return;
+            directoryResults = parseDirectoryHits(raw);
+            directoryLoading = false;
+            directoryError = false;
+            renderList();
+          })
+          .catch(() => {
+            if (seq !== searchSeq) return;
+            directoryResults = [];
+            directoryLoading = false;
+            directoryError = true;
+            renderList();
+          });
+      }, 350);
     };
 
     const searchInput = el('input', {
@@ -201,7 +364,7 @@ export function openContactsOverlay(onOpenChat: (chatId: string) => void): void 
       value: query,
       onInput: (e: Event) => {
         query = (e.target as HTMLInputElement).value;
-        renderList();
+        scheduleDirectorySearch(query);
       },
     }) as HTMLInputElement;
 

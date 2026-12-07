@@ -41,6 +41,10 @@ export interface ContactsStrings {
   updatedToast: string;
   copiedToast: string;
   copyFingerprint: string;
+  networkDirectoryTitle: string;
+  networkSearching: string;
+  openDirectoryChat: string;
+  networkSearchError: string;
 }
 
 const RU: ContactsStrings = {
@@ -84,6 +88,10 @@ const RU: ContactsStrings = {
   updatedToast: 'Контакт обновлён',
   copiedToast: 'Отпечаток скопирован',
   copyFingerprint: 'Скопировать отпечаток',
+  networkDirectoryTitle: 'Результаты в сети',
+  networkSearching: 'Поиск в сети…',
+  openDirectoryChat: 'Открыть чат',
+  networkSearchError: 'Не удалось выполнить поиск в сети',
 };
 
 const EN: ContactsStrings = {
@@ -127,6 +135,10 @@ const EN: ContactsStrings = {
   updatedToast: 'Contact updated',
   copiedToast: 'Fingerprint copied',
   copyFingerprint: 'Copy fingerprint',
+  networkDirectoryTitle: 'Network Directory',
+  networkSearching: 'Searching network…',
+  openDirectoryChat: 'Open Chat',
+  networkSearchError: 'Network search failed',
 };
 
 export function contactsT(): ContactsStrings {

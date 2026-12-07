@@ -2,6 +2,7 @@ import './core/ui/base.css';
 import './core/ui/components.css';
 import './core/ui/menu.css';
 import { i18nStore } from './core/i18n/i18nStore';
+import { relayWsClient } from './core/network/RelayWsClient';
 import { themeStore } from './core/theme/themeStore';
 import { clear } from './core/ui/dom';
 import { createAuthFlow, renderAuthShield } from './features/auth/AuthFlow';
@@ -49,3 +50,4 @@ function mountRoot(): void {
 
 authStore.subscribe(mountRoot);
 mountRoot();
+relayWsClient.init();

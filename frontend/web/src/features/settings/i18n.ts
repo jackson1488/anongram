@@ -55,6 +55,19 @@ export interface SettingsStrings {
   terminateOthersConfirm: string;
   sessionTerminatedToast: string;
   noOtherSessions: string;
+  devicesMasterRole: string;
+  devicesLinkedRole: string;
+  devicesLiteNotice: string;
+  devicesConnectionLabel: string;
+  devicesWsConnected: string;
+  devicesWsConnecting: string;
+  devicesWsDisconnected: string;
+  devicesOfflineFallback: string;
+  devicesRevokeFailed: string;
+  devicesRefreshBtn: string;
+  devicesJustNow: string;
+  devicesLastSeen: (when: string) => string;
+  devicesLoading: string;
   fingerprint: string;
   setPasscodeTitle: string;
   changePasscodeBtn: string;
@@ -234,6 +247,19 @@ const RU: SettingsStrings = {
   terminateOthersConfirm: 'Завершить все остальные активные сессии?',
   sessionTerminatedToast: 'Сессия завершена',
   noOtherSessions: 'Нет других активных сессий',
+  devicesMasterRole: 'Master',
+  devicesLinkedRole: 'Связанное',
+  devicesLiteNotice: 'Управление устройствами (отзыв сессий) доступно только с master seed-фразой.',
+  devicesConnectionLabel: 'Соединение с релеем',
+  devicesWsConnected: 'Подключено',
+  devicesWsConnecting: 'Подключение…',
+  devicesWsDisconnected: 'Отключено',
+  devicesOfflineFallback: 'Нет связи с сервером — показаны локальные сессии',
+  devicesRevokeFailed: 'Не удалось завершить сессию',
+  devicesRefreshBtn: 'Обновить',
+  devicesJustNow: 'только что',
+  devicesLastSeen: (when: string) => `был(а) ${when}`,
+  devicesLoading: 'Загрузка устройств…',
   fingerprint: 'Отпечаток',
   setPasscodeTitle: 'Установить код-пароль (4–6 цифр)',
   changePasscodeBtn: 'Изменить код-пароль',
@@ -421,6 +447,19 @@ const EN: SettingsStrings = {
   terminateOthersConfirm: 'Terminate all other active sessions?',
   sessionTerminatedToast: 'Session terminated',
   noOtherSessions: 'No other active sessions',
+  devicesMasterRole: 'Master',
+  devicesLinkedRole: 'Linked',
+  devicesLiteNotice: 'Device management (revoking sessions) requires a master seed phrase.',
+  devicesConnectionLabel: 'Relay connection',
+  devicesWsConnected: 'Connected',
+  devicesWsConnecting: 'Connecting…',
+  devicesWsDisconnected: 'Disconnected',
+  devicesOfflineFallback: 'Server unreachable — showing cached sessions',
+  devicesRevokeFailed: 'Failed to terminate session',
+  devicesRefreshBtn: 'Refresh',
+  devicesJustNow: 'just now',
+  devicesLastSeen: (when: string) => `last seen ${when}`,
+  devicesLoading: 'Loading devices…',
   fingerprint: 'Fingerprint',
   setPasscodeTitle: 'Set passcode (4–6 digits)',
   changePasscodeBtn: 'Change passcode',

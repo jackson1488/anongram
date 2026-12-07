@@ -1166,6 +1166,15 @@
   justify-content: center;
 }
 
+.ag-qr-login-card:has(.ag-qr-card-frame) {
+  width: auto;
+  height: auto;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
 .ag-qr-skeleton {
   width: 220px;
   height: 220px;

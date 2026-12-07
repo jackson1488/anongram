@@ -3,11 +3,12 @@ import { clear, copyToClipboard, el } from '../../core/ui/dom';
 import { icons, tgIcons } from '../../core/ui/icons';
 import { showToast } from '../../core/ui/toast';
 import { authStore } from '../auth/authStore';
+import { AuthRemoteApi } from '../auth/data/AuthRemoteApi';
 import { chatStore } from '../chats/chatStore';
 import { contactMonogram, contactsStore } from '../contacts/ContactsStore';
 import { openContactsOverlay } from '../contacts/ContactsOverlay';
 import { qrT } from './i18n';
-import { createQrSvg } from './qrcode';
+import { createThemedQrCard } from './qrcode';
 import './qr.css';
 
 interface BarcodeDetectorLike {
@@ -21,6 +22,7 @@ declare global {
 }
 
 export interface QrHubOptions {
+  initialTab?: 'my' | 'scan';
   onOpenChat?: (chatId: string) => void;
 }
 
@@ -32,6 +34,7 @@ interface ParsedStealthPeer {
   color: string;
   fingerprint: string;
   isStealthId: boolean;
+  matchedLocal?: boolean;
 }
 
 const PEER_COLORS = ['#8B5CF6', '#0EA5E9', '#10B981', '#EC4899', '#F59E0B', '#6366F1'];
@@ -48,6 +51,9 @@ function qrExtraT() {
       ru ? `Готово к переписке: ${name}` : `Ready to message: ${name}`,
     scannedReady: ru ? 'QR-код распознан' : 'QR code detected',
     scanAgain: ru ? 'Сканировать снова' : 'Scan again',
+    resolvingPeer: ru ? 'Поиск аккаунта…' : 'Looking up account…',
+    userNotFound: (q: string) => (ru ? `Пользователь не найден: ${q}` : `User not found: ${q}`),
+    accountBurned: ru ? 'Аккаунт удалён (сожжён)' : 'Account was burned',
   };
 }
 
@@ -102,6 +108,7 @@ function parseStealthPeer(raw: string): ParsedStealthPeer | null {
       color: matchedContact.color,
       fingerprint: matchedContact.fingerprint,
       isStealthId,
+      matchedLocal: true,
     };
   }
 
@@ -124,6 +131,7 @@ function parseStealthPeer(raw: string): ParsedStealthPeer | null {
       color: matchedThread.avatarColor,
       fingerprint: matchedThread.fingerprint ?? cleaned,
       isStealthId,
+      matchedLocal: true,
     };
   }
 
@@ -140,6 +148,7 @@ function parseStealthPeer(raw: string): ParsedStealthPeer | null {
     color: pickColor(cleaned),
     fingerprint: cleaned,
     isStealthId,
+    matchedLocal: false,
   };
 }
 
@@ -197,13 +206,28 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
   const box = el('div', { class: 'ag-card ag-qr-modal' });
   overlay.appendChild(box);
 
-  let activeTab: 'my' | 'scan' = 'my';
+  let activeTab: 'my' | 'scan' = options?.initialTab ?? 'my';
   let activeStream: MediaStream | null = null;
   let scanTimer: number | null = null;
   let unsubI18n: (() => void) | null = null;
   let peerInputValue = '';
   let scannedValue: string | null = null;
   let syncPeerActionUi: ((raw: string) => void) | null = null;
+  let isSubmitting = false;
+  let lookupDebounceTimer: number | null = null;
+  let lookupAbortController: AbortController | null = null;
+  const resolvedPeerCache = new Map<string, ParsedStealthPeer | 'not_found' | 'burned'>();
+
+  const stopLookup = () => {
+    if (lookupDebounceTimer !== null) {
+      window.clearTimeout(lookupDebounceTimer);
+      lookupDebounceTimer = null;
+    }
+    if (lookupAbortController) {
+      lookupAbortController.abort();
+      lookupAbortController = null;
+    }
+  };
 
   const stopCamera = () => {
     if (scanTimer !== null) {
@@ -228,55 +252,128 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
   const closeOverlay = () => {
     document.removeEventListener('keydown', onKeyDown);
     stopCamera();
+    stopLookup();
     unsubI18n?.();
     overlay.remove();
   };
 
-  const handleAddPeer = (raw: string) => {
-    const peer = parseStealthPeer(raw);
-    if (!peer) {
-      showToast(qrExtraT().invalidStealthId);
-      return;
+  const resolvePeerRemote = async (
+    peer: ParsedStealthPeer,
+    signal?: AbortSignal,
+  ): Promise<ParsedStealthPeer | 'not_found' | 'burned'> => {
+    if (peer.matchedLocal) return peer;
+    const cacheKey = peer.rawCleaned.toLowerCase();
+    const cached = resolvedPeerCache.get(cacheKey);
+    if (cached) return cached;
+
+    const lookup = await AuthRemoteApi.lookupAccountByLogin(peer.rawCleaned, signal);
+    if (lookup.status === 'burned') {
+      resolvedPeerCache.set(cacheKey, 'burned');
+      return 'burned';
     }
-    const s = qrT();
-    const alreadyExists = contactsStore
-      .getAll()
-      .some((c) => c.fingerprint.toLowerCase() === peer.fingerprint.toLowerCase());
-    if (!alreadyExists) {
-      contactsStore.addContact({
-        firstName: peer.title,
-        fingerprint: peer.fingerprint,
-      });
+    if (lookup.status === 'found' && lookup.publicId) {
+      const displayHandle = lookup.handle
+        ? lookup.handle.startsWith('@')
+          ? lookup.handle
+          : `@${lookup.handle}`
+        : undefined;
+      const resolvedTitle = displayHandle ?? peer.title;
+      const enriched: ParsedStealthPeer = {
+        rawCleaned: peer.rawCleaned,
+        chatId: lookup.publicId,
+        title: resolvedTitle,
+        emoji: displayHandle ? contactMonogram(displayHandle) : peer.emoji,
+        color: pickColor(lookup.publicId),
+        fingerprint: lookup.publicId,
+        isStealthId: true,
+        matchedLocal: true,
+      };
+      resolvedPeerCache.set(cacheKey, enriched);
+      return enriched;
     }
-    showToast(s.addedToast(peer.title));
-    closeOverlay();
+    if (lookup.status === 'not_found' && !peer.isStealthId) {
+      resolvedPeerCache.set(cacheKey, 'not_found');
+      return 'not_found';
+    }
+    return peer;
   };
 
-  const handleOpenChat = (raw: string) => {
-    const peer = parseStealthPeer(raw);
+  const handleAddPeer = async (raw: string) => {
+    if (isSubmitting) return;
+    const parsed = parseStealthPeer(raw);
     const extra = qrExtraT();
-    if (!peer) {
+    if (!parsed) {
       showToast(extra.invalidStealthId);
       return;
     }
-    const existing = chatStore.getThread(peer.chatId);
-    if (existing?.isArchived) {
-      chatStore.toggleArchive(existing.id);
+    isSubmitting = true;
+    try {
+      const resolved = await resolvePeerRemote(parsed);
+      if (resolved === 'burned') {
+        showToast(extra.accountBurned);
+        return;
+      }
+      if (resolved === 'not_found') {
+        showToast(extra.userNotFound(parsed.rawCleaned));
+        return;
+      }
+      const s = qrT();
+      const alreadyExists = contactsStore
+        .getAll()
+        .some((c) => c.fingerprint.toLowerCase() === resolved.fingerprint.toLowerCase());
+      if (!alreadyExists) {
+        contactsStore.addContact({
+          firstName: resolved.title,
+          fingerprint: resolved.fingerprint,
+        });
+      }
+      showToast(s.addedToast(resolved.title));
+      closeOverlay();
+    } finally {
+      isSubmitting = false;
     }
-    const threadId = chatStore.ensureChat(
-      peer.chatId,
-      peer.title,
-      peer.emoji,
-      peer.color,
-      false,
-    );
-    closeOverlay();
-    showToast(extra.chatOpenedToast(peer.title));
-    window.dispatchEvent(new CustomEvent('ag:open-chat', { detail: { chatId: threadId } }));
-    if (options?.onOpenChat) {
-      options.onOpenChat(threadId);
-    } else {
-      openThreadInShell(threadId);
+  };
+
+  const handleOpenChat = async (raw: string) => {
+    if (isSubmitting) return;
+    const parsed = parseStealthPeer(raw);
+    const extra = qrExtraT();
+    if (!parsed) {
+      showToast(extra.invalidStealthId);
+      return;
+    }
+    isSubmitting = true;
+    try {
+      const resolved = await resolvePeerRemote(parsed);
+      if (resolved === 'burned') {
+        showToast(extra.accountBurned);
+        return;
+      }
+      if (resolved === 'not_found') {
+        showToast(extra.userNotFound(parsed.rawCleaned));
+        return;
+      }
+      const existing = chatStore.getThread(resolved.chatId);
+      if (existing?.isArchived) {
+        chatStore.toggleArchive(existing.id);
+      }
+      const threadId = chatStore.ensureChat(
+        resolved.chatId,
+        resolved.title,
+        resolved.emoji,
+        resolved.color,
+        false,
+      );
+      closeOverlay();
+      showToast(extra.chatOpenedToast(resolved.title));
+      window.dispatchEvent(new CustomEvent('ag:open-chat', { detail: { chatId: threadId } }));
+      if (options?.onOpenChat) {
+        options.onOpenChat(threadId);
+      } else {
+        openThreadInShell(threadId);
+      }
+    } finally {
+      isSubmitting = false;
     }
   };
 
@@ -430,7 +527,7 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
       onKeyDown: (e: Event) => {
         if ((e as KeyboardEvent).key === 'Enter') {
           e.preventDefault();
-          handleOpenChat(peerInput.value);
+          void handleOpenChat(peerInput.value);
         }
       },
     }) as HTMLInputElement;
@@ -442,7 +539,7 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
         type: 'button',
         class: 'ag-pill-btn ag-pill-btn--secondary',
         style: 'border-radius:9999px;',
-        onClick: () => handleAddPeer(peerInput.value),
+        onClick: () => void handleAddPeer(peerInput.value),
       },
       s.addBtn,
     ) as HTMLButtonElement;
@@ -453,7 +550,7 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
         type: 'button',
         class: 'ag-pill-btn ag-pill-btn--primary',
         style: 'width:100%;border-radius:9999px;',
-        onClick: () => handleOpenChat(peerInput.value),
+        onClick: () => void handleOpenChat(peerInput.value),
       },
       icons.chats(16),
       extra.openChatBtn,
@@ -463,7 +560,41 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
       style: 'width:100%;font-size:12px;text-align:center;min-height:16px;',
     });
 
+    const applyResolvedUi = (
+      rawInput: string,
+      resolved: ParsedStealthPeer | 'not_found' | 'burned',
+      fallbackPeer: ParsedStealthPeer,
+    ) => {
+      if (peerInputValue !== rawInput) return;
+      if (resolved === 'burned') {
+        openChatBtn.disabled = true;
+        openChatBtn.style.opacity = '0.45';
+        openChatBtn.style.cursor = 'not-allowed';
+        addBtn.disabled = true;
+        addBtn.style.opacity = '0.55';
+        statusHint.style.color = 'var(--ag-danger)';
+        statusHint.textContent = extra.accountBurned;
+      } else if (resolved === 'not_found') {
+        openChatBtn.disabled = true;
+        openChatBtn.style.opacity = '0.45';
+        openChatBtn.style.cursor = 'not-allowed';
+        addBtn.disabled = true;
+        addBtn.style.opacity = '0.55';
+        statusHint.style.color = 'var(--ag-danger)';
+        statusHint.textContent = extra.userNotFound(fallbackPeer.rawCleaned);
+      } else {
+        openChatBtn.disabled = false;
+        openChatBtn.style.opacity = '1';
+        openChatBtn.style.cursor = 'pointer';
+        addBtn.disabled = false;
+        addBtn.style.opacity = '1';
+        statusHint.style.color = 'var(--ag-accent)';
+        statusHint.textContent = extra.readyToOpenHint(resolved.title);
+      }
+    };
+
     syncPeerActionUi = (raw: string) => {
+      stopLookup();
       const parsed = parseStealthPeer(raw);
       const valid = Boolean(parsed);
       openChatBtn.disabled = !valid;
@@ -472,8 +603,27 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
       addBtn.disabled = !valid;
       addBtn.style.opacity = valid ? '1' : '0.55';
       if (parsed) {
-        statusHint.style.color = 'var(--ag-accent)';
-        statusHint.textContent = extra.readyToOpenHint(parsed.title);
+        if (parsed.matchedLocal) {
+          statusHint.style.color = 'var(--ag-accent)';
+          statusHint.textContent = extra.readyToOpenHint(parsed.title);
+        } else {
+          const cached = resolvedPeerCache.get(parsed.rawCleaned.toLowerCase());
+          if (cached) {
+            applyResolvedUi(raw, cached, parsed);
+          } else {
+            statusHint.style.color = 'var(--ag-text-secondary)';
+            statusHint.textContent = extra.resolvingPeer;
+            lookupDebounceTimer = window.setTimeout(() => {
+              const controller = new AbortController();
+              lookupAbortController = controller;
+              void resolvePeerRemote(parsed, controller.signal)
+                .then((res) => applyResolvedUi(raw, res, parsed))
+                .catch(() => {
+                  // aborted or offline — keep fallback enabled
+                });
+            }, 260);
+          }
+        }
       } else if (raw.trim().length > 0) {
         statusHint.style.color = 'var(--ag-danger)';
         statusHint.textContent = extra.invalidStealthId;
@@ -524,7 +674,7 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
     if (activeTab === 'my') {
       box.append(
-        el('div', { class: 'ag-qr-frame' }, createQrSvg(qrPayload)),
+        createThemedQrCard(qrPayload, { size: 196, showCenterShield: true }),
         el('code', { class: 'ag-ag1-code', style: 'width:100%;text-align:center;' }, publicId),
         el('span', { style: 'font-size:12px;color:var(--ag-text-secondary);' }, s.showCodeHint),
         el(

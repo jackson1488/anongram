@@ -5,7 +5,7 @@ import {
 } from '../../../../core/crypto/identity';
 import { el } from '../../../../core/ui/dom';
 import { icons } from '../../../../core/ui/icons';
-import { createQrSvg } from '../../../qr/qrcode';
+import { createThemedQrCard } from '../../../qr/qrcode';
 import { authStore } from '../../authStore';
 import { AuthRemoteApi } from '../../data/AuthRemoteApi';
 import { authT } from '../../i18n';
@@ -76,13 +76,8 @@ export function createQrLoginScreen(opts: QrLoginScreenOptions): HTMLElement {
   };
 
   const showQrCode = (uri: string) => {
-    const svg = createQrSvg(uri, 2);
-    svg.setAttribute('width', '220');
-    svg.setAttribute('height', '220');
-    svg.style.width = '220px';
-    svg.style.height = '220px';
-    svg.style.color = '#0B0F17';
-    qrCard.replaceChildren(svg);
+    const card = createThemedQrCard(uri, { size: 220, showCenterShield: true });
+    qrCard.replaceChildren(card);
   };
 
   const setStatus = (text: string) => {

@@ -75,6 +75,15 @@
   padding: 2px 2px 6px;
 }
 
+.ag-contacts-section-title {
+  padding: 6px 4px 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ag-text-muted);
+}
+
 .ag-contact-row {
   display: flex;
   align-items: center;

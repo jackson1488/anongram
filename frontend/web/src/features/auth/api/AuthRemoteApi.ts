@@ -30,6 +30,42 @@ export interface HandleCheckResponse {
   reason: string;
 }
 
+export interface AccountDeviceDto {
+  deviceIdHex: string;
+  devicePkHex: string;
+  deviceName?: string;
+  role: 'master' | 'linked' | string;
+  revoked: boolean;
+  addedAt?: number;
+  lastSeenAt?: number;
+  platform?: string;
+  appVersion?: string;
+  acceptSecretChats?: boolean;
+  acceptCalls?: boolean;
+  canSend?: boolean;
+  canDeleteEveryone?: boolean;
+  canManageDevices?: boolean;
+  addedByDeviceId?: string;
+  revokedAt?: number;
+}
+
+export interface RevokedDeviceDto {
+  deviceIdHex: string;
+  deviceName?: string;
+  platform?: string;
+  appVersion?: string;
+  addedAt?: number;
+  revokedAt?: number;
+  addedByDeviceId?: string;
+}
+
+export interface AccountDevicesResponse {
+  publicId: string;
+  sessionAutoTerminateSecs?: number;
+  devices: AccountDeviceDto[];
+  revokedDevices: RevokedDeviceDto[];
+}
+
 export function isNetworkFailure(err: unknown): boolean {
   let cur: unknown = err;
   const seen = new Set<unknown>();
@@ -127,8 +163,11 @@ async function requestJson<T = Record<string, unknown>>(
   }
 }
 
-async function getJson<T = Record<string, unknown>>(path: string): Promise<T> {
-  return requestJson<T>(path, { method: 'GET' });
+async function getJson<T = Record<string, unknown>>(
+  path: string,
+  headers?: Record<string, string>,
+): Promise<T> {
+  return requestJson<T>(path, { method: 'GET', ...(headers ? { headers } : {}) });
 }
 
 async function postJson<T = Record<string, unknown>>(
@@ -387,5 +426,64 @@ export const AuthRemoteApi = {
 
   async rejectDeviceLink(sessionId: string): Promise<Record<string, unknown>> {
     return postJson('/api/v1/device-link/reject', { sessionId });
+  },
+
+  async getAccountDevices(
+    publicId: string,
+    headers?: Record<string, string>,
+  ): Promise<AccountDevicesResponse> {
+    const json = await getJson<Partial<AccountDevicesResponse>>(
+      `/api/v1/account/${encodeURIComponent(publicId)}/devices`,
+      headers,
+    );
+    return {
+      publicId: typeof json.publicId === 'string' ? json.publicId : publicId,
+      sessionAutoTerminateSecs:
+        typeof json.sessionAutoTerminateSecs === 'number'
+          ? json.sessionAutoTerminateSecs
+          : undefined,
+      devices: Array.isArray(json.devices) ? json.devices : [],
+      revokedDevices: Array.isArray(json.revokedDevices) ? json.revokedDevices : [],
+    };
+  },
+
+  async revokeDevice(params: {
+    publicId: string;
+    revokedDeviceIdHex: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+    passportBlobBase64: string;
+  }): Promise<Record<string, unknown>> {
+    return postJson('/api/v1/device/revoke', {
+      publicId: params.publicId,
+      revokedDeviceIdHex: params.revokedDeviceIdHex,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+      passportBlobBase64: params.passportBlobBase64,
+    });
+  },
+
+  async revokeOtherDevices(params: {
+    publicId: string;
+    keepDeviceIdHex: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+    passportBlobBase64: string;
+  }): Promise<{ status?: string; revokedCount?: number; passportVersion?: number }> {
+    return postJson('/api/v1/device/revoke-others', {
+      publicId: params.publicId,
+      keepDeviceIdHex: params.keepDeviceIdHex,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+      passportBlobBase64: params.passportBlobBase64,
+    });
   },
 };
