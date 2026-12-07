@@ -31,7 +31,8 @@ internal data class ViewerMediaEntry(
     val albumUrisInMessage: List<String>,
     val albumVideoFlagsInMessage: List<Boolean>,
     val isVideoCircle: Boolean = false,
-    val colorSeed: Int = 0
+    val colorSeed: Int = 0,
+    val isHd: Boolean = false
 )
 
 private fun isUncompressedImageFile(file: MessageAttachment.File): Boolean {
@@ -136,7 +137,8 @@ internal fun buildViewerEntries(
                                     itemIndexInMessage = 0,
                                     albumPositionInGroup = 0,
                                     albumUrisInMessage = listOf(u),
-                                    albumVideoFlagsInMessage = listOf(att.isVideo)
+                                    albumVideoFlagsInMessage = listOf(att.isVideo),
+                                    isHd = att.isHd
                                 )
                             )
                         }
@@ -153,7 +155,8 @@ internal fun buildViewerEntries(
                                     itemIndexInMessage = idx,
                                     albumPositionInGroup = idx,
                                     albumUrisInMessage = albumUris,
-                                    albumVideoFlagsInMessage = albumFlags
+                                    albumVideoFlagsInMessage = albumFlags,
+                                    isHd = item.isHd
                                 )
                             )
                         }

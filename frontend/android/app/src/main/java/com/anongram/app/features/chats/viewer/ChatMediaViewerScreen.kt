@@ -450,6 +450,7 @@ internal fun ChatMediaFullscreenViewer(
                 senderTitle = peerName,
                 dateSubTitle = dateSubTitle,
                 isVideo = currentEntry.isVideo,
+                isHd = currentEntry.isHd,
                 globalMediaCounterText = globalMediaCounterText,
                 activePageScale = activePageScale,
                 playbackSpeed = playbackSpeed,

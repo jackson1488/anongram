@@ -198,6 +198,12 @@ object StreamedTransferManager {
         val archiveCfg = com.anongram.app.features.chats.archive.ArchiveSettingsStore.state.value
         com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
         val blockedList = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.value.toList()
+        val pinnedByChat = buildMap<String, List<String>> {
+            chatBundles.forEach { b ->
+                val pins = ChatsDbDao.loadPinnedMessageIds(b.meta.chatId)
+                if (pins.isNotEmpty()) put(b.meta.chatId, pins)
+            }
+        }
 
         val bootstrap = TransferBootstrapArchive(
             version = 2,
@@ -215,7 +221,8 @@ object StreamedTransferManager {
             expectedStreamChunks = totalStreamChunks,
             keepChatsArchived = archiveCfg.keepChatsArchived,
             autoArchiveUnknown = archiveCfg.autoArchiveUnknown,
-            blockedPeerIds = blockedList
+            blockedPeerIds = blockedList,
+            pinnedMessagesByChat = pinnedByChat
         )
         return PreparedTransferPlan(bootstrap, chatBundles, mediaFiles)
     }
@@ -473,6 +480,11 @@ object StreamedTransferManager {
             val sanitized = chat.messages.map { it.copy(forwardedFrom = null) }
             if (sanitized.isNotEmpty()) {
                 ChatsDbDao.upsertMessagesBatch(chat.meta.chatId, sanitized)
+            }
+        }
+        bootstrap.pinnedMessagesByChat.forEach { (cid, pins) ->
+            if (pins.isNotEmpty()) {
+                ChatsDbDao.savePinnedMessageIds(cid, pins, notify = false)
             }
         }
         // Мгновенно обновляем список чатов в памяти, чтобы перенесённые чаты появились сразу без перезапуска

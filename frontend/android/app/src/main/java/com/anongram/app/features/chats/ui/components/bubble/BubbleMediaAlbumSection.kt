@@ -197,6 +197,7 @@ internal fun ChatSinglePhotoSection(
                 isVideo = attachment.isVideo,
                 hasSpoiler = attachment.hasSpoiler,
                 coverUriString = attachment.coverUri,
+                isHd = attachment.isHd,
                 snapshotKey = messageId,
                 onPhotoClick = {
                     if (isSelectionMode) onSelect() else onOpenPhotoAt(0)
@@ -254,6 +255,13 @@ internal fun ChatSinglePhotoSection(
                         .padding(8.dp)
                 )
             }
+            if (attachment.isHd && !showSpoiler && attachment.label.isBlank()) {
+                MediaHdCornerBadge(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                )
+            }
             if (showSpoiler) {
                 SpoilerOverlay(modifier = Modifier.fillMaxSize())
             }
@@ -290,6 +298,8 @@ internal fun ChatMediaAlbumGrid(
                 uriString = single.uri,
                 isVideo = single.isVideo,
                 hasSpoiler = single.hasSpoiler,
+                coverUriString = single.coverUri,
+                isHd = single.isHd,
                 showSelectionBadge = isSelectionMode,
                 isPhotoSelected = 0 in selectedPhotoIndices,
                 accent = accent,
@@ -310,6 +320,21 @@ internal fun ChatMediaAlbumGrid(
     val safeAspects = List(count) { idx -> aspects.getOrElse(idx) { 1f } }
     val plan = computeAlbumLayoutPlan(safeAspects, targetWidthDp = 270f)
 
+    val tileRender: @Composable (Int, Modifier) -> Unit = { idx, mod ->
+        ChatAlbumTile(
+            item = items[idx],
+            idx = idx,
+            isSelectionMode = isSelectionMode,
+            isPhotoSelected = idx in selectedPhotoIndices,
+            accent = accent,
+            snapshotKey = cellKey(idx),
+            isIncoming = isIncoming,
+            onPhotoClick = onPhotoClick,
+            onPhotoLongClick = onPhotoLongClick,
+            modifier = mod
+        )
+    }
+
     CompositionLocalProvider(LocalUploadingMessageId provides messageId) {
     Box(
         modifier = Modifier
@@ -323,82 +348,26 @@ internal fun ChatMediaAlbumGrid(
                         .fillMaxWidth()
                         .height(340.dp)
                 ) {
-                    ChatRealPhotoBox(
-                        uriString = items[0].uri,
-                        isVideo = items[0].isVideo,
-                        hasSpoiler = items[0].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 0 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(0),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(0) },
-                        onPhotoLongClick = { onPhotoLongClick(0) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
+                    tileRender(0, Modifier.weight(1f).fillMaxHeight())
                     Box(
                         modifier = Modifier
                             .width(1.5.dp)
                             .fillMaxHeight()
                             .background(dividerColor)
                     )
-                    ChatRealPhotoBox(
-                        uriString = items[1].uri,
-                        isVideo = items[1].isVideo,
-                        hasSpoiler = items[1].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 1 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(1),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(1) },
-                        onPhotoLongClick = { onPhotoLongClick(1) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                    )
+                    tileRender(1, Modifier.weight(1f).fillMaxHeight())
                 }
             }
             is AlbumLayoutPlan.TwoStacked -> {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    ChatRealPhotoBox(
-                        uriString = items[0].uri,
-                        isVideo = items[0].isVideo,
-                        hasSpoiler = items[0].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 0 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(0),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(0) },
-                        onPhotoLongClick = { onPhotoLongClick(0) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(plan.topHeightDp.dp)
-                    )
+                    tileRender(0, Modifier.fillMaxWidth().height(plan.topHeightDp.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(1.5.dp)
                             .background(dividerColor)
                     )
-                    ChatRealPhotoBox(
-                        uriString = items[1].uri,
-                        isVideo = items[1].isVideo,
-                        hasSpoiler = items[1].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 1 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(1),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(1) },
-                        onPhotoLongClick = { onPhotoLongClick(1) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(plan.bottomHeightDp.dp)
-                    )
+                    tileRender(1, Modifier.fillMaxWidth().height(plan.bottomHeightDp.dp))
                 }
             }
             is AlbumLayoutPlan.ThreeLeftTall -> {
@@ -407,21 +376,7 @@ internal fun ChatMediaAlbumGrid(
                         .fillMaxWidth()
                         .height(390.dp)
                 ) {
-                    ChatRealPhotoBox(
-                        uriString = items[0].uri,
-                        isVideo = items[0].isVideo,
-                        hasSpoiler = items[0].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 0 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(0),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(0) },
-                        onPhotoLongClick = { onPhotoLongClick(0) },
-                        modifier = Modifier
-                            .weight(1.12f)
-                            .fillMaxHeight()
-                    )
+                    tileRender(0, Modifier.weight(1.12f).fillMaxHeight())
                     Box(
                         modifier = Modifier
                             .width(1.5.dp)
@@ -442,42 +397,14 @@ internal fun ChatMediaAlbumGrid(
                                         .background(dividerColor)
                                 )
                             }
-                            ChatRealPhotoBox(
-                                uriString = items[idx].uri,
-                                isVideo = items[idx].isVideo,
-                                hasSpoiler = items[idx].hasSpoiler,
-                                showSelectionBadge = isSelectionMode,
-                                isPhotoSelected = idx in selectedPhotoIndices,
-                                accent = accent,
-                                snapshotKey = cellKey(idx),
-                                isIncoming = isIncoming,
-                                onPhotoClick = { onPhotoClick(idx) },
-                                onPhotoLongClick = { onPhotoLongClick(idx) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                            )
+                            tileRender(idx, Modifier.weight(1f).fillMaxWidth())
                         }
                     }
                 }
             }
             is AlbumLayoutPlan.ThreeTopWide -> {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    ChatRealPhotoBox(
-                        uriString = items[0].uri,
-                        isVideo = items[0].isVideo,
-                        hasSpoiler = items[0].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 0 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(0),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(0) },
-                        onPhotoLongClick = { onPhotoLongClick(0) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(plan.topHeightDp.dp)
-                    )
+                    tileRender(0, Modifier.fillMaxWidth().height(plan.topHeightDp.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -499,18 +426,9 @@ internal fun ChatMediaAlbumGrid(
                                 )
                             }
                             val idx = i + 1
-                            ChatRealPhotoBox(
-                                uriString = items[idx].uri,
-                                isVideo = items[idx].isVideo,
-                                hasSpoiler = items[idx].hasSpoiler,
-                                showSelectionBadge = isSelectionMode,
-                                isPhotoSelected = idx in selectedPhotoIndices,
-                                accent = accent,
-                                snapshotKey = cellKey(idx),
-                                isIncoming = isIncoming,
-                                onPhotoClick = { onPhotoClick(idx) },
-                                onPhotoLongClick = { onPhotoLongClick(idx) },
-                                modifier = Modifier
+                            tileRender(
+                                idx,
+                                Modifier
                                     .weight(plan.bottomWeights.getOrElse(i) { 1f })
                                     .fillMaxHeight()
                             )
@@ -524,21 +442,7 @@ internal fun ChatMediaAlbumGrid(
                         .fillMaxWidth()
                         .height(430.dp)
                 ) {
-                    ChatRealPhotoBox(
-                        uriString = items[0].uri,
-                        isVideo = items[0].isVideo,
-                        hasSpoiler = items[0].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 0 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(0),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(0) },
-                        onPhotoLongClick = { onPhotoLongClick(0) },
-                        modifier = Modifier
-                            .weight(1.15f)
-                            .fillMaxHeight()
-                    )
+                    tileRender(0, Modifier.weight(1.15f).fillMaxHeight())
                     Box(
                         modifier = Modifier
                             .width(1.5.dp)
@@ -559,42 +463,14 @@ internal fun ChatMediaAlbumGrid(
                                         .background(dividerColor)
                                 )
                             }
-                            ChatRealPhotoBox(
-                                uriString = items[idx].uri,
-                                isVideo = items[idx].isVideo,
-                                hasSpoiler = items[idx].hasSpoiler,
-                                showSelectionBadge = isSelectionMode,
-                                isPhotoSelected = idx in selectedPhotoIndices,
-                                accent = accent,
-                                snapshotKey = cellKey(idx),
-                                isIncoming = isIncoming,
-                                onPhotoClick = { onPhotoClick(idx) },
-                                onPhotoLongClick = { onPhotoLongClick(idx) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                            )
+                            tileRender(idx, Modifier.weight(1f).fillMaxWidth())
                         }
                     }
                 }
             }
             is AlbumLayoutPlan.FourTopWide -> {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    ChatRealPhotoBox(
-                        uriString = items[0].uri,
-                        isVideo = items[0].isVideo,
-                        hasSpoiler = items[0].hasSpoiler,
-                        showSelectionBadge = isSelectionMode,
-                        isPhotoSelected = 0 in selectedPhotoIndices,
-                        accent = accent,
-                        snapshotKey = cellKey(0),
-                        isIncoming = isIncoming,
-                        onPhotoClick = { onPhotoClick(0) },
-                        onPhotoLongClick = { onPhotoLongClick(0) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(plan.topHeightDp.dp)
-                    )
+                    tileRender(0, Modifier.fillMaxWidth().height(plan.topHeightDp.dp))
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -616,18 +492,9 @@ internal fun ChatMediaAlbumGrid(
                                 )
                             }
                             val idx = i + 1
-                            ChatRealPhotoBox(
-                                uriString = items[idx].uri,
-                                isVideo = items[idx].isVideo,
-                                hasSpoiler = items[idx].hasSpoiler,
-                                showSelectionBadge = isSelectionMode,
-                                isPhotoSelected = idx in selectedPhotoIndices,
-                                accent = accent,
-                                snapshotKey = cellKey(idx),
-                                isIncoming = isIncoming,
-                                onPhotoClick = { onPhotoClick(idx) },
-                                onPhotoLongClick = { onPhotoLongClick(idx) },
-                                modifier = Modifier
+                            tileRender(
+                                idx,
+                                Modifier
                                     .weight(plan.bottomWeights.getOrElse(i) { 1f })
                                     .fillMaxHeight()
                             )
@@ -661,20 +528,9 @@ internal fun ChatMediaAlbumGrid(
                                                 .background(dividerColor)
                                         )
                                     }
-                                    val m = items[currentIdx]
-                                    ChatRealPhotoBox(
-                                        uriString = m.uri,
-                                        isVideo = m.isVideo,
-                                        hasSpoiler = m.hasSpoiler,
-                                        coverUriString = m.coverUri,
-                                        showSelectionBadge = isSelectionMode,
-                                        isPhotoSelected = currentIdx in selectedPhotoIndices,
-                                        accent = accent,
-                                        snapshotKey = cellKey(currentIdx),
-                                        isIncoming = isIncoming,
-                                        onPhotoClick = { onPhotoClick(currentIdx) },
-                                        onPhotoLongClick = { onPhotoLongClick(currentIdx) },
-                                        modifier = Modifier
+                                    tileRender(
+                                        currentIdx,
+                                        Modifier
                                             .weight(row.weights.getOrElse(colIdx) { 1f })
                                             .fillMaxHeight()
                                     )
@@ -700,6 +556,36 @@ internal fun ChatMediaAlbumGrid(
     }
 }
 
+@Composable
+private fun ChatAlbumTile(
+    item: MessageAttachment.AlbumMediaItem,
+    idx: Int,
+    isSelectionMode: Boolean,
+    isPhotoSelected: Boolean,
+    accent: Color,
+    snapshotKey: String,
+    isIncoming: Boolean,
+    onPhotoClick: (Int) -> Unit,
+    onPhotoLongClick: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ChatRealPhotoBox(
+        uriString = item.uri,
+        isVideo = item.isVideo,
+        hasSpoiler = item.hasSpoiler,
+        coverUriString = item.coverUri,
+        isHd = item.isHd,
+        showSelectionBadge = isSelectionMode,
+        isPhotoSelected = isPhotoSelected,
+        accent = accent,
+        snapshotKey = snapshotKey,
+        isIncoming = isIncoming,
+        onPhotoClick = { onPhotoClick(idx) },
+        onPhotoLongClick = { onPhotoLongClick(idx) },
+        modifier = modifier
+    )
+}
+
 /**
  * Ячейка настоящего фото/видео в чате:
  * - При поштучном выборе (isPhotoSelected == true) сама ячейка НЕ светится, горит только кружок с галочкой
@@ -711,6 +597,7 @@ internal fun ChatRealPhotoBox(
     isVideo: Boolean,
     hasSpoiler: Boolean,
     coverUriString: String? = null,
+    isHd: Boolean = false,
     showSelectionBadge: Boolean = false,
     isPhotoSelected: Boolean = false,
     accent: Color = LocalAnonGramScheme.current.accent,
@@ -1252,6 +1139,14 @@ internal fun ChatRealPhotoBox(
             }
         }
 
+        if (isHd && !showSpoiler && !isLocallyDeleted && !isUploading) {
+            MediaHdCornerBadge(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+            )
+        }
+
         if (showSpoiler && !isUploading) {
             SpoilerOverlay(modifier = Modifier.fillMaxSize())
         }
@@ -1278,6 +1173,28 @@ internal fun ChatRealPhotoBox(
                 }
             }
         }
+    }
+}
+
+/**
+ * Компактная плашка «HD» в левом нижнем углу фото и видео (в стиле Telegram).
+ */
+@Composable
+private fun MediaHdCornerBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.56f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "HD",
+            color = Color.White,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.4.sp
+        )
     }
 }
 

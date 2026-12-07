@@ -1,14 +1,22 @@
 package com.anongram.app.features.transfer
 
 import com.anongram.app.features.auth.domain.repository.LinkedDeviceBundle
+import com.anongram.app.features.chats.messages.domain.ChatMessage
+import com.anongram.app.features.chats.messages.domain.MessageAttachment
+import com.anongram.app.features.chats.messages.domain.MessageDirection
+import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.chats.user_profile.data.BlockedUsersStore
 import com.anongram.app.features.drafts.ChatDraftsRepository
 import com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy
+import com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.nio.file.Files
 
 class MultiDeviceSyncExtensionsTest {
 
@@ -122,7 +130,8 @@ class MultiDeviceSyncExtensionsTest {
             birthday = "",
             keepChatsArchived = true,
             autoArchiveUnknown = true,
-            blockedPeerIds = listOf("ee".repeat(32), "ff".repeat(32))
+            blockedPeerIds = listOf("ee".repeat(32), "ff".repeat(32)),
+            pinnedMessagesByChat = mapOf("dm_chat_1" to listOf("m1", "m2"))
         )
 
         val json = TransferArchiveSerializer.serializeBootstrap(archive)
@@ -131,5 +140,88 @@ class MultiDeviceSyncExtensionsTest {
         assertTrue(decoded.keepChatsArchived)
         assertTrue(decoded.autoArchiveUnknown)
         assertEquals(listOf("ee".repeat(32), "ff".repeat(32)), decoded.blockedPeerIds)
+        assertEquals(mapOf("dm_chat_1" to listOf("m1", "m2")), decoded.pinnedMessagesByChat)
+    }
+
+    @Test
+    fun transferArchiveSerializer_preservesHdFlagOnSingleAndAlbumMedia() {
+        val singleHd = ChatMessage(
+            id = "m_hd_photo",
+            direction = MessageDirection.OUTGOING,
+            text = "",
+            epochMs = 1000L,
+            status = MessageStatus.SENT,
+            attachment = MessageAttachment.Photo(
+                label = "",
+                colorSeed = 1,
+                isVideo = true,
+                uri = "vault://f1",
+                isHd = true
+            )
+        )
+        val albumMixed = ChatMessage(
+            id = "m_hd_album",
+            direction = MessageDirection.INCOMING,
+            text = "",
+            epochMs = 2000L,
+            status = MessageStatus.READ,
+            attachment = MessageAttachment.MediaAlbum(
+                items = listOf(
+                    MessageAttachment.AlbumMediaItem(uri = "vault://a1", isVideo = false, isHd = true),
+                    MessageAttachment.AlbumMediaItem(uri = "vault://a2", isVideo = true, isHd = false)
+                )
+            )
+        )
+
+        val dSingle = TransferArchiveSerializer.deserializeMessage(TransferArchiveSerializer.serializeMessage(singleHd))!!
+        val dAlbum = TransferArchiveSerializer.deserializeMessage(TransferArchiveSerializer.serializeMessage(albumMixed))!!
+
+        val attSingle = dSingle.attachment as MessageAttachment.Photo
+        assertTrue(attSingle.isVideo)
+        assertTrue(attSingle.isHd)
+
+        val attAlbum = dAlbum.attachment as MessageAttachment.MediaAlbum
+        assertTrue(attAlbum.items[0].isHd)
+        assertFalse(attAlbum.items[1].isHd)
+    }
+
+    @Test
+    fun chunkedE2eeMediaCodec_streamsToFileAndSupportsRandomSeekBatchDecryption() {
+        val chunkSize = 4096
+        val plain = ByteArray(chunkSize * 4 + 517) { i -> ((i * 31) and 0xFF).toByte() }
+        val key = ByteArray(32) { i -> (i + 1).toByte() }
+        val tmp = Files.createTempFile("ag_chunk_test_", ".enc").toFile()
+        try {
+            val encLen = ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
+                source = ByteArrayInputStream(plain),
+                plainTotalLen = plain.size.toLong(),
+                destFile = tmp,
+                key32 = key,
+                chunkSize = chunkSize
+            )
+            val allCipher = tmp.readBytes()
+            assertEquals(encLen.toInt(), allCipher.size)
+
+            val hdr = ChunkedE2eeMediaCodec.parseHeader(
+                allCipher.copyOfRange(0, ChunkedE2eeMediaCodec.HEADER_BYTES)
+            )!!
+            assertEquals(chunkSize, hdr.chunkSize)
+            assertEquals(plain.size.toLong(), hdr.plainTotalLen)
+            assertEquals(5, hdr.chunkCount)
+
+            // Random seek jump to chunks [3..4] (end of file) in a single contiguous Range slice
+            val r3Start = hdr.cipherRangeForChunk(3).first.toInt()
+            val r4End = hdr.cipherRangeForChunk(4).last.toInt()
+            val batch = allCipher.copyOfRange(r3Start, r4End + 1)
+
+            val len3 = hdr.plainLenForChunk(3) + ChunkedE2eeMediaCodec.GCM_IV_BYTES + ChunkedE2eeMediaCodec.GCM_TAG_BYTES
+            val dec3 = ChunkedE2eeMediaCodec.decryptSingleChunk(batch.copyOfRange(0, len3), key, 3)!!
+            val dec4 = ChunkedE2eeMediaCodec.decryptSingleChunk(batch.copyOfRange(len3, batch.size), key, 4)!!
+
+            assertArrayEquals(plain.copyOfRange(chunkSize * 3, chunkSize * 4), dec3)
+            assertArrayEquals(plain.copyOfRange(chunkSize * 4, plain.size), dec4)
+        } finally {
+            tmp.delete()
+        }
     }
 }

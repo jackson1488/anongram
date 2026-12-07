@@ -99,7 +99,8 @@ private fun launchOptimisticMediaChunk(
             isVideo = m.isVideo,
             uri = m.uri.toString(),
             hasSpoiler = m.hasSpoiler,
-            coverUri = m.coverUri?.toString()
+            coverUri = m.coverUri?.toString(),
+            isHd = m.hd
         )
     } else {
         MessageAttachment.MediaAlbum(
@@ -108,7 +109,8 @@ private fun launchOptimisticMediaChunk(
                     uri = m.uri.toString(),
                     isVideo = m.isVideo,
                     hasSpoiler = m.hasSpoiler,
-                    coverUri = m.coverUri?.toString()
+                    coverUri = m.coverUri?.toString(),
+                    isHd = m.hd
                 )
             },
             hasSpoiler = chunk.any { it.hasSpoiler }
@@ -175,7 +177,8 @@ private fun launchOptimisticMediaChunk(
                 isVideo = m.isVideo,
                 uri = m.uri.toString(),
                 hasSpoiler = m.hasSpoiler,
-                coverUri = m.coverUri?.toString()
+                coverUri = m.coverUri?.toString(),
+                isHd = m.hd
             )
         } else {
             MessageAttachment.MediaAlbum(
@@ -184,7 +187,8 @@ private fun launchOptimisticMediaChunk(
                         uri = m.uri.toString(),
                         isVideo = m.isVideo,
                         hasSpoiler = m.hasSpoiler,
-                        coverUri = m.coverUri?.toString()
+                        coverUri = m.coverUri?.toString(),
+                        isHd = m.hd
                     )
                 },
                 hasSpoiler = results.any { it.hasSpoiler }
@@ -214,7 +218,8 @@ internal fun sendAttachDraftsToChat(
                         isVideo = m.isVideo,
                         uri = m.uri.toString(),
                         hasSpoiler = m.hasSpoiler,
-                        coverUri = m.coverUri?.toString()
+                        coverUri = m.coverUri?.toString(),
+                        isHd = m.hd
                     ),
                     caption = chunkCaption
                 )
@@ -226,7 +231,8 @@ internal fun sendAttachDraftsToChat(
                                 uri = m.uri.toString(),
                                 isVideo = m.isVideo,
                                 hasSpoiler = m.hasSpoiler,
-                                coverUri = m.coverUri?.toString()
+                                coverUri = m.coverUri?.toString(),
+                                isHd = m.hd
                             )
                         },
                         hasSpoiler = chunk.any { it.hasSpoiler }
@@ -246,7 +252,8 @@ internal fun sendAttachDraftsToChat(
                 isVideo = draft.isVideo,
                 uri = draft.uri.toString(),
                 hasSpoiler = draft.hasSpoiler,
-                coverUri = draft.coverUri?.toString()
+                coverUri = draft.coverUri?.toString(),
+                isHd = draft.hd
             ),
             caption = draft.caption
         )
@@ -319,7 +326,9 @@ internal fun mapSingleReplaceDraft(draft: AttachmentDraft): Pair<MessageAttachme
         colorSeed = 1,
         isVideo = draft.isVideo,
         uri = draft.uri.toString(),
-        hasSpoiler = draft.hasSpoiler
+        hasSpoiler = draft.hasSpoiler,
+        coverUri = draft.coverUri?.toString(),
+        isHd = draft.hd
     ) to draft.caption
     is AttachmentDraft.File -> draft.toMessageAttachment() to draft.caption
     is AttachmentDraft.Audio -> draft.toMessageAttachment(colorSeed = 1) to draft.caption

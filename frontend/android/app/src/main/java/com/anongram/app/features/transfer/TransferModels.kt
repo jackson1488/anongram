@@ -51,7 +51,8 @@ data class TransferBootstrapArchive(
     val expectedStreamChunks: Int = 0,
     val keepChatsArchived: Boolean = false,
     val autoArchiveUnknown: Boolean = false,
-    val blockedPeerIds: List<String> = emptyList()
+    val blockedPeerIds: List<String> = emptyList(),
+    val pinnedMessagesByChat: Map<String, List<String>> = emptyMap()
 )
 
 enum class TransferRole {

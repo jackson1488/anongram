@@ -583,7 +583,7 @@ private fun ChatMessageActionAndSettingsOverlays(
                 viewModel.closeActionMenu()
                 onStartForward(listOf(message.id))
             },
-            onPin = { viewModel.pinMessage(message.id) },
+            onPin = { viewModel.togglePinMessage(message.id) },
             onDelete = { viewModel.requestDelete(listOf(message.id)) },
             onDismiss = viewModel::closeActionMenu
         )

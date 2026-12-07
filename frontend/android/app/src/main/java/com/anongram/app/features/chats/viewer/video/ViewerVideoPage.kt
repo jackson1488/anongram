@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -131,6 +132,7 @@ internal fun ViewerVideoPage(
     var mediaPlayer by remember(uriString) { mutableStateOf<MediaPlayer?>(null) }
     var isPrepared by remember(uriString) { mutableStateOf(false) }
     var isPlaying by remember(uriString) { mutableStateOf(false) }
+    var isBuffering by remember(uriString) { mutableStateOf(false) }
     var previewThumb by remember(uriString) { mutableStateOf<ImageBitmap?>(null) }
 
     // Жестовые состояния Telegram
@@ -267,7 +269,14 @@ internal fun ViewerVideoPage(
                 val player = mediaPlayer
                 if (player != null && isPrepared) {
                     val clamped = targetMs.toInt().coerceIn(0, playbackState.durationMs.toInt().coerceAtLeast(0))
-                    runCatching { player.seekTo(clamped) }
+                    isBuffering = true
+                    runCatching {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            player.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST)
+                        } else {
+                            player.seekTo(clamped)
+                        }
+                    }
                     playbackState.currentPositionMs = clamped.toLong()
                 }
             }
@@ -443,12 +452,28 @@ internal fun ViewerVideoPage(
                                             }
                                             playbackState.durationMs = preparedMp.duration.toLong().coerceAtLeast(0L)
                                             isPrepared = true
+                                            isBuffering = false
                                             mediaPlayer = preparedMp
                                             if (isActivePage) {
                                                 preparedMp.start()
                                                 isPlaying = true
                                                 playbackState.isPlaying = true
                                             }
+                                        }
+                                        mp.setOnSeekCompleteListener {
+                                            isBuffering = false
+                                        }
+                                        mp.setOnInfoListener { _, what, _ ->
+                                            when (what) {
+                                                MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
+                                                MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                                                MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
+                                            }
+                                            false
+                                        }
+                                        mp.setOnErrorListener { _, _, _ ->
+                                            isBuffering = false
+                                            false
                                         }
                                         mp.setOnCompletionListener {
                                             if (!isLooping) {
@@ -562,9 +587,28 @@ internal fun ViewerVideoPage(
             }
         }
 
+        // Индикатор буферизации/подгрузки при старте или перемотке потокового видео
+        if (!isPrepared || isBuffering) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.24f),
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+
         // Центральная кнопка Пауза / Плей (только по тапу, без кнопок назад/вперёд)
         AnimatedVisibility(
-            visible = showControls && holdMode == 0 && doubleTapSide == 0,
+            visible = showControls && isPrepared && !isBuffering && holdMode == 0 && doubleTapSide == 0,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)

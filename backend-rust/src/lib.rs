@@ -74,6 +74,18 @@ async fn rate_limit_middleware(
 
     let ip_hash = state.rate_limiter.hash_request_ip(&req);
 
+    // HTTP Range video/audio streaming performs frequent partial requests; isolate its budget
+    // so scrubbing through long videos never exhausts the regular chat/auth rate limit.
+    if path.starts_with("/api/v1/media/") && req.method() == Method::GET {
+        if let Err(err) = state
+            .rate_limiter
+            .check_rate("media_get_ip", &ip_hash, 1800, 60)
+        {
+            return err.into_response();
+        }
+        return next.run(req).await;
+    }
+
     // 1. Global per-IP sliding window: 120 requests / 60s
     if let Err(err) = state.rate_limiter.check_rate("global_ip", &ip_hash, 120, 60) {
         return err.into_response();
@@ -142,10 +154,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/devices/activate-offline-cert",
             post(device_link::activate_offline_cert),
         )
-        // Ephemeral E2EE media relay
+        // Ephemeral E2EE media relay (up to 512 MB encrypted chunked streams)
         .route(
             "/api/v1/media/upload",
-            post(media::upload_media_blob).layer(DefaultBodyLimit::max(72 * 1024 * 1024)),
+            post(media::upload_media_blob).layer(DefaultBodyLimit::max(540 * 1024 * 1024)),
         )
         .route("/api/v1/media/:blobId", get(media::download_media_blob))
         .route("/api/v1/media/:blobId/ack", post(media::ack_media_blob))

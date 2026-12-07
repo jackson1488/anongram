@@ -921,6 +921,54 @@ object AuthRemoteApi {
         signatureHex: String,
         expectedAcks: Int,
         cipherBytes: ByteArray
+    ): Result<String> = uploadEncryptedMediaStream(
+        context = context,
+        publicId = publicId,
+        deviceIdHex = deviceIdHex,
+        nonce = nonce,
+        signatureHex = signatureHex,
+        expectedAcks = expectedAcks,
+        totalLength = cipherBytes.size.toLong()
+    ) { os ->
+        os.write(cipherBytes)
+    }
+
+    suspend fun uploadEncryptedMediaFile(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        signatureHex: String,
+        expectedAcks: Int,
+        cipherFile: java.io.File
+    ): Result<String> = uploadEncryptedMediaStream(
+        context = context,
+        publicId = publicId,
+        deviceIdHex = deviceIdHex,
+        nonce = nonce,
+        signatureHex = signatureHex,
+        expectedAcks = expectedAcks,
+        totalLength = cipherFile.length()
+    ) { os ->
+        java.io.BufferedInputStream(java.io.FileInputStream(cipherFile), 64 * 1024).use { fis ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                os.write(buf, 0, n)
+            }
+        }
+    }
+
+    private suspend fun uploadEncryptedMediaStream(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        signatureHex: String,
+        expectedAcks: Int,
+        totalLength: Long,
+        writeBody: (java.io.OutputStream) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
             return@withContext Result.failure(IOException("dev_simulated_offline"))
@@ -929,8 +977,8 @@ object AuthRemoteApi {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl/api/v1/media/upload").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 60_000
+                connectTimeout = 20_000
+                readTimeout = 300_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/octet-stream")
                 setRequestProperty("Accept", "application/json")
@@ -941,9 +989,9 @@ object AuthRemoteApi {
                 setRequestProperty("X-AnonGram-Expected-Acks", expectedAcks.coerceIn(1, 32).toString())
             }
             try {
-                conn.setFixedLengthStreamingMode(cipherBytes.size)
+                conn.setFixedLengthStreamingMode(totalLength)
                 conn.outputStream.use { os ->
-                    os.write(cipherBytes)
+                    writeBody(os)
                     os.flush()
                 }
                 val code = conn.responseCode
@@ -954,6 +1002,46 @@ object AuthRemoteApi {
                 JSONObject(raw).optString("blobId", "").ifBlank {
                     throw IllegalStateException("missing_blob_id")
                 }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun downloadEncryptedMediaToFile(
+        context: Context,
+        blobId: String,
+        destFile: java.io.File
+    ): Result<java.io.File> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/${urlEncode(blobId)}").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 20_000
+                readTimeout = 180_000
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    val raw = readStream(conn.errorStream)
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                destFile.parentFile?.mkdirs()
+                conn.inputStream.use { input ->
+                    java.io.BufferedOutputStream(java.io.FileOutputStream(destFile), 64 * 1024).use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                        }
+                        output.flush()
+                    }
+                }
+                destFile
             } finally {
                 conn.disconnect()
             }

@@ -100,6 +100,7 @@ internal fun ViewerTopBar(
     senderTitle: String,
     dateSubTitle: String,
     isVideo: Boolean,
+    isHd: Boolean = false,
     globalMediaCounterText: String?,
     activePageScale: Float,
     playbackSpeed: Float,
@@ -164,13 +165,31 @@ internal fun ViewerTopBar(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = dateSubTitle,
-                        color = scheme.textSecondary,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = dateSubTitle,
+                            color = scheme.textSecondary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isHd) {
+                            Text(
+                                text = "HD",
+                                color = scheme.accent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.4.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(scheme.accent.copy(alpha = 0.14f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
 
                 // Кнопка «Кисточка» (редактирование фото, перед кнопкой «Переслать»)

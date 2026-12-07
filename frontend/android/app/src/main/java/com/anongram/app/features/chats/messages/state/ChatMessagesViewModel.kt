@@ -76,7 +76,10 @@ class ChatMessagesViewModel(
             val initialReply = if (richDraft?.replyToMessageId != null) {
                 loaded.firstOrNull { it.id == richDraft.replyToMessageId }?.resolveSubItem(richDraft.replyToSubIndex)
             } else null
-            val initialPinned = if (sessionId == "2" && loaded.size > 2) listOf(loaded[1].id, loaded[2].id) else emptyList<String>()
+            val persistedPinned = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadPinnedMessageIds(sessionId)
+            val loadedIds = loaded.mapTo(HashSet()) { it.id }
+            val hasMoreOlder = _uiState.value.hasMoreOlder
+            val initialPinned = persistedPinned.filter { it in loadedIds || hasMoreOlder }
             val initialFirstUnreadId = if (isScreenActive) loaded.firstOrNull { message -> message.isUnread }?.id else null
             _uiState.update {
                 it.copy(
@@ -87,7 +90,8 @@ class ChatMessagesViewModel(
                     voiceReviewDraft = initialVoice,
                     firstUnreadId = initialFirstUnreadId,
                     pinnedIds = initialPinned,
-                    pinnedId = initialPinned.lastOrNull()
+                    pinnedId = initialPinned.lastOrNull(),
+                    pinnedIndex = (initialPinned.size - 1).coerceAtLeast(0)
                 )
             }
             if (isScreenActive) {
@@ -120,6 +124,7 @@ class ChatMessagesViewModel(
                     com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(updatedSessionId, sessionId)
                 ) {
                     val refreshed = repository.loadMessages(sessionId)
+                    val refreshedPinned = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadPinnedMessageIds(sessionId)
                     if (isScreenActive && refreshed.any { it.isUnread }) {
                         repository.markAllRead(sessionId)
                         chatsRepository.markAsRead(listOf(sessionId))
@@ -128,6 +133,19 @@ class ChatMessagesViewModel(
                     val hasNewIncoming = lastIn != null && lastIn.id != lastAckedIncomingId
                     _uiState.update { s ->
                         var next = if (s.messages != refreshed) s.copy(messages = refreshed) else s
+                        if (refreshedPinned != next.pinnedIds) {
+                            val nextIdx = next.pinnedIndex.coerceIn(0, (refreshedPinned.size - 1).coerceAtLeast(0))
+                            next = next.copy(
+                                pinnedIds = refreshedPinned,
+                                pinnedId = if (next.pinnedId != null && next.pinnedId in refreshedPinned) {
+                                    next.pinnedId
+                                } else {
+                                    refreshedPinned.getOrNull(nextIdx) ?: refreshedPinned.lastOrNull()
+                                },
+                                pinnedIndex = nextIdx,
+                                isPinnedMessagesScreenOpen = next.isPinnedMessagesScreenOpen && refreshedPinned.isNotEmpty()
+                            )
+                        }
                         if (hasNewIncoming) {
                             next = next.copy(isPeerTyping = false, peerActivity = null)
                         }
@@ -932,9 +950,11 @@ class ChatMessagesViewModel(
             _uiState.update { it.copy(actionMenuFor = null) }
             return
         }
+        var nextPinned = emptyList<String>()
         _uiState.update { s ->
             val pinned = s.pinnedIds.toMutableList()
             if (!pinned.contains(messageId)) pinned.add(messageId)
+            nextPinned = pinned
             s.copy(
                 pinnedIds = pinned,
                 pinnedId = messageId,
@@ -942,11 +962,14 @@ class ChatMessagesViewModel(
                 actionMenuFor = null
             )
         }
+        persistAndSyncPinned(nextPinned)
     }
 
     fun unpinMessage(messageId: String) {
+        var nextPinned = emptyList<String>()
         _uiState.update { state ->
             val pinned = state.pinnedIds.filter { it != messageId }
+            nextPinned = pinned
             val nextIndex = state.pinnedIndex.coerceAtMost((pinned.size - 1).coerceAtLeast(0))
             state.copy(
                 pinnedIds = pinned,
@@ -954,10 +977,24 @@ class ChatMessagesViewModel(
                 pinnedIndex = nextIndex
             )
         }
+        persistAndSyncPinned(nextPinned)
     }
 
     fun unpinAllMessages() {
         _uiState.update { it.copy(pinnedIds = emptyList(), pinnedId = null, pinnedIndex = 0, isPinnedMessagesScreenOpen = false) }
+        persistAndSyncPinned(emptyList())
+    }
+
+    private fun persistAndSyncPinned(pinnedIds: List<String>) {
+        com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(
+            sessionId,
+            pinnedIds,
+            notify = false
+        )
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatPinSync(
+            chatId = sessionId,
+            pinnedIds = pinnedIds
+        )
     }
 
     fun cycleNextPinnedMessage(): String? {
@@ -1460,13 +1497,22 @@ class ChatMessagesViewModel(
                 }
             }
 
+            var remainingPinned: List<String>? = null
             _uiState.update { state ->
+                val filteredPinned = state.pinnedIds.filterNot { it in fullDeleteIds }
+                if (filteredPinned != state.pinnedIds) remainingPinned = filteredPinned
+                val nextIdx = state.pinnedIndex.coerceAtMost((filteredPinned.size - 1).coerceAtLeast(0))
                 state.copy(
                     messages = updatedMessages,
                     deleteDialogFor = null,
                     selection = emptySet(),
-                    pinnedId = state.pinnedId?.takeUnless { it in fullDeleteIds }
+                    pinnedIds = filteredPinned,
+                    pinnedId = state.pinnedId?.takeUnless { it in fullDeleteIds } ?: filteredPinned.getOrNull(nextIdx),
+                    pinnedIndex = nextIdx
                 )
+            }
+            remainingPinned?.let {
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
             }
         }
     }
@@ -1481,13 +1527,22 @@ class ChatMessagesViewModel(
             idSet.forEach { messageId ->
                 repository.deleteMessage(sessionId, messageId, forEveryone)
             }
+            var remainingPinned: List<String>? = null
             _uiState.update { state ->
+                val filteredPinned = state.pinnedIds.filterNot { it in idSet }
+                if (filteredPinned != state.pinnedIds) remainingPinned = filteredPinned
+                val nextIdx = state.pinnedIndex.coerceAtMost((filteredPinned.size - 1).coerceAtLeast(0))
                 state.copy(
                     messages = state.messages.filterNot { it.id in idSet },
                     deleteDialogFor = null,
                     selection = state.selection - idSet,
-                    pinnedId = state.pinnedId?.takeUnless { it in idSet }
+                    pinnedIds = filteredPinned,
+                    pinnedId = state.pinnedId?.takeUnless { it in idSet } ?: filteredPinned.getOrNull(nextIdx),
+                    pinnedIndex = nextIdx
                 )
+            }
+            remainingPinned?.let {
+                com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
             }
         }
     }
@@ -1498,7 +1553,7 @@ class ChatMessagesViewModel(
         viewModelScope.launch {
             repository.clearHistory(sessionId, forEveryone)
             _uiState.update {
-                it.copy(messages = emptyList(), pinnedId = null, firstUnreadId = null, unreadBadge = 0)
+                it.copy(messages = emptyList(), pinnedIds = emptyList(), pinnedId = null, pinnedIndex = 0, firstUnreadId = null, unreadBadge = 0)
             }
         }
     }
@@ -1518,7 +1573,7 @@ class ChatMessagesViewModel(
                 repository.clearHistory(sessionId, forEveryone)
             }
             _uiState.update {
-                it.copy(messages = emptyList(), pinnedId = null, firstUnreadId = null, unreadBadge = 0)
+                it.copy(messages = emptyList(), pinnedIds = emptyList(), pinnedId = null, pinnedIndex = 0, firstUnreadId = null, unreadBadge = 0)
             }
         }
     }

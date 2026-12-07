@@ -201,18 +201,19 @@ object RelayMediaTransferManager {
 
     fun generateMicroThumbB64(
         context: Context,
-        plainBytes: ByteArray,
+        plainBytes: ByteArray? = null,
         isVideo: Boolean,
         vaultUri: String? = null
     ): String {
         return runCatching {
+            val fileId = vaultUri?.let { MediaVaultManager.extractFileId(it) }
             val srcBmp: Bitmap? = if (isVideo) {
                 val mmr = MediaMetadataRetriever()
                 try {
                     val ds = vaultUri?.let { MediaVaultManager.openMediaDataSource(it) }
                     if (ds != null) {
                         mmr.setDataSource(ds)
-                    } else {
+                    } else if (plainBytes != null) {
                         val tmp = File.createTempFile("ag_vthumb_", ".mp4", context.cacheDir)
                         try {
                             tmp.writeBytes(plainBytes.copyOf(minOf(plainBytes.size, 2 * 1024 * 1024)))
@@ -220,6 +221,8 @@ object RelayMediaTransferManager {
                         } finally {
                             tmp.delete()
                         }
+                    } else {
+                        null
                     }
                     mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: mmr.frameAtTime
@@ -228,8 +231,20 @@ object RelayMediaTransferManager {
                 }
             } else {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size, opts)
-                    ?: BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size)
+                when {
+                    plainBytes != null -> {
+                        BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size, opts)
+                            ?: BitmapFactory.decodeByteArray(plainBytes, 0, plainBytes.size)
+                    }
+                    fileId != null -> {
+                        MediaVaultManager.openDecryptedStream(fileId)?.use { stream ->
+                            BitmapFactory.decodeStream(stream, null, opts)
+                        } ?: MediaVaultManager.openDecryptedStream(fileId)?.use { stream ->
+                            BitmapFactory.decodeStream(stream)
+                        }
+                    }
+                    else -> null
+                }
             }
             if (srcBmp == null) return ""
             val w = srcBmp.width.coerceAtLeast(1)
@@ -245,6 +260,76 @@ object RelayMediaTransferManager {
             srcBmp.recycle()
             Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
         }.getOrDefault("")
+    }
+
+    /**
+     * Потоково шифрует файл из `MediaVaultManager` в `AGST`-файл на диске (чанками по 256 КБ)
+     * и загружает на ретранслятор, не держа весь медиафайл в RAM.
+     */
+    suspend fun uploadEncryptedVaultBlob(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        ed25519Seed: ByteArray,
+        fileId: String,
+        plainTotalLen: Long,
+        categoryFolder: String,
+        mimeType: String,
+        durationMs: Long,
+        expectedAcks: Int,
+        thumbB64: String = ""
+    ): EphemeralMediaDescriptor? {
+        if (plainTotalLen <= 0L || ed25519Seed.size != 32) return null
+        val keyBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+        val tmpEnc = File.createTempFile("ag_up_", ".enc", context.cacheDir)
+        return try {
+            val sealedLen = MediaVaultManager.openDecryptedStream(fileId)?.use { input ->
+                ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
+                    source = input,
+                    plainTotalLen = plainTotalLen,
+                    destFile = tmpEnc,
+                    key32 = keyBytes
+                )
+            } ?: return null
+
+            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload").getOrNull() ?: return null
+            val acks = expectedAcks.coerceIn(1, 32)
+            val authMsg = KeyGenerator.buildAuthSigningMessage(
+                action = "media_upload",
+                publicId = publicId,
+                nonce = nonce,
+                extra = "${sealedLen}:$acks"
+            )
+            val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(ed25519Seed, authMsg))
+            val blobId = AuthRemoteApi.uploadEncryptedMediaFile(
+                context = context,
+                publicId = publicId,
+                deviceIdHex = deviceIdHex,
+                nonce = nonce,
+                signatureHex = sigHex,
+                expectedAcks = acks,
+                cipherFile = tmpEnc
+            ).getOrNull() ?: return null
+
+            val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == categoryFolder }
+                ?: MediaVaultCategory.FILES
+            NetworkTrafficTracker.recordSent(context, TrafficCategory.fromVaultCategory(cat), sealedLen)
+
+            EphemeralMediaDescriptor(
+                fileId = fileId,
+                blobId = blobId,
+                mediaKeyB64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
+                categoryFolder = categoryFolder,
+                mimeType = mimeType,
+                durationMs = durationMs,
+                sizeBytes = plainTotalLen,
+                thumbB64 = thumbB64
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { tmpEnc.delete() }
+        }
     }
 
     suspend fun uploadEncryptedBlob(
@@ -311,30 +396,35 @@ object RelayMediaTransferManager {
         }
         if (activeDownloads.putIfAbsent(descriptor.fileId, true) != null) return false
         PendingMediaDownloadStore.setDownloading(descriptor.fileId, true, 0L, descriptor.sizeBytes)
+        val tmpPlain = File.createTempFile("ag_dl_plain_", ".tmp", context.cacheDir)
+        val tmpEnc = File.createTempFile("ag_dl_enc_", ".tmp", context.cacheDir)
         return try {
             val keyBytes = Base64.decode(descriptor.mediaKeyB64, Base64.NO_WRAP)
             val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == descriptor.categoryFolder }
                 ?: MediaVaultCategory.FILES
             val trafficCat = TrafficCategory.fromVaultCategory(cat)
 
-            val plain: ByteArray? = downloadChunkedWithProgress(context, descriptor, keyBytes, trafficCat)
-                ?: run {
-                    val sealed = AuthRemoteApi.downloadEncryptedMedia(context, descriptor.blobId).getOrNull()
-                        ?: return false
-                    NetworkTrafficTracker.recordReceived(context, trafficCat, sealed.size.toLong())
-                    ChunkedE2eeMediaCodec.decryptAny(sealed, keyBytes)
-                }
-            if (plain == null) return false
+            val okChunked = downloadChunkedToFileWithProgress(context, descriptor, keyBytes, trafficCat, tmpPlain)
+            if (!okChunked) {
+                val encFile = AuthRemoteApi.downloadEncryptedMediaToFile(context, descriptor.blobId, tmpEnc)
+                    .getOrNull() ?: return false
+                NetworkTrafficTracker.recordReceived(context, trafficCat, encFile.length())
+                val sealed = encFile.readBytes()
+                val plain = ChunkedE2eeMediaCodec.decryptAny(sealed, keyBytes) ?: return false
+                tmpPlain.writeBytes(plain)
+            }
 
-            val storedUri = MediaVaultManager.encryptAndStore(
-                context = context,
-                chatId = descriptor.chatId.ifBlank { "0" },
-                category = cat,
-                source = ByteArrayInputStream(plain),
-                mimeType = descriptor.mimeType,
-                durationMs = descriptor.durationMs,
-                fileId = descriptor.fileId
-            )
+            val storedUri = java.io.BufferedInputStream(java.io.FileInputStream(tmpPlain), 64 * 1024).use { fis ->
+                MediaVaultManager.encryptAndStore(
+                    context = context,
+                    chatId = descriptor.chatId.ifBlank { "0" },
+                    category = cat,
+                    source = fis,
+                    mimeType = descriptor.mimeType,
+                    durationMs = descriptor.durationMs,
+                    fileId = descriptor.fileId
+                )
+            }
             if (storedUri == null) return false
             PendingMediaDownloadStore.remove(descriptor.fileId)
 
@@ -343,7 +433,7 @@ object RelayMediaTransferManager {
                 val meta = ChatsDbDao.loadAllChatMeta()[descriptor.chatId]
                 val isGroup = meta?.chatType?.startsWith("group") == true
                 if (AutoDownloadPreferences.shouldSaveToGallery(context, isGroup)) {
-                    saveBytesToSystemGallery(context, plain, cat == MediaVaultCategory.VIDEO, descriptor.fileId)
+                    saveFileToSystemGallery(context, tmpPlain, cat == MediaVaultCategory.VIDEO, descriptor.fileId)
                 }
             }
 
@@ -358,47 +448,68 @@ object RelayMediaTransferManager {
             }
             true
         } finally {
+            runCatching { tmpPlain.delete() }
+            runCatching { tmpEnc.delete() }
             PendingMediaDownloadStore.setDownloading(descriptor.fileId, false)
             activeDownloads.remove(descriptor.fileId)
         }
     }
 
-    private suspend fun downloadChunkedWithProgress(
+    private suspend fun downloadChunkedToFileWithProgress(
         context: Context,
         descriptor: EphemeralMediaDescriptor,
         key32: ByteArray,
-        trafficCat: TrafficCategory
-    ): ByteArray? {
+        trafficCat: TrafficCategory,
+        destFile: File
+    ): Boolean {
         val hdrBytes = AuthRemoteApi.downloadEncryptedMediaRange(
             context,
             descriptor.blobId,
             0L,
             (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong()
-        ).getOrNull() ?: return null
-        val hdr = ChunkedE2eeMediaCodec.parseHeader(hdrBytes) ?: return null
+        ).getOrNull() ?: return false
+        val hdr = ChunkedE2eeMediaCodec.parseHeader(hdrBytes) ?: return false
         NetworkTrafficTracker.recordReceived(context, trafficCat, hdrBytes.size.toLong())
-        val out = ByteArrayOutputStream(hdr.plainTotalLen.toInt().coerceAtLeast(0))
+
+        val batchSize = 6
         var done = 0L
-        for (i in 0 until hdr.chunkCount) {
-            val range = hdr.cipherRangeForChunk(i)
-            val encChunk = AuthRemoteApi.downloadEncryptedMediaRange(
-                context,
-                descriptor.blobId,
-                range.first,
-                range.last
-            ).getOrNull() ?: return null
-            NetworkTrafficTracker.recordReceived(context, trafficCat, encChunk.size.toLong())
-            val plainChunk = ChunkedE2eeMediaCodec.decryptSingleChunk(encChunk, key32, i) ?: return null
-            out.write(plainChunk)
-            done += plainChunk.size
-            PendingMediaDownloadStore.setDownloading(descriptor.fileId, true, done, hdr.plainTotalLen)
+        java.io.BufferedOutputStream(java.io.FileOutputStream(destFile), 64 * 1024).use { bos ->
+            var idx = 0
+            while (idx < hdr.chunkCount) {
+                val batchEnd = minOf(hdr.chunkCount - 1, idx + batchSize - 1)
+                val rangeStart = hdr.cipherRangeForChunk(idx).first
+                val rangeEnd = hdr.cipherRangeForChunk(batchEnd).last
+                val encBatch = AuthRemoteApi.downloadEncryptedMediaRange(
+                    context,
+                    descriptor.blobId,
+                    rangeStart,
+                    rangeEnd
+                ).getOrNull() ?: return false
+                NetworkTrafficTracker.recordReceived(context, trafficCat, encBatch.size.toLong())
+
+                var cursor = 0
+                for (cIdx in idx..batchEnd) {
+                    val expectedCipherLen = hdr.plainLenForChunk(cIdx) +
+                        ChunkedE2eeMediaCodec.GCM_IV_BYTES +
+                        ChunkedE2eeMediaCodec.GCM_TAG_BYTES
+                    if (cursor + expectedCipherLen > encBatch.size) return false
+                    val slice = encBatch.copyOfRange(cursor, cursor + expectedCipherLen)
+                    cursor += expectedCipherLen
+                    val plainChunk = ChunkedE2eeMediaCodec.decryptSingleChunk(slice, key32, cIdx) ?: return false
+                    bos.write(plainChunk)
+                    done += plainChunk.size
+                }
+                PendingMediaDownloadStore.setDownloading(descriptor.fileId, true, done, hdr.plainTotalLen)
+                idx = batchEnd + 1
+            }
+            bos.flush()
         }
-        return out.toByteArray()
+        return true
     }
 
-    private fun saveBytesToSystemGallery(
+    private fun saveFileToSystemGallery(
         context: Context,
-        bytes: ByteArray,
+        plainFile: File,
         isVideo: Boolean,
         fileId: String
     ) {
@@ -421,7 +532,16 @@ object RelayMediaTransferManager {
                 }
             }
             val uri = context.contentResolver.insert(collection, values) ?: return
-            context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                java.io.BufferedInputStream(java.io.FileInputStream(plainFile), 64 * 1024).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
         }
     }
 

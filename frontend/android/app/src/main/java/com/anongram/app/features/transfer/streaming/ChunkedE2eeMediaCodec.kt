@@ -1,6 +1,10 @@
 package com.anongram.app.features.transfer.streaming
 
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -94,6 +98,59 @@ object ChunkedE2eeMediaCodec {
             chunkIdx++
         }
         return out.toByteArray()
+    }
+
+    /**
+     * Потоково шифрует входной поток чанками `chunkSize` (по умолчанию 256 КБ) прямо в [destFile] на диске,
+     * не загружая весь файл в RAM. Возвращает итоговый размер зашифрованного файла.
+     */
+    fun encryptStreamChunkedToFile(
+        source: InputStream,
+        plainTotalLen: Long,
+        destFile: File,
+        key32: ByteArray,
+        chunkSize: Int = DEFAULT_CHUNK_SIZE
+    ): Long {
+        val keySpec = SecretKeySpec(key32, "AES")
+        val header = ByteBuffer.allocate(HEADER_BYTES)
+            .put(MAGIC)
+            .putInt(chunkSize)
+            .putLong(plainTotalLen)
+            .array()
+
+        val buf = ByteArray(chunkSize)
+        val aadBuf = ByteBuffer.allocate(4)
+        var totalWritten = 0L
+        var chunkIdx = 0
+
+        BufferedOutputStream(FileOutputStream(destFile), 64 * 1024).use { bos ->
+            bos.write(header)
+            totalWritten += header.size
+
+            while (true) {
+                var filled = 0
+                while (filled < chunkSize) {
+                    val n = source.read(buf, filled, chunkSize - filled)
+                    if (n <= 0) break
+                    filled += n
+                }
+                if (filled <= 0) break
+
+                val iv = ByteArray(GCM_IV_BYTES).also { random.nextBytes(it) }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, keySpec, GCMParameterSpec(GCM_TAG_BITS, iv))
+                aadBuf.clear()
+                aadBuf.putInt(chunkIdx)
+                cipher.updateAAD(aadBuf.array())
+                val ct = cipher.doFinal(buf, 0, filled)
+                bos.write(iv)
+                bos.write(ct)
+                totalWritten += iv.size + ct.size
+                chunkIdx++
+            }
+            bos.flush()
+        }
+        return totalWritten
     }
 
     fun decryptSingleChunk(

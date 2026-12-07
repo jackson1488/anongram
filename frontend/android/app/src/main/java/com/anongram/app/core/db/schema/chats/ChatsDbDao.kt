@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.SecureWipeEngine
+import com.anongram.app.core.db.schema.core.SecureKvDao
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.LinkPreview
@@ -54,6 +55,39 @@ object ChatsDbDao {
 
     fun notifyChatMetaUpdated() {
         _chatMetaUpdatesFlow.tryEmit(Unit)
+    }
+
+    private fun pinnedMsgsKvKey(chatId: String): String = "chat_pinned_msgs_${chatId.trim()}"
+
+    fun loadPinnedMessageIds(chatId: String): List<String> {
+        val clean = chatId.trim()
+        if (clean.isEmpty() || !AnonGramEncryptedDb.isUnlocked()) return emptyList()
+        val raw = SecureKvDao.get(pinnedMsgsKvKey(clean)) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val mid = arr.optString(i, "").trim()
+                    if (mid.isNotEmpty() && mid !in this) add(mid)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun savePinnedMessageIds(chatId: String, ids: List<String>, notify: Boolean = true) {
+        val clean = chatId.trim()
+        if (clean.isEmpty() || !AnonGramEncryptedDb.isUnlocked()) return
+        val deduped = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        SecureKvDao.put(pinnedMsgsKvKey(clean), JSONArray(deduped).toString())
+        if (notify) {
+            _chatUpdatesFlow.tryEmit(clean)
+        }
+    }
+
+    fun clearPinnedMessageIds(chatId: String) {
+        val clean = chatId.trim()
+        if (clean.isEmpty() || !AnonGramEncryptedDb.isUnlocked()) return
+        SecureKvDao.put(pinnedMsgsKvKey(clean), "[]")
     }
 
     fun hasMessages(chatId: String): Boolean {
@@ -278,6 +312,10 @@ object ChatsDbDao {
 
             shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
             chatId?.let { cid ->
+                val curPinned = loadPinnedMessageIds(cid)
+                if (messageId in curPinned) {
+                    savePinnedMessageIds(cid, curPinned.filterNot { it == messageId }, notify = false)
+                }
                 recomputeChatLastMessageMeta(db, cid)
                 _chatUpdatesFlow.tryEmit(cid)
             }
@@ -306,6 +344,7 @@ object ChatsDbDao {
 
             db.delete("messages", "chat_id = ?", arrayOf(chatId))
             db.delete("messages_fts", "chat_id = ?", arrayOf(chatId))
+            clearPinnedMessageIds(chatId)
 
             shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
             recomputeChatLastMessageMeta(db, chatId)
@@ -717,6 +756,7 @@ object ChatsDbDao {
             att.uri?.let { put("uri", it) }
             put("hasSpoiler", att.hasSpoiler)
             att.coverUri?.let { put("coverUri", it) }
+            if (att.isHd) put("isHd", true)
         }
         is MessageAttachment.MediaAlbum -> JSONObject().apply {
             put("type", "album")
@@ -728,6 +768,7 @@ object ChatsDbDao {
                         put("isVideo", item.isVideo)
                         put("hasSpoiler", item.hasSpoiler)
                         item.coverUri?.let { put("coverUri", it) }
+                        if (item.isHd) put("isHd", true)
                     })
                 }
             })
@@ -845,7 +886,8 @@ object ChatsDbDao {
             isVideo = o.optBoolean("isVideo", false),
             uri = o.optString("uri", "").ifEmpty { null },
             hasSpoiler = o.optBoolean("hasSpoiler", false),
-            coverUri = o.optString("coverUri", "").ifEmpty { null }
+            coverUri = o.optString("coverUri", "").ifEmpty { null },
+            isHd = o.optBoolean("isHd", false)
         )
         "album" -> {
             val arr = o.optJSONArray("items") ?: JSONArray()
@@ -855,7 +897,8 @@ object ChatsDbDao {
                     uri = item.optString("uri"),
                     isVideo = item.optBoolean("isVideo", false),
                     hasSpoiler = item.optBoolean("hasSpoiler", false),
-                    coverUri = item.optString("coverUri", "").ifEmpty { null }
+                    coverUri = item.optString("coverUri", "").ifEmpty { null },
+                    isHd = item.optBoolean("isHd", false)
                 )
             }
             MessageAttachment.MediaAlbum(items = items, hasSpoiler = o.optBoolean("hasSpoiler", false))

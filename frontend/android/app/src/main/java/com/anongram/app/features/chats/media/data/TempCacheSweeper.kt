@@ -17,6 +17,7 @@ object TempCacheSweeper {
 
     const val DEFAULT_SHARE_TTL_MS = 20 * 60_000L
     const val DEFAULT_TEMP_TTL_MS = 30 * 60_000L
+    const val DEFAULT_STREAM_CACHE_TTL_MS = 6 * 60 * 60_000L
 
     private val tempPrefixes = listOf(
         "edited_",
@@ -62,6 +63,14 @@ object TempCacheSweeper {
     ): Int {
         if (!cacheDir.exists() || !cacheDir.isDirectory) return 0
         var removed = sweepShareCache(cacheDir, nowMs, maxShareAgeMs)
+        val streamDir = File(cacheDir, "stream_cache")
+        if (streamDir.exists() && streamDir.isDirectory) {
+            streamDir.listFiles()?.forEach { child ->
+                if (child.isFile && (nowMs - child.lastModified()) >= DEFAULT_STREAM_CACHE_TTL_MS) {
+                    if (child.delete()) removed += 1
+                }
+            }
+        }
         cacheDir.listFiles()?.forEach { file ->
             if (!file.isFile) return@forEach
             val name = file.name

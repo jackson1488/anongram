@@ -2225,35 +2225,30 @@ object MultiDeviceChatSyncManager {
             val expectedAcks = (siblingTargets.size + peerTargets.size).coerceAtLeast(1)
             val edSeedForMedia = loadMyEd25519Seed(ctx)
             for (ref in collectMediaRefs(sanitizedMsg.attachment)) {
-                val info = MediaVaultManager.getIndexedMetadata(ref.fileId)
-                val maxAllowedBytes = 64L * 1024L * 1024L
-                if (info != null && info.sizeBytes > maxAllowedBytes) continue
-                val bytes = MediaVaultManager.decryptToBytes(
-                    fileId = ref.fileId,
-                    cacheInRam = false,
-                    maxBytes = maxAllowedBytes.toInt()
-                ) ?: continue
-                val cat = info?.category ?: ref.category
+                val info = MediaVaultManager.getIndexedMetadata(ref.fileId) ?: continue
+                val maxAllowedBytes = 512L * 1024L * 1024L
+                if (info.sizeBytes <= 0L || info.sizeBytes > maxAllowedBytes) continue
+                val cat = info.category
                 val catFolder = cat.folderName
-                val mime = info?.mimeType ?: ref.defaultMime
-                val dur = info?.durationMs ?: 0L
+                val mime = info.mimeType.ifBlank { ref.defaultMime }
+                val dur = info.durationMs
                 val thumbB64 = if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.VIDEO) {
                     RelayMediaTransferManager.generateMicroThumbB64(
                         context = ctx,
-                        plainBytes = bytes,
+                        plainBytes = null,
                         isVideo = cat == MediaVaultCategory.VIDEO,
                         vaultUri = MediaVaultManager.buildVaultUri(ref.fileId)
                     )
                 } else ""
 
                 val uploaded = if (edSeedForMedia != null) {
-                    RelayMediaTransferManager.uploadEncryptedBlob(
+                    RelayMediaTransferManager.uploadEncryptedVaultBlob(
                         context = ctx,
                         publicId = creds.publicId,
                         deviceIdHex = creds.deviceId,
                         ed25519Seed = edSeedForMedia,
-                        plainBytes = bytes,
                         fileId = ref.fileId,
+                        plainTotalLen = info.sizeBytes,
                         categoryFolder = catFolder,
                         mimeType = mime,
                         durationMs = dur,
@@ -2275,9 +2270,14 @@ object MultiDeviceChatSyncManager {
                             if (uploaded.thumbB64.isNotBlank()) put("thumbB64", uploaded.thumbB64)
                         }
                     )
-                } else if (bytes.size <= MAX_INLINE_MEDIA_BYTES &&
-                    totalInlineBytes + bytes.size <= MAX_TOTAL_MEDIA_BYTES
+                } else if (info.sizeBytes <= MAX_INLINE_MEDIA_BYTES &&
+                    totalInlineBytes + info.sizeBytes <= MAX_TOTAL_MEDIA_BYTES
                 ) {
+                    val bytes = MediaVaultManager.decryptToBytes(
+                        fileId = ref.fileId,
+                        cacheInRam = false,
+                        maxBytes = MAX_INLINE_MEDIA_BYTES
+                    ) ?: continue
                     totalInlineBytes += bytes.size
                     mediaBlobs.put(
                         JSONObject().apply {
@@ -2481,6 +2481,37 @@ object MultiDeviceChatSyncManager {
                 body = body,
                 forEveryone = forEveryone,
                 epochMs = beforeEpochMs
+            )
+        }
+    }
+
+    /**
+     * E2EE-синхронизация закреплённых сообщений в чате между своими устройствами и (в личных чатах) собеседником.
+     */
+    fun publishChatPinSync(
+        chatId: String,
+        pinnedIds: List<String>,
+        forPeer: Boolean = true,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isEmpty() || cleanChatId.startsWith("otp_")) return
+        val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        val deduped = pinnedIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val body = JSONObject().apply {
+            put("kind", "chat_pin_sync")
+            put("chatId", cleanChatId)
+            put("pinnedIds", JSONArray(deduped))
+            put("updatedAtMs", updatedAtMs)
+        }
+        syncScope.launch {
+            dispatchSyncCommand(
+                ctx = ctx,
+                chatId = cleanChatId,
+                outboxId = "pin_${updatedAtMs}",
+                body = body,
+                forEveryone = forPeer && !cleanChatId.startsWith("group_") && cleanChatId != "0",
+                epochMs = updatedAtMs
             )
         }
     }
@@ -3438,6 +3469,24 @@ object MultiDeviceChatSyncManager {
                 if (singleCid.isNotBlank()) ids += singleCid
                 ids.forEach { cid ->
                     ChatsDbDao.markChatReadUpTo(cid, readUpToMs)
+                }
+            }
+            "chat_pin_sync" -> {
+                val targetChatId = resolveAuthorizedChatId(
+                    rawChatId = body.optString("chatId", ""),
+                    isSelfSync = isSelfSync,
+                    senderId = senderId
+                )
+                if (targetChatId != null && !targetChatId.startsWith("otp_")) {
+                    val arr = body.optJSONArray("pinnedIds")
+                    val ids = ArrayList<String>()
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val mid = arr.optString(i, "").trim()
+                            if (mid.isNotBlank() && mid !in ids) ids += mid
+                        }
+                    }
+                    ChatsDbDao.savePinnedMessageIds(targetChatId, ids)
                 }
             }
             "chat_draft_sync" -> if (isSelfSync) {

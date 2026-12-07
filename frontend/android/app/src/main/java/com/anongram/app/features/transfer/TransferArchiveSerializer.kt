@@ -107,6 +107,7 @@ object TransferArchiveSerializer {
                 "autoArchiveUnknown" to archive.autoArchiveUnknown
             ),
             "blockedPeerIds" to archive.blockedPeerIds,
+            "pinnedMessagesByChat" to archive.pinnedMessagesByChat,
             "contacts" to archive.contacts.map { c ->
                 linkedMapOf(
                     "userId" to c.userId,
@@ -184,6 +185,12 @@ object TransferArchiveSerializer {
         val archiveSettings = root["archiveSettings"] as? Map<String, Any?>
         val blockedPeerIds = (root["blockedPeerIds"] as? List<Any?> ?: emptyList())
             .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+        val pinnedMapRaw = root["pinnedMessagesByChat"] as? Map<String, Any?> ?: emptyMap()
+        val pinnedMessagesByChat = pinnedMapRaw.entries.mapNotNull { (cid, listRaw) ->
+            val cleanCid = cid.trim()
+            val arr = (listRaw as? List<Any?>)?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }.orEmpty()
+            if (cleanCid.isNotEmpty() && arr.isNotEmpty()) cleanCid to arr else null
+        }.toMap()
 
         return TransferBootstrapArchive(
             version = (root["version"] as? Number)?.toInt() ?: 1,
@@ -199,7 +206,8 @@ object TransferArchiveSerializer {
             expectedStreamChunks = (stream?.get("expectedChunks") as? Number)?.toInt() ?: 0,
             keepChatsArchived = (archiveSettings?.get("keepChatsArchived") as? Boolean) ?: false,
             autoArchiveUnknown = (archiveSettings?.get("autoArchiveUnknown") as? Boolean) ?: false,
-            blockedPeerIds = blockedPeerIds
+            blockedPeerIds = blockedPeerIds,
+            pinnedMessagesByChat = pinnedMessagesByChat
         )
     }
 
@@ -423,7 +431,8 @@ object TransferArchiveSerializer {
             "isVideo" to att.isVideo,
             "uri" to att.uri,
             "hasSpoiler" to att.hasSpoiler,
-            "coverUri" to att.coverUri
+            "coverUri" to att.coverUri,
+            "isHd" to att.isHd
         )
         is MessageAttachment.MediaAlbum -> linkedMapOf(
             "type" to "album",
@@ -433,7 +442,8 @@ object TransferArchiveSerializer {
                     "uri" to item.uri,
                     "isVideo" to item.isVideo,
                     "hasSpoiler" to item.hasSpoiler,
-                    "coverUri" to item.coverUri
+                    "coverUri" to item.coverUri,
+                    "isHd" to item.isHd
                 )
             }
         )
@@ -506,7 +516,8 @@ object TransferArchiveSerializer {
             isVideo = (o["isVideo"] as? Boolean) ?: false,
             uri = (o["uri"] as? String)?.ifBlank { null },
             hasSpoiler = (o["hasSpoiler"] as? Boolean) ?: false,
-            coverUri = (o["coverUri"] as? String)?.ifBlank { null }
+            coverUri = (o["coverUri"] as? String)?.ifBlank { null },
+            isHd = (o["isHd"] as? Boolean) ?: false
         )
         "album" -> {
             val items = (o["items"] as? List<Any?> ?: emptyList()).mapNotNull { rawItem ->
@@ -515,7 +526,8 @@ object TransferArchiveSerializer {
                     uri = (item["uri"] as? String).orEmpty(),
                     isVideo = (item["isVideo"] as? Boolean) ?: false,
                     hasSpoiler = (item["hasSpoiler"] as? Boolean) ?: false,
-                    coverUri = (item["coverUri"] as? String)?.ifBlank { null }
+                    coverUri = (item["coverUri"] as? String)?.ifBlank { null },
+                    isHd = (item["isHd"] as? Boolean) ?: false
                 )
             }
             MessageAttachment.MediaAlbum(

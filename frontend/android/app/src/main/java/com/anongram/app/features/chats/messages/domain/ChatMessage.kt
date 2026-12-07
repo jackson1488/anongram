@@ -32,7 +32,11 @@ data class ChatMessage(
     val attachment: MessageAttachment? = null,
     val linkPreview: LinkPreview? = null,
     val reactions: Map<String, Int> = emptyMap(),
-    val myReaction: String? = null
+    val myReaction: String? = null,
+    val senderId: String? = null,
+    val senderName: String? = null,
+    val senderAvatarUri: String? = null,
+    val isSystemEvent: Boolean = false
 ) {
     val isStickerOnly: Boolean
         get() = attachment is MessageAttachment.Sticker && text.isBlank()
@@ -54,7 +58,9 @@ fun ChatMessage.resolveSubItem(subIndex: Int?): ChatMessage {
                     colorSeed = (subIndex % 6) + 1,
                     isVideo = it.isVideo,
                     uri = it.uri,
-                    hasSpoiler = it.hasSpoiler
+                    hasSpoiler = it.hasSpoiler,
+                    coverUri = it.coverUri,
+                    isHd = it.isHd
                 )
             } ?: att
         }

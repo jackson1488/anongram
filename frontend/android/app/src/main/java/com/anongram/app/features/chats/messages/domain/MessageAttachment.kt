@@ -8,14 +8,15 @@ import androidx.compose.ui.graphics.Color
  */
 sealed interface MessageAttachment {
 
-    /** Одиночное фото/видео из галереи (с реальным uri, спойлером и fallback colorSeed). */
+    /** Одиночное фото/видео из галереи (с реальным uri, спойлером, HD-флагом и fallback colorSeed). */
     data class Photo(
         val label: String,
         val colorSeed: Int,
         val isVideo: Boolean = false,
         val uri: String? = null,
         val hasSpoiler: Boolean = false,
-        val coverUri: String? = null
+        val coverUri: String? = null,
+        val isHd: Boolean = false
     ) : MessageAttachment
 
     /** Элемент медиа-альбома (до 10 фото/видео в одном баббле чата). */
@@ -23,7 +24,8 @@ sealed interface MessageAttachment {
         val uri: String,
         val isVideo: Boolean = false,
         val hasSpoiler: Boolean = false,
-        val coverUri: String? = null
+        val coverUri: String? = null,
+        val isHd: Boolean = false
     )
 
     /** Сгруппированный альбом медиа (от 2 до 10 элементов в одном сообщении чата). */
