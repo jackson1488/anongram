@@ -67,35 +67,10 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 
-private val DEMO_FIRST_NAMES = listOf(
-    "Александр", "Мария", "Дмитрий", "Анна", "Максим",
-    "Елена", "Артём", "София", "Иван", "Дарья",
-    "Никита", "Виктория", "Кирилл", "Алиса", "Егор",
-    "Полина", "Роман", "Ксения", "Тимур", "Екатерина"
-)
-
-private val DEMO_LAST_NAMES = listOf(
-    "Соколов", "Волкова", "Орлов", "Морозова", "Новиков",
-    "Лебедев", "Козлова", "Смирнов", "Петрова", "Кузнецов"
-)
-
-private fun buildDemoContacts100(): List<Contact> = List(100) { index ->
-    val fn = DEMO_FIRST_NAMES[index % DEMO_FIRST_NAMES.size]
-    val ln = DEMO_LAST_NAMES[(index / DEMO_FIRST_NAMES.size) % DEMO_LAST_NAMES.size]
-    val num = (index + 1).toString().padStart(3, '0')
-    Contact(
-        id = "demo_contact_$num",
-        name = "$fn $ln",
-        fingerprint = "0xDEMO$num",
-        isOnline = index % 3 == 0,
-        handle = "@user_$num"
-    )
-}
-
 /**
  * Шаг 1 создания группы:
  * - Шапка: кнопка выхода слева, надпись «Создать группу» и поле поиска «Кого бы Вы хотели пригласить?»;
- * - Список: контакты + 100 демо-контактов + глобальный поиск людей (без чатов);
+ * - Список: контакты + глобальный поиск людей (без чатов);
  * - Справа от имени пометка статуса (в сети / не в сети) по цветам темы и чекбокс выбора.
  */
 @Composable
@@ -124,16 +99,10 @@ fun CreateGroupMembersScreen(
     var isSearchingGlobal by remember { mutableStateOf(false) }
     var globalResults by remember { mutableStateOf<List<Contact>>(emptyList()) }
 
-    val demoContacts = remember { buildDemoContacts100() }
-    val allLocalContacts = remember(contacts, demoContacts) {
-        val existingIds = contacts.map { it.id }.toSet()
-        contacts + demoContacts.filter { it.id !in existingIds }
-    }
-
-    val filteredLocal = remember(allLocalContacts, query) {
+    val filteredLocal = remember(contacts, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) allLocalContacts
-        else allLocalContacts.filter {
+        if (q.isEmpty()) contacts
+        else contacts.filter {
             it.name.lowercase().contains(q) || (it.handle?.lowercase()?.contains(q) == true)
         }
     }

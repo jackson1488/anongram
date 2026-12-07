@@ -111,6 +111,9 @@ fun MainAppShell(
     var activeLongPressMenu by remember { mutableStateOf(IslandLongPressMenu.NONE) }
     var isQuickNewContactOpen by remember { mutableStateOf(false) }
     var isCreateGroupOpen by remember { mutableStateOf(false) }
+    var isCreateGroupExiting by remember { mutableStateOf(false) }
+    val createGroupProgress = remember { Animatable(1f) }
+    var isCreateGroupInnerStepOpen by remember { mutableStateOf(false) }
     val rootMenuHaze = remember { HazeState() }
     var selectedSession by remember { mutableStateOf<IChatSession?>(null) }
     val scope = rememberCoroutineScope()
@@ -353,6 +356,22 @@ fun MainAppShell(
         }
     }
 
+    fun openCreateGroup() {
+        chatsViewModel.clearSelection()
+        isCreateGroupExiting = false
+        isCreateGroupInnerStepOpen = false
+        scope.openOverlay(createGroupProgress, navConfig) { isCreateGroupOpen = true }
+    }
+
+    fun closeCreateGroup() {
+        isCreateGroupExiting = true
+        scope.closeOverlay(createGroupProgress, navConfig) {
+            isCreateGroupOpen = false
+            isCreateGroupExiting = false
+            isCreateGroupInnerStepOpen = false
+        }
+    }
+
     fun openLanguage() {
         isLanguageExiting = false
         scope.openOverlay(languageProgress, navConfig) { isLanguageOpen = true }
@@ -501,7 +520,7 @@ fun MainAppShell(
                         onOpenArchive = { openArchive() },
                         onOpenContacts = { openContacts() },
                         onOpenContactsLongClick = { activeLongPressMenu = IslandLongPressMenu.CONTACTS },
-                        onCreateGroup = { isCreateGroupOpen = true },
+                        onCreateGroup = { openCreateGroup() },
                         onOpenQr = { isQrOpen = true }
                     )
 
@@ -683,7 +702,7 @@ fun MainAppShell(
                     onOpenScannerFromQr = { isQrOpen = true },
                     onCreateGroupClick = {
                         closeContacts()
-                        isCreateGroupOpen = true
+                        openCreateGroup()
                     }
                 )
             }
@@ -1120,7 +1139,7 @@ fun MainAppShell(
             },
             onOpenArchive = { openArchive() },
             onAddContact = { isQuickNewContactOpen = true },
-            onCreateGroup = { isCreateGroupOpen = true },
+            onCreateGroup = { openCreateGroup() },
             onOpenContact = { contact ->
                 scope.launch {
                     val session = chatsViewModel.findOrCreateDirectChat(
@@ -1133,7 +1152,7 @@ fun MainAppShell(
         )
 
         if (isCreateGroupOpen) {
-            BackHandler(enabled = true) { isCreateGroupOpen = false }
+            BackHandler(enabled = !isCreateGroupInnerStepOpen) { closeCreateGroup() }
             val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
             val ownerName = activeAccount?.displayName?.ifBlank { activeAccount.handle } ?: "Anon"
             val ownerAvatarUri = when (val av = currentProfileAvatar) {
@@ -1141,22 +1160,36 @@ fun MainAppShell(
                 is com.anongram.app.features.profile.avatar.ProfileAvatar.Video -> av.uriString
                 else -> null
             }
-            Box(
+            AnonGramTransitionScreen(
+                progress = createGroupProgress.value,
+                isExit = isCreateGroupExiting,
+                config = navConfig,
                 modifier = Modifier
-                    .fillMaxSize()
                     .zIndex(25f)
+                    .swipeBackGesture(
+                        enabled = navConfig.allowFullWidthSwipe && !isCreateGroupInnerStepOpen,
+                        onDragStart = { isCreateGroupExiting = true },
+                        onDragProgress = { p -> scope.launch { createGroupProgress.snapTo(p) } },
+                        onDragEnd = { shouldClose ->
+                            if (shouldClose) closeCreateGroup()
+                            else scope.snapBackOverlay(createGroupProgress, navConfig) { isCreateGroupExiting = false }
+                        }
+                    )
             ) {
                 com.anongram.app.features.chats.group.api.CreateGroupFlowHost(
                     contacts = contactsList,
                     ownerName = ownerName,
                     ownerId = activeAccountId ?: "self",
                     ownerAvatarUri = ownerAvatarUri,
+                    onInnerStepChange = { isCreateGroupInnerStepOpen = it },
                     onGroupCreated = { groupSession ->
                         isCreateGroupOpen = false
+                        isCreateGroupExiting = false
+                        isCreateGroupInnerStepOpen = false
                         chatsViewModel.upsertGroupSession(groupSession)
                         openSession(groupSession)
                     },
-                    onClose = { isCreateGroupOpen = false }
+                    onClose = { closeCreateGroup() }
                 )
             }
         }

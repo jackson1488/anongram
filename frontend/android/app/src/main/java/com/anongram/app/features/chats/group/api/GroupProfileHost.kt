@@ -10,6 +10,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
+import com.anongram.app.core.navigation.resolveNavigationConfig
+import com.anongram.app.core.navigation.swipeBackGesture
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import com.anongram.app.features.chats.group.GroupChatSession
 import com.anongram.app.features.chats.group.data.InMemoryGroupRepository
 import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
@@ -78,16 +81,29 @@ fun GroupProfileHost(
         }
     }
 
+    val animState by AnimationsSettingsStore.state.collectAsState()
+    val navConfig = remember(animState) { resolveNavigationConfig(animState) }
+
     LaunchedEffect(backStack.size) {
         onInnerScreenActiveChange(backStack.size > 1)
     }
 
     AnonGramSubScreenTransitionHost(
         targetState = currentScreen,
+        previousState = backStack.getOrNull(backStack.size - 2),
         depthOf = { it.depth },
         canGoBack = backStack.size > 1,
         onBack = ::popBack,
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .swipeBackGesture(
+                enabled = navConfig.allowFullWidthSwipe && backStack.size > 1,
+                onDragStart = {},
+                onDragProgress = {},
+                onDragEnd = { shouldClose ->
+                    if (shouldClose) popBack()
+                }
+            )
     ) { screen ->
         when (screen) {
             GroupSubScreen.PROFILE -> {

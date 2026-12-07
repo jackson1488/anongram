@@ -2,12 +2,17 @@ package com.anongram.app.features.chats.group.api
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
+import com.anongram.app.core.navigation.resolveNavigationConfig
+import com.anongram.app.core.navigation.swipeBackGesture
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import com.anongram.app.features.chats.group.GroupChatSession
 import com.anongram.app.features.chats.group.create.CreateGroupDetailsScreen
 import com.anongram.app.features.chats.group.create.CreateGroupMembersScreen
@@ -41,6 +46,7 @@ fun CreateGroupFlowHost(
     ownerId: String = "self",
     ownerAvatarUri: String? = null,
     repository: IGroupRepository = InMemoryGroupRepository,
+    onInnerStepChange: (Boolean) -> Unit = {},
     onGroupCreated: (GroupChatSession) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
@@ -53,8 +59,16 @@ fun CreateGroupFlowHost(
     var selfDestruct by remember { mutableStateOf(SelfDestruct.OFF) }
     var selectedAvatar by remember { mutableStateOf<ProfileAvatar?>(null) }
 
+    val animState by AnimationsSettingsStore.state.collectAsState()
+    val navConfig = remember(animState) { resolveNavigationConfig(animState) }
+
+    LaunchedEffect(step) {
+        onInnerStepChange(step != CreateGroupStep.MEMBERS)
+    }
+
     AnonGramSubScreenTransitionHost(
         targetState = step,
+        previousState = if (step == CreateGroupStep.DETAILS) CreateGroupStep.MEMBERS else null,
         depthOf = { it.depth },
         canGoBack = step != CreateGroupStep.MEMBERS,
         onBack = {
@@ -64,7 +78,16 @@ fun CreateGroupFlowHost(
                 onClose()
             }
         },
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxSize()
+            .swipeBackGesture(
+                enabled = navConfig.allowFullWidthSwipe && step == CreateGroupStep.DETAILS,
+                onDragStart = {},
+                onDragProgress = {},
+                onDragEnd = { shouldClose ->
+                    if (shouldClose) step = CreateGroupStep.MEMBERS
+                }
+            )
     ) { currentStep ->
         when (currentStep) {
             CreateGroupStep.MEMBERS -> {
