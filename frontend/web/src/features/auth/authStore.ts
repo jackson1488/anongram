@@ -101,6 +101,32 @@ class AuthStore {
     this.status = 'authenticated';
     kvStore.setJson(KEY_IDENTITY, identity);
     this.emit();
+    if (!identity.avatarUrl && /^[0-9a-f]{64}$/i.test(identity.publicId)) {
+      void this.fetchServerAvatarIfMissing(identity.publicId);
+    }
+  }
+
+  private async fetchServerAvatarIfMissing(publicId: string): Promise<void> {
+    try {
+      const res = await fetch(
+        `${ApiClient.getApiBaseUrl()}/api/v1/account/${encodeURIComponent(publicId)}/avatar`,
+        { headers: { Accept: 'application/json' } },
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { avatarSpec?: string };
+      const spec = typeof data.avatarSpec === 'string' ? data.avatarSpec.trim() : '';
+      if (spec.startsWith('img|') && spec.length > 4) {
+        const b64 = spec.slice(4);
+        const dataUrl = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
+        if (this.currentIdentity?.publicId === publicId && !this.currentIdentity.avatarUrl) {
+          this.currentIdentity = { ...this.currentIdentity, avatarUrl: dataUrl };
+          kvStore.setJson(KEY_IDENTITY, this.currentIdentity);
+          this.emit();
+        }
+      }
+    } catch {
+      // ignore offline
+    }
   }
 
   async registerOnServer(params: {

@@ -12,6 +12,7 @@ import {
   defaultNavigationConfig,
   type NavigationTransitionConfig,
 } from '../../core/navigation/TransitionModels';
+import { kvStore } from '../../core/storage/kvStore';
 import { clear, el } from '../../core/ui/dom';
 import { icons } from '../../core/ui/icons';
 import { createCallsView } from '../calls/CallsView';
@@ -426,8 +427,60 @@ export function createAppShell(): HTMLElement {
     mountLeft();
     body.appendChild(leftPane);
 
-    // ---------------- Right pane (desktop only: ALWAYS chat room or empty stage) ----------------
+    // ---------------- Resizer + Right pane (desktop only: ALWAYS chat room or empty stage) ----------------
     if (desktop) {
+      const MIN_W = 300;
+      const MAX_W = 640;
+      const applyWidth = (w: number) => {
+        const clamped = Math.max(MIN_W, Math.min(MAX_W, Math.round(w)));
+        leftPane.style.width = `${clamped}px`;
+        return clamped;
+      };
+      applyWidth(kvStore.getNumber('layout.leftPaneWidth', 380));
+
+      const resizer = el('div', {
+        class: 'ag-pane-resizer',
+        role: 'separator',
+        'aria-orientation': 'vertical',
+        title: 'Resize',
+      });
+      resizer.addEventListener('pointerdown', (ev: PointerEvent) => {
+        ev.preventDefault();
+        try {
+          resizer.setPointerCapture(ev.pointerId);
+        } catch {
+          // ignore on synthetic events
+        }
+        resizer.classList.add('is-dragging');
+        document.body.classList.add('ag-resizing');
+        const startX = ev.clientX;
+        const startW = leftPane.getBoundingClientRect().width;
+        const onMove = (e: PointerEvent) => {
+          applyWidth(startW + (e.clientX - startX));
+        };
+        const onUp = (e: PointerEvent) => {
+          try {
+            resizer.releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          resizer.classList.remove('is-dragging');
+          document.body.classList.remove('ag-resizing');
+          kvStore.setNumber('layout.leftPaneWidth', Math.round(leftPane.getBoundingClientRect().width));
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+      resizer.addEventListener('dblclick', () => {
+        applyWidth(380);
+        kvStore.setNumber('layout.leftPaneWidth', 380);
+      });
+      body.appendChild(resizer);
+
       const rightPane = el('main', { class: 'ag-right-pane' });
       rightPaneRef = rightPane;
       mountRight();

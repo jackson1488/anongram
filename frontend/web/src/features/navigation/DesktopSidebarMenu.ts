@@ -81,9 +81,17 @@ export function openDesktopSidebarMenu(props: DesktopSidebarMenuProps): () => vo
         'div',
         {
           class: 'ag-pop__avatar',
-          style: `background:linear-gradient(135deg, ${grad[0]}, ${grad[1]});`,
+          style: id?.avatarUrl
+            ? 'background:var(--ag-surface);overflow:hidden;'
+            : `background:linear-gradient(135deg, ${grad[0]}, ${grad[1]});`,
         },
-        displayName.slice(0, 1).toUpperCase(),
+        id?.avatarUrl
+          ? el('img', {
+              src: id.avatarUrl,
+              alt: displayName,
+              style: 'width:100%;height:100%;object-fit:cover;display:block;border-radius:9999px;',
+            })
+          : displayName.slice(0, 1).toUpperCase(),
       ),
       el('span', { class: 'ag-pop__label' }, displayName),
     ),
