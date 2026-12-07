@@ -1568,11 +1568,17 @@ object OfflineTransferCoordinator {
         if (!vault.isMasterDevice()) return@withContext
         OfflineIssuedDevicesStore.ensureLoaded(appCtx)
         val pending = OfflineIssuedDevicesStore.pendingRevocations.value
-        if (pending.isEmpty()) return@withContext
         for (devId in pending.toList()) {
             val res = DeviceLinkCoordinator.revokeLinkedDevice(appCtx, devId)
             if (res.isSuccess) {
                 OfflineIssuedDevicesStore.markOfflineRevocationConfirmed(appCtx, devId)
+            }
+        }
+        val pendingHistDel = OfflineIssuedDevicesStore.pendingHistoryDeletes.value
+        if (pendingHistDel.isNotEmpty()) {
+            val delRes = DeviceLinkCoordinator.deleteRevokedSessionHistory(appCtx, pendingHistDel)
+            if (delRes.isSuccess) {
+                OfflineIssuedDevicesStore.clearPendingHistoryDeletes(appCtx, pendingHistDel)
             }
         }
     }

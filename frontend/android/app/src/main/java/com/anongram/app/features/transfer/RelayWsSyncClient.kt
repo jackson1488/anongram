@@ -567,7 +567,7 @@ internal class RelayWsSyncClient(
             "peer_presence", "peer_privacy_updated", "peer_handle_updated",
             "peer_profile_updated", "presence_snapshot", "profile_sync_ack",
             "peer_acl_updated", "self_privacy_sync", "sync_complete",
-            "device_permissions_updated" -> onEnvelope(obj)
+            "device_permissions_updated", "session_history_deleted" -> onEnvelope(obj)
             "" -> if (topError.isNotBlank()) {
                 val cid = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() }
                 val trackingId = if (cid != null) awaitingAckByClientMsgId.remove(cid) else awaitingAckIds.poll()

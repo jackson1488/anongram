@@ -1,38 +1,23 @@
 package com.anongram.app.features.services.ai.data
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.pdf.PdfRenderer
 import android.net.Uri
-import android.os.ParcelFileDescriptor
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import kotlinx.coroutines.suspendCancellableCoroutine
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.StringReader
 import java.nio.charset.Charset
 import java.util.zip.Inflater
 import java.util.zip.ZipInputStream
-import kotlin.coroutines.resume
 
 /**
- * Офлайн-парсер документов и изображений для локального ИИ (+0 КБ к APK):
+ * Офлайн-парсер документов для локального ИИ (+0 КБ к APK):
  * - Office Open XML: .docx, .xlsx, .pptx
  * - OpenDocument / книги / разметка: .odt, .epub, .fb2, .rtf
- * - PDF: прямое извлечение текстового слоя (FlateDecode + BT/ET) + резервный PdfRenderer + ML Kit OCR
- * - Изображения: ML Kit OCR (для текста на фото/скриншотах)
+ * - PDF: прямое извлечение текстового слоя (FlateDecode + BT/ET)
  */
 object DocumentParser {
 
-    private const val MAX_PDF_PAGES = 10
     private const val MAX_TEXT_CHARS = 12000
 
     suspend fun extractText(
@@ -42,6 +27,7 @@ object DocumentParser {
         mimeType: String,
         fileName: String
     ): String? {
+        if (isImage) return null
         val ext = fileName.substringAfterLast('.', "").lowercase()
         val isPdf = mimeType.equals("application/pdf", ignoreCase = true) || ext == "pdf"
         return when {
@@ -53,7 +39,6 @@ object DocumentParser {
             ext == "epub" -> extractEpubText(context, uri)
             ext == "fb2" -> extractFb2Text(context, uri)
             ext == "rtf" -> extractRtfText(context, uri)
-            isImage -> extractImageText(context, uri)
             else -> null
         }
     }
@@ -316,67 +301,11 @@ object DocumentParser {
         return clean.takeIf { it.isNotBlank() }?.take(MAX_TEXT_CHARS)
     }
 
-    private suspend fun extractImageText(context: Context, uri: Uri): String? {
-        val bitmap = decodeScaledBitmap(context, uri) ?: return null
-        return try {
-            recognizeBitmap(bitmap)?.takeIf { it.isNotBlank() }?.take(MAX_TEXT_CHARS)
-        } finally {
-            bitmap.recycle()
-        }
-    }
-
-    private suspend fun extractPdfText(context: Context, uri: Uri): String? {
+    private fun extractPdfText(context: Context, uri: Uri): String? {
         val rawBytes = runCatching {
             context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        }.getOrNull()
-
-        if (rawBytes != null) {
-            val embedded = extractEmbeddedPdfText(rawBytes)
-            if (!embedded.isNullOrBlank()) return embedded
-        }
-
-        val tempFile = File.createTempFile("ai_pdf_", ".pdf", context.cacheDir)
-        return try {
-            if (rawBytes != null) {
-                tempFile.writeBytes(rawBytes)
-            } else {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tempFile.outputStream().use { output -> input.copyTo(output) }
-                } ?: return null
-            }
-
-            ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    val pageCount = minOf(renderer.pageCount, MAX_PDF_PAGES)
-                    val sb = StringBuilder()
-                    for (i in 0 until pageCount) {
-                        if (sb.length >= MAX_TEXT_CHARS) break
-                        renderer.openPage(i).use { page ->
-                            val scale = 2
-                            val w = (page.width * scale).coerceIn(400, 1800)
-                            val h = (page.height * scale).coerceIn(400, 2400)
-                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                            try {
-                                Canvas(bmp).drawColor(Color.WHITE)
-                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                val pageText = recognizeBitmap(bmp)
-                                if (!pageText.isNullOrBlank()) {
-                                    if (sb.isNotEmpty()) sb.append("\n\n")
-                                    sb.append("--- Page ${i + 1} ---\n").append(pageText.trim())
-                                }
-                            } finally {
-                                bmp.recycle()
-                            }
-                        }
-                    }
-                    sb.toString().trim().takeIf { it.isNotEmpty() }?.take(MAX_TEXT_CHARS)
-                }
-            }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            tempFile.delete()
-        }
+        }.getOrNull() ?: return null
+        return extractEmbeddedPdfText(rawBytes)
     }
 
     private fun extractEmbeddedPdfText(pdfBytes: ByteArray): String? {
@@ -447,34 +376,4 @@ object DocumentParser {
         .replace("\\(", "(")
         .replace("\\)", ")")
         .replace("\\\\", "\\")
-
-    private fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? {
-        return runCatching {
-            val optsBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, optsBounds)
-            }
-            var sample = 1
-            val maxDim = maxOf(optsBounds.outWidth, optsBounds.outHeight)
-            while (maxDim / sample > 1800) sample *= 2
-
-            val optsDecode = BitmapFactory.Options().apply { inSampleSize = sample }
-            context.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, optsDecode)
-            }
-        }.getOrNull()
-    }
-
-    private suspend fun recognizeBitmap(bitmap: Bitmap): String? =
-        suspendCancellableCoroutine { cont ->
-            val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            val image = InputImage.fromBitmap(bitmap, 0)
-            recognizer.process(image)
-                .addOnSuccessListener { result ->
-                    if (cont.isActive) cont.resume(result.text)
-                }
-                .addOnFailureListener {
-                    if (cont.isActive) cont.resume(null)
-                }
-        }
 }

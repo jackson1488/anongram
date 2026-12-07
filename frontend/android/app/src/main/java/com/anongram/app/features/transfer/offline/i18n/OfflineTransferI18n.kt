@@ -37,7 +37,7 @@ interface OfflineTransferStrings {
     val btIconContentDesc: String
     val qrIconContentDesc: String
 
-    // Master-hosted SHAREit mode (v595)
+    // Master-hosted local transfer mode
     val shareOfflineButton: String
     val masterHostTitle: String
     val masterHostSubtitle: String
@@ -94,18 +94,18 @@ object OfflineTransferStringsRu : OfflineTransferStrings {
     override val btIconContentDesc = "Оффлайн-вход по Bluetooth / Wi-Fi Direct"
     override val qrIconContentDesc = "Обычный QR-вход через сервер"
 
-    override val shareOfflineButton = "Передать оффлайн (SHAREit)"
+    override val shareOfflineButton = "Передать оффлайн"
     override val masterHostTitle = "Передача без интернета"
     override val masterHostSubtitle =
-        "Откройте «Оффлайн-вход → Подключиться к Master» на новом устройстве и отсканируйте этот QR или введите локальный адрес и PIN."
+        "Откройте «Оффлайн-вход» на новом устройстве и отсканируйте этот QR или введите локальный адрес и PIN."
     override val masterHostPinLabel = "PIN-код"
     override val masterHostLanLabel = "Локальный адрес"
     override val masterHostWaitingHint = "Ожидание подключения (Wi-Fi Direct / LAN / BLE)…"
     override val masterHostSuccessToast = "Аккаунт передан оффлайн!"
-    override val connectToMasterButton = "Подключиться к Master (SHAREit)"
+    override val connectToMasterButton = "Подключиться к Master"
     override val connectToMasterSheetTitle = "Подключиться к Master"
     override val connectToMasterSheetSubtitle =
-        "На основном устройстве откройте «Устройства → Передать оффлайн (SHAREit)», затем отсканируйте QR или введите PIN."
+        "На основном устройстве откройте «Устройства → Передать оффлайн», затем отсканируйте QR или введите PIN."
     override val scanMasterQrButton = "Сканировать QR с Master"
     override val lanDirectDivider = "или по локальной сети (IP + PIN)"
     override val lanHostPlaceholder = "IP:порт (например 192.168.1.5:41234)"
@@ -152,18 +152,18 @@ object OfflineTransferStringsEn : OfflineTransferStrings {
     override val btIconContentDesc = "Offline sign-in via Bluetooth / Wi-Fi Direct"
     override val qrIconContentDesc = "Standard QR sign-in via server"
 
-    override val shareOfflineButton = "Share Offline (SHAREit)"
+    override val shareOfflineButton = "Share Offline"
     override val masterHostTitle = "Offline Direct Transfer"
     override val masterHostSubtitle =
-        "On the new device open Offline Sign-In → Connect to Master, then scan this QR or enter the local address & PIN."
+        "On the new device open Offline Sign-In, then scan this QR or enter the local address & PIN."
     override val masterHostPinLabel = "Session PIN"
     override val masterHostLanLabel = "Local Address"
     override val masterHostWaitingHint = "Waiting for peer (Wi-Fi Direct / LAN / BLE)…"
     override val masterHostSuccessToast = "Account transferred offline!"
-    override val connectToMasterButton = "Connect to Master (SHAREit)"
+    override val connectToMasterButton = "Connect to Master"
     override val connectToMasterSheetTitle = "Connect to Master"
     override val connectToMasterSheetSubtitle =
-        "On your primary device open Devices → Share Offline (SHAREit), then scan its QR or enter the PIN."
+        "On your primary device open Devices → Share Offline, then scan its QR or enter the PIN."
     override val scanMasterQrButton = "Scan Master QR"
     override val lanDirectDivider = "or over Local Wi-Fi (IP + PIN)"
     override val lanHostPlaceholder = "IP:port (e.g. 192.168.1.5:41234)"

@@ -38,14 +38,12 @@ import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -100,8 +98,6 @@ import com.anongram.app.features.settings.devices.ui.components.SessionHistoryDe
 import com.anongram.app.features.settings.devices.ui.components.SessionHistorySection
 import com.anongram.app.features.transfer.offline.data.OfflineIssuedDevicesStore
 import com.anongram.app.features.transfer.offline.domain.SessionHistoryEntry
-import com.anongram.app.features.transfer.offline.i18n.OfflineTransferI18n
-import com.anongram.app.features.transfer.offline.ui.OfflineMasterHostSheet
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -131,7 +127,6 @@ fun DevicesSettingsScreen(
     val scheme = LocalAnonGramScheme.current
     val strings = DevicesI18n.current
     val remoteStrings = RemoteControlI18n.current
-    val offlineStrings = OfflineTransferI18n.current
     val lang by LanguageSettingsStore.language.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -162,7 +157,6 @@ fun DevicesSettingsScreen(
     var selectedHistoryDetail by remember { mutableStateOf<SessionHistoryEntry?>(null) }
     var selectedHistoryIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showRestrictedSheet by remember { mutableStateOf(false) }
-    var showMasterOfflineHostSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(remoteControlDevice) {
         onInnerScreenActiveChange(remoteControlDevice != null)
@@ -187,20 +181,31 @@ fun DevicesSettingsScreen(
             PendingDevicePolicyQueue.reloadForActiveAccount(context)
             if (isMasterDevice) {
                 PendingDevicePolicyQueue.flushIfNeeded(context)
+                val pendingHistDel = OfflineIssuedDevicesStore.pendingHistoryDeletes.value
+                if (pendingHistDel.isNotEmpty()) {
+                    val delRes = DeviceLinkCoordinator.deleteRevokedSessionHistory(context, pendingHistDel)
+                    if (delRes.isSuccess) {
+                        OfflineIssuedDevicesStore.clearPendingHistoryDeletes(context, pendingHistDel)
+                    }
+                }
             }
             DeviceLinkCoordinator.fetchDevicesSnapshot(context)
                 .onSuccess { snapshot ->
                     devices = snapshot.devices
                     sessionTtlSecs = snapshot.sessionAutoTerminateSecs
-                    // Синхронизируем отозванные с сервера устройства в локальную историю сеансов
-                    // с точными метками начала (`addedAtSec`) и конца (`revokedAtSec`).
+                    val allRevoked = (snapshot.revokedDevices + snapshot.devices.filter { it.revoked })
+                        .distinctBy { it.deviceIdHex.lowercase() }
+                    val serverRevokedIds = allRevoked.map { it.deviceIdHex.lowercase() }.toSet()
+                    // Удаляем локальные записи, которые Master уже физически стёр с сервера
+                    OfflineIssuedDevicesStore.reconcileWithServerRevoked(context, serverRevokedIds)
+
+                    // Синхронизируем актуальные отозванные с сервера устройства (исключая локально удалённые!)
                     val existingIds = OfflineIssuedDevicesStore.sessionHistory.value
                         .map { it.deviceIdHex.lowercase() }
                         .toSet()
-                    val allRevoked = (snapshot.revokedDevices + snapshot.devices.filter { it.revoked })
-                        .distinctBy { it.deviceIdHex.lowercase() }
                     allRevoked.forEach { rev ->
-                        if (rev.deviceIdHex.lowercase() !in existingIds) {
+                        val revId = rev.deviceIdHex.lowercase()
+                        if (revId !in existingIds && !OfflineIssuedDevicesStore.isHistoryDeviceDeleted(revId)) {
                             val startTs = if (rev.addedAtSec > 0L) rev.addedAtSec else rev.lastSeenAtSec
                             val endTs = when {
                                 rev.revokedAtSec > 0L -> rev.revokedAtSec
@@ -237,8 +242,7 @@ fun DevicesSettingsScreen(
             selectedSessionDetail != null ||
             selectedHistoryDetail != null ||
             showAutoTerminateWheel ||
-            showRestrictedSheet ||
-            showMasterOfflineHostSheet
+            showRestrictedSheet
     ) {
         when {
             isHistorySelectionMode -> selectedHistoryIds = emptySet()
@@ -246,7 +250,6 @@ fun DevicesSettingsScreen(
             selectedHistoryDetail != null -> selectedHistoryDetail = null
             showAutoTerminateWheel -> showAutoTerminateWheel = false
             showRestrictedSheet -> showRestrictedSheet = false
-            showMasterOfflineHostSheet -> showMasterOfflineHostSheet = false
         }
     }
 
@@ -410,9 +413,17 @@ fun DevicesSettingsScreen(
                             .settingsGlassPill(hazeState = hazeState, shape = CircleShape)
                             .clickable {
                                 val count = selectedHistoryIds.size
-                                OfflineIssuedDevicesStore.deleteHistoryEntries(context, selectedHistoryIds)
+                                val removedDevIds = OfflineIssuedDevicesStore.deleteHistoryEntries(context, selectedHistoryIds)
                                 selectedHistoryIds = emptySet()
                                 AnonToastController.show(strings.sessionHistoryDeletedToast(count))
+                                if (isMasterDevice && removedDevIds.isNotEmpty()) {
+                                    scope.launch {
+                                        val res = DeviceLinkCoordinator.deleteRevokedSessionHistory(context, removedDevIds)
+                                        if (res.isFailure) {
+                                            OfflineIssuedDevicesStore.enqueuePendingHistoryDeletes(context, removedDevIds)
+                                        }
+                                    }
+                                }
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -460,38 +471,6 @@ fun DevicesSettingsScreen(
                     Icon(Icons.Outlined.QrCode2, contentDescription = null, modifier = Modifier.size(19.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(strings.connectDeviceButton, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = {
-                        val allowedNow = vault.isMasterDevice() || vault.loadDelegationCert() != null ||
-                            localPerms.canManageDevices ||
-                            devices.any { it.deviceIdHex.equals(currentDeviceIdHex, true) && it.canManageDevices }
-                        if (!allowedNow) {
-                            showRestrictedSheet = true
-                        } else {
-                            showMasterOfflineHostSheet = true
-                        }
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    border = BorderStroke(1.dp, scheme.accent.copy(alpha = 0.45f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.WifiTethering,
-                        contentDescription = null,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = offlineStrings.shareOfflineButton,
-                        color = scheme.accent,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.5.sp
-                    )
                 }
             }
 
@@ -950,26 +929,6 @@ fun DevicesSettingsScreen(
             if (showRestrictedSheet) {
                 DeviceLinkingRestrictedSheet(
                     onDismiss = { showRestrictedSheet = false }
-                )
-            }
-        }
-
-        // Шторка SHAREit-хоста Master (передача аккаунта без интернета по Wi-Fi Direct / LAN / BLE L2CAP)
-        AnimatedVisibility(
-            visible = showMasterOfflineHostSheet,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.zIndex(42f)
-        ) {
-            if (showMasterOfflineHostSheet) {
-                OfflineMasterHostSheet(
-                    isMasterDevice = isMasterDevice,
-                    onCompleted = {
-                        showMasterOfflineHostSheet = false
-                        AnonToastController.show(offlineStrings.masterHostSuccessToast)
-                        reloadDevices()
-                    },
-                    onDismiss = { showMasterOfflineHostSheet = false }
                 )
             }
         }

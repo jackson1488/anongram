@@ -559,6 +559,26 @@ object AuthRemoteApi {
         postJson(context, "/api/v1/account/session-ttl", body).map { Unit }
     }
 
+    suspend fun deleteSessionHistory(
+        context: Context,
+        publicId: String,
+        deviceIds: List<String>,
+        nonce: String,
+        ed25519Hex: String,
+        mldsaBase64: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("publicId", publicId)
+            put("deviceIds", org.json.JSONArray().apply { deviceIds.forEach { put(it) } })
+            put("nonce", nonce)
+            put("signature", JSONObject().apply {
+                put("ed25519Hex", ed25519Hex)
+                put("mldsaBase64", mldsaBase64)
+            })
+        }
+        postJson(context, "/api/v1/device/history/delete", body).map { Unit }
+    }
+
     suspend fun pollDeviceLink(
         context: Context,
         sessionId: String

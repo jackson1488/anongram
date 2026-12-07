@@ -94,6 +94,15 @@ android {
         dex {
             useLegacyPackaging = true
         }
+        resources {
+            excludes += listOf(
+                "META-INF/*.kotlin_module",
+                "META-INF/LGPL2.1",
+                "META-INF/AL2.0",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*"
+            )
+        }
     }
     externalNativeBuild {
         cmake {
@@ -116,7 +125,6 @@ dependencies {
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material3:material3-window-size-class")
     implementation("androidx.compose.material:material-icons-extended")
@@ -124,7 +132,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.osmdroid:osmdroid-android:6.1.20")
     implementation("com.alphacephei:vosk-android:0.3.47")
-    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
     implementation(files("libs/translate-kit-release.aar"))
     implementation(project(":llama-jni"))
     implementation("dev.chrisbanes.haze:haze:1.3.1")
@@ -134,6 +141,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.9.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
 }

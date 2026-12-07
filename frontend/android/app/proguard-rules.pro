@@ -33,3 +33,9 @@
 # SQLCipher
 -keep class net.zetetic.** { *; }
 -dontwarn net.zetetic.**
+
+# Убираем verbose/debug-логи в release-сборке (i/w/e оставляем для диагностики)
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}

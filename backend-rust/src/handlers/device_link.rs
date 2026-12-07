@@ -1842,3 +1842,112 @@ pub async fn activate_offline_cert(
         "addedByDeviceId": added_by_device_id
     })))
 }
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceHistoryDeleteRequest {
+    pub public_id: String,
+    pub device_ids: Vec<String>,
+    pub nonce: String,
+    #[serde(default)]
+    pub signature: Option<SignatureDto>,
+    #[serde(default)]
+    pub ed25519_hex: Option<String>,
+    #[serde(default)]
+    pub mldsa_base64: Option<String>,
+}
+
+/// `POST /api/v1/device/history/delete`
+/// Физически удаляет отозванные сеансы (`revoked = 1`) из таблицы `devices` на сервере
+/// и мгновенно рассылает WS-уведомление `session_history_deleted` всем активным устройствам аккаунта.
+pub async fn delete_session_history(
+    State(state): State<AppState>,
+    Json(req): Json<DeviceHistoryDeleteRequest>,
+) -> Result<Json<Value>, AppError> {
+    let public_id = normalize_hex_id(&req.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_public_id".to_string()));
+    }
+
+    let mut clean_ids: Vec<String> = req
+        .device_ids
+        .iter()
+        .map(|id| normalize_hex_id(id))
+        .filter(|id| !id.is_empty())
+        .collect();
+    clean_ids.sort();
+    clean_ids.dedup();
+    if clean_ids.is_empty() {
+        return Err(AppError::BadRequest("missing_device_ids".to_string()));
+    }
+    if clean_ids.len() > 200 {
+        clean_ids.truncate(200);
+    }
+
+    let (ed_hex, ml_b64) =
+        resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
+
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+    let now = now_unix();
+    state
+        .db
+        .consume_challenge(req.nonce.trim(), &public_id, "delete_session_history", now)?;
+
+    let canonical_extra = clean_ids.join(",");
+    verify_hybrid_auth_signature(
+        &master_vk,
+        "delete_session_history",
+        &public_id,
+        req.nonce.trim(),
+        &canonical_extra,
+        ed_hex,
+        ml_b64,
+    )?;
+
+    let (deleted_count, active_device_ids) = state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let mut deleted: usize = 0;
+        for dev_id in &clean_ids {
+            let affected = tx.execute(
+                "DELETE FROM devices
+                 WHERE public_id = ?1 AND device_id = ?2 AND revoked = 1 AND LOWER(role) != 'master'",
+                params![public_id, dev_id],
+            )?;
+            deleted += affected;
+        }
+        let mut stmt = tx.prepare(
+            "SELECT device_id FROM devices WHERE public_id = ?1 AND revoked = 0",
+        )?;
+        let active: Vec<String> = stmt
+            .query_map(params![public_id], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        tx.commit()?;
+        Ok::<(usize, Vec<String>), AppError>((deleted, active))
+    })?;
+
+    let ws_notice = json!({
+        "type": "session_history_deleted",
+        "deviceIds": clean_ids
+    })
+    .to_string();
+    for active_id in &active_device_ids {
+        state
+            .ws_hub
+            .send_to_device(&public_id, active_id, &ws_notice);
+    }
+
+    Ok(Json(json!({
+        "status": "deleted",
+        "deletedCount": deleted_count,
+        "deletedDeviceIds": clean_ids
+    })))
+}

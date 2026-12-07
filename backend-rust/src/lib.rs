@@ -110,6 +110,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/device/revoke-others",
             post(device_link::revoke_other_devices),
         )
+        .route(
+            "/api/v1/device/history/delete",
+            post(device_link::delete_session_history),
+        )
         // Dev Mode AI proxy (no keys exposed to APK)
         .route("/api/v1/dev-ai/models", get(dev_ai::list_dev_ai_models))
         .route("/api/v1/dev-ai/chat", post(dev_ai::chat_dev_ai))

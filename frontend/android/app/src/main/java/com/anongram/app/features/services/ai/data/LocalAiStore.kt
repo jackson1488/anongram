@@ -1055,11 +1055,10 @@ object LocalAiStore {
                     if (msg.isUser && msgAtts.isNotEmpty()) {
                         msgAtts.forEach { att ->
                             if (!att.textContent.isNullOrBlank()) {
-                                val tag = if (att.isImage) "OCR text from image: ${att.name}" else "File: ${att.name}"
-                                append("\n\n[$tag]\n")
+                                append("\n\n[File: ${att.name}]\n")
                                 append(att.textContent.take(6000))
                             } else if (att.isImage) {
-                                append("\n[Image attached: ${att.name} — no text detected via OCR; local text-only GGUF model cannot inspect raw image pixels. State this honestly if asked about visual contents.]")
+                                append("\n[Image attached: ${att.name} — local text-only GGUF model cannot inspect raw image pixels. State this honestly if asked about visual contents.]")
                             } else {
                                 append("\n[File attached: ${att.name} — unsupported binary format or empty document.]")
                             }

@@ -2392,6 +2392,21 @@ object MultiDeviceChatSyncManager {
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
         val msgType = envelope.optString("type")
+        if (msgType == "session_history_deleted") {
+            val arr = envelope.optJSONArray("deviceIds")
+            if (arr != null && arr.length() > 0) {
+                val ids = buildSet {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i, "").trim().lowercase().takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+                if (ids.isNotEmpty()) {
+                    com.anongram.app.features.transfer.offline.data.OfflineIssuedDevicesStore
+                        .deleteHistoryByDeviceIds(context, ids)
+                }
+            }
+            return
+        }
         if (msgType == "device_permissions_updated" || msgType == "auth_ack") {
             val policyObj = envelope.optJSONObject("policy")
             if (policyObj != null) {

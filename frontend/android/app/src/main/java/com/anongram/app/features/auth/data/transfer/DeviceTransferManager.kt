@@ -634,6 +634,44 @@ object DeviceLinkCoordinator {
             )
         }
 
+    /**
+     * Физически удаляет отозванные сеансы (`revoked = 1`) из БД сервера и рассылает
+     * WS-событие `session_history_deleted` всем активным устройствам аккаунта.
+     */
+    suspend fun deleteRevokedSessionHistory(
+        context: Context,
+        deviceIds: Set<String>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val sortedIds = deviceIds.map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+        if (sortedIds.isEmpty()) return@withContext Result.success(Unit)
+        val vault = KeystoreVault(appCtx)
+        val identity = vault.loadIdentity()
+            ?: return@withContext Result.failure(IllegalStateException("no_active_session"))
+        val seedPhrase = vault.loadSeedPhrase()
+            ?: return@withContext Result.failure(IllegalStateException("master_only"))
+        val nonce = AuthRemoteApi.fetchChallenge(appCtx, identity.publicId, "delete_session_history")
+            .getOrElse { return@withContext Result.failure(it) }
+        val msg = KeyGenerator.buildAuthSigningMessage(
+            action = "delete_session_history",
+            publicId = identity.publicId,
+            nonce = nonce,
+            extra = sortedIds.joinToString(",")
+        )
+        val sig = KeyGenerator.signHybridWithSeedPhrase(seedPhrase, msg)
+        AuthRemoteApi.deleteSessionHistory(
+            context = appCtx,
+            publicId = identity.publicId,
+            deviceIds = sortedIds,
+            nonce = nonce,
+            ed25519Hex = sig.ed25519Hex,
+            mldsaBase64 = sig.mldsaBase64
+        )
+    }
+
     suspend fun revokeLinkedDevice(
         context: Context,
         targetDeviceIdHex: String

@@ -62,6 +62,8 @@ object OfflineIssuedDevicesStore {
     private const val KEY_ISSUED = "issued_devices_json"
     private const val KEY_PENDING_REVOKES = "pending_revokes_json"
     private const val KEY_HISTORY = "session_history_json"
+    private const val KEY_DELETED_HISTORY_IDS = "deleted_history_device_ids_json"
+    private const val KEY_PENDING_HISTORY_DELETES = "pending_history_deletes_json"
 
     private val _issuedDevices = MutableStateFlow<List<LocallyIssuedDevice>>(emptyList())
     val issuedDevices: StateFlow<List<LocallyIssuedDevice>> = _issuedDevices.asStateFlow()
@@ -71,6 +73,12 @@ object OfflineIssuedDevicesStore {
 
     private val _pendingRevocations = MutableStateFlow<Set<String>>(emptySet())
     val pendingRevocations: StateFlow<Set<String>> = _pendingRevocations.asStateFlow()
+
+    private val _deletedHistoryDeviceIds = MutableStateFlow<Set<String>>(emptySet())
+    val deletedHistoryDeviceIds: StateFlow<Set<String>> = _deletedHistoryDeviceIds.asStateFlow()
+
+    private val _pendingHistoryDeletes = MutableStateFlow<Set<String>>(emptySet())
+    val pendingHistoryDeletes: StateFlow<Set<String>> = _pendingHistoryDeletes.asStateFlow()
 
     @Volatile
     private var loadedScope: String = ""
@@ -86,7 +94,13 @@ object OfflineIssuedDevicesStore {
         synchronized(this) {
             val p = prefs(context, scope)
             _issuedDevices.value = parseIssued(p.getString(KEY_ISSUED, null))
+            val deletedIds = parseStringSet(p.getString(KEY_DELETED_HISTORY_IDS, null))
+                .map { it.lowercase() }.toSet()
+            _deletedHistoryDeviceIds.value = deletedIds
+            _pendingHistoryDeletes.value = parseStringSet(p.getString(KEY_PENDING_HISTORY_DELETES, null))
+                .map { it.lowercase() }.toSet()
             _sessionHistory.value = parseHistory(p.getString(KEY_HISTORY, null))
+                .filterNot { it.deviceIdHex.lowercase() in deletedIds }
             _pendingRevocations.value = parseStringSet(p.getString(KEY_PENDING_REVOKES, null))
             loadedScope = scope
         }
@@ -233,13 +247,99 @@ object OfflineIssuedDevicesStore {
         }
     }
 
-    fun deleteHistoryEntries(context: Context, entryIds: Set<String>) {
-        if (entryIds.isEmpty()) return
+    fun isHistoryDeviceDeleted(deviceIdHex: String): Boolean {
+        val clean = deviceIdHex.trim().lowercase()
+        if (clean.isBlank()) return false
+        return clean in _deletedHistoryDeviceIds.value
+    }
+
+    /**
+     * Физически удаляет выбранные записи из «Истории сеансов» и сохраняет их `deviceIdHex`
+     * в локальный tombstone-список, чтобы они никогда не восстанавливались после перезагрузки.
+     * Возвращает множество `deviceIdHex` для физического удаления на сервере и других устройствах.
+     */
+    fun deleteHistoryEntries(context: Context, entryIds: Set<String>): Set<String> {
+        if (entryIds.isEmpty()) return emptySet()
         ensureLoaded(context)
-        synchronized(this) {
-            val updated = _sessionHistory.value.filterNot { it.id in entryIds }
+        return synchronized(this) {
+            val removedDevIds = _sessionHistory.value
+                .filter { it.id in entryIds }
+                .map { it.deviceIdHex.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            val updated = _sessionHistory.value.filterNot {
+                it.id in entryIds || it.deviceIdHex.trim().lowercase() in removedDevIds
+            }
             _sessionHistory.value = updated
             saveHistoryLocked(context, updated)
+
+            if (removedDevIds.isNotEmpty()) {
+                val nextDeleted = _deletedHistoryDeviceIds.value + removedDevIds
+                _deletedHistoryDeviceIds.value = nextDeleted
+                saveStringSetLocked(context, KEY_DELETED_HISTORY_IDS, nextDeleted)
+            }
+            removedDevIds
+        }
+    }
+
+    /**
+     * Физически удаляет записи истории сеансов по списку `deviceIdHex`
+     * (вызывается по WS-уведомлению `session_history_deleted` с Master на всех устройствах аккаунта).
+     */
+    fun deleteHistoryByDeviceIds(context: Context, deviceIds: Set<String>) {
+        val clean = deviceIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        if (clean.isEmpty()) return
+        ensureLoaded(context)
+        synchronized(this) {
+            val updated = _sessionHistory.value.filterNot { it.deviceIdHex.trim().lowercase() in clean }
+            _sessionHistory.value = updated
+            saveHistoryLocked(context, updated)
+
+            val nextDeleted = _deletedHistoryDeviceIds.value + clean
+            _deletedHistoryDeviceIds.value = nextDeleted
+            saveStringSetLocked(context, KEY_DELETED_HISTORY_IDS, nextDeleted)
+        }
+    }
+
+    fun enqueuePendingHistoryDeletes(context: Context, deviceIds: Set<String>) {
+        val clean = deviceIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        if (clean.isEmpty()) return
+        ensureLoaded(context)
+        synchronized(this) {
+            val next = _pendingHistoryDeletes.value + clean
+            _pendingHistoryDeletes.value = next
+            saveStringSetLocked(context, KEY_PENDING_HISTORY_DELETES, next)
+        }
+    }
+
+    fun clearPendingHistoryDeletes(context: Context, deviceIds: Set<String>) {
+        val clean = deviceIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        if (clean.isEmpty()) return
+        ensureLoaded(context)
+        synchronized(this) {
+            val next = _pendingHistoryDeletes.value - clean
+            _pendingHistoryDeletes.value = next
+            saveStringSetLocked(context, KEY_PENDING_HISTORY_DELETES, next)
+        }
+    }
+
+    /**
+     * Синхронизирует локальную историю с актуальным списком отозванных устройств на сервере:
+     * если Master физически удалил запись из БД сервера (пока это устройство было оффлайн),
+     * она автоматически исчезнет и здесь.
+     */
+    fun reconcileWithServerRevoked(context: Context, serverRevokedDeviceIds: Set<String>) {
+        ensureLoaded(context)
+        val serverSet = serverRevokedDeviceIds.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+        synchronized(this) {
+            val current = _sessionHistory.value
+            val updated = current.filter { entry ->
+                entry.pendingOfflineRevoke || entry.deviceIdHex.trim().lowercase() in serverSet
+            }
+            if (updated.size != current.size) {
+                _sessionHistory.value = updated
+                saveHistoryLocked(context, updated)
+            }
         }
     }
 
