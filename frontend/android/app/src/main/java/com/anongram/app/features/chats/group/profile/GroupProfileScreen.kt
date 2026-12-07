@@ -85,6 +85,7 @@ import kotlinx.coroutines.launch
 private enum class GroupProfileTab {
     MEMBERS,
     MEDIA,
+    SAVED,
     FILES,
     LINKS,
     AUDIO,
@@ -186,6 +187,7 @@ fun GroupProfileScreen(
         buildList {
             add(GroupProfileTab.MEMBERS)
             add(GroupProfileTab.MEDIA)
+            add(GroupProfileTab.SAVED)
             add(GroupProfileTab.FILES)
             add(GroupProfileTab.LINKS)
             add(GroupProfileTab.AUDIO)
@@ -207,35 +209,81 @@ fun GroupProfileScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(key = "header") {
-                    GroupProfileHeader(
-                        title = group.title,
-                        membersCountText = strings.membersCount(group.members.size),
-                        avatars = avatars,
-                        isHeroExpanded = isHeroExpanded,
-                        expandProgress = pullProgress.value,
-                        hazeState = hazeState,
-                        onToggleHero = { isHeroExpanded = !isHeroExpanded },
-                        onOpenFullscreen = { idx -> fullscreenIndex = idx },
-                        onBack = onBack,
-                        onEditClick = onOpenEdit,
-                        onAddAvatarClick = { showAvatarPicker = true },
-                        onOpenInviteLinks = onOpenInviteLinks,
-                        onLeaveClick = { showLeaveDialog = true }
-                    )
+                    val heroVisible = (isHeroExpanded || pullProgress.value > 0.35f) && avatars.isNotEmpty()
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        GroupProfileHeader(
+                            title = group.title,
+                            membersCountText = strings.membersCount(group.members.size),
+                            avatars = avatars,
+                            isHeroExpanded = isHeroExpanded,
+                            expandProgress = pullProgress.value,
+                            hazeState = hazeState,
+                            onToggleHero = { isHeroExpanded = !isHeroExpanded },
+                            onOpenFullscreen = { idx -> fullscreenIndex = idx },
+                            onBack = onBack,
+                            onEditClick = onOpenEdit,
+                            onAddAvatarClick = { showAvatarPicker = true },
+                            onOpenInviteLinks = onOpenInviteLinks,
+                            onLeaveClick = { showLeaveDialog = true }
+                        )
+                        if (heroVisible) {
+                            GroupProfileActionsRow(
+                                isMuted = group.isMuted,
+                                hazeState = hazeState,
+                                overlayOnHero = true,
+                                onChatClick = onOpenChat,
+                                onToggleMute = onToggleMute,
+                                onMuteForever = onMuteForever,
+                                onLeaveClick = { showLeaveDialog = true },
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 12.dp)
+                            )
+                        }
+                    }
                 }
 
-                item(key = "actions") {
-                    GroupProfileActionsRow(
-                        isMuted = group.isMuted,
-                        hazeState = hazeState,
-                        onChatClick = onOpenChat,
-                        onToggleMute = onToggleMute,
-                        onMuteForever = onMuteForever,
-                        onVideoChatClick = {
-                            Toast.makeText(context, strings.videoChatSoonToast, Toast.LENGTH_SHORT).show()
-                        },
-                        onLeaveClick = { showLeaveDialog = true }
-                    )
+                if (!(isHeroExpanded || pullProgress.value > 0.35f) || avatars.isEmpty()) {
+                    item(key = "actions") {
+                        GroupProfileActionsRow(
+                            isMuted = group.isMuted,
+                            hazeState = hazeState,
+                            overlayOnHero = false,
+                            onChatClick = onOpenChat,
+                            onToggleMute = onToggleMute,
+                            onMuteForever = onMuteForever,
+                            onLeaveClick = { showLeaveDialog = true }
+                        )
+                    }
+                }
+
+                // Карточка «Добавить участников» сразу под действиями и над таблеткой табов (как на скрине)
+                item(key = "add_members_card") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.card)
+                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onOpenAddMembers)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PersonAdd,
+                            contentDescription = strings.addMembers,
+                            tint = scheme.accent,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = strings.addMembers,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                 }
 
                 if (group.description.isNotBlank()) {
@@ -290,6 +338,7 @@ fun GroupProfileScreen(
                                 val label = when (tab) {
                                     GroupProfileTab.MEMBERS -> strings.members
                                     GroupProfileTab.MEDIA -> userProfileStrings.tabMedia
+                                    GroupProfileTab.SAVED -> strings.tabSaved
                                     GroupProfileTab.FILES -> userProfileStrings.tabFiles
                                     GroupProfileTab.LINKS -> userProfileStrings.tabLinks
                                     GroupProfileTab.AUDIO -> userProfileStrings.tabAudio
@@ -317,39 +366,16 @@ fun GroupProfileScreen(
 
                 when (selectedTab) {
                     GroupProfileTab.MEMBERS -> {
-                        item(key = "members_card") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(scheme.card)
-                                    .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                            ) {
-                                Row(
+                        if (group.members.isNotEmpty()) {
+                            item(key = "members_card") {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable(onClick = onOpenAddMembers)
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .padding(horizontal = 14.dp)
+                                        .clip(RoundedCornerShape(20.dp))
+                                        .background(scheme.card)
+                                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PersonAdd,
-                                        contentDescription = strings.addMembers,
-                                        tint = scheme.accent,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                    Spacer(Modifier.width(14.dp))
-                                    Text(
-                                        text = strings.addMembers,
-                                        color = scheme.accent,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-
-                                if (group.members.isNotEmpty()) {
-                                    HorizontalDivider(color = scheme.divider, thickness = 0.6.dp)
                                     group.members.forEachIndexed { idx, member ->
                                         GroupMemberRow(
                                             member = member,
@@ -368,6 +394,10 @@ fun GroupProfileScreen(
                                 }
                             }
                         }
+                    }
+
+                    GroupProfileTab.SAVED -> {
+                        item(key = "empty_saved") { GroupEmptyTabCard(strings.emptySectionLabel) }
                     }
 
                     GroupProfileTab.MEDIA -> {

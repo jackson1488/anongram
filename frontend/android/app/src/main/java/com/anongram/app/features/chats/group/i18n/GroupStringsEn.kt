@@ -49,6 +49,7 @@ object GroupStringsEn : GroupStrings {
     override val actionMuted = "Unmute"
     override val actionVideoChat = "Video Chat"
     override val actionLeave = "Leave"
+    override val tabSaved = "Saved"
     override val emptySectionLabel = "Nothing here yet"
     override val roleOwner = "Owner"
     override val roleAdmin = "Admin"

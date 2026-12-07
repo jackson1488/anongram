@@ -138,10 +138,8 @@ fun GroupInviteLinksScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .hazeSource(hazeState),
-                contentPadding = PaddingValues(top = 78.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 92.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Верхняя анимированная Telegram-style сцена + подпись
@@ -510,42 +508,38 @@ fun GroupInviteLinksScreen(
                 }
             }
 
-            // Топбар
-            AnonGramGlassHeaderColumn(
-                hazeState = hazeState,
-                glassBlurEnabled = glassBlurEnabled,
-                scrollFraction = headerScrollFraction,
-                modifier = Modifier.align(Alignment.TopCenter)
+            // Чистая шапка без бесшовного блюра
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .safeStatusBarPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .safeStatusBarPadding()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(scheme.card)
+                        .border(0.6.dp, scheme.cardBorder, CircleShape)
+                        .clickable(onClick = onBack),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .settingsGlassPill(hazeState, CircleShape, glassBlurEnabled)
-                            .clickable(onClick = onBack),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = strings.back,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = strings.inviteLinksTitle,
-                        color = scheme.textPrimary,
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = strings.back,
+                        tint = scheme.textPrimary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = strings.inviteLinksTitle,
+                    color = scheme.textPrimary,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold
+                )
             }
 
             // Bottom sheet с QR-кодом ссылки-приглашения (наследование QrCodeCard)

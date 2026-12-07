@@ -109,39 +109,43 @@ fun GroupAddMembersScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(hazeState),
-                contentPadding = PaddingValues(top = 74.dp, bottom = 36.dp, start = 14.dp, end = 14.dp),
+                contentPadding = PaddingValues(top = 136.dp, bottom = 36.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Карточка быстрых действий
+                // Карточка «Пригласить по ссылке» с иконкой в акцентном кружке
                 item(key = "actions_card") {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(20.dp))
                             .background(scheme.card)
                             .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onOpenInviteLinks)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenInviteLinks)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(scheme.accent.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.Link,
                                 contentDescription = strings.inviteViaLink,
                                 tint = scheme.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                text = strings.inviteViaLink,
-                                color = scheme.accent,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
+                                modifier = Modifier.size(20.dp)
                             )
                         }
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = strings.inviteViaLink,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
 
@@ -291,7 +295,7 @@ fun GroupAddMembersScreen(
                 }
             }
 
-            // Верхний стеклянный хедер с поиском
+            // Верхний стеклянный хедер: ← + «Добавить участников» + капсульный поиск ниже
             AnonGramGlassHeaderColumn(
                 hazeState = hazeState,
                 glassBlurEnabled = glassBlurEnabled,
@@ -302,7 +306,7 @@ fun GroupAddMembersScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .safeStatusBarPadding()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -319,51 +323,61 @@ fun GroupAddMembersScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(scheme.surface.copy(alpha = 0.85f))
-                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = strings.addMembers,
+                        color = scheme.textPrimary,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(21.dp))
+                        .background(scheme.surface.copy(alpha = 0.85f))
+                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(21.dp))
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = scheme.textMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = strings.search,
+                                color = scheme.textMuted,
+                                fontSize = 14.sp
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = scheme.textPrimary, fontSize = 14.sp),
+                            cursorBrush = SolidColor(scheme.accent),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (query.isNotEmpty()) {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            imageVector = Icons.Rounded.Close,
                             contentDescription = null,
                             tint = scheme.textMuted,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable { query = "" }
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = strings.search,
-                                    color = scheme.textMuted,
-                                    fontSize = 14.sp
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { query = it },
-                                singleLine = true,
-                                textStyle = TextStyle(color = scheme.textPrimary, fontSize = 14.sp),
-                                cursorBrush = SolidColor(scheme.accent),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                        if (query.isNotEmpty()) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = null,
-                                tint = scheme.textMuted,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { query = "" }
-                            )
-                        }
                     }
                 }
             }

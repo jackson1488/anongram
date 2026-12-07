@@ -152,9 +152,17 @@ object InMemoryGroupRepository : IGroupRepository {
     override fun addMembers(groupId: String, members: List<GroupMemberUi>) {
         if (members.isEmpty()) return
         update(groupId) { current ->
+            val incomingById = members.associateBy { it.id }
+            val updatedExisting = current.members.map { existing ->
+                val upd = incomingById[existing.id]
+                if (upd != null) existing.copy(
+                    avatarUri = upd.avatarUri ?: existing.avatarUri,
+                    name = upd.name.ifBlank { existing.name }
+                ) else existing
+            }
             val existingIds = current.members.mapTo(mutableSetOf()) { it.id }
             val toAdd = members.filter { it.id !in existingIds }
-            current.copy(members = current.members + toAdd)
+            current.copy(members = updatedExisting + toAdd)
         }
     }
 

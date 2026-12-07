@@ -157,17 +157,17 @@ fun GroupProfileHeader(
                 }
             }
 
-            // Нижний градиент с названием и счётчиком участников
+            // Нижний градиент с названием и счётчиком участников (поднят выше, чтобы под ним помещались кнопки Чат/Звук/Покинуть)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(110.dp)
+                    .height(170.dp)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                scheme.background.copy(alpha = 0.85f)
+                                scheme.background.copy(alpha = 0.88f)
                             )
                         )
                     )
@@ -175,7 +175,7 @@ fun GroupProfileHeader(
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(horizontal = 18.dp, vertical = 14.dp)
+                    .padding(start = 18.dp, end = 18.dp, bottom = 84.dp)
             ) {
                 Text(
                     text = title,

@@ -56,6 +56,7 @@ interface GroupStrings {
     val actionMuted: String
     val actionVideoChat: String
     val actionLeave: String
+    val tabSaved: String
     val emptySectionLabel: String
     val roleOwner: String
     val roleAdmin: String

@@ -140,6 +140,10 @@ fun CreateGroupFlowHost(
                             draft = draft,
                             ownerName = ownerName.ifBlank { "Anon" }
                         )
+                        // Сохраняем аватар владельца в карточке участника
+                        if (!ownerAvatarUri.isNullOrBlank()) {
+                            repository.ensureGroup(createdSession, ownerName.ifBlank { "Anon" })
+                        }
                         repository.updateGroupSettings(
                             groupId = createdSession.id,
                             groupType = groupType,

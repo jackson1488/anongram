@@ -211,34 +211,11 @@ fun GroupPermissionsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                slowOptions.forEachIndexed { idx, opt ->
-                                    val label = if (isRu) opt.labelRu else opt.labelEn
-                                    Text(
-                                        text = label,
-                                        color = if (idx == slowIdx) scheme.accent else scheme.textSecondary,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (idx == slowIdx) FontWeight.Bold else FontWeight.Normal,
-                                        modifier = Modifier.clickable { slowMode = opt }
-                                    )
-                                }
-                            }
-                            Slider(
-                                value = slowIdx.toFloat(),
-                                onValueChange = { v ->
-                                    val nextIdx = v.roundToInt().coerceIn(0, slowOptions.lastIndex)
-                                    slowMode = slowOptions[nextIdx]
-                                },
-                                valueRange = 0f..slowOptions.lastIndex.toFloat(),
-                                steps = slowOptions.size - 2,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = scheme.accent,
-                                    activeTrackColor = scheme.accent,
-                                    inactiveTrackColor = scheme.divider
-                                )
+                            val slowLabels = slowOptions.map { if (isRu) it.labelRu else it.labelEn }
+                            com.anongram.app.features.chats.group.invites.ModernSteppedSlider(
+                                labels = slowLabels,
+                                selectedIndex = slowIdx,
+                                onSelectIndex = { idx -> slowMode = slowOptions[idx] }
                             )
                         }
                         Text(

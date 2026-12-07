@@ -58,6 +58,7 @@ object GroupStringsRu : GroupStrings {
     override val actionMuted = "Без звука"
     override val actionVideoChat = "Видеочат"
     override val actionLeave = "Покинуть"
+    override val tabSaved = "Избранное"
     override val emptySectionLabel = "Пока пусто"
     override val roleOwner = "Владелец"
     override val roleAdmin = "Админ"

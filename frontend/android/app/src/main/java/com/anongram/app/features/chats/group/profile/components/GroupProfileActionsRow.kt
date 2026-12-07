@@ -1,5 +1,7 @@
 package com.anongram.app.features.chats.group.profile.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.Icon
@@ -27,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,19 +41,23 @@ import com.anongram.app.features.chats.user_profile.ui.UserProfileMuteDropdownMe
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 
 /**
- * 4 стеклянные плитки действий в профиле группы (по референсу):
- * «Чат», «Звук» (с выпадающим [UserProfileMuteDropdownMenu]), «Видеочат», «Покинуть».
+ * 3 стеклянные плитки действий в профиле группы (по скрину):
+ * «Чат», «Звук» (с выпадающим [UserProfileMuteDropdownMenu]), «Покинуть».
+ * При раскрытом Hero-фото (`overlayOnHero = true`) плитки становятся матово-полупрозрачными поверх фото.
  */
 @Composable
 fun GroupProfileActionsRow(
     isMuted: Boolean,
     hazeState: HazeState,
+    overlayOnHero: Boolean = false,
     onChatClick: () -> Unit,
     onToggleMute: () -> Unit,
     onMuteForever: () -> Unit,
-    onVideoChatClick: () -> Unit,
     onLeaveClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -73,6 +79,7 @@ fun GroupProfileActionsRow(
             label = strings.actionChat,
             hazeState = hazeState,
             glassBlurEnabled = glassBlurEnabled,
+            overlayOnHero = overlayOnHero,
             onClick = onChatClick,
             modifier = Modifier.weight(1f)
         )
@@ -83,6 +90,7 @@ fun GroupProfileActionsRow(
                 label = if (isMuted) strings.actionMuted else strings.actionSound,
                 hazeState = hazeState,
                 glassBlurEnabled = glassBlurEnabled,
+                overlayOnHero = overlayOnHero,
                 onClick = { muteMenuExpanded = true },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -111,19 +119,11 @@ fun GroupProfileActionsRow(
         }
 
         GroupActionTile(
-            icon = Icons.Outlined.GraphicEq,
-            label = strings.actionVideoChat,
-            hazeState = hazeState,
-            glassBlurEnabled = glassBlurEnabled,
-            onClick = onVideoChatClick,
-            modifier = Modifier.weight(1f)
-        )
-
-        GroupActionTile(
             icon = Icons.AutoMirrored.Outlined.ExitToApp,
             label = strings.actionLeave,
             hazeState = hazeState,
             glassBlurEnabled = glassBlurEnabled,
+            overlayOnHero = overlayOnHero,
             onClick = onLeaveClick,
             modifier = Modifier.weight(1f)
         )
@@ -136,15 +136,38 @@ private fun GroupActionTile(
     label: String,
     hazeState: HazeState,
     glassBlurEnabled: Boolean,
+    overlayOnHero: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
     val shape = RoundedCornerShape(18.dp)
+    val tileModifier = if (overlayOnHero && glassBlurEnabled) {
+        Modifier
+            .clip(shape)
+            .hazeEffect(
+                state = hazeState,
+                style = HazeStyle(
+                    backgroundColor = scheme.card.copy(alpha = 0.28f),
+                    tint = HazeTint(color = scheme.surface.copy(alpha = 0.34f)),
+                    blurRadius = 22.dp,
+                    noiseFactor = 0.02f
+                )
+            )
+            .border(0.7.dp, scheme.islandBorder.copy(alpha = 0.7f), shape)
+    } else if (overlayOnHero) {
+        Modifier
+            .clip(shape)
+            .background(scheme.card.copy(alpha = 0.56f))
+            .border(0.7.dp, scheme.islandBorder, shape)
+    } else {
+        Modifier.settingsGlassPill(hazeState = hazeState, shape = shape, glassBlurEnabled = glassBlurEnabled)
+    }
+
     Column(
         modifier = modifier
             .height(64.dp)
-            .settingsGlassPill(hazeState = hazeState, shape = shape, glassBlurEnabled = glassBlurEnabled)
+            .then(tileModifier)
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -58,8 +58,24 @@ fun GroupProfileHost(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val ensured = remember(session.id) {
-        repository.ensureGroup(session = session, ownerName = ownerName)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val currentProfileAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
+    val ownerAvatarUri = remember(currentProfileAvatar) {
+        when (val av = currentProfileAvatar) {
+            is com.anongram.app.features.profile.avatar.ProfileAvatar.Photo -> av.uriString
+            is com.anongram.app.features.profile.avatar.ProfileAvatar.Video -> av.uriString
+            else -> null
+        }
+    }
+    val ensured = remember(session.id, ownerAvatarUri) {
+        val g = repository.ensureGroup(session = session, ownerName = ownerName)
+        if (!ownerAvatarUri.isNullOrBlank() && g.members.firstOrNull()?.avatarUri.isNullOrBlank()) {
+            val owner = g.members.firstOrNull()
+            if (owner != null) {
+                repository.addMembers(g.groupId, listOf(owner.copy(avatarUri = ownerAvatarUri)))
+            }
+        }
+        g
     }
     val allGroups by repository.groupsFlow.collectAsState()
     val group = allGroups[session.id] ?: ensured
