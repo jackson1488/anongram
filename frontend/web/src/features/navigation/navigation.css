@@ -318,18 +318,23 @@
   }
 
   .ag-shell-body {
-    padding: 8px;
-    gap: 8px;
+    padding: 0;
+    gap: 0;
+    position: relative;
   }
 
   .ag-left-pane {
     width: 380px;
     flex-shrink: 0;
-    border-right: none;
-    border-radius: 20px;
+    margin: 10px 0 10px 10px;
+    border-radius: 24px;
     overflow: hidden;
-    background: var(--ag-surface);
-    border: 1px solid var(--ag-divider);
+    background: color-mix(in srgb, var(--ag-surface) 94%, transparent);
+    border: 1px solid var(--ag-island-border);
+    box-shadow: 0 12px 34px color-mix(in srgb, var(--ag-shadow) 55%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    z-index: 8;
   }
 
   .ag-left-pane > .ag-settings-detail {
@@ -381,20 +386,21 @@
     max-width: 640px;
   }
 
-  /* Telegram Web style floating glass chat header pill on desktop */
+  /* Telegram Web style compact centered floating glass chat header pill on desktop */
   .ag-right-pane .ag-chat-room > .ag-chat-header:not(.is-floating) {
     position: absolute;
-    top: 10px;
-    left: 12px;
-    right: 12px;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(560px, calc(100% - 32px));
     z-index: 12;
-    padding: 8px 14px;
-    border-radius: 22px;
-    background: color-mix(in srgb, var(--ag-island-bg) 90%, transparent);
+    padding: 7px 14px;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--ag-island-bg) 88%, transparent);
     border: 1px solid var(--ag-island-border);
     backdrop-filter: blur(18px);
     -webkit-backdrop-filter: blur(18px);
-    box-shadow: 0 6px 22px color-mix(in srgb, var(--ag-shadow) 55%, transparent);
+    box-shadow: 0 8px 26px color-mix(in srgb, var(--ag-shadow) 60%, transparent);
   }
 
   .ag-right-pane .ag-chat-room > .ag-messages-scroll {
@@ -407,11 +413,11 @@
     height: 100%;
     display: flex;
     flex-direction: column;
-    background: var(--ag-bg);
+    background: transparent;
     position: relative;
-    border-radius: 20px;
+    border-radius: 0;
     overflow: hidden;
-    border: 1px solid var(--ag-divider);
+    border: none;
   }
 }
 
