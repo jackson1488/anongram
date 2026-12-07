@@ -32,6 +32,8 @@ export interface RecoverLiteResponse {
   displayName?: string;
   bio?: string;
   mldsaVkBase64?: string;
+  deviceIdHex?: string;
+  deviceSeedHex?: string;
 }
 
 function getApiBaseUrl(): string {
@@ -286,6 +288,8 @@ export const AuthRemoteApi = {
           'AnonUser',
         bio: optStr(res.data, 'bio'),
         mldsaVkBase64: optStr(res.data, 'mldsaVkBase64'),
+        deviceIdHex: newDeviceIdHex,
+        deviceSeedHex: devKeys.deviceSeedHex,
       };
     } catch (err) {
       if (

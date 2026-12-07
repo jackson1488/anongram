@@ -174,6 +174,9 @@ class AuthStore {
       seedPhrase: [],
       createdAt: Date.now(),
       bio: resp.bio,
+      deviceIdHex: resp.deviceIdHex,
+      deviceSeedHex: resp.deviceSeedHex,
+      isLiteSession: true,
     };
     this.confirmIdentity(identity);
     return identity;
