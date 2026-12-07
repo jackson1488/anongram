@@ -211,9 +211,9 @@ class KeystoreVault(private val context: Context) {
 
     fun savePendingOfflineCertJson(rawJson: String) {
         if (rawJson.isBlank()) {
-            prefs.edit().remove(KEY_PENDING_OFFLINE_CERT).apply()
+            prefs.edit().remove(KEY_PENDING_OFFLINE_CERT).commit()
         } else {
-            prefs.edit().putString(KEY_PENDING_OFFLINE_CERT, encryptString(rawJson)).apply()
+            prefs.edit().putString(KEY_PENDING_OFFLINE_CERT, encryptString(rawJson)).commit()
         }
     }
 
@@ -223,14 +223,14 @@ class KeystoreVault(private val context: Context) {
     }
 
     fun clearPendingOfflineCertJson() {
-        prefs.edit().remove(KEY_PENDING_OFFLINE_CERT).apply()
+        prefs.edit().remove(KEY_PENDING_OFFLINE_CERT).commit()
     }
 
     fun saveDelegationCertJson(rawJson: String) {
         if (rawJson.isBlank()) {
-            prefs.edit().remove(KEY_DELEGATION_CERT).apply()
+            prefs.edit().remove(KEY_DELEGATION_CERT).commit()
         } else {
-            prefs.edit().putString(KEY_DELEGATION_CERT, encryptString(rawJson)).apply()
+            prefs.edit().putString(KEY_DELEGATION_CERT, encryptString(rawJson)).commit()
         }
     }
 

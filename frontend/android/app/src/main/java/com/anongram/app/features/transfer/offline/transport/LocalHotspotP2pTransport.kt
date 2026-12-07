@@ -479,7 +479,17 @@ class LocalHotspotP2pTransport(private val context: Context) {
         fun writeFrame(payload: ByteArray) {
             dos.writeInt(payload.size)
             if (payload.isNotEmpty()) {
-                dos.write(payload)
+                // Пишем порциями по 16 КБ — безопасно для BLE L2CAP CoC (и быстро для TCP)
+                var offset = 0
+                val chunk = 16 * 1024
+                while (offset < payload.size) {
+                    val toWrite = minOf(chunk, payload.size - offset)
+                    dos.write(payload, offset, toWrite)
+                    offset += toWrite
+                    if (offset < payload.size) {
+                        dos.flush()
+                    }
+                }
             }
             dos.flush()
         }

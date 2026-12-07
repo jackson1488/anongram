@@ -57,6 +57,7 @@ interface OfflineTransferStrings {
     val lanConnectButton: String
     val lanInvalidInputToast: String
     val qrNotMasterHostToast: String
+    val offlineChatsImportedToast: String
 }
 
 object OfflineTransferStringsRu : OfflineTransferStrings {
@@ -114,6 +115,7 @@ object OfflineTransferStringsRu : OfflineTransferStrings {
     override val lanConnectButton = "Подключиться"
     override val lanInvalidInputToast = "Введите корректный IP:порт и 4-значный PIN"
     override val qrNotMasterHostToast = "Это не QR-код Master-хоста (откройте «Передать оффлайн» на Master)"
+    override val offlineChatsImportedToast = "Чаты и медиа перенесены оффлайн"
 }
 
 object OfflineTransferStringsEn : OfflineTransferStrings {
@@ -171,6 +173,7 @@ object OfflineTransferStringsEn : OfflineTransferStrings {
     override val lanConnectButton = "Connect"
     override val lanInvalidInputToast = "Enter a valid IP:port and 4-digit PIN"
     override val qrNotMasterHostToast = "Not a Master Host QR (open Share Offline on Master)"
+    override val offlineChatsImportedToast = "Chats & media imported offline"
 }
 
 object OfflineTransferI18n {

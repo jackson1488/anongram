@@ -226,8 +226,26 @@ object MultiDeviceChatSyncManager {
             challengeSigner = { creds, nonce -> signWsChallenge(appCtx, creds, nonce) },
             onEnvelope = { envelope -> handleIncomingEnvelope(appCtx, envelope) },
             onRevoked = { reason ->
-                stop()
-                onDeviceRevokedCallback?.invoke(reason)
+                syncScope.launch {
+                    // Защита от гонки при оффлайн-входе: если сертификат устройства ещё не активирован,
+                    // сначала пробуем активировать его на сервере и только при реальном отзыве выходим.
+                    var waitChecks = 0
+                    while (com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator.isImportingOfflineBootstrap && waitChecks < 30) {
+                        kotlinx.coroutines.delay(150L)
+                        waitChecks++
+                    }
+                    val hasPendingCert = !KeystoreVault(appCtx).loadPendingOfflineCertJson().isNullOrBlank()
+                    if (hasPendingCert) {
+                        val act = com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator
+                            .activatePendingOfflineCertIfNeeded(appCtx)
+                        if (act == "activated") {
+                            clientRef.get()?.forceReconnectIfNeeded()
+                            return@launch
+                        }
+                    }
+                    stop()
+                    onDeviceRevokedCallback?.invoke(reason)
+                }
             },
             onConnected = {
                 syncScope.launch {
@@ -301,8 +319,13 @@ object MultiDeviceChatSyncManager {
                     }
                 }
             }
-            client.start()
             syncScope.launch {
+                // Ждём завершения сохранения OfflineDeviceCert / Bootstrap, если прямо сейчас идёт оффлайн-вход
+                var waitChecks = 0
+                while (com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator.isImportingOfflineBootstrap && waitChecks < 30) {
+                    kotlinx.coroutines.delay(150L)
+                    waitChecks++
+                }
                 val pendingOutcome = com.anongram.app.features.auth.registration.data.PendingRegistrationSyncManager
                     .syncIfPending(appCtx)
                 val offlineAct = com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator
@@ -311,7 +334,9 @@ object MultiDeviceChatSyncManager {
                     stop()
                     onDeviceRevokedCallback?.invoke("device_revoked")
                     return@launch
-                } else if (offlineAct == "activated") {
+                }
+                client.start()
+                if (offlineAct == "activated") {
                     client.forceReconnectIfNeeded()
                 }
                 com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator

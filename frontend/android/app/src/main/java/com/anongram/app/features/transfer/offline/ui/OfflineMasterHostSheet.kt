@@ -123,20 +123,23 @@ fun OfflineMasterHostSheet(
         }
     }
 
+    val latestIncludeChats by androidx.compose.runtime.rememberUpdatedState(includeChats)
+    val latestAllowManage by androidx.compose.runtime.rememberUpdatedState(isMasterDevice && allowManageDevices)
+
     DisposableEffect(Unit) {
         onDispose {
-            OfflineTransferCoordinator.stopMasterHost()
+            OfflineTransferCoordinator.stopMasterHost(force = false)
         }
     }
 
-    LaunchedEffect(permissionsReady, includeChats, allowManageDevices, retryNonce) {
+    LaunchedEffect(permissionsReady, retryNonce) {
         if (!permissionsReady) return@LaunchedEffect
         hostUri = null
         hostPin = ""
-        OfflineTransferCoordinator.hostMasterAndSendToPeer(
+        OfflineTransferCoordinator.hostMasterAndSendToPeerAsync(
             context = context,
-            includeChatsHistory = includeChats,
-            allowManageDevices = isMasterDevice && allowManageDevices,
+            includeChatsHistoryProvider = { latestIncludeChats },
+            allowManageDevicesProvider = { latestAllowManage },
             onUriReady = { uri, _, pin ->
                 hostUri = uri
                 hostPin = pin

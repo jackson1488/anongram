@@ -2,7 +2,12 @@ package com.anongram.app.features.transfer.offline.transport
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
+import com.anongram.app.core.i18n.AppLanguage
+import com.anongram.app.core.i18n.LanguageSettingsStore
+import com.anongram.app.core.ui.AnonToastController
+import com.anongram.app.features.auth.data.MultiAccountStore
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.auth.data.crypto.NativeAuthBridgeAdapter
@@ -54,6 +59,7 @@ import kotlin.math.ceil
  */
 object OfflineTransferCoordinator {
 
+    private const val TAG = "AnonGramOfflineP2p"
     private const val CHAT_BATCH_SIZE = 35
     private const val MEDIA_PART_BYTES = 256 * 1024 // 256 KB E2EE чанк для потоковой перешифровки
 
@@ -73,11 +79,37 @@ object OfflineTransferCoordinator {
     private var activeHostBt: BluetoothRfcommTransport? = null
     private var hostJob: Job? = null
 
+    /**
+     * `true` в коротком окне между `onLoginWithBundle` и сохранением `OfflineDeviceCert` + `applyBootstrapImmediate`,
+     * чтобы `MultiDeviceChatSyncManager` не подключался к WS до сохранения сертификата оффлайн-устройства.
+     */
+    @Volatile
+    var isImportingOfflineBootstrap: Boolean = false
+        private set
+
+    fun isReceiverTransferActive(): Boolean {
+        val st = _receiverProgress.value.stage
+        return st == OfflineTransferStage.CONNECTING ||
+            st == OfflineTransferStage.TRANSFERRING ||
+            st == OfflineTransferStage.IMPORTING
+    }
+
+    fun isMasterHostTransferActive(): Boolean {
+        val st = _senderProgress.value.stage
+        return st == OfflineTransferStage.CONNECTING ||
+            st == OfflineTransferStage.TRANSFERRING ||
+            st == OfflineTransferStage.IMPORTING
+    }
+
     fun resetSenderProgress() {
         _senderProgress.value = OfflineTransferProgress()
     }
 
-    fun stopMasterHost() {
+    fun stopMasterHost(force: Boolean = false) {
+        if (!force && isMasterHostTransferActive()) {
+            Log.i(TAG, "stopMasterHost(force=false) skipped: active transfer in progress")
+            return
+        }
         hostJob?.cancel()
         hostJob = null
         activeHostHotspot?.close()
@@ -87,7 +119,11 @@ object OfflineTransferCoordinator {
         _senderProgress.value = OfflineTransferProgress()
     }
 
-    fun stopReceiver() {
+    fun stopReceiver(force: Boolean = false) {
+        if (!force && isReceiverTransferActive()) {
+            Log.i(TAG, "stopReceiver(force=false) skipped: active transfer continues in background scope")
+            return
+        }
         receiverJob?.cancel()
         receiverJob = null
         activeHotspot?.close()
@@ -98,7 +134,29 @@ object OfflineTransferCoordinator {
     }
 
     /**
-     * Запускает сторону получателя (устройство B): поднимает временную Wi-Fi точку + LAN + Bluetooth RFCOMM,
+     * Запускает сторону получателя в app-level [scope], который НЕ отменяется при размонтировании
+     * [OfflineQrLoginScreen] сразу после `onLoginWithBundle` (`_authState = Authenticated`)!
+     */
+    fun startReceiverAsync(
+        context: Context,
+        onUriReady: (OfflineLinkUri, OfflineChannelKind) -> Unit,
+        onLoginWithBundle: suspend (LinkedDeviceBundle) -> Result<UserIdentity>,
+        onCompleted: () -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        stopReceiver(force = true)
+        receiverJob = scope.launch {
+            startReceiverAndAwaitTransferInternal(
+                appCtx = appCtx,
+                onUriReady = onUriReady,
+                onLoginWithBundle = onLoginWithBundle,
+                onCompleted = onCompleted
+            )
+        }
+    }
+
+    /**
+     * Запускает сторону получателя (устройство B): поднимает временную Wi-Fi точку + LAN + Bluetooth BLE L2CAP,
      * возвращает локальный QR URI и ждёт подключения от Master (или делегированного B).
      */
     suspend fun startReceiverAndAwaitTransfer(
@@ -106,9 +164,17 @@ object OfflineTransferCoordinator {
         onUriReady: (OfflineLinkUri, OfflineChannelKind) -> Unit,
         onLoginWithBundle: suspend (LinkedDeviceBundle) -> Result<UserIdentity>,
         onCompleted: () -> Unit
+    ) {
+        startReceiverAsync(context, onUriReady, onLoginWithBundle, onCompleted)
+        receiverJob?.join()
+    }
+
+    private suspend fun startReceiverAndAwaitTransferInternal(
+        appCtx: Context,
+        onUriReady: (OfflineLinkUri, OfflineChannelKind) -> Unit,
+        onLoginWithBundle: suspend (LinkedDeviceBundle) -> Result<UserIdentity>,
+        onCompleted: () -> Unit
     ) = withContext(Dispatchers.IO) {
-        val appCtx = context.applicationContext
-        stopReceiver()
         _receiverProgress.value = OfflineTransferProgress(stage = OfflineTransferStage.PREPARING_HOTSPOT)
 
         val nativeKem = NativeAuthBridgeAdapter.generateLinkKemKeypairJson()?.let {
@@ -163,7 +229,9 @@ object OfflineTransferCoordinator {
             stage = OfflineTransferStage.WAITING_FOR_PEER,
             channelKind = primaryChannel
         )
-        onUriReady(linkUri, primaryChannel)
+        withContext(Dispatchers.Main) {
+            onUriReady(linkUri, primaryChannel)
+        }
 
         val acceptedLock = Any()
         var accepted = false
@@ -219,22 +287,32 @@ object OfflineTransferCoordinator {
                 )
 
                 val bootstrap = TransferArchiveSerializer.deserializeBootstrap(bootstrapRaw)
-                onLoginWithBundle(bootstrap.bundle).getOrThrow()
+                Log.i(TAG, "RX($channel): Bootstrap decrypted, chats=${bootstrap.chatSkeletons.size}, contacts=${bootstrap.contacts.size}, calling onLoginWithBundle")
+                isImportingOfflineBootstrap = true
+                try {
+                    onLoginWithBundle(bootstrap.bundle).getOrThrow()
 
-                val vault = KeystoreVault(appCtx)
-                if (certJson != null) {
-                    vault.savePendingOfflineCertJson(certJson.toString())
+                    val vault = KeystoreVault(appCtx)
+                    if (certJson != null) {
+                        vault.savePendingOfflineCertJson(certJson.toString())
+                    }
+                    if (delegationJson != null) {
+                        vault.saveDelegationCertJson(delegationJson.toString())
+                    }
+                    StreamedTransferManager.applyBootstrapImmediate(appCtx, bootstrap)
+                    MultiAccountStore.syncCurrentIdentity(appCtx)
+                } finally {
+                    isImportingOfflineBootstrap = false
                 }
-                if (delegationJson != null) {
-                    vault.saveDelegationCertJson(delegationJson.toString())
-                }
-                StreamedTransferManager.applyBootstrapImmediate(appCtx, bootstrap)
+                Log.i(TAG, "RX($channel): Bootstrap applied, sending ACK_BOOTSTRAP")
 
                 // Подтверждаем отправителю, что Bootstrap и БД успешно инициализированы
-                runCatching { framed.writeAck(LocalHotspotP2pTransport.ACK_BOOTSTRAP) }
+                framed.writeAck(LocalHotspotP2pTransport.ACK_BOOTSTRAP)
 
                 // Последующие потоковые фреймы: [1 byte type: 1=CHAT_BATCH, 2=MEDIA_PART] + [ciphertext]
                 var chunkSeq = 0L
+                var importedMsgCount = 0
+                var importedMediaCount = 0
                 while (true) {
                     val frame = framed.readFrame() ?: break
                     if (frame.isEmpty()) break
@@ -269,6 +347,8 @@ object OfflineTransferCoordinator {
                                 if (chatId.isNotBlank() && sanitized.isNotEmpty()) {
                                     ChatsDbDao.upsertMessagesBatch(chatId, sanitized)
                                     ChatsDbDao.notifyChatUpdated(chatId)
+                                    ChatsDbDao.notifyChatMetaUpdated()
+                                    importedMsgCount += sanitized.size
                                 }
                             } else if (typeByte == 2) {
                                 val part = TransferArchiveSerializer.deserializeMediaPartPayload(rawChunk)
@@ -293,6 +373,7 @@ object OfflineTransferCoordinator {
                                             )
                                         }
                                         partFile.delete()
+                                        importedMediaCount++
                                         if (part.chatId == "__profile_avatar__" && bootstrap.profileAvatarsJson.isNotBlank()) {
                                             ProfileAvatarStore.importRawJsonAndReload(appCtx, bootstrap.profileAvatarsJson)
                                         } else if (part.chatId.isNotBlank()) {
@@ -307,8 +388,10 @@ object OfflineTransferCoordinator {
 
                 // Подтверждаем отправителю полное завершение записи чатов и медиа
                 runCatching { framed.writeAck(LocalHotspotP2pTransport.ACK_DONE) }
+                Log.i(TAG, "RX($channel): Transfer DONE bytes=$receivedBytes msgs=$importedMsgCount media=$importedMediaCount")
 
                 ChatsDbDao.notifyChatMetaUpdated()
+                MultiAccountStore.notifySessionChanged()
                 _receiverProgress.value = OfflineTransferProgress(
                     stage = OfflineTransferStage.DONE,
                     channelKind = channel,
@@ -317,10 +400,17 @@ object OfflineTransferCoordinator {
                 )
                 completedOk = true
                 scope.launch { activatePendingOfflineCertIfNeeded(appCtx) }
+                val doneMsg = if (LanguageSettingsStore.language.value == AppLanguage.RU) {
+                    "Чаты и медиа перенесены оффлайн"
+                } else {
+                    "Chats & media imported offline"
+                }
+                AnonToastController.show(doneMsg)
                 withContext(Dispatchers.Main) {
                     onCompleted()
                 }
             } catch (t: Throwable) {
+                Log.e(TAG, "RX($channel): Offline transfer error", t)
                 _receiverProgress.value = OfflineTransferProgress(
                     stage = OfflineTransferStage.ERROR,
                     channelKind = channel,
@@ -507,16 +597,18 @@ object OfflineTransferCoordinator {
                 if (!actualFp.startsWith(target.fingerprintHex, ignoreCase = true)) {
                     return@withContext Result.failure(SecurityException("offline_mitm_fingerprint_mismatch"))
                 }
-                // SHAREit-апгрейд: подключились по BLE L2CAP -> пробуем перебросить поток на скоростной Wi-Fi Direct (25 с).
-                // Если не удалось (нет разрешения или пользователь отклонил), БЕЗ задержки продолжаем по уже открытому Bluetooth!
+                // SHAREit-апгрейд: подключились по BLE L2CAP -> пробуем перебросить поток на скоростной Wi-Fi Direct,
+                // ТОЛЬКО если этот SSID ещё не проваливался выше (иначе не дёргаем диалог второй раз!).
                 if (chosenChannel == OfflineChannelKind.BLUETOOTH_RFCOMM && handshakeObj != null) {
                     val advSsid = handshakeObj.optString("ssid", "").trim()
                     val advPass = handshakeObj.optString("pass", "").trim()
                     val advLan = handshakeObj.optString("lan", "").trim()
                     val advPort = handshakeObj.optInt("port", 0)
-                    if (advPort > 0 && (advSsid.isNotBlank() || advLan.isNotBlank())) {
+                    val isNewSsid = advSsid.isNotBlank() && !advSsid.equals(target.hotspotSsid, ignoreCase = true)
+                    val isNewLan = advLan.isNotBlank() && !advLan.equals(target.lanHost, ignoreCase = true)
+                    if (advPort > 0 && (isNewSsid || isNewLan)) {
                         val upgraded = wifiTransport.connectToReceiver(
-                            hotspotSsid = advSsid,
+                            hotspotSsid = if (isNewSsid) advSsid else "",
                             hotspotPass = advPass,
                             lanHost = advLan,
                             port = advPort,
@@ -601,12 +693,14 @@ object OfflineTransferCoordinator {
             }
 
             reportProgress()
+            Log.i(TAG, "TX($chosenChannel): Sending sealedHeader (${sealedHeader.size} B), chats=${plan.chatBundles.size}, media=${plan.mediaFiles.size}")
             framedChannel.writeFrame(sealedHeader)
             sentBytes += sealedHeader.size
             reportProgress()
 
             // Ждём подтверждение ACK_BOOTSTRAP от получателя (гарантирует успешную инициализацию БД B)
             val bootAck = framedChannel.readAck()
+            Log.i(TAG, "TX($chosenChannel): Received bootAck=$bootAck")
             if (bootAck != LocalHotspotP2pTransport.ACK_BOOTSTRAP) {
                 return@withContext Result.failure(IllegalStateException("receiver_bootstrap_ack_failed"))
             }
@@ -712,6 +806,30 @@ object OfflineTransferCoordinator {
     }
 
     /**
+     * Запускает Master-хост в app-level [scope], чтобы переключение тумблеров или рекомпозиция
+     * не перезапускали Wi-Fi Direct / LAN / BLE L2CAP и не рвали активную передачу!
+     */
+    fun hostMasterAndSendToPeerAsync(
+        context: Context,
+        includeChatsHistoryProvider: () -> Boolean,
+        allowManageDevicesProvider: () -> Boolean,
+        onUriReady: (OfflineLinkUri, OfflineChannelKind, String) -> Unit,
+        onCompleted: () -> Unit
+    ) {
+        val appCtx = context.applicationContext
+        stopMasterHost(force = true)
+        hostJob = scope.launch {
+            hostMasterAndSendToPeerInternal(
+                appCtx = appCtx,
+                includeChatsHistoryProvider = includeChatsHistoryProvider,
+                allowManageDevicesProvider = allowManageDevicesProvider,
+                onUriReady = onUriReady,
+                onCompleted = onCompleted
+            )
+        }
+    }
+
+    /**
      * SHAREit-режим Master-хоста (обратное направление):
      * Master (или делегированное устройство B) поднимает Wi-Fi Direct GO + LocalOnlyHotspot + LAN TCP + BLE L2CAP CoC,
      * показывает QR (`role=host`) и 4-значный PIN, а новое устройство C (телефон или WayDroid за NAT!)
@@ -723,9 +841,24 @@ object OfflineTransferCoordinator {
         allowManageDevices: Boolean = false,
         onUriReady: (OfflineLinkUri, OfflineChannelKind, String) -> Unit,
         onCompleted: () -> Unit
+    ) {
+        hostMasterAndSendToPeerAsync(
+            context = context,
+            includeChatsHistoryProvider = { includeChatsHistory },
+            allowManageDevicesProvider = { allowManageDevices },
+            onUriReady = onUriReady,
+            onCompleted = onCompleted
+        )
+        hostJob?.join()
+    }
+
+    private suspend fun hostMasterAndSendToPeerInternal(
+        appCtx: Context,
+        includeChatsHistoryProvider: () -> Boolean,
+        allowManageDevicesProvider: () -> Boolean,
+        onUriReady: (OfflineLinkUri, OfflineChannelKind, String) -> Unit,
+        onCompleted: () -> Unit
     ) = withContext(Dispatchers.IO) {
-        val appCtx = context.applicationContext
-        stopMasterHost()
 
         val vault = KeystoreVault(appCtx)
         val identity = vault.loadIdentity()
@@ -835,6 +968,8 @@ object OfflineTransferCoordinator {
                 deviceSeedBytes.fill(0)
 
                 val nowSec = System.currentTimeMillis() / 1000L
+                val includeChatsHistory = includeChatsHistoryProvider()
+                val allowManageDevices = allowManageDevicesProvider()
                 val offlineCert: OfflineDeviceCert
                 var childDelegationForTarget: DelegationCert? = null
                 if (isMaster) {
@@ -1070,6 +1205,36 @@ object OfflineTransferCoordinator {
     }
 
     /**
+     * Запускает исходящее подключение к Master-хосту в app-level [scope], чтобы размонтирование
+     * [OfflineQrLoginScreen] после `onLoginWithBundle` НЕ прерывало докачку чатов и медиа!
+     */
+    fun connectToMasterHostAndReceiveAsync(
+        context: Context,
+        hostTarget: OfflineLinkUri,
+        manualPin: String = "",
+        onLoginWithBundle: suspend (LinkedDeviceBundle) -> Result<UserIdentity>,
+        onCompleted: () -> Unit,
+        onError: (String) -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext
+        stopReceiver(force = true)
+        receiverJob = scope.launch {
+            val res = connectToMasterHostAndReceiveInternal(
+                appCtx = appCtx,
+                hostTarget = hostTarget,
+                manualPin = manualPin,
+                onLoginWithBundle = onLoginWithBundle,
+                onCompleted = onCompleted
+            )
+            res.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    onError(err.message ?: "offline_connect_master_failed")
+                }
+            }
+        }
+    }
+
+    /**
      * Клиентская сторона для Master-хоста (новое устройство B / WayDroid подключается к Master
      * по QR-коду `role=host` ИЛИ по локальному `IP:порт` + 4-значный PIN).
      */
@@ -1079,9 +1244,21 @@ object OfflineTransferCoordinator {
         manualPin: String = "",
         onLoginWithBundle: suspend (LinkedDeviceBundle) -> Result<UserIdentity>,
         onCompleted: () -> Unit
+    ): Result<Unit> = connectToMasterHostAndReceiveInternal(
+        appCtx = context.applicationContext,
+        hostTarget = hostTarget,
+        manualPin = manualPin,
+        onLoginWithBundle = onLoginWithBundle,
+        onCompleted = onCompleted
+    )
+
+    private suspend fun connectToMasterHostAndReceiveInternal(
+        appCtx: Context,
+        hostTarget: OfflineLinkUri,
+        manualPin: String = "",
+        onLoginWithBundle: suspend (LinkedDeviceBundle) -> Result<UserIdentity>,
+        onCompleted: () -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val appCtx = context.applicationContext
-        stopReceiver()
         _receiverProgress.value = OfflineTransferProgress(stage = OfflineTransferStage.CONNECTING)
 
         val nativeKem = NativeAuthBridgeAdapter.generateLinkKemKeypairJson()?.let {
@@ -1199,20 +1376,29 @@ object OfflineTransferCoordinator {
             )
 
             val bootstrap = TransferArchiveSerializer.deserializeBootstrap(bootstrapRaw)
-            onLoginWithBundle(bootstrap.bundle).getOrThrow()
+            Log.i(TAG, "RX-HOST($chosenChannel): Bootstrap decrypted, chats=${bootstrap.chatSkeletons.size}, contacts=${bootstrap.contacts.size}")
+            isImportingOfflineBootstrap = true
+            try {
+                onLoginWithBundle(bootstrap.bundle).getOrThrow()
 
-            val vault = KeystoreVault(appCtx)
-            if (certJson != null) {
-                vault.savePendingOfflineCertJson(certJson.toString())
+                val vault = KeystoreVault(appCtx)
+                if (certJson != null) {
+                    vault.savePendingOfflineCertJson(certJson.toString())
+                }
+                if (delegationJson != null) {
+                    vault.saveDelegationCertJson(delegationJson.toString())
+                }
+                StreamedTransferManager.applyBootstrapImmediate(appCtx, bootstrap)
+                MultiAccountStore.syncCurrentIdentity(appCtx)
+            } finally {
+                isImportingOfflineBootstrap = false
             }
-            if (delegationJson != null) {
-                vault.saveDelegationCertJson(delegationJson.toString())
-            }
-            StreamedTransferManager.applyBootstrapImmediate(appCtx, bootstrap)
+            Log.i(TAG, "RX-HOST($chosenChannel): Bootstrap applied, sending ACK_BOOTSTRAP")
 
-            runCatching { channel.writeAck(LocalHotspotP2pTransport.ACK_BOOTSTRAP) }
+            channel.writeAck(LocalHotspotP2pTransport.ACK_BOOTSTRAP)
 
             var chunkSeq = 0L
+            var importedMsgCount = 0
             while (true) {
                 val frame = channel.readFrame() ?: break
                 if (frame.isEmpty()) break
@@ -1247,6 +1433,8 @@ object OfflineTransferCoordinator {
                             if (chatId.isNotBlank() && sanitized.isNotEmpty()) {
                                 ChatsDbDao.upsertMessagesBatch(chatId, sanitized)
                                 ChatsDbDao.notifyChatUpdated(chatId)
+                                ChatsDbDao.notifyChatMetaUpdated()
+                                importedMsgCount += sanitized.size
                             }
                         } else if (typeByte == 2) {
                             val part = TransferArchiveSerializer.deserializeMediaPartPayload(rawChunk)
@@ -1284,7 +1472,9 @@ object OfflineTransferCoordinator {
             }
 
             runCatching { channel.writeAck(LocalHotspotP2pTransport.ACK_DONE) }
+            Log.i(TAG, "RX-HOST($chosenChannel): Transfer DONE bytes=$receivedBytes msgs=$importedMsgCount")
             ChatsDbDao.notifyChatMetaUpdated()
+            MultiAccountStore.notifySessionChanged()
             _receiverProgress.value = OfflineTransferProgress(
                 stage = OfflineTransferStage.DONE,
                 channelKind = chosenChannel,
@@ -1292,9 +1482,16 @@ object OfflineTransferCoordinator {
                 totalBytes = receivedBytes
             )
             scope.launch { activatePendingOfflineCertIfNeeded(appCtx) }
+            val doneMsg = if (LanguageSettingsStore.language.value == AppLanguage.RU) {
+                "Чаты и медиа перенесены оффлайн"
+            } else {
+                "Chats & media imported offline"
+            }
+            AnonToastController.show(doneMsg)
             withContext(Dispatchers.Main) { onCompleted() }
             Result.success(Unit)
         } catch (t: Throwable) {
+            Log.e(TAG, "RX-HOST($chosenChannel): Connect Master failed", t)
             _receiverProgress.value = OfflineTransferProgress(
                 stage = OfflineTransferStage.ERROR,
                 channelKind = chosenChannel,

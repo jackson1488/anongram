@@ -153,14 +153,15 @@ fun OfflineQrLoginScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            OfflineTransferCoordinator.stopReceiver()
+            // НЕ прерываем активный перенос чатов/медиа, когда экран размонтируется сразу после onLoginWithBundle!
+            OfflineTransferCoordinator.stopReceiver(force = false)
         }
     }
 
-    LaunchedEffect(permissionsReady, retryNonce, isOutboundConnecting) {
+    LaunchedEffect(permissionsReady, retryNonce) {
         if (!permissionsReady || isOutboundConnecting) return@LaunchedEffect
         localQrUri = null
-        OfflineTransferCoordinator.startReceiverAndAwaitTransfer(
+        OfflineTransferCoordinator.startReceiverAsync(
             context = context,
             onUriReady = { uri, ch ->
                 localQrUri = uri.toUriString()
@@ -184,21 +185,19 @@ fun OfflineQrLoginScreen(
         showConnectMasterSheet = false
         showMasterQrScanner = false
         isOutboundConnecting = true
-        scope.launch {
-            val res = OfflineTransferCoordinator.connectToMasterHostAndReceive(
-                context = context,
-                hostTarget = hostTarget,
-                manualPin = pin,
-                onLoginWithBundle = onLoginWithBundle,
-                onCompleted = {
-                    isOutboundConnecting = false
-                    onSuccess()
-                }
-            )
-            if (res.isFailure) {
+        OfflineTransferCoordinator.connectToMasterHostAndReceiveAsync(
+            context = context,
+            hostTarget = hostTarget,
+            manualPin = pin,
+            onLoginWithBundle = onLoginWithBundle,
+            onCompleted = {
+                isOutboundConnecting = false
+                onSuccess()
+            },
+            onError = {
                 isOutboundConnecting = false
             }
-        }
+        )
     }
 
     AnonGramScreenSurface(

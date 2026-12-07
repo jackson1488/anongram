@@ -449,6 +449,8 @@ object StreamedTransferManager {
                 ChatsDbDao.upsertMessagesBatch(chat.meta.chatId, sanitized)
             }
         }
+        // Мгновенно обновляем список чатов в памяти, чтобы перенесённые чаты появились сразу без перезапуска
+        ChatsDbDao.notifyChatMetaUpdated()
     }
 
     /**
