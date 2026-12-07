@@ -2,18 +2,108 @@ pub mod crypto_auth;
 pub mod db;
 pub mod error;
 pub mod handlers;
+pub mod rate_limit;
 pub mod state;
 
 use axum::{
-    extract::DefaultBodyLimit,
+    extract::{DefaultBodyLimit, Request, State},
+    http::{header, HeaderName, HeaderValue, Method},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Router,
 };
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::db::now_unix;
 use crate::handlers::{auth_accounts, dev_ai, device_link, media, ws};
 pub use crate::state::AppState;
+
+fn build_cors_layer() -> CorsLayer {
+    let extra_origins: Vec<String> = std::env::var("CORS_ALLOWED_ORIGINS")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().trim_end_matches('/').to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let allow_origin = AllowOrigin::predicate(move |origin: &HeaderValue, _parts| {
+        let Ok(raw) = origin.to_str() else {
+            return false;
+        };
+        let norm = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+        norm == "https://jackson1488.github.io"
+            || norm == "https://anongram.kairat.engineer"
+            || norm == "https://api.anongram.kairat.engineer"
+            || norm == "http://localhost"
+            || norm.starts_with("http://localhost:")
+            || norm == "http://127.0.0.1"
+            || norm.starts_with("http://127.0.0.1:")
+            || extra_origins.iter().any(|allowed| allowed == &norm)
+    });
+
+    CorsLayer::new()
+        .allow_origin(allow_origin)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::RANGE,
+            HeaderName::from_static("x-anongram-publicid"),
+            HeaderName::from_static("x-anongram-deviceid"),
+            HeaderName::from_static("x-anongram-nonce"),
+            HeaderName::from_static("x-anongram-signature"),
+            HeaderName::from_static("x-anongram-expected-acks"),
+            HeaderName::from_static("x-anongram-ts"),
+            HeaderName::from_static("x-anongram-sig"),
+        ])
+}
+
+async fn rate_limit_middleware(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req.uri().path();
+    if path == "/health" || path == "/.well-known/assetlinks.json" || req.method() == Method::OPTIONS {
+        return next.run(req).await;
+    }
+
+    let ip_hash = state.rate_limiter.hash_request_ip(&req);
+
+    // 1. Global per-IP sliding window: 120 requests / 60s
+    if let Err(err) = state.rate_limiter.check_rate("global_ip", &ip_hash, 120, 60) {
+        return err.into_response();
+    }
+
+    // 2. Endpoint-specific anti-abuse windows
+    let specific_check = match path {
+        "/api/v1/auth/challenge" => state.rate_limiter.check_rate("challenge", &ip_hash, 30, 60),
+        "/api/v1/account/register" | "/api/v1/account/recover-lite" | "/api/v1/account/burn" => {
+            state.rate_limiter.check_rate("auth_mut", &ip_hash, 10, 60)
+        }
+        "/api/v1/device-link/init" => state.rate_limiter.check_rate("link_init", &ip_hash, 5, 60),
+        "/api/v1/relay/send" | "/api/v1/relay/pull" => {
+            state.rate_limiter.check_rate("relay_ip", &ip_hash, 100, 60)
+        }
+        "/api/v1/media/upload" => state.rate_limiter.check_rate("media_up_ip", &ip_hash, 10, 60),
+        p if p.starts_with("/api/v1/dev-ai/") => {
+            state.rate_limiter.check_rate("dev_ai_ip", &ip_hash, 15, 60)
+        }
+        p if p.starts_with("/api/v1/media/") && p.ends_with("/ack") => {
+            state.rate_limiter.check_rate("media_ack_ip", &ip_hash, 30, 60)
+        }
+        _ => Ok(()),
+    };
+    if let Err(err) = specific_check {
+        return err.into_response();
+    }
+
+    next.run(req).await
+}
 
 /// Builds the complete Axum router for both production binary and integration tests.
 pub fn build_router(state: AppState) -> Router {
@@ -114,11 +204,15 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/device/history/delete",
             post(device_link::delete_session_history),
         )
-        // Dev Mode AI proxy (no keys exposed to APK)
+        // Dev Mode AI proxy (requires signed active device auth + rate limit)
         .route("/api/v1/dev-ai/models", get(dev_ai::list_dev_ai_models))
         .route("/api/v1/dev-ai/chat", post(dev_ai::chat_dev_ai))
         .route("/api/v1/dev-ai/chat/stream", post(dev_ai::chat_dev_ai_stream))
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            rate_limit_middleware,
+        ))
+        .layer(build_cors_layer())
         .with_state(state)
 }
 
@@ -165,8 +259,9 @@ pub async fn revoke_expired_device_timers(state: &AppState) -> usize {
     expired.len()
 }
 
-/// Cleans up expired challenges, expired transfer `.bin` files, and expired offline envelopes.
+/// Cleans up expired challenges, expired transfer `.bin` files, expired offline envelopes, and stale rate-limit buckets.
 pub async fn run_cleanup_once(state: &AppState) {
+    state.rate_limiter.prune_stale();
     let _ = revoke_expired_device_timers(state).await;
     let now = now_unix();
     if let Ok((challenges, paths, envelopes)) = state.db.cleanup_expired(now) {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -8,6 +8,7 @@ use tokio::sync::mpsc;
 
 use crate::db::{now_unix, Db};
 use crate::error::AppError;
+use crate::rate_limit::RateLimiter;
 
 pub type DeviceKey = (String, String);
 
@@ -263,6 +264,9 @@ pub struct AppState {
     pub db: Db,
     pub transfers_dir: PathBuf,
     pub ws_hub: WsHub,
+    pub rate_limiter: RateLimiter,
+    /// Per-blob set of actor IDs that already ACKed a media blob (prevents duplicate ACK abuse).
+    pub media_acks: Arc<Mutex<HashMap<String, HashSet<String>>>>,
 }
 
 impl AppState {
@@ -273,6 +277,8 @@ impl AppState {
             db,
             transfers_dir: dir,
             ws_hub: WsHub::new(),
+            rate_limiter: RateLimiter::new(),
+            media_acks: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 

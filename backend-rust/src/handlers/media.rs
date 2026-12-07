@@ -19,6 +19,22 @@ use crate::state::AppState;
 
 const MAX_MEDIA_BLOB_BYTES: usize = 64 * 1024 * 1024;
 const MEDIA_TTL_SECS: i64 = 24 * 3600;
+const MAX_MEDIA_BYTES_PER_ACCOUNT_HOUR: u64 = 300 * 1024 * 1024;
+const MAX_GLOBAL_TRANSFERS_DIR_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+async fn dir_size_bytes(dir: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(mut rd) = tokio::fs::read_dir(dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            if let Ok(meta) = entry.metadata().await {
+                if meta.is_file() {
+                    total = total.saturating_add(meta.len());
+                }
+            }
+        }
+    }
+    total
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,6 +114,23 @@ pub async fn upload_media_blob(
         } else {
             return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
         }
+    }
+
+    // Per-account hourly media upload quota (300 MB/hr) + global disk cap (2 GB)
+    state.rate_limiter.check_byte_quota(
+        "media_bytes",
+        &public_id,
+        body.len() as u64,
+        MAX_MEDIA_BYTES_PER_ACCOUNT_HOUR,
+        3600,
+    )?;
+    let used_disk = dir_size_bytes(&state.transfers_dir).await;
+    if used_disk.saturating_add(body.len() as u64) > MAX_GLOBAL_TRANSFERS_DIR_BYTES {
+        return Err(AppError::TooManyRequests {
+            message: "media_storage_temporarily_full".to_string(),
+            locked_until: now + 60,
+            retry_after_seconds: 60,
+        });
     }
 
     let blob_id = random_hex(16);
@@ -240,13 +273,33 @@ fn parse_single_byte_range(header_val: &str, total_len: u64) -> Option<(u64, u64
 }
 
 /// `POST /api/v1/media/:blobId/ack`
-/// Decrements remaining recipients and immediately deletes the encrypted `.enc` file once all acked.
+/// Decrements remaining recipients (deduplicated per actor so a single client cannot drain
+/// `remaining_acks` twice) and immediately deletes the encrypted `.enc` file once all acked.
 pub async fn ack_media_blob(
     State(state): State<AppState>,
     Path(raw_blob_id): Path<String>,
-    Json(_req): Json<MediaAckRequest>,
+    headers: HeaderMap,
+    Json(req): Json<MediaAckRequest>,
 ) -> Result<Json<Value>, AppError> {
     let blob_id = validate_session_id(&raw_blob_id)?;
+    let actor_key = req
+        .public_id
+        .as_deref()
+        .map(normalize_hex_id)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| state.rate_limiter.hash_client_ip(&headers, None));
+
+    // Deduplicate repeated ACKs from the same recipient
+    let is_duplicate = if let Ok(mut ack_map) = state.media_acks.lock() {
+        let seen = ack_map.entry(blob_id.clone()).or_default();
+        !seen.insert(actor_key)
+    } else {
+        false
+    };
+    if is_duplicate {
+        return Ok(Json(json!({ "status": "already_acked", "blobId": blob_id })));
+    }
+
     let deleted_path: Option<String> = state.db.with_conn(|conn| {
         let row: Option<(i64, String)> = conn
             .query_row(
@@ -272,6 +325,9 @@ pub async fn ack_media_blob(
     })?;
 
     if let Some(path) = deleted_path {
+        if let Ok(mut ack_map) = state.media_acks.lock() {
+            ack_map.remove(&blob_id);
+        }
         let _ = tokio::fs::remove_file(&path).await;
         Ok(Json(json!({ "status": "deleted", "blobId": blob_id })))
     } else {

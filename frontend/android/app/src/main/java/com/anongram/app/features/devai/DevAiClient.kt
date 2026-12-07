@@ -86,10 +86,13 @@ object DevAiClient {
                 }.also { if (it.isNotEmpty()) DevModeStore.updateAvailableModels(it) }
             } else {
                 val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+                val authHeaders = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                    .buildSignedReadHeaders(context, "dev_ai", "dev_ai")
                 val conn = (URL("$baseUrl/api/v1/dev-ai/models").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 10_000
                     readTimeout = 10_000
+                    authHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
                 }
                 val code = conn.responseCode
                 val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
@@ -161,6 +164,8 @@ object DevAiClient {
                     ?: "..."
             } else {
                 val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+                val authHeaders = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                    .buildSignedReadHeaders(context, "dev_ai", "dev_ai")
                 val payload = JSONObject()
                     .put("model", model)
                     .put("messages", msgsJson)
@@ -172,6 +177,7 @@ object DevAiClient {
                     connectTimeout = 15_000
                     readTimeout = 60_000
                     setRequestProperty("Content-Type", "application/json")
+                    authHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
                 }
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
                     it.write(payload.toString())
@@ -222,6 +228,12 @@ object DevAiClient {
                 .put("max_tokens", 1024)
                 .put("stream", true)
 
+            val relayAuthHeaders = if (customUrl.isBlank()) {
+                com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                    .buildSignedReadHeaders(context, "dev_ai", "dev_ai")
+            } else {
+                emptyMap()
+            }
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
@@ -232,6 +244,7 @@ object DevAiClient {
                 if (customUrl.isNotBlank() && state.customApiKey.isNotBlank()) {
                     setRequestProperty("Authorization", "Bearer ${state.customApiKey.trim()}")
                 }
+                relayAuthHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use {
                 it.write(payload.toString())

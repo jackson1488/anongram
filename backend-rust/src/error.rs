@@ -86,6 +86,10 @@ impl IntoResponse for AppError {
                 retry_after_seconds,
             } => (
                 StatusCode::TOO_MANY_REQUESTS,
+                [(
+                    axum::http::header::RETRY_AFTER,
+                    retry_after_seconds.max(1).to_string(),
+                )],
                 Json(json!({
                     "error": message,
                     "code": 429,

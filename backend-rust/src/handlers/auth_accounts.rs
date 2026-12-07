@@ -1297,16 +1297,29 @@ pub async fn get_server_config(State(state): State<AppState>) -> Result<Json<Val
 
 /// `GET /api/v1/account/:publicId/avatar`
 /// Returns avatar & live profile metadata (accepts either `publicId` or `masterVkHex`).
+/// `GET /api/v1/account/:publicId/avatar`
+/// Returns profile metadata respecting privacy flags & per-peer ACL.
+/// SECURITY: Unsigned `?viewer=` query parameters are NEVER trusted for `is_self` or `peer_acl`;
+/// caller identity is only recognized when cryptographically proven via Ed25519 `X-AnonGram-*` headers.
 pub async fn get_account_avatar(
     State(state): State<AppState>,
     Path(raw_public_id): Path<String>,
-    Query(viewer_query): Query<AvatarViewerQuery>,
+    headers: axum::http::HeaderMap,
+    Query(_viewer_query): Query<AvatarViewerQuery>,
 ) -> Result<Json<Value>, AppError> {
     let lookup_id = normalize_hex_id(&raw_public_id);
     if lookup_id.is_empty() {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
-    let viewer_id = normalize_hex_id(&viewer_query.viewer);
+    let verified_caller = crate::crypto_auth::verify_optional_signed_read_headers(
+        &state.db,
+        &headers,
+        "profile_view",
+        &lookup_id,
+    )
+    .ok()
+    .flatten();
+    let viewer_id = verified_caller.map(|(pid, _)| pid).unwrap_or_default();
 
     struct ProfileMetaRow {
         public_id: String,
@@ -2136,6 +2149,9 @@ pub async fn relay_send_http(
     if public_id.is_empty() {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
+    state
+        .rate_limiter
+        .check_rate("relay_acct", &public_id, 60, 60)?;
     let device_id = req
         .device_id_hex
         .as_deref()
@@ -2215,6 +2231,9 @@ pub async fn relay_pull_http(
     if public_id.is_empty() {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
+    state
+        .rate_limiter
+        .check_rate("relay_acct", &public_id, 60, 60)?;
     let device_id = req
         .device_id_hex
         .as_deref()

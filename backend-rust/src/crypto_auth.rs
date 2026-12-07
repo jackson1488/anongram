@@ -138,6 +138,101 @@ pub fn verify_device_ed25519_auth(
     verify_device_ed25519_action(device_pk_hex, "ws_auth", public_id, nonce, device_id, ed25519_hex)
 }
 
+/// Verifies lightweight Ed25519 request-signature headers for authenticated `GET` / proxy endpoints
+/// without requiring an extra `/auth/challenge` round-trip:
+/// - `X-AnonGram-PublicId`: caller's `publicId`
+/// - `X-AnonGram-DeviceId`: caller's `deviceId` (or `"master"`)
+/// - `X-AnonGram-Ts`: Unix timestamp in seconds (tolerance ±90s)
+/// - `X-AnonGram-Sig`: Ed25519 signature hex over `"ANONGRAM_AUTH_V1|<action>|<callerPublicId>|<ts>|<target>"`
+///
+/// Returns `Ok(Some((caller_public_id, caller_device_id)))` when valid headers are supplied,
+/// `Ok(None)` when no auth headers are present, or `Err(AppError)` if headers are present but invalid/revoked.
+pub fn verify_optional_signed_read_headers(
+    db: &crate::db::Db,
+    headers: &axum::http::HeaderMap,
+    action: &str,
+    target: &str,
+) -> Result<Option<(String, String)>, AppError> {
+    let hdr = |name: &str| -> String {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string()
+    };
+    let raw_pid = hdr("x-anongram-publicid");
+    let raw_dev = hdr("x-anongram-deviceid");
+    let raw_ts = hdr("x-anongram-ts");
+    let raw_sig = hdr("x-anongram-sig");
+
+    if raw_pid.is_empty() && raw_dev.is_empty() && raw_ts.is_empty() && raw_sig.is_empty() {
+        return Ok(None);
+    }
+    if raw_pid.is_empty() || raw_dev.is_empty() || raw_ts.is_empty() || raw_sig.is_empty() {
+        return Err(AppError::Unauthorized("incomplete_read_auth_headers".to_string()));
+    }
+
+    let caller_pid = normalize_hex_id(&raw_pid);
+    let caller_dev = raw_dev.to_ascii_lowercase();
+    if caller_pid.is_empty() || caller_dev.is_empty() {
+        return Err(AppError::Unauthorized("invalid_read_auth_ids".to_string()));
+    }
+
+    let ts: i64 = raw_ts
+        .parse()
+        .map_err(|_| AppError::Unauthorized("invalid_read_auth_ts".to_string()))?;
+    let now = crate::db::now_unix();
+    if (now - ts).abs() > 90 {
+        return Err(AppError::Unauthorized("expired_read_auth_ts".to_string()));
+    }
+
+    let meta = db
+        .with_conn(|conn| crate::db::Db::get_account_status_and_keys(conn, &caller_pid))?
+        .ok_or_else(|| AppError::Unauthorized("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    // Look up active device key; allow Master key fallback for master device.
+    let dev_row: Option<(String, String, i64)> = db.with_conn(|conn| {
+        use rusqlite::{params, OptionalExtension};
+        conn.query_row(
+            "SELECT device_pk_hex, role, revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+            params![caller_pid, caller_dev],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+
+    let (dev_pk, role, revoked) = match dev_row {
+        Some(row) => row,
+        None if caller_dev == "master" => (meta.master_ed25519_hex.clone(), "master".to_string(), 0),
+        None => return Err(AppError::Unauthorized("device_not_found".to_string())),
+    };
+    if revoked != 0 {
+        return Err(AppError::Forbidden("device_revoked".to_string()));
+    }
+
+    if verify_device_ed25519_action(&dev_pk, action, &caller_pid, &raw_ts, target, &raw_sig).is_err() {
+        if role == "master" {
+            verify_device_ed25519_action(
+                &meta.master_ed25519_hex,
+                action,
+                &caller_pid,
+                &raw_ts,
+                target,
+                &raw_sig,
+            )?;
+        } else {
+            return Err(AppError::Unauthorized("invalid_read_signature".to_string()));
+        }
+    }
+
+    Ok(Some((caller_pid, caller_dev)))
+}
+
 /// Validates that `pk_hex` is a well-formed 32-byte Ed25519 public key.
 pub fn validate_ed25519_pk_hex(pk_hex: &str) -> Result<String, AppError> {
     let trimmed = pk_hex.trim().to_ascii_lowercase();

@@ -1,8 +1,11 @@
+use std::collections::VecDeque;
+
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
+    http::HeaderMap,
     response::IntoResponse,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -23,6 +26,10 @@ use crate::state::AppState;
 
 const WS_CHALLENGE_TTL_SECS: i64 = 60;
 const OFFLINE_ENVELOPE_TTL_SECS: i64 = 7 * 24 * 3600;
+const MAX_WS_CONNS_PER_IP: usize = 6;
+const WS_AUTH_TIMEOUT_SECS: i64 = 10;
+const WS_MAX_FRAME_BYTES: usize = 512 * 1024;
+const WS_MAX_FRAMES_PER_10S: usize = 60;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,15 +54,27 @@ struct AuthSession {
     presence_active: bool,
 }
 
-/// `GET /ws` WebSocket upgrade entrypoint.
+/// `GET /ws` WebSocket upgrade entrypoint (max 6 concurrent sockets per hashed IP).
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
+    headers: HeaderMap,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    let ip_hash = state.rate_limiter.hash_client_ip(&headers, None);
+    let ws_guard = match state.rate_limiter.acquire_ws_slot(ip_hash, MAX_WS_CONNS_PER_IP) {
+        Ok(g) => g,
+        Err(err) => return err.into_response(),
+    };
+    ws.max_message_size(WS_MAX_FRAME_BYTES)
+        .on_upgrade(move |socket| handle_socket(socket, state, ws_guard))
+        .into_response()
 }
 
-async fn handle_socket(socket: WebSocket, state: AppState) {
+async fn handle_socket(
+    socket: WebSocket,
+    state: AppState,
+    _ws_guard: crate::rate_limit::WsConnGuard,
+) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 
@@ -68,24 +87,61 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
         let _ = ws_sender.send(Message::Close(None)).await;
     });
 
+    let connected_at = now_unix();
+    let mut is_link_watcher = false;
+    let mut frame_timestamps: VecDeque<i64> = VecDeque::with_capacity(WS_MAX_FRAMES_PER_10S);
     let mut pending: Option<PendingChallenge> = None;
     let mut authed: Option<AuthSession> = None;
 
     while let Ok(Some(Ok(msg))) = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
+        std::time::Duration::from_secs(if authed.is_none() && !is_link_watcher {
+            WS_AUTH_TIMEOUT_SECS as u64
+        } else {
+            12
+        }),
         ws_receiver.next(),
     )
     .await
     {
+        let now_frame = now_unix();
+        if authed.is_none() && !is_link_watcher && (now_frame - connected_at) > WS_AUTH_TIMEOUT_SECS {
+            let _ = tx.send(json!({ "error": "ws_auth_timeout" }).to_string());
+            break;
+        }
+        while let Some(&front) = frame_timestamps.front() {
+            if now_frame - front >= 10 {
+                frame_timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+        if frame_timestamps.len() >= WS_MAX_FRAMES_PER_10S {
+            let _ = tx.send(json!({ "error": "ws_rate_limited" }).to_string());
+            break;
+        }
+        frame_timestamps.push_back(now_frame);
+
         let text = match msg {
-            Message::Text(t) => t,
-            Message::Binary(b) => match String::from_utf8(b) {
-                Ok(s) => s,
-                Err(_) => {
-                    let _ = tx.send(json!({ "error": "invalid_utf8" }).to_string());
-                    continue;
+            Message::Text(t) => {
+                if t.len() > WS_MAX_FRAME_BYTES {
+                    let _ = tx.send(json!({ "error": "frame_too_large" }).to_string());
+                    break;
                 }
-            },
+                t
+            }
+            Message::Binary(b) => {
+                if b.len() > WS_MAX_FRAME_BYTES {
+                    let _ = tx.send(json!({ "error": "frame_too_large" }).to_string());
+                    break;
+                }
+                match String::from_utf8(b) {
+                    Ok(s) => s,
+                    Err(_) => {
+                        let _ = tx.send(json!({ "error": "invalid_utf8" }).to_string());
+                        continue;
+                    }
+                }
+            }
             Message::Close(_) => break,
             Message::Ping(_) | Message::Pong(_) => continue,
         };
@@ -112,6 +168,7 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                     .unwrap_or("");
                 match validate_session_id(raw_sid) {
                     Ok(sid) => {
+                        is_link_watcher = true;
                         state.ws_hub.watch_link_session(&sid, tx.clone());
                         let _ = tx.send(
                             json!({

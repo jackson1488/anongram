@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use axum::{
     body::Body,
-    http::{header, StatusCode},
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
     response::Response,
     Json,
 };
@@ -10,7 +11,19 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::crypto_auth::verify_optional_signed_read_headers;
 use crate::error::AppError;
+use crate::state::AppState;
+
+fn require_dev_ai_auth(state: &AppState, headers: &HeaderMap) -> Result<String, AppError> {
+    let caller_pid = verify_optional_signed_read_headers(&state.db, headers, "dev_ai", "dev_ai")?
+        .map(|(pid, _)| pid)
+        .ok_or_else(|| AppError::Unauthorized("dev_ai_auth_required".to_string()))?;
+    state
+        .rate_limiter
+        .check_rate("dev_ai_acct", &caller_pid, 15, 60)?;
+    Ok(caller_pid)
+}
 
 const DEFAULT_DEV_MODELS: &[&str] = &[
     "DeepSeek-V4-Flash",
@@ -57,8 +70,12 @@ fn upstream_api_key() -> Option<String> {
 }
 
 /// `GET /api/v1/dev-ai/models`
-/// Returns available AI models for Dev Mode chat without exposing upstream keys to clients.
-pub async fn list_dev_ai_models() -> Result<Json<Value>, AppError> {
+/// Returns available AI models for Dev Mode chat (requires signed active device auth).
+pub async fn list_dev_ai_models(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, AppError> {
+    let _caller_pid = require_dev_ai_auth(&state, &headers)?;
     let base_url = upstream_base_url();
     let api_key = upstream_api_key();
 
@@ -99,8 +116,13 @@ pub async fn list_dev_ai_models() -> Result<Json<Value>, AppError> {
 }
 
 /// `POST /api/v1/dev-ai/chat`
-/// Proxies OpenAI-compatible chat completions cleanly in Dev Mode.
-pub async fn chat_dev_ai(Json(req): Json<DevAiChatRequest>) -> Result<Json<Value>, AppError> {
+/// Proxies OpenAI-compatible chat completions cleanly in Dev Mode (requires signed active device auth).
+pub async fn chat_dev_ai(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DevAiChatRequest>,
+) -> Result<Json<Value>, AppError> {
+    let _caller_pid = require_dev_ai_auth(&state, &headers)?;
     let api_key = upstream_api_key()
         .ok_or_else(|| AppError::BadRequest("dev_ai_not_configured_on_relay".to_string()))?;
 
@@ -165,7 +187,12 @@ pub async fn chat_dev_ai(Json(req): Json<DevAiChatRequest>) -> Result<Json<Value
 
 /// `POST /api/v1/dev-ai/chat/stream`
 /// Proxies OpenAI-compatible Server-Sent Events (`stream: true`) directly to the Android client.
-pub async fn chat_dev_ai_stream(Json(req): Json<DevAiChatRequest>) -> Result<Response, AppError> {
+pub async fn chat_dev_ai_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DevAiChatRequest>,
+) -> Result<Response, AppError> {
+    let _caller_pid = require_dev_ai_auth(&state, &headers)?;
     let api_key = upstream_api_key()
         .ok_or_else(|| AppError::BadRequest("dev_ai_not_configured_on_relay".to_string()))?;
 

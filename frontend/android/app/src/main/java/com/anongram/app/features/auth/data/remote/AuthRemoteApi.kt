@@ -405,7 +405,9 @@ object AuthRemoteApi {
         context: Context,
         publicId: String
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
-        getJson(context, "/api/v1/account/${urlEncode(publicId)}/devices")
+        val clean = publicId.trim().removePrefix("0x").lowercase()
+        val headers = buildSignedReadHeaders(context, "devices_list", clean)
+        getJson(context, "/api/v1/account/${urlEncode(clean)}/devices", headers)
     }
 
     suspend fun updateDeviceCapabilities(
@@ -699,7 +701,8 @@ object AuthRemoteApi {
         val clean = publicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
         val cleanViewer = viewerPublicId.trim().removePrefix("0x").lowercase()
         val suffix = if (cleanViewer.isNotBlank()) "?viewer=${urlEncode(cleanViewer)}" else ""
-        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar$suffix").map { json ->
+        val headers = buildSignedReadHeaders(context, "profile_view", clean)
+        getJson(context, "/api/v1/account/${urlEncode(clean)}/avatar$suffix", headers).map { json ->
             RemoteAccountProfileMeta(
                 publicId = json.optNonNullString("publicId").ifBlank { clean },
                 masterVkHex = json.optNonNullString("masterVkHex"),
@@ -1022,7 +1025,68 @@ object AuthRemoteApi {
         postJson(context, "/api/v1/media/${urlEncode(blobId)}/ack", body).map { Unit }
     }
 
-    private fun getJson(context: Context, path: String): Result<JSONObject> = runCatching {
+    /**
+     * Формирует лёгкие Ed25519-заголовки авторизации для защищённых `GET` и Dev-AI запросов
+     * без лишнего HTTP round-trip на `/auth/challenge` (окно действия подписи ±90 с).
+     */
+    fun buildSignedReadHeaders(
+        context: Context,
+        action: String,
+        target: String
+    ): Map<String, String> = runCatching {
+        val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(context.applicationContext)
+        val identity = vault.loadIdentity() ?: return@runCatching emptyMap()
+        val callerPid = identity.publicId.trim().lowercase()
+        if (callerPid.isBlank()) return@runCatching emptyMap()
+        val isMaster = vault.isMasterDevice()
+        val deviceId = vault.loadDeviceIdHex().trim().lowercase().ifBlank {
+            if (isMaster) "master" else ""
+        }
+        if (deviceId.isBlank()) return@runCatching emptyMap()
+
+        val tsStr = (System.currentTimeMillis() / 1000L).toString()
+        val msg = com.anongram.app.features.auth.data.crypto.KeyGenerator.buildAuthSigningMessage(
+            action = action,
+            publicId = callerPid,
+            nonce = tsStr,
+            extra = target.trim().lowercase()
+        )
+        val sigHex = if (isMaster) {
+            val phrase = vault.loadSeedPhrase() ?: return@runCatching emptyMap()
+            val seed32 = com.anongram.app.features.auth.data.crypto.KeyGenerator
+                .deriveMasterEd25519SigningSeed(phrase, expectedMasterVkHex = identity.masterVkHex)
+            try {
+                com.anongram.app.features.auth.data.crypto.KeyGenerator.bytesToHex(
+                    com.anongram.app.features.auth.data.crypto.KeyGenerator.signEd25519(seed32, msg)
+                )
+            } finally {
+                seed32.fill(0)
+            }
+        } else {
+            val devSeedHex = vault.loadDeviceSeedHex()?.trim().orEmpty()
+            if (devSeedHex.length != 64) return@runCatching emptyMap()
+            val seed32 = com.anongram.app.features.auth.data.crypto.KeyGenerator.hexToBytes(devSeedHex)
+            try {
+                com.anongram.app.features.auth.data.crypto.KeyGenerator.bytesToHex(
+                    com.anongram.app.features.auth.data.crypto.KeyGenerator.signEd25519(seed32, msg)
+                )
+            } finally {
+                seed32.fill(0)
+            }
+        }
+        mapOf(
+            "X-AnonGram-PublicId" to callerPid,
+            "X-AnonGram-DeviceId" to deviceId,
+            "X-AnonGram-Ts" to tsStr,
+            "X-AnonGram-Sig" to sigHex
+        )
+    }.getOrDefault(emptyMap())
+
+    private fun getJson(
+        context: Context,
+        path: String,
+        extraHeaders: Map<String, String> = emptyMap()
+    ): Result<JSONObject> = runCatching {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
             throw IOException("dev_simulated_offline")
         }
@@ -1032,6 +1096,7 @@ object AuthRemoteApi {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             setRequestProperty("Accept", "application/json")
+            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         try {
             val code = conn.responseCode

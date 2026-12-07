@@ -55,7 +55,10 @@ async fn main() {
         .expect("failed to bind TCP listener");
     let app = build_router(state);
 
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("server error");

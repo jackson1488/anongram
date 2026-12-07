@@ -1053,14 +1053,34 @@ pub async fn reject_device_link(
 
 /// `GET /api/v1/account/:publicId/devices`
 /// Lists active (non-revoked) devices and account auto-terminate TTL.
+/// `GET /api/v1/account/:publicId/devices`
+/// - Owner-signed requests (`X-AnonGram-*` over `devices_list|<publicId>`) receive full device
+///   metadata, policies, TTL, and `revokedDevices`.
+/// - Unauthenticated / stranger requests (used by peers for E2EE multi-device fan-out) receive
+///   ONLY anonymous active crypto keys (`deviceIdHex`, `devicePkHex`) — zero model names,
+///   platforms, timestamps, policies, or revoked history!
 pub async fn get_account_devices(
     State(state): State<AppState>,
     Path(raw_public_id): Path<String>,
+    headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, AppError> {
     let public_id = normalize_hex_id(&raw_public_id);
     if public_id.is_empty() {
         return Err(AppError::BadRequest("invalid_public_id".to_string()));
     }
+
+    let verified_caller = crate::crypto_auth::verify_optional_signed_read_headers(
+        &state.db,
+        &headers,
+        "devices_list",
+        &public_id,
+    )
+    .ok()
+    .flatten();
+    let is_owner = verified_caller
+        .as_ref()
+        .map(|(pid, _)| pid == &public_id)
+        .unwrap_or(false);
 
     let (ttl_secs, avatar_spec, avatar_updated_at, devices, revoked_devices) = state.db.with_conn(|conn| {
         let acct: Option<(String, i64, String, i64)> = conn
@@ -1168,6 +1188,25 @@ pub async fn get_account_devices(
 
         Ok((ttl, av_spec, av_ts, rows, revoked_rows))
     })?;
+
+    if !is_owner {
+        let anon_devices: Vec<Value> = devices
+            .into_iter()
+            .map(|d| {
+                json!({
+                    "deviceIdHex": d.get("deviceIdHex").and_then(Value::as_str).unwrap_or(""),
+                    "devicePkHex": d.get("devicePkHex").and_then(Value::as_str).unwrap_or(""),
+                    "role": d.get("role").and_then(Value::as_str).unwrap_or("linked"),
+                    "revoked": false
+                })
+            })
+            .collect();
+        return Ok(Json(json!({
+            "publicId": public_id,
+            "devices": anon_devices,
+            "revokedDevices": []
+        })));
+    }
 
     Ok(Json(json!({
         "publicId": public_id,
