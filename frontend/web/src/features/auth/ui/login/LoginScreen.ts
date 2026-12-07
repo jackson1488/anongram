@@ -8,6 +8,7 @@ import { authT } from '../../i18n';
 export interface LoginScreenOptions {
   onBack: () => void;
   onOpenSeedRecovery: () => void;
+  onOpenQrLogin?: () => void;
   onLoginSuccess?: (identity: AnonIdentity) => void;
   onSubmitLite?: (identifier: string, password: string) => Promise<void>;
 }
@@ -210,7 +211,7 @@ export function createLoginScreen(opts: LoginScreenOptions): HTMLElement {
 
   const root = el(
     'div',
-    { class: 'ag-auth-container' },
+    { class: 'ag-auth-container ag-login-container' },
     el(
       'div',
       { class: 'ag-auth-body' },
@@ -228,6 +229,17 @@ export function createLoginScreen(opts: LoginScreenOptions): HTMLElement {
           icons.back(22),
         ),
         el('h2', null, t.loginTitle),
+        el(
+          'button',
+          {
+            class: 'ag-qr-corner-btn',
+            type: 'button',
+            'aria-label': t.loginQrButtonDesc,
+            onClick: () => opts.onOpenQrLogin?.(),
+          },
+          icons.qr(16),
+          el('span', null, t.loginQrHoldPill),
+        ),
       ),
       el(
         'div',

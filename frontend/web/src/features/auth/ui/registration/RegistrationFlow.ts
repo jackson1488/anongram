@@ -997,18 +997,27 @@ export function createRegistrationFlow(props: RegistrationFlowProps): HTMLElemen
     const t = authT();
     let cancelled = false;
     let timerIds: number[] = [];
+    let rafId = 0;
+
+    const orbSize = 240;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const orbCanvas = el('canvas', {
+      class: 'ag-orb-canvas',
+      width: orbSize * dpr,
+      height: orbSize * dpr,
+      'aria-hidden': 'true',
+    }) as HTMLCanvasElement;
 
     const orbWrap = el(
       'div',
       { class: 'ag-orb-wrap' },
       el('div', { class: 'ag-orb-glow' }),
-      el('div', { class: 'ag-orb-ring' }),
-      el('div', { class: 'ag-orb-ring ag-orb-ring--inner' }),
+      orbCanvas,
       el('div', { class: 'ag-orb-core' }, icons.shield(44)),
     );
-    const percentHost = el('div', { class: 'ag-orb-percent' }, '2%');
+    const percentHost = el('div', { class: 'ag-orb-percent' }, '0%');
     const phaseHost = el('div', { class: 'ag-orb-phase' }, t.orbPhaseEntropy);
-    const sheetHost = el('div', { style: 'width:100%;' });
+    const sheetHost = el('div', { class: 'ag-orb-sheet-host' });
 
     const schedule = (fn: () => void, ms: number) => {
       const id = window.setTimeout(fn, ms);
@@ -1016,29 +1025,226 @@ export function createRegistrationFlow(props: RegistrationFlowProps): HTMLElemen
       return id;
     };
 
+    const stopRaf = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const colorWithAlpha = (raw: string, alpha: number): string => {
+      const c = raw.trim();
+      if (c.startsWith('#')) {
+        let hex = c.slice(1);
+        if (hex.length === 3) {
+          hex = hex
+            .split('')
+            .map((ch) => ch + ch)
+            .join('');
+        }
+        if (hex.length === 6) {
+          const r = parseInt(hex.slice(0, 2), 16);
+          const g = parseInt(hex.slice(2, 4), 16);
+          const b = parseInt(hex.slice(4, 6), 16);
+          return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+        }
+      }
+      const rgbMatch = c.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+      if (rgbMatch) {
+        return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+      }
+      return c;
+    };
+
     const phaseForPercent = (pct: number): string => {
       if (pct < 20) return t.orbPhaseEntropy;
-      if (pct < 40) return t.orbPhaseWords;
-      if (pct < 62) return t.orbPhaseKeys;
-      if (pct < 80) return t.orbPhasePublicId;
+      if (pct < 42) return t.orbPhaseWords;
+      if (pct < 66) return t.orbPhaseKeys;
+      if (pct < 84) return t.orbPhasePublicId;
       if (pct < 100) return t.orbPhaseRegister;
       return t.orbPhaseComplete;
     };
 
+    interface OrbParticle {
+      angle: number;
+      orbit: number;
+      speed: number;
+      size: number;
+      phase: number;
+      alpha: number;
+    }
+
+    const particles: OrbParticle[] = Array.from({ length: 22 }, (_, i) => ({
+      angle: (i / 22) * Math.PI * 2,
+      orbit: 0.28 + (i % 3) * 0.085,
+      speed: (i % 2 === 0 ? 1 : -1) * (0.45 + (i % 5) * 0.14),
+      size: 1.6 + (i % 3) * 0.9,
+      phase: i * 0.7,
+      alpha: 0.45 + (i % 4) * 0.14,
+    }));
+
     const runRegistration = async () => {
       timerIds.forEach((id) => window.clearTimeout(id));
       timerIds = [];
+      stopRaf();
       orbWrap.classList.remove('is-complete');
       sheetHost.replaceChildren();
 
-      let currentPct = 2;
-      const setPct = (pct: number) => {
-        currentPct = pct;
-        percentHost.textContent = `${pct}%`;
-        phaseHost.textContent = phaseForPercent(pct);
+      let currentPct = 0;
+      let lastRenderedPct = -1;
+      let lastRenderedPhase = '';
+      let isComplete = false;
+      let tweenStart = performance.now();
+      let lastFrame = tweenStart;
+      let phase2Active = false;
+      let phase2Start = 0;
+      let phase2From = 92;
+      let resolvePhase1: (() => void) | null = null;
+      let resolvePhase2: (() => void) | null = null;
+
+      const PHASE1_DURATION_MS = 3500;
+      const PHASE2_DURATION_MS = 420;
+
+      const updateText = (pct: number) => {
+        const rounded = Math.max(0, Math.min(100, Math.round(pct)));
+        if (rounded !== lastRenderedPct) {
+          lastRenderedPct = rounded;
+          percentHost.textContent = `${rounded}%`;
+        }
+        const phase = isComplete ? t.orbPhaseComplete : phaseForPercent(rounded);
+        if (phase !== lastRenderedPhase) {
+          lastRenderedPhase = phase;
+          phaseHost.textContent = phase;
+        }
       };
 
-      setPct(2);
+      const drawOrbFrame = (now: number) => {
+        if (cancelled) return;
+        const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000));
+        lastFrame = now;
+
+        // Smooth percentage tweening: 0 -> 92% over ~3.5s, then 93 -> 100% on completion
+        if (!phase2Active) {
+          const progress = Math.min(1, (now - tweenStart) / PHASE1_DURATION_MS);
+          const eased = 1 - Math.pow(1 - progress, 2.2);
+          currentPct = eased * 92;
+          if (progress >= 1 && resolvePhase1) {
+            currentPct = 92;
+            const done = resolvePhase1;
+            resolvePhase1 = null;
+            done();
+          }
+        } else {
+          const progress = Math.min(1, (now - phase2Start) / PHASE2_DURATION_MS);
+          const eased = 1 - Math.pow(1 - progress, 2);
+          currentPct = phase2From + (100 - phase2From) * eased;
+          if (progress >= 1 && resolvePhase2) {
+            currentPct = 100;
+            const done = resolvePhase2;
+            resolvePhase2 = null;
+            done();
+          }
+        }
+
+        updateText(currentPct);
+
+        const ctx = orbCanvas.getContext('2d');
+        if (ctx) {
+          const w = orbSize;
+          const h = orbSize;
+          const cx = w / 2;
+          const cy = h / 2;
+          const tSec = now / 1000;
+          const pctNorm = Math.max(0, Math.min(1, currentPct / 100));
+
+          const styles = getComputedStyle(document.documentElement);
+          const accent =
+            (isComplete ? styles.getPropertyValue('--ag-success') : styles.getPropertyValue('--ag-accent')).trim() ||
+            styles.getPropertyValue('--ag-accent').trim();
+
+          ctx.save();
+          ctx.clearRect(0, 0, orbCanvas.width, orbCanvas.height);
+          ctx.scale(dpr, dpr);
+
+          // 1. Radial glow responding to progress & pulse
+          const glowPulse = 0.88 + Math.sin(tSec * 2.4) * 0.12;
+          const glowRadius = w * (0.36 + pctNorm * 0.12) * glowPulse;
+          const radial = ctx.createRadialGradient(cx, cy, w * 0.06, cx, cy, glowRadius);
+          radial.addColorStop(0, colorWithAlpha(accent, 0.34 + pctNorm * 0.14));
+          radial.addColorStop(0.55, colorWithAlpha(accent, 0.12));
+          radial.addColorStop(1, colorWithAlpha(accent, 0));
+          ctx.fillStyle = radial;
+          ctx.beginPath();
+          ctx.arc(cx, cy, glowRadius, 0, Math.PI * 2);
+          ctx.fill();
+
+          // 2. Pulsing concentric energy rings
+          for (let rIdx = 0; rIdx < 3; rIdx++) {
+            const wave = (tSec * (0.45 + pctNorm * 0.35) + rIdx / 3) % 1;
+            const radius = w * (0.21 + wave * 0.25);
+            const ringAlpha = (1 - wave) * (0.38 + pctNorm * 0.22);
+            ctx.beginPath();
+            ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+            ctx.strokeStyle = colorWithAlpha(accent, ringAlpha);
+            ctx.lineWidth = 1.6 - wave * 0.8;
+            ctx.stroke();
+          }
+
+          // 3. Rotating energy arcs & progress ring
+          const arcRadius = w * 0.32;
+          const spinSpeed = 0.9 + pctNorm * 2.1;
+          const baseAngle = tSec * spinSpeed;
+          ctx.lineCap = 'round';
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, arcRadius, baseAngle, baseAngle + Math.PI * 0.65);
+          ctx.strokeStyle = colorWithAlpha(accent, 0.72);
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, arcRadius * 0.86, -baseAngle * 0.75, -baseAngle * 0.75 + Math.PI * 0.55);
+          ctx.strokeStyle = colorWithAlpha(accent, 0.45);
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+
+          // Progress arc around inner core
+          ctx.beginPath();
+          ctx.arc(cx, cy, w * 0.23, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pctNorm);
+          ctx.strokeStyle = colorWithAlpha(accent, 0.9);
+          ctx.lineWidth = 2.4;
+          ctx.stroke();
+
+          // 4. Orbiting particles whose speed & radius respond to currentPct
+          const speedBoost = 0.65 + pctNorm * 2.2;
+          const radiusScale = 1 + Math.sin(tSec * 2.0) * 0.04 + pctNorm * 0.1;
+          for (const p of particles) {
+            p.angle += p.speed * speedBoost * dt;
+            const r = w * p.orbit * radiusScale + Math.sin(tSec * 2.5 + p.phase) * 3.5;
+            const px = cx + Math.cos(p.angle) * r;
+            const py = cy + Math.sin(p.angle) * r;
+
+            // Particle soft halo
+            ctx.beginPath();
+            ctx.arc(px, py, p.size * 2.4, 0, Math.PI * 2);
+            ctx.fillStyle = colorWithAlpha(accent, p.alpha * 0.28);
+            ctx.fill();
+
+            // Particle core
+            ctx.beginPath();
+            ctx.arc(px, py, p.size, 0, Math.PI * 2);
+            ctx.fillStyle = colorWithAlpha(accent, Math.min(1, p.alpha + pctNorm * 0.25));
+            ctx.fill();
+          }
+
+          ctx.restore();
+        }
+
+        rafId = requestAnimationFrame(drawOrbFrame);
+      };
+
+      updateText(0);
+      rafId = requestAnimationFrame(drawOrbFrame);
 
       // Kick off network registration in parallel with the orb animation
       const networkPromise = (async (): Promise<{ ok: true } | { ok: false; offline: boolean; conflict: boolean }> => {
@@ -1066,30 +1272,23 @@ export function createRegistrationFlow(props: RegistrationFlowProps): HTMLElemen
         }
       })();
 
-      const milestones: Array<[number, number]> = [
-        [18, 220],
-        [36, 460],
-        [58, 720],
-        [76, 980],
-        [92, 1250],
-      ];
-
-      const animPromise = new Promise<void>((resolve) => {
-        for (const [pct, delay] of milestones) {
-          schedule(() => {
-            if (!cancelled && currentPct < pct) {
-              setPct(pct);
-            }
-            if (pct === 92) resolve();
-          }, delay);
-        }
+      const animPhase1Promise = new Promise<void>((resolve) => {
+        resolvePhase1 = resolve;
       });
 
-      const [netRes] = await Promise.all([networkPromise, animPromise]);
+      const [netRes] = await Promise.all([networkPromise, animPhase1Promise]);
       if (cancelled) return;
 
       if (netRes.ok) {
-        setPct(100);
+        isComplete = true;
+        phase2From = Math.max(92, currentPct);
+        phase2Start = performance.now();
+        phase2Active = true;
+        await new Promise<void>((resolve) => {
+          resolvePhase2 = resolve;
+        });
+        if (cancelled) return;
+
         orbWrap.classList.add('is-complete');
         schedule(async () => {
           if (cancelled) return;
@@ -1100,7 +1299,7 @@ export function createRegistrationFlow(props: RegistrationFlowProps): HTMLElemen
             pin: pinValue,
             pendingServerSync: false,
           });
-        }, 380);
+        }, 360);
         return;
       }
 
@@ -1180,7 +1379,7 @@ export function createRegistrationFlow(props: RegistrationFlowProps): HTMLElemen
 
     root.replaceChildren(
       createStepHeader(t.brandTitle, 5, null, t),
-      el('div', { class: 'ag-orb-stage' }, orbWrap, percentHost, phaseHost),
+      el('div', { class: 'ag-orb-stage' }, orbWrap, phaseHost, percentHost),
       sheetHost,
     );
 
@@ -1188,6 +1387,7 @@ export function createRegistrationFlow(props: RegistrationFlowProps): HTMLElemen
 
     stepCleanup = () => {
       cancelled = true;
+      stopRaf();
       timerIds.forEach((id) => window.clearTimeout(id));
     };
   };

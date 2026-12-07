@@ -25,6 +25,20 @@ export interface AnonIdentity extends UserIdentity {
   isPinSet?: boolean;
   isLiteSession?: boolean;
   pendingServerSync?: boolean;
+  deviceIdHex?: string;
+  deviceSeedHex?: string;
+}
+
+export interface LinkedBundleCredential {
+  publicId: string;
+  masterVkHex?: string;
+  pqMasterVkHex?: string;
+  mldsaVkBase64?: string;
+  handle?: string;
+  nickname?: string;
+  deviceIdHex?: string;
+  deviceSeedHex?: string;
+  avatarUri?: string;
 }
 
 export interface ProfilePatch {
@@ -164,6 +178,31 @@ class AuthStore {
     return identity;
   }
 
+  loginWithLinkedBundle(cred: LinkedBundleCredential): AnonIdentity {
+    const cleanHandle = cred.handle?.replace(/^@+/, '').trim() || '';
+    const cleanNickname = cred.nickname?.trim() || '';
+    const identity: AnonIdentity = {
+      publicId: cred.publicId,
+      fingerprint:
+        cred.publicId.slice(0, 32).toUpperCase().match(/.{1,4}/g)?.join(' ') ??
+        cred.publicId,
+      ed25519PublicKey: cred.masterVkHex || cred.publicId,
+      masterVkHex: cred.masterVkHex,
+      pqMasterVkHex: cred.pqMasterVkHex,
+      mldsaVkBase64: cred.mldsaVkBase64,
+      displayName: cleanNickname || cleanHandle || 'AnonUser',
+      username: cleanHandle ? `@${cleanHandle}` : `@${cred.publicId.slice(0, 8)}`,
+      avatarIndex: 0,
+      seedPhrase: [],
+      createdAt: Date.now(),
+      avatarUrl: cred.avatarUri || undefined,
+      deviceIdHex: cred.deviceIdHex,
+      deviceSeedHex: cred.deviceSeedHex,
+    };
+    this.confirmIdentity(identity);
+    return identity;
+  }
+
   updateProfile(patchOrName: ProfilePatch | string, legacyUsername?: string): void {
     if (!this.currentIdentity) return;
     const patch: ProfilePatch =
@@ -219,3 +258,7 @@ class AuthStore {
 }
 
 export const authStore = new AuthStore();
+
+export function loginWithLinkedBundle(cred: LinkedBundleCredential): AnonIdentity {
+  return authStore.loginWithLinkedBundle(cred);
+}

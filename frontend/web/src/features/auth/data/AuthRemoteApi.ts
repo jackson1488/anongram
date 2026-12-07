@@ -300,4 +300,73 @@ export const AuthRemoteApi = {
       throw new Error('offline');
     }
   },
+
+  async initDeviceLink(params: {
+    ephemeralKemPkB64: string;
+    deviceName: string;
+    platform?: string;
+  }): Promise<{ sessionId: string; qrUri?: string; fingerprintHex?: string }> {
+    try {
+      const res = await fetchJson('/api/v1/device-link/init', {
+        method: 'POST',
+        body: JSON.stringify({
+          ephemeralKemPkB64: params.ephemeralKemPkB64,
+          deviceName: params.deviceName,
+          platform: params.platform ?? 'web',
+        }),
+      });
+      if (!res.ok) {
+        throw new Error(res.status >= 500 ? 'offline' : optStr(res.data, 'error') ?? 'init_failed');
+      }
+      const sessionId = optStr(res.data, 'sessionId') ?? '';
+      if (!sessionId) {
+        throw new Error('init_failed');
+      }
+      return {
+        sessionId,
+        qrUri: optStr(res.data, 'qrUri'),
+        fingerprintHex: optStr(res.data, 'fingerprintHex'),
+      };
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'offline' && err.message !== 'init_failed') {
+        throw new Error('offline');
+      }
+      throw err;
+    }
+  },
+
+  async pollDeviceLink(sessionId: string): Promise<{
+    status: string;
+    encryptedArchiveB64?: string;
+  }> {
+    try {
+      const res = await fetchJson(
+        `/api/v1/device-link/poll/${encodeURIComponent(sessionId)}`,
+      );
+      if (!res.ok) {
+        throw new Error(res.status >= 500 ? 'offline' : 'poll_failed');
+      }
+      return {
+        status: optStr(res.data, 'status') ?? 'pending',
+        encryptedArchiveB64:
+          optStr(res.data, 'encryptedArchiveB64') ?? optStr(res.data, 'sealedBundleB64'),
+      };
+    } catch (err) {
+      if (err instanceof Error && (err.message === 'offline' || err.message === 'poll_failed')) {
+        throw err;
+      }
+      throw new Error('offline');
+    }
+  },
+
+  async ackDeviceLink(sessionId: string): Promise<void> {
+    try {
+      await fetchJson('/api/v1/device-link/ack', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      });
+    } catch {
+      // best-effort ack
+    }
+  },
 };

@@ -353,4 +353,39 @@ export const AuthRemoteApi = {
       },
     });
   },
+
+  async initDeviceLink(params: {
+    ephemeralKemPkB64: string;
+    deviceName: string;
+    platform: string;
+    appVersion: string;
+  }): Promise<{ sessionId: string; fingerprintHex: string; qrUri: string }> {
+    const json = await postJson<{
+      sessionId?: unknown;
+      fingerprintHex?: unknown;
+      qrUri?: unknown;
+    }>('/api/v1/device-link/init', {
+      ephemeralKemPkB64: params.ephemeralKemPkB64,
+      deviceName: params.deviceName,
+      platform: params.platform,
+      appVersion: params.appVersion,
+    });
+    return {
+      sessionId: typeof json.sessionId === 'string' ? json.sessionId : '',
+      fingerprintHex: typeof json.fingerprintHex === 'string' ? json.fingerprintHex : '',
+      qrUri: typeof json.qrUri === 'string' ? json.qrUri : '',
+    };
+  },
+
+  async pollDeviceLink(sessionId: string): Promise<Record<string, unknown>> {
+    return getJson(`/api/v1/device-link/poll/${encodeURIComponent(sessionId)}`);
+  },
+
+  async ackDeviceLink(sessionId: string): Promise<Record<string, unknown>> {
+    return postJson('/api/v1/device-link/ack', { sessionId });
+  },
+
+  async rejectDeviceLink(sessionId: string): Promise<Record<string, unknown>> {
+    return postJson('/api/v1/device-link/reject', { sessionId });
+  },
 };

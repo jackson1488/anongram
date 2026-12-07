@@ -21,6 +21,19 @@ const PASSPORT_MAGIC = utf8ToBytes('AGPB');
 const PASSPORT_FORMAT = 1;
 const PASSPORT_SIGN_PREFIX = utf8ToBytes('anongram/passport/v1');
 const PASSPORT_PROFILE_AAD_PREFIX = utf8ToBytes('anongram/passport/profile/v1');
+const AGDT_MAGIC = utf8ToBytes('AGDT');
+const AGDT_FORMAT = 1;
+const HYBRID_KEM_INFO_PREFIX = utf8ToBytes('anongram/hybrid-kem/v1');
+const DEVICE_TRANSFER_AAD_PREFIX = utf8ToBytes('anongram/device-transfer/v1');
+
+export interface LinkKemKeypair {
+  publicKeyBase64: string;
+  x25519Sk: Uint8Array;
+  x25519Pk: Uint8Array;
+  mlkemSk: Uint8Array;
+  mlkemPk: Uint8Array;
+  fingerprintHex: string;
+}
 
 export interface UserIdentity {
   publicId: string;
@@ -276,6 +289,74 @@ export function generateDeviceKeypair(): {
   const deviceIdHex = bytesToHex(sha256(utf8ToBytes(`device|${devicePkHex}`)).slice(0, 16));
   const deviceSeedHex = bytesToHex(seed);
   return { deviceIdHex, devicePkHex, deviceSeedHex };
+}
+
+/** Generates an ephemeral hybrid PQ KEM keypair (X25519 + ML-KEM-1024) for Device-Link. */
+export function generateLinkKemKeypair(): LinkKemKeypair {
+  const x25519Sk = x25519.utils.randomSecretKey();
+  const x25519Pk = x25519.getPublicKey(x25519Sk);
+  const mlKp = ml_kem1024.keygen();
+  const combinedPk = concatBytes(x25519Pk, mlKp.publicKey);
+  const fingerprintHex = bytesToHex(sha256(combinedPk)).slice(0, 16);
+  const publicKeyBase64 = bytesToBase64(combinedPk);
+  return {
+    publicKeyBase64,
+    x25519Sk,
+    x25519Pk,
+    mlkemSk: mlKp.secretKey,
+    mlkemPk: mlKp.publicKey,
+    fingerprintHex,
+  };
+}
+
+/**
+ * Opens an `AGDT` v1 hybrid PQ transfer archive:
+ * `AGDT(4) || format(u8=1) || x25519_eph(32) || mlkem_ct_len(u32 BE) || mlkem_ct || sealed_len(u32 BE) || sealed_payload`.
+ */
+export function openTransferArchiveAgdt(kem: LinkKemKeypair, blob: Uint8Array): Uint8Array {
+  if (blob.length < 41) {
+    throw new Error('agdt_truncated_header');
+  }
+  for (let i = 0; i < AGDT_MAGIC.length; i++) {
+    if (blob[i] !== AGDT_MAGIC[i]) {
+      throw new Error('agdt_invalid_magic');
+    }
+  }
+  if (blob[4] !== AGDT_FORMAT) {
+    throw new Error(`agdt_unsupported_format:${blob[4]}`);
+  }
+
+  const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
+  const x25519Eph = blob.subarray(5, 37);
+  const mlkemCtLen = view.getUint32(37, false);
+  const mlkemCtEnd = 41 + mlkemCtLen;
+  if (mlkemCtEnd + 4 > blob.length) {
+    throw new Error('agdt_truncated_mlkem_ct');
+  }
+  const mlkemCt = blob.subarray(41, mlkemCtEnd);
+
+  const sealedLen = view.getUint32(mlkemCtEnd, false);
+  const sealedStart = mlkemCtEnd + 4;
+  const sealedEnd = sealedStart + sealedLen;
+  if (sealedLen < 24 || sealedEnd > blob.length) {
+    throw new Error('agdt_invalid_sealed_payload');
+  }
+  const sealedPayload = blob.subarray(sealedStart, sealedEnd);
+
+  const ssX = x25519.getSharedSecret(kem.x25519Sk, x25519Eph);
+  const ssM = ml_kem1024.decapsulate(mlkemCt, kem.mlkemSk);
+  const info = concatBytes(
+    HYBRID_KEM_INFO_PREFIX,
+    x25519Eph,
+    kem.x25519Pk,
+    sha256(kem.mlkemPk),
+    sha256(mlkemCt),
+  );
+  const ss = hkdf(sha256, concatBytes(ssX, ssM), undefined, info, 32);
+  const aad = concatBytes(DEVICE_TRANSFER_AAD_PREFIX, x25519Eph, kem.x25519Pk);
+  const nonce = sealedPayload.subarray(0, 24);
+  const ct = sealedPayload.subarray(24);
+  return xchacha20poly1305(ss, nonce, aad).decrypt(ct);
 }
 
 /** Formats `.anongram-key.txt` export text matching `KeyExportManager.kt`. */
