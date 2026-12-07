@@ -51,6 +51,14 @@ export interface ProfilePatch {
 
 type AuthListener = (status: AuthStatus, identity: AnonIdentity | null) => void;
 
+function isValidRealIdentity(id: AnonIdentity | null): id is AnonIdentity {
+  if (!id || typeof id.publicId !== 'string') return false;
+  if (!/^[0-9a-f]{64}$/i.test(id.publicId.trim())) return false;
+  const hasSeed24 = Array.isArray(id.seedPhrase) && id.seedPhrase.length === 24;
+  const hasDeviceKey = typeof id.deviceSeedHex === 'string' && /^[0-9a-f]{64}$/i.test(id.deviceSeedHex.trim());
+  return hasSeed24 || hasDeviceKey;
+}
+
 class AuthStore {
   private status: AuthStatus = 'loading';
   private currentIdentity: AnonIdentity | null = null;
@@ -59,14 +67,17 @@ class AuthStore {
   constructor() {
     const saved = kvStore.getJson<AnonIdentity | null>(KEY_IDENTITY, null);
     window.setTimeout(() => {
-      if (saved && saved.publicId) {
+      if (isValidRealIdentity(saved)) {
         this.currentIdentity = saved;
         this.status = 'authenticated';
       } else {
+        if (saved) {
+          kvStore.remove(KEY_IDENTITY);
+        }
         this.status = 'unauthenticated';
       }
       this.emit();
-    }, 650);
+    }, 350);
   }
 
   get authStatus(): AuthStatus {

@@ -1,21 +1,13 @@
-const PREFIX = 'anongram.';
+import { encryptedDb } from './encryptedDb';
 
 export const kvStore = {
   getString(key: string, fallback = ''): string {
-    try {
-      const val = window.localStorage.getItem(PREFIX + key);
-      return val !== null ? val : fallback;
-    } catch {
-      return fallback;
-    }
+    const val = encryptedDb.getSync(key);
+    return val !== null ? val : fallback;
   },
 
   setString(key: string, value: string): void {
-    try {
-      window.localStorage.setItem(PREFIX + key, value);
-    } catch {
-      // ignore quota / private mode errors
-    }
+    encryptedDb.setSync(key, value);
   },
 
   getNumber(key: string, fallback: number): number {
@@ -59,10 +51,10 @@ export const kvStore = {
   },
 
   remove(key: string): void {
-    try {
-      window.localStorage.removeItem(PREFIX + key);
-    } catch {
-      // ignore
-    }
+    encryptedDb.removeSync(key);
+  },
+
+  wipeAll(): Promise<void> {
+    return encryptedDb.wipeAll();
   },
 };
