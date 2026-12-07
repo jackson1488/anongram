@@ -387,7 +387,7 @@
   }
 
   /* Telegram Web style compact centered floating glass chat header pill on desktop */
-  .ag-right-pane .ag-chat-room > .ag-chat-header:not(.is-floating) {
+  .ag-right-pane .ag-chat-room .ag-chat-header:not(.is-floating) {
     position: absolute;
     top: 12px;
     left: 50%;
@@ -403,7 +403,7 @@
     box-shadow: 0 8px 26px color-mix(in srgb, var(--ag-shadow) 60%, transparent);
   }
 
-  .ag-right-pane .ag-chat-room > .ag-messages-scroll {
+  .ag-right-pane .ag-chat-room .ag-messages-scroll {
     padding-top: 76px;
   }
 
