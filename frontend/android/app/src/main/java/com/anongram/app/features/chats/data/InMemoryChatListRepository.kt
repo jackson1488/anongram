@@ -336,16 +336,27 @@ class InMemoryChatListRepository(
         sessionIds: Collection<String>,
         archived: Boolean
     ): List<IChatSession> {
+        val syncableIds = sessionIds.filter { it.isNotBlank() && it != "0" && !it.startsWith("otp_") }
         synchronized(sessions) {
             mutateAll(sessionIds) { it.withArchived(archived).also(::persistSessionMeta) }
+        }
+        if (syncableIds.isNotEmpty()) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatArchiveSync(
+                chatIds = syncableIds,
+                isArchived = archived
+            )
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
     }
 
     override suspend fun markAsRead(sessionIds: Collection<String>): List<IChatSession> {
+        val newlyReadIds = mutableListOf<String>()
         synchronized(sessions) {
             mutateAll(sessionIds) {
+                if (it.unreadCount > 0 && it.id != "0" && !it.id.startsWith("otp_")) {
+                    newlyReadIds += it.id
+                }
                 val next = when (it) {
                     is DirectChatSession -> it.copy(unreadCount = 0)
                     is GroupChatSession -> it.copy(unreadCount = 0)
@@ -355,6 +366,12 @@ class InMemoryChatListRepository(
                 persistSessionMeta(next)
                 next
             }
+        }
+        if (newlyReadIds.isNotEmpty()) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatReadSync(
+                chatIds = newlyReadIds,
+                readUpToMs = System.currentTimeMillis()
+            )
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }

@@ -194,6 +194,11 @@ object StreamedTransferManager {
         val totalStreamChunks = chatChunkCount + mediaChunkCount
         val streamKeyB64 = if (totalStreamChunks > 0) TransferArchiveSerializer.generateStreamKeyB64() else ""
 
+        com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(appCtx)
+        val archiveCfg = com.anongram.app.features.chats.archive.ArchiveSettingsStore.state.value
+        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
+        val blockedList = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.value.toList()
+
         val bootstrap = TransferBootstrapArchive(
             version = 2,
             bundle = bundle.copy(
@@ -207,7 +212,10 @@ object StreamedTransferManager {
             chatSkeletons = chatBundles.map { it.meta },
             inlineChats = emptyList(),
             streamKeyB64 = streamKeyB64,
-            expectedStreamChunks = totalStreamChunks
+            expectedStreamChunks = totalStreamChunks,
+            keepChatsArchived = archiveCfg.keepChatsArchived,
+            autoArchiveUnknown = archiveCfg.autoArchiveUnknown,
+            blockedPeerIds = blockedList
         )
         return PreparedTransferPlan(bootstrap, chatBundles, mediaFiles)
     }
@@ -394,6 +402,24 @@ object StreamedTransferManager {
 
         if (bootstrap.profileAvatarsJson.isNotBlank()) {
             ProfileAvatarStore.importRawJsonAndReload(appCtx, bootstrap.profileAvatarsJson)
+        }
+
+        // Применяем настройки архива и Чёрный список из Bootstrap (без обратного эхо-синка)
+        com.anongram.app.features.chats.archive.ArchiveSettingsStore.applyFromSync(
+            context = appCtx,
+            keepChatsArchived = bootstrap.keepChatsArchived,
+            autoArchiveUnknown = bootstrap.autoArchiveUnknown,
+            updatedAtMs = System.currentTimeMillis()
+        )
+        val allBlockedFromBootstrap = buildSet {
+            addAll(bootstrap.blockedPeerIds)
+            bootstrap.contacts.filter { it.isBlocked }.forEach { add(it.userId) }
+        }
+        if (allBlockedFromBootstrap.isNotEmpty()) {
+            com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.applySnapshotFromSync(
+                context = appCtx,
+                peerIds = allBlockedFromBootstrap
+            )
         }
 
         val db = AnonGramEncryptedDb.getDbOrNull()

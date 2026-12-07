@@ -65,7 +65,19 @@ data class PrivacyStrings(
     val done: String,
     val monthsFormat: (Int) -> String,
     val exceptionsCount: (Int) -> String,
-    val savedBanner: String
+    val savedBanner: String,
+    val blockedUsersTitle: String,
+    val blockedUsersCount: (Int) -> String,
+    val blockedUsersEmptyTitle: String,
+    val blockedUsersEmptySubtitle: String,
+    val blockedUsersFooter: String,
+    val blockUserAction: String,
+    val unblockAction: String,
+    val pickUserToBlockTitle: String,
+    val searchUsersPlaceholder: String,
+    val noUsersToBlockHint: String,
+    val userBlockedToast: String,
+    val userUnblockedToast: String
 )
 
 private val PrivacyStringsRu = PrivacyStrings(
@@ -134,7 +146,19 @@ private val PrivacyStringsRu = PrivacyStrings(
         }
     },
     exceptionsCount = { n -> "$n контактов" },
-    savedBanner = "Настройка сохранена"
+    savedBanner = "Настройка сохранена",
+    blockedUsersTitle = "Чёрный список",
+    blockedUsersCount = { n -> if (n == 0) "Пусто" else "$n" },
+    blockedUsersEmptyTitle = "Чёрный список пуст",
+    blockedUsersEmptySubtitle = "Заблокированные пользователи не смогут писать вам, звонить и видеть ваш профиль или статус в сети.",
+    blockedUsersFooter = "Список хранится локально в вашей зашифрованной БД (SQLCipher) и синхронизируется между вашими устройствами по E2EE. Сообщения и сигналы от заблокированных пользователей тихо отбрасываются.",
+    blockUserAction = "Заблокировать пользователя",
+    unblockAction = "Разблокировать",
+    pickUserToBlockTitle = "Выберите пользователя",
+    searchUsersPlaceholder = "Поиск по имени или ID",
+    noUsersToBlockHint = "Нет доступных контактов или чатов для блокировки",
+    userBlockedToast = "Пользователь добавлен в чёрный список",
+    userUnblockedToast = "Пользователь разблокирован"
 )
 
 private val PrivacyStringsEn = PrivacyStrings(
@@ -196,7 +220,19 @@ private val PrivacyStringsEn = PrivacyStrings(
     done = "Done",
     monthsFormat = { m -> if (m == 1) "1 month" else "$m months" },
     exceptionsCount = { n -> "$n selected" },
-    savedBanner = "Saved"
+    savedBanner = "Saved",
+    blockedUsersTitle = "Blocked Users",
+    blockedUsersCount = { n -> if (n == 0) "None" else "$n" },
+    blockedUsersEmptyTitle = "No blocked users",
+    blockedUsersEmptySubtitle = "Blocked users cannot send you messages, call you, or see your profile and online status.",
+    blockedUsersFooter = "Your blocklist is stored locally in your encrypted database (SQLCipher) and synced across your devices via E2EE. Messages and signals from blocked users are silently dropped.",
+    blockUserAction = "Block user",
+    unblockAction = "Unblock",
+    pickUserToBlockTitle = "Select user to block",
+    searchUsersPlaceholder = "Search by name or ID",
+    noUsersToBlockHint = "No contacts or chats available to block",
+    userBlockedToast = "User blocked",
+    userUnblockedToast = "User unblocked"
 )
 
 object PrivacyI18n {

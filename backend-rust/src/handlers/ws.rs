@@ -451,7 +451,7 @@ async fn handle_socket(
                     .map(normalize_hex_id)
                     .unwrap_or_default();
                 let target_id = resolve_canonical_account_id(&state, &raw_target);
-                if !target_id.is_empty() {
+                if !target_id.is_empty() && !is_sender_blocked_by_recipient(&state, &target_id, &sess.public_id) {
                     let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                     let is_typing = val.get("isTyping").and_then(Value::as_bool).unwrap_or(true);
                     let activity = val.get("activity").and_then(Value::as_str).unwrap_or("");
@@ -480,7 +480,7 @@ async fn handle_socket(
                     .map(normalize_hex_id)
                     .unwrap_or_default();
                 let target_id = resolve_canonical_account_id(&state, &raw_target);
-                if !target_id.is_empty() {
+                if !target_id.is_empty() && !is_sender_blocked_by_recipient(&state, &target_id, &sess.public_id) {
                     let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
                     let last_read_id = val.get("lastReadId").and_then(Value::as_str).unwrap_or("");
                     let read_ids: Vec<String> = val
@@ -1100,6 +1100,25 @@ fn is_recipient_active(state: &AppState, recipient_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn is_sender_blocked_by_recipient(state: &AppState, recipient_id: &str, sender_id: &str) -> bool {
+    if recipient_id.is_empty() || sender_id.is_empty() || recipient_id == sender_id {
+        return false;
+    }
+    state
+        .db
+        .with_conn(|conn| {
+            let blocked: Option<i64> = conn
+                .query_row(
+                    "SELECT blocked FROM peer_acl WHERE owner_id = ?1 AND target_id = ?2 LIMIT 1",
+                    params![recipient_id, sender_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(blocked.unwrap_or(0) != 0)
+        })
+        .unwrap_or(false)
+}
+
 pub(crate) fn deliver_multi_envelope(
     state: &AppState,
     sender_id: &str,
@@ -1128,6 +1147,11 @@ pub(crate) fn deliver_multi_envelope(
     }
     if !is_recipient_active(state, &recipient_id) {
         return Err("recipient_unavailable");
+    }
+    if is_sender_blocked_by_recipient(state, &recipient_id, sender_id) {
+        // Silent drop: neither persist in offline_envelopes nor deliver to victim devices,
+        // and avoid returning an error oracle to the blocked sender.
+        return Ok((0, 0));
     }
 
     let now = now_unix();
@@ -1212,12 +1236,37 @@ pub(crate) fn deliver_multi_envelope(
         }
     }
 
+    let is_ephemeral = val.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)
+        && recipient_id == sender_id;
     let mut delivered_count = 0usize;
     let mut queued_count = 0usize;
 
     for wrap in wraps {
         let target_device_id = normalize_hex_id(&wrap.target_device_id);
         if target_device_id.is_empty() {
+            continue;
+        }
+
+        if is_ephemeral {
+            let outbound = json!({
+                "type": "envelope",
+                "serverSeq": 0,
+                "recipientId": recipient_id,
+                "targetDeviceId": target_device_id,
+                "senderId": sender_id,
+                "senderDeviceId": sender_device_id,
+                "shieldLevel": shield_level,
+                "wrappedCekB64": wrap.wrapped_cek_b64,
+                "ciphertextB64": ciphertext_b64,
+                "timestamp": now
+            })
+            .to_string();
+            if state
+                .ws_hub
+                .send_to_device(&recipient_id, &target_device_id, &outbound)
+            {
+                delivered_count += 1;
+            }
             continue;
         }
 
@@ -1371,6 +1420,9 @@ fn handle_legacy_envelope(
     }
     if !is_recipient_active(state, &recipient_id) {
         let _ = tx.send(json!({ "error": "recipient_unavailable" }).to_string());
+        return;
+    }
+    if is_sender_blocked_by_recipient(state, &recipient_id, &sess.public_id) {
         return;
     }
 

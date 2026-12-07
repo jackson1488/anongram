@@ -390,6 +390,51 @@ object ChatsDbDao {
         }
     }
 
+    /**
+     * Обновляет статус архивации указанных чатов (вызывается из E2EE `chat_archive_sync`).
+     */
+    fun setChatsArchived(chatIds: Collection<String>, archived: Boolean) {
+        if (chatIds.isEmpty()) return
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            val now = System.currentTimeMillis()
+            val flag = if (archived) 1 else 0
+            chatIds.forEach { cid ->
+                val clean = cid.trim()
+                if (clean.isNotEmpty() && clean != "0") {
+                    db.execSQL(
+                        "UPDATE chats SET is_archived = ?, updated_at = ? WHERE chat_id = ?",
+                        arrayOf(flag, now, clean)
+                    )
+                }
+            }
+            _chatMetaUpdatesFlow.tryEmit(Unit)
+        }
+    }
+
+    /**
+     * Помечает чат прочитанным до `readUpToMs` (вызывается из E2EE `chat_read_sync` от другого устройства).
+     */
+    fun markChatReadUpTo(chatId: String, readUpToMs: Long) {
+        val clean = chatId.trim()
+        if (clean.isEmpty()) return
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        runCatching {
+            val allMsgs = loadMessages(clean, 300)
+            val toMark = allMsgs.filter { it.isUnread && (readUpToMs <= 0L || it.epochMs <= readUpToMs) }
+            if (toMark.isNotEmpty()) {
+                upsertMessagesBatch(clean, toMark.map { it.copy(isUnread = false) })
+            }
+            val remainingUnread = allMsgs.count { it.isUnread && readUpToMs > 0L && it.epochMs > readUpToMs }
+            db.execSQL(
+                "UPDATE chats SET unread_count = ? WHERE chat_id = ?",
+                arrayOf(remainingUnread, clean)
+            )
+            _chatUpdatesFlow.tryEmit(clean)
+            _chatMetaUpdatesFlow.tryEmit(Unit)
+        }
+    }
+
     fun markOutgoingMessagesReadByPeer(
         publicId: String,
         masterVkHex: String = "",

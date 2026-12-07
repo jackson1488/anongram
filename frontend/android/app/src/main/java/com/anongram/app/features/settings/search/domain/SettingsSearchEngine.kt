@@ -55,20 +55,24 @@ object SettingsSearchEngine {
                 iconBackgroundColor = Color(0xFFFFA726),
                 keywords = listOf(
                     "чат", "чаты", "тема", "темы", "оформление", "шрифт", "размер текста", "ночной режим", "обои", "фон",
-                    "chat", "chats", "theme", "themes", "appearance", "font", "text size", "dark mode", "wallpaper", "colors"
+                    "черновик", "черновики", "синхронизация черновиков",
+                    "chat", "chats", "theme", "themes", "appearance", "font", "text size", "dark mode", "wallpaper", "colors",
+                    "draft", "drafts", "sync drafts"
                 )
             ),
             SettingsSearchItem(
                 id = "privacy",
                 title = if (isRu) "Конфиденциальность" else "Privacy",
-                subtitle = if (isRu) "Время захода, открытый ключ, доступ к профилю" else "Last seen, public key, profile privacy",
+                subtitle = if (isRu) "Чёрный список, время захода, доступ к профилю" else "Blocked users, last seen, profile privacy",
                 targetRoute = SettingsRoute.Privacy,
                 category = categoryName,
                 icon = Icons.Default.Key,
                 iconBackgroundColor = Color(0xFF66BB6A),
                 keywords = listOf(
                     "конфиденциальность", "приватность", "ключи", "публичный ключ", "мастер-ключ", "время захода", "онлайн", "секретность",
-                    "privacy", "keys", "public key", "master key", "last seen", "online", "secrecy"
+                    "чёрный список", "черный список", "заблокированные", "блок", "блокировка",
+                    "privacy", "keys", "public key", "master key", "last seen", "online", "secrecy",
+                    "blacklist", "blocked", "block", "blocked users"
                 )
             ),
             SettingsSearchItem(

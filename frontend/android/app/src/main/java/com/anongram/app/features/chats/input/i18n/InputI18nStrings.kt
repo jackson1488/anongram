@@ -204,6 +204,9 @@ interface InputI18nStrings {
 
     // Настройки тем и цветовой круг
     val chatSettingsTitle: String
+    val chatSyncSectionTitle: String
+    val syncDraftsTitle: String
+    val syncDraftsDesc: String
     val chatThemeTitle: String
     val chatThemeSubtitle: String
     val chatThemePaletteBtn: String

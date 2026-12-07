@@ -175,7 +175,11 @@ fun UserProfileScreen(
         }
     }
     val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()
-    val isBlocked = session.id in blockedIds
+    val isBlocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlockedIn(
+        snapshot = blockedIds,
+        rawPeerId = session.id,
+        fallbackFingerprint = session.fingerprint
+    )
     val deletedIds by com.anongram.app.features.chats.direct.DeletedAccountsStore.deletedIds.collectAsState()
     val peerStatesMap by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
     val remotePeerState = com.anongram.app.features.chats.direct.PeerPresenceStore.getPeerState(

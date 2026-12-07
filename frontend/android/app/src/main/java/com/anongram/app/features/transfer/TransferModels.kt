@@ -48,7 +48,10 @@ data class TransferBootstrapArchive(
     val chatSkeletons: List<PersistedChatMeta> = emptyList(),
     val inlineChats: List<TransferChatBundle> = emptyList(),
     val streamKeyB64: String = "",
-    val expectedStreamChunks: Int = 0
+    val expectedStreamChunks: Int = 0,
+    val keepChatsArchived: Boolean = false,
+    val autoArchiveUnknown: Boolean = false,
+    val blockedPeerIds: List<String> = emptyList()
 )
 
 enum class TransferRole {

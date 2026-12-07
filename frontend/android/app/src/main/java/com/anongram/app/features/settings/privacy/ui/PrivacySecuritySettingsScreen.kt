@@ -81,12 +81,15 @@ fun PrivacySecuritySettingsScreen(
 
     LaunchedEffect(Unit) {
         PrivacyPolicyStore.load(context)
+        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(context)
     }
 
     val policy by PrivacyPolicyStore.state.collectAsState()
+    val blockedIds by com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.collectAsState()
     val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
     val remoteStrings = com.anongram.app.features.settings.devices.remote.i18n.RemoteControlI18n.current
     var activeRule by remember { mutableStateOf<PrivacyRuleKey?>(null) }
+    var showBlockedUsersScreen by remember { mutableStateOf(false) }
     var showInactivityDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(devicePerms.canEditPrivacy) {
@@ -96,8 +99,8 @@ fun PrivacySecuritySettingsScreen(
         }
     }
 
-    LaunchedEffect(activeRule) {
-        onInnerScreenActiveChange(activeRule != null)
+    LaunchedEffect(activeRule, showBlockedUsersScreen) {
+        onInnerScreenActiveChange(activeRule != null || showBlockedUsersScreen)
     }
     DisposableEffect(Unit) {
         onDispose { onInnerScreenActiveChange(false) }
@@ -164,15 +167,28 @@ fun PrivacySecuritySettingsScreen(
         }
     }
 
-    val currentSubRoute: Any = activeRule ?: "root"
+    val currentSubRoute: Any = when {
+        showBlockedUsersScreen -> "blocked_users"
+        activeRule != null -> activeRule!!
+        else -> "root"
+    }
     AnonGramSubScreenTransitionHost(
         targetState = currentSubRoute,
-        depthOf = { if (it is PrivacyRuleKey) 1 else 0 },
-        canGoBack = activeRule != null,
-        previousState = if (activeRule != null) "root" else null,
-        onBack = { activeRule = null }
+        depthOf = { if (it == "root") 0 else 1 },
+        canGoBack = currentSubRoute != "root",
+        previousState = if (currentSubRoute != "root") "root" else null,
+        onBack = {
+            activeRule = null
+            showBlockedUsersScreen = false
+        }
     ) { route ->
-        if (route !is PrivacyRuleKey) {
+        if (route == "blocked_users") {
+            BlockedUsersScreen(
+                strings = strings,
+                canEditPrivacy = devicePerms.canEditPrivacy,
+                onBack = { showBlockedUsersScreen = false }
+            )
+        } else if (route !is PrivacyRuleKey) {
             SettingsGlassScaffold(
                 title = strings.title,
                 backContentDescription = strings.back,
@@ -208,6 +224,17 @@ fun PrivacySecuritySettingsScreen(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                 }
+
+                // Карточка «Чёрный список» (локальное SQLCipher-хранение + E2EE синк)
+                PrivacySectionCard(header = null) {
+                    PrivacyItemRow(
+                        label = strings.blockedUsersTitle,
+                        value = strings.blockedUsersCount(blockedIds.size),
+                        onClick = { showBlockedUsersScreen = true }
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+
                 // Основная карточка правил конфиденциальности
                 PrivacySectionCard(header = strings.sectionPrivacy) {
                     PrivacyItemRow(

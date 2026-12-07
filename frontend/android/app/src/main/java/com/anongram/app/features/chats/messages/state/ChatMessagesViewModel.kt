@@ -56,6 +56,8 @@ class ChatMessagesViewModel(
     private var clearUnreadBannerJob: Job? = null
     private var typingIdleJob: Job? = null
     @Volatile
+    private var lastLocalEditMs: Long = 0L
+    @Volatile
     private var isScreenActive: Boolean = false
     private val voiceRecorder = VoiceRecorder()
 
@@ -158,6 +160,28 @@ class ChatMessagesViewModel(
                         setStatus(notice.messageId, MessageStatus.SENT)
                     }
                 }
+            }
+        }
+        // Живой приём черновиков по E2EE WebSocket от других устройств (только если включено в настройках)
+        viewModelScope.launch {
+            ChatDraftsRepository.instance.remoteDraftUpdatedFlow.collect { remote ->
+                val matchesChat = remote.chatId == sessionId ||
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(remote.chatId, sessionId)
+                if (!matchesChat) return@collect
+                // Не перебиваем курсор, если пользователь прямо сейчас сам печатает в этом окне
+                if (System.currentTimeMillis() - lastLocalEditMs < 1500L) return@collect
+                if (_uiState.value.editing != null) return@collect
+                val resolvedReply = remote.replyToMessageId?.let { rid ->
+                    _uiState.value.messages.firstOrNull { it.id == rid }?.resolveSubItem(remote.replyToSubIndex)
+                }
+                _uiState.update { s ->
+                    s.copy(
+                        input = remote.text,
+                        replyTo = resolvedReply,
+                        replyToSubIndex = remote.replyToSubIndex
+                    )
+                }
+                chatsRepository.saveDraft(sessionId, remote.text)
             }
         }
         // Живой статус «печатает…» по WebSocket (с алиасом publicId <-> masterVkHex)
@@ -312,6 +336,7 @@ class ChatMessagesViewModel(
     }
 
     fun onInputChange(value: String) {
+        lastLocalEditMs = System.currentTimeMillis()
         _uiState.update { it.copy(input = value) }
         val now = System.currentTimeMillis()
         val peerNorm = sessionId.removePrefix("dm_").trim().lowercase()

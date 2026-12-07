@@ -207,6 +207,9 @@ object MultiDeviceChatSyncManager {
         appContext = appCtx
         com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
         com.anongram.app.features.chats.direct.DeletedAccountsStore.load(appCtx)
+        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
+        com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(appCtx)
+        com.anongram.app.features.drafts.DraftSyncSettingsStore.ensureInitialized(appCtx)
         onDeviceRevokedCallback = onRevoked
         AccountWipeManager.onVolatileLockHook = {
             com.anongram.app.features.push.service.AnonChatSyncService.stop(appCtx)
@@ -640,6 +643,202 @@ object MultiDeviceChatSyncManager {
                 sendEnvelopeHttpFallback(appCtx, creds, frame)
             }
         }
+    }
+
+    private val draftSyncJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+
+    /**
+     * Общий Zero-Knowledge E2EE-отправитель служебных команд синка сиблингам аккаунта.
+     * Если `ephemeral = true`, пакет отправляется ТОЛЬКО по активному WebSocket и не ложится в offline_envelopes.
+     */
+    private suspend fun sendSiblingEncryptedControl(
+        appCtx: Context,
+        body: JSONObject,
+        ephemeral: Boolean = false,
+        targetDeviceIdFilter: String? = null
+    ) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
+        val client = clientRef.get()
+        if (ephemeral && (client == null || !isWsReady())) return
+        val creds = loadCredentials(appCtx) ?: return
+        refreshSiblings(appCtx, force = false)
+        val allTargets = getSiblingTargets(appCtx)
+        val targets = if (!targetDeviceIdFilter.isNullOrBlank()) {
+            allTargets.filter { it.first.equals(targetDeviceIdFilter, ignoreCase = true) }
+        } else {
+            allTargets
+        }
+        if (targets.isEmpty()) return
+        if (!body.has("senderDeviceId")) {
+            body.put("senderDeviceId", creds.deviceId)
+        }
+        val bodyBytes = body.toString().toByteArray(StandardCharsets.UTF_8)
+        val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
+        val sealed = MultiDeviceWsCipher.sealForDevices(bodyBytes, aad, targets) ?: return
+        val wrapsArr = JSONArray().apply {
+            sealed.wraps.forEach { w ->
+                put(JSONObject().apply {
+                    put("targetDeviceId", w.targetDeviceId)
+                    put("wrappedCekB64", w.wrappedCekB64)
+                })
+            }
+        }
+        val frame = JSONObject().apply {
+            put("type", "multi_envelope")
+            put("recipientId", creds.publicId)
+            put("shieldLevel", SHIELD_LEVEL)
+            put("ciphertextB64", sealed.ciphertextB64)
+            put("wraps", wrapsArr)
+            if (ephemeral) put("ephemeral", true)
+        }
+        if (client != null && isWsReady()) {
+            client.enqueueJson(frame)
+        } else if (!ephemeral) {
+            sendEnvelopeHttpFallback(appCtx, creds, frame)
+        }
+    }
+
+    /**
+     * E2EE-синхронизация архивации/разархивации чатов между устройствами аккаунта.
+     */
+    fun publishChatArchiveSync(
+        chatIds: Collection<String>,
+        isArchived: Boolean,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanIds = chatIds.map { it.trim() }.filter { it.isNotEmpty() && it != "0" && !it.startsWith("otp_") }.distinct()
+        if (cleanIds.isEmpty()) return
+        val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        syncScope.launch {
+            val body = JSONObject().apply {
+                put("kind", "chat_archive_sync")
+                put("chatIds", JSONArray(cleanIds))
+                put("isArchived", isArchived)
+                put("updatedAtMs", updatedAtMs)
+            }
+            sendSiblingEncryptedControl(appCtx, body)
+        }
+    }
+
+    /**
+     * E2EE-синхронизация настроек архива (`keepChatsArchived`, `autoArchiveUnknown`).
+     */
+    fun publishArchiveSettingsSync(
+        context: Context,
+        keepChatsArchived: Boolean,
+        autoArchiveUnknown: Boolean,
+        updatedAtMs: Long = System.currentTimeMillis(),
+        targetDeviceId: String? = null
+    ) {
+        val appCtx = context.applicationContext
+        syncScope.launch {
+            val body = JSONObject().apply {
+                put("kind", "archive_settings_sync")
+                put("keepChatsArchived", keepChatsArchived)
+                put("autoArchiveUnknown", autoArchiveUnknown)
+                put("updatedAtMs", updatedAtMs)
+            }
+            sendSiblingEncryptedControl(appCtx, body, targetDeviceIdFilter = targetDeviceId)
+        }
+    }
+
+    /**
+     * E2EE-синхронизация добавления/удаления из «Чёрного списка».
+     */
+    fun publishBlacklistSync(
+        context: Context,
+        peerId: String,
+        blocked: Boolean,
+        updatedAtMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanPeer = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.normalizePeerId(peerId)
+        if (cleanPeer.isEmpty() || cleanPeer == "0") return
+        val appCtx = context.applicationContext
+        if (!com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canEditPrivacy) {
+            return
+        }
+        syncScope.launch {
+            val body = JSONObject().apply {
+                put("kind", "blacklist_sync")
+                put("action", if (blocked) "block" else "unblock")
+                put("peerId", cleanPeer)
+                put("updatedAtMs", updatedAtMs)
+            }
+            sendSiblingEncryptedControl(appCtx, body)
+        }
+    }
+
+    /**
+     * Отправляет полный снимок «Чёрного списка» конкретному связанному устройству (при history catch-up).
+     */
+    suspend fun publishBlacklistSnapshotToDevice(
+        context: Context,
+        targetDeviceId: String
+    ) {
+        val appCtx = context.applicationContext
+        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
+        val blocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.value
+        if (blocked.isEmpty()) return
+        val body = JSONObject().apply {
+            put("kind", "blacklist_sync")
+            put("action", "snapshot")
+            put("peerIds", JSONArray(blocked.toList()))
+            put("updatedAtMs", System.currentTimeMillis())
+        }
+        sendSiblingEncryptedControl(appCtx, body, targetDeviceIdFilter = targetDeviceId)
+    }
+
+    /**
+     * E2EE-синхронизация статуса прочтения чатов (сбрасывает счётчик непрочитанных на других устройствах).
+     */
+    fun publishChatReadSync(
+        chatIds: Collection<String>,
+        readUpToMs: Long = System.currentTimeMillis()
+    ) {
+        val cleanIds = chatIds.map { it.trim() }.filter { it.isNotEmpty() && it != "0" && !it.startsWith("otp_") }.distinct()
+        if (cleanIds.isEmpty()) return
+        val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        syncScope.launch {
+            val body = JSONObject().apply {
+                put("kind", "chat_read_sync")
+                put("chatIds", JSONArray(cleanIds))
+                put("readUpToMs", readUpToMs)
+            }
+            sendSiblingEncryptedControl(appCtx, body)
+        }
+    }
+
+    /**
+     * E2EE-синхронизация черновиков по живому WebSocket (с debounce ~700мс, ephemeral = true).
+     * Строго ничего не отправляет, если в настройках чата выключен тумблер «Синхронизировать черновики» (дефолт OFF).
+     */
+    fun scheduleDraftSync(
+        draft: com.anongram.app.features.drafts.ChatDraft,
+        immediate: Boolean = false
+    ) {
+        if (!com.anongram.app.features.drafts.DraftSyncSettingsStore.isEnabled()) return
+        val cid = draft.chatId.trim()
+        if (cid.isEmpty() || cid == "0" || cid.startsWith("otp_") || cid.startsWith("dev_")) return
+        val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        draftSyncJobs.remove(cid)?.cancel()
+        val job = syncScope.launch {
+            if (!immediate) {
+                kotlinx.coroutines.delay(700L)
+            }
+            if (!com.anongram.app.features.drafts.DraftSyncSettingsStore.isEnabled()) return@launch
+            if (!isWsReady()) return@launch
+            val body = JSONObject().apply {
+                put("kind", "chat_draft_sync")
+                put("chatId", cid)
+                put("text", draft.text)
+                draft.replyToMessageId?.let { put("replyToMessageId", it) }
+                draft.replyToSubIndex?.let { put("replyToSubIndex", it) }
+                draft.replySnippet?.let { put("replySnippet", it) }
+                put("updatedAtMs", draft.updatedAtEpochMs)
+            }
+            sendSiblingEncryptedControl(appCtx, body, ephemeral = true)
+        }
+        draftSyncJobs[cid] = job
     }
 
     fun requestHistoryCatchUpFromMaster(context: Context, sinceEpochMs: Long = 0L) {
@@ -2717,7 +2916,9 @@ object MultiDeviceChatSyncManager {
         if (msgType == "typing") {
             val from = envelope.optString("from", "").trim().lowercase()
             val vk = envelope.optString("fromMasterVkHex", "").trim().lowercase()
-            if (from.isNotBlank()) {
+            if (from.isNotBlank() &&
+                !com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(from, vk)
+            ) {
                 if (vk.isNotBlank()) {
                     com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(from, vk)
                 }
@@ -2751,7 +2952,9 @@ object MultiDeviceChatSyncManager {
         if (msgType == "read_receipt") {
             val from = envelope.optString("from", "").trim().lowercase()
             val vk = envelope.optString("fromMasterVkHex", "").trim().lowercase()
-            if (from.isNotBlank()) {
+            if (from.isNotBlank() &&
+                !com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(from, vk)
+            ) {
                 if (vk.isNotBlank()) {
                     com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(from, vk)
                 }
@@ -2872,6 +3075,18 @@ object MultiDeviceChatSyncManager {
         val isSelfSync = senderId.equals(creds.publicId, ignoreCase = true)
         if (isSelfSync && senderDeviceId.equals(creds.deviceId, ignoreCase = true)) {
             return@withLock if (serverSeq > 0L) serverSeq else null
+        }
+
+        // Zero-Knowledge локальная блокировка: входящие конверты от пользователей из Чёрного списка
+        // тихо отбрасываются ДО записи в БД и показа уведомлений, с ACK чтобы удалить их с Relay.
+        if (!isSelfSync && com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(senderId)) {
+            val blockedDedup = getDeduplicator(context, creds.publicId, creds.deviceId)
+            blockedDedup.markApplied(serverSeq, clientMsgId)
+            if (serverSeq > 0L) {
+                saveAppliedSeq(context, creds.publicId, creds.deviceId, blockedDedup.lastAppliedSeq)
+                return@withLock serverSeq
+            }
+            return@withLock null
         }
 
         val dedup = getDeduplicator(context, creds.publicId, creds.deviceId)
@@ -3041,6 +3256,131 @@ object MultiDeviceChatSyncManager {
                     ChatsDbDao.notifyChatMetaUpdated()
                 }
             }
+            "chat_archive_sync" -> if (isSelfSync) {
+                val isArchived = body.optBoolean("isArchived", false)
+                val arr = body.optJSONArray("chatIds")
+                val ids = LinkedHashSet<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val cid = arr.optString(i, "").trim()
+                        if (cid.isNotBlank() && cid != "0") ids += cid
+                    }
+                }
+                val singleCid = body.optString("chatId", "").trim()
+                if (singleCid.isNotBlank() && singleCid != "0") ids += singleCid
+                if (ids.isNotEmpty()) {
+                    ChatsDbDao.setChatsArchived(ids, isArchived)
+                }
+            }
+            "archive_settings_sync" -> if (isSelfSync) {
+                val keep = body.optBoolean("keepChatsArchived", false)
+                val auto = body.optBoolean("autoArchiveUnknown", false)
+                val updatedAtMs = body.optLong("updatedAtMs", 0L)
+                com.anongram.app.features.chats.archive.ArchiveSettingsStore.applyFromSync(
+                    context = context,
+                    keepChatsArchived = keep,
+                    autoArchiveUnknown = auto,
+                    updatedAtMs = updatedAtMs
+                )
+            }
+            "blacklist_sync" -> if (isSelfSync) {
+                val senderDevId = body.optString("senderDeviceId", "").trim().lowercase()
+                val action = body.optString("action", "").trim().lowercase()
+                val updatedAtMs = body.optLong("updatedAtMs", 0L)
+                val applyBlockAction: () -> Unit = {
+                    when (action) {
+                        "block" -> {
+                            val pid = body.optString("peerId", "").trim()
+                            if (pid.isNotBlank()) {
+                                com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.applyFromSync(
+                                    context = context,
+                                    peerId = pid,
+                                    blocked = true,
+                                    updatedAtMs = updatedAtMs
+                                )
+                            }
+                        }
+                        "unblock" -> {
+                            val pid = body.optString("peerId", "").trim()
+                            if (pid.isNotBlank()) {
+                                com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.applyFromSync(
+                                    context = context,
+                                    peerId = pid,
+                                    blocked = false,
+                                    updatedAtMs = updatedAtMs
+                                )
+                            }
+                        }
+                        "snapshot" -> {
+                            val arr = body.optJSONArray("peerIds")
+                            val ids = LinkedHashSet<String>()
+                            if (arr != null) {
+                                for (i in 0 until arr.length()) {
+                                    val s = arr.optString(i, "").trim()
+                                    if (s.isNotBlank()) ids += s
+                                }
+                            }
+                            if (ids.isNotEmpty()) {
+                                com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.applySnapshotFromSync(
+                                    context = context,
+                                    peerIds = ids,
+                                    updatedAtMs = updatedAtMs
+                                )
+                            }
+                        }
+                    }
+                }
+                if (creds.isMaster && senderDevId.isNotBlank() && senderDevId != creds.deviceId.lowercase()) {
+                    syncScope.launch {
+                        val pendingPol = com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
+                            .getPendingPolicy(context, creds.publicId, senderDevId)
+                        val allowed = if (pendingPol != null) {
+                            pendingPol.canEditPrivacy
+                        } else {
+                            val snap = DeviceLinkCoordinator.fetchDevicesSnapshot(context).getOrNull()
+                            val dev = snap?.devices?.firstOrNull { it.deviceIdHex.equals(senderDevId, ignoreCase = true) }
+                            dev?.policy?.canEditPrivacy ?: true
+                        }
+                        if (allowed) {
+                            applyBlockAction()
+                        }
+                    }
+                } else {
+                    applyBlockAction()
+                }
+            }
+            "chat_read_sync" -> if (isSelfSync) {
+                val readUpToMs = body.optLong("readUpToMs", System.currentTimeMillis())
+                val arr = body.optJSONArray("chatIds")
+                val ids = LinkedHashSet<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val cid = arr.optString(i, "").trim()
+                        if (cid.isNotBlank()) ids += cid
+                    }
+                }
+                val singleCid = body.optString("chatId", "").trim()
+                if (singleCid.isNotBlank()) ids += singleCid
+                ids.forEach { cid ->
+                    ChatsDbDao.markChatReadUpTo(cid, readUpToMs)
+                }
+            }
+            "chat_draft_sync" -> if (isSelfSync) {
+                com.anongram.app.features.drafts.DraftSyncSettingsStore.ensureInitialized(context)
+                if (com.anongram.app.features.drafts.DraftSyncSettingsStore.isEnabled()) {
+                    val cid = body.optString("chatId", "").trim()
+                    if (cid.isNotBlank() && cid != "0") {
+                        com.anongram.app.features.drafts.ChatDraftsRepository.instance.applyRemoteDraft(
+                            chatId = cid,
+                            text = body.optString("text", ""),
+                            replyToMessageId = body.optString("replyToMessageId", "").ifBlank { null },
+                            replyToSubIndex = if (body.has("replyToSubIndex")) body.optInt("replyToSubIndex") else null,
+                            replySnippet = body.optString("replySnippet", "").ifBlank { null },
+                            updatedAtMs = body.optLong("updatedAtMs", System.currentTimeMillis())
+                        )
+                    }
+                }
+            }
         }
 
         // Помечаем применённым и возвращаем serverSeq для ACK СТРОГО ПОСЛЕ записи в SQLCipher БД!
@@ -3061,6 +3401,17 @@ object MultiDeviceChatSyncManager {
         if (!AnonGramEncryptedDb.isUnlocked()) return
         val targets = getSiblingTargets(context).filter { it.first.equals(requesterDeviceId, ignoreCase = true) }
         if (targets.isEmpty()) return
+        // Досылаем актуальные настройки архива и снимок Чёрного списка при catch-up
+        com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(context)
+        val archCfg = com.anongram.app.features.chats.archive.ArchiveSettingsStore.state.value
+        publishArchiveSettingsSync(
+            context = context,
+            keepChatsArchived = archCfg.keepChatsArchived,
+            autoArchiveUnknown = archCfg.autoArchiveUnknown,
+            updatedAtMs = archCfg.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            targetDeviceId = requesterDeviceId
+        )
+        publishBlacklistSnapshotToDevice(context, requesterDeviceId)
         val allChats = ChatsDbDao.loadAllChatMeta()
         val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
         for ((chatId, meta) in allChats) {
@@ -3311,6 +3662,15 @@ object MultiDeviceChatSyncManager {
                 ?: "Anon ${peerSenderPublicId.take(6).uppercase()}"
             val savedContact = InMemoryContactRepository.findByKeyOrId(peerSenderPublicId)
                 ?: InMemoryContactRepository.findByKeyOrId(chatId)
+            com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(context)
+            val archiveCfg = com.anongram.app.features.chats.archive.ArchiveSettingsStore.state.value
+            val nowMs = System.currentTimeMillis()
+            val isChatMuted = existing?.mutedUntilMs?.let { it == Long.MAX_VALUE || it > nowMs } == true
+            val resolvedArchived = when {
+                existing != null && existing.isArchived -> archiveCfg.keepChatsArchived || isChatMuted
+                existing == null && savedContact == null -> archiveCfg.autoArchiveUnknown
+                else -> false
+            }
             val resolvedMeta = PersistedChatMeta(
                 chatId = chatId,
                 title = savedContact?.name?.takeIf { it.isNotBlank() }
@@ -3322,7 +3682,7 @@ object MultiDeviceChatSyncManager {
                 lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
                 unreadCount = if (isTargetChatOpen) 0 else (existing?.unreadCount ?: 0) + 1,
                 isPinned = existing?.isPinned ?: false,
-                isArchived = false,
+                isArchived = resolvedArchived,
                 mutedUntilMs = existing?.mutedUntilMs,
                 isDeleted = false,
                 avatarUri = senderAvatarSpec ?: savedContact?.avatarUri ?: existing?.avatarUri

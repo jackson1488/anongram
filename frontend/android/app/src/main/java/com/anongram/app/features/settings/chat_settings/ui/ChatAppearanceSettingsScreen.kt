@@ -59,11 +59,13 @@ fun ChatAppearanceSettingsScreen(
     LaunchedEffect(context) {
         ChatTextSettingsStore.ensureInitialized(context)
         com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.ensureInitialized(context)
+        com.anongram.app.features.drafts.DraftSyncSettingsStore.ensureInitialized(context)
     }
 
     val textSizeSp by ChatTextSettingsStore.messageTextSizeSp.collectAsState()
     val registeredUserName by ChatTextSettingsStore.registeredUserName.collectAsState()
     val swipeAction by com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.action.collectAsState()
+    val syncDraftsEnabled by com.anongram.app.features.drafts.DraftSyncSettingsStore.syncDraftsEnabled.collectAsState()
 
 
     val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
@@ -188,6 +190,63 @@ fun ChatAppearanceSettingsScreen(
                     com.anongram.app.features.settings.chat_settings.data.ChatListSwipeStore.setAction(context, newAction)
                 }
             )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Карточка «Синхронизация» — опциональные черновики по WebSocket (выкл. по умолчанию)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                    .background(scheme.card)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Text(
+                    text = strings.chatSyncSectionTitle,
+                    color = scheme.accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            com.anongram.app.features.drafts.DraftSyncSettingsStore.setEnabled(
+                                context,
+                                !syncDraftsEnabled
+                            )
+                        },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = strings.syncDraftsTitle,
+                            color = scheme.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = strings.syncDraftsDesc,
+                            color = scheme.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    androidx.compose.material3.Switch(
+                        checked = syncDraftsEnabled,
+                        onCheckedChange = {
+                            com.anongram.app.features.drafts.DraftSyncSettingsStore.setEnabled(context, it)
+                        },
+                        colors = androidx.compose.material3.SwitchDefaults.colors(
+                            checkedThumbColor = scheme.onAccent,
+                            checkedTrackColor = scheme.accent,
+                            uncheckedThumbColor = scheme.textSecondary,
+                            uncheckedTrackColor = scheme.surface
+                        )
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 

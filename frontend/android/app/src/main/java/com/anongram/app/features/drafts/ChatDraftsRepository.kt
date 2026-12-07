@@ -5,8 +5,11 @@ import android.database.sqlite.SQLiteDatabase
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -16,6 +19,13 @@ import org.json.JSONObject
 class ChatDraftsRepository private constructor() {
     private val _drafts = MutableStateFlow<Map<String, ChatDraft>>(emptyMap())
     val drafts: StateFlow<Map<String, ChatDraft>> = _drafts.asStateFlow()
+
+    /**
+     * Эмитится ТОЛЬКО при применении удалённого черновика (по E2EE WebSocket от другого устройства),
+     * чтобы открытый чат мог подхватить текст без петли обратного синка.
+     */
+    private val _remoteDraftUpdatedFlow = MutableSharedFlow<ChatDraft>(extraBufferCapacity = 32)
+    val remoteDraftUpdatedFlow: SharedFlow<ChatDraft> = _remoteDraftUpdatedFlow.asSharedFlow()
 
     private val ioScope = CoroutineScope(Dispatchers.IO)
 
@@ -34,16 +44,20 @@ class ChatDraftsRepository private constructor() {
 
     fun getDraft(chatId: String): ChatDraft? = _drafts.value[chatId]
 
-    fun saveDraft(draft: ChatDraft) {
-        val fresh = draft.copy(updatedAtEpochMs = System.currentTimeMillis())
+    fun saveDraft(draft: ChatDraft, fromSync: Boolean = false) {
+        val fresh = if (fromSync && draft.updatedAtEpochMs > 0L) {
+            draft
+        } else {
+            draft.copy(updatedAtEpochMs = System.currentTimeMillis())
+        }
         _drafts.update { current ->
-            if (draft.isEmpty) current - draft.chatId else current + (draft.chatId to fresh)
+            if (fresh.isEmpty) current - fresh.chatId else current + (fresh.chatId to fresh)
         }
         ioScope.launch {
             val db = AnonGramEncryptedDb.getDbOrNull() ?: return@launch
             runCatching {
-                if (draft.isEmpty) {
-                    db.delete("chat_drafts", "chat_id = ?", arrayOf(draft.chatId))
+                if (fresh.isEmpty) {
+                    db.delete("chat_drafts", "chat_id = ?", arrayOf(fresh.chatId))
                 } else {
                     val cv = ContentValues().apply {
                         put("chat_id", fresh.chatId)
@@ -56,9 +70,16 @@ class ChatDraftsRepository private constructor() {
                 }
             }
         }
+        if (!fromSync && DraftSyncSettingsStore.isEnabled()) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.scheduleDraftSync(
+                draft = fresh,
+                immediate = fresh.isEmpty
+            )
+        }
     }
 
-    fun clearDraft(chatId: String) {
+    fun clearDraft(chatId: String, fromSync: Boolean = false) {
+        val hadDraft = _drafts.value.containsKey(chatId)
         _drafts.update { it - chatId }
         ioScope.launch {
             val db = AnonGramEncryptedDb.getDbOrNull() ?: return@launch
@@ -66,6 +87,51 @@ class ChatDraftsRepository private constructor() {
                 db.delete("chat_drafts", "chat_id = ?", arrayOf(chatId))
             }
         }
+        if (!fromSync && hadDraft && DraftSyncSettingsStore.isEnabled()) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.scheduleDraftSync(
+                draft = ChatDraft(chatId = chatId, text = "", updatedAtEpochMs = System.currentTimeMillis()),
+                immediate = true
+            )
+        }
+    }
+
+    /**
+     * Применяет черновик, пришедший по E2EE WebSocket (`chat_draft_sync`) от другого устройства аккаунта.
+     * Работает ТОЛЬКО если на этом устройстве включён тумблер «Синхронизировать черновики» (`DraftSyncSettingsStore`),
+     * с проверкой LWW (`updatedAtMs`) и без повторной рассылки.
+     */
+    fun applyRemoteDraft(
+        chatId: String,
+        text: String,
+        replyToMessageId: String?,
+        replyToSubIndex: Int?,
+        replySnippet: String?,
+        updatedAtMs: Long,
+        bypassSettingCheckForTest: Boolean = false
+    ): Boolean {
+        if (!bypassSettingCheckForTest && !DraftSyncSettingsStore.isEnabled()) return false
+        val cleanChatId = chatId.trim()
+        if (cleanChatId.isEmpty() || cleanChatId == "0" || cleanChatId.startsWith("otp_")) return false
+        val existing = _drafts.value[cleanChatId]
+        val effectiveTs = if (updatedAtMs > 0L) updatedAtMs else System.currentTimeMillis()
+        if (existing != null && existing.updatedAtEpochMs >= effectiveTs) {
+            return false
+        }
+        val incoming = ChatDraft(
+            chatId = cleanChatId,
+            text = text,
+            replyToMessageId = replyToMessageId?.takeIf { it.isNotBlank() },
+            replyToSubIndex = replyToSubIndex,
+            replySnippet = replySnippet?.takeIf { it.isNotBlank() },
+            updatedAtEpochMs = effectiveTs
+        )
+        if (incoming.isEmpty) {
+            clearDraft(cleanChatId, fromSync = true)
+        } else {
+            saveDraft(incoming, fromSync = true)
+        }
+        _remoteDraftUpdatedFlow.tryEmit(incoming)
+        return true
     }
 
     private fun loadFromDb() {

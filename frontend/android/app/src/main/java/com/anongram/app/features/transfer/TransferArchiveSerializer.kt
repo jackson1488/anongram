@@ -102,6 +102,11 @@ object TransferArchiveSerializer {
                 "keyB64" to archive.streamKeyB64,
                 "expectedChunks" to archive.expectedStreamChunks
             ),
+            "archiveSettings" to linkedMapOf(
+                "keepChatsArchived" to archive.keepChatsArchived,
+                "autoArchiveUnknown" to archive.autoArchiveUnknown
+            ),
+            "blockedPeerIds" to archive.blockedPeerIds,
             "contacts" to archive.contacts.map { c ->
                 linkedMapOf(
                     "userId" to c.userId,
@@ -176,6 +181,10 @@ object TransferArchiveSerializer {
             TransferChatBundle(meta = meta, messages = msgs)
         }
 
+        val archiveSettings = root["archiveSettings"] as? Map<String, Any?>
+        val blockedPeerIds = (root["blockedPeerIds"] as? List<Any?> ?: emptyList())
+            .mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
+
         return TransferBootstrapArchive(
             version = (root["version"] as? Number)?.toInt() ?: 1,
             bundle = bundle,
@@ -187,7 +196,10 @@ object TransferArchiveSerializer {
             chatSkeletons = skeletonList,
             inlineChats = inlineList,
             streamKeyB64 = (stream?.get("keyB64") as? String).orEmpty(),
-            expectedStreamChunks = (stream?.get("expectedChunks") as? Number)?.toInt() ?: 0
+            expectedStreamChunks = (stream?.get("expectedChunks") as? Number)?.toInt() ?: 0,
+            keepChatsArchived = (archiveSettings?.get("keepChatsArchived") as? Boolean) ?: false,
+            autoArchiveUnknown = (archiveSettings?.get("autoArchiveUnknown") as? Boolean) ?: false,
+            blockedPeerIds = blockedPeerIds
         )
     }
 
