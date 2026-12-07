@@ -241,6 +241,13 @@ class ChatListViewModel(private val repository: ChatListRepository) : ViewModel(
         return session
     }
 
+    /** Добавить или обновить групповой чат в списке чатов. */
+    fun upsertGroupSession(session: com.anongram.app.features.chats.group.GroupChatSession) {
+        viewModelScope.launch {
+            publish(repository.upsertGroupSession(session))
+        }
+    }
+
     private fun publish(sessions: List<IChatSession>) {
         _uiState.update { state ->
             state.copy(

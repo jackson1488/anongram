@@ -40,6 +40,10 @@ interface ChatListRepository {
     /** Возвращает существующий личный чат по отпечатку либо создаёт новый. */
     suspend fun findOrCreateDirectChat(name: String, fingerprint: String): IChatSession
 
+    /** Добавляет или обновляет локальную групповую сессию в списке чатов. */
+    suspend fun upsertGroupSession(session: com.anongram.app.features.chats.group.GroupChatSession): List<IChatSession> =
+        loadSessions()
+
     /** Черновики ввода по чатам: сохраняются из экрана чата, видны в списке. */
     suspend fun saveDraft(sessionId: String, text: String)
     suspend fun loadDrafts(): Map<String, String>

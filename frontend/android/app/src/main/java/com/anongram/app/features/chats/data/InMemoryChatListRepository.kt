@@ -106,7 +106,7 @@ class InMemoryChatListRepository(
         val dbMeta = ChatsDbDao.loadAllChatMeta()
         var changed = false
         synchronized(sessions) {
-            if (sessions.removeAll { it.id != "0" && !DevAiChatEngine.isDevSession(it.id) && it.id !in dbMeta }) {
+            if (sessions.removeAll { it.id != "0" && it !is GroupChatSession && !DevAiChatEngine.isDevSession(it.id) && it.id !in dbMeta }) {
                 changed = true
             }
             for ((cid, meta) in dbMeta) {
@@ -591,6 +591,20 @@ class InMemoryChatListRepository(
                 mutedUntil = meta.mutedUntilMs,
                 avatarUri = resolvedAvatarUri
             )
+        }
+    }
+
+    override suspend fun upsertGroupSession(session: GroupChatSession): List<IChatSession> {
+        return synchronized(sessions) {
+            val idx = sessions.indexOfFirst { it.id == session.id }
+            if (idx >= 0) {
+                sessions[idx] = session
+            } else {
+                sessions.add(session)
+            }
+            val snap = sessions.toList()
+            _sessionsFlow.value = snap
+            snap
         }
     }
 

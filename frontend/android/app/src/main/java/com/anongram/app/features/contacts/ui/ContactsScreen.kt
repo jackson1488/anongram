@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.QrCode2
@@ -107,6 +108,7 @@ fun ContactsScreen(
     onOpenQr: () -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenScannerFromQr: () -> Unit = onOpenQr,
+    onCreateGroupClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -435,6 +437,43 @@ fun ContactsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!isSearchExpanded) {
+                    item(key = "create_group_top") {
+                        val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable(onClick = onCreateGroupClick)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.accent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Outlined.GroupAdd,
+                                    contentDescription = groupStrings.createGroupTitle,
+                                    tint = scheme.accent,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = groupStrings.createGroupTitle,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
                     item(key = "add_contact") {
                         AddContactCard(
                             onOpenNearby = {

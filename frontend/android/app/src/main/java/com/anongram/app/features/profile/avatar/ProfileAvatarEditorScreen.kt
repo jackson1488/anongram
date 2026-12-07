@@ -111,7 +111,8 @@ fun ProfileAvatarEditorScreen(
     initialDurationMs: Long,
     onSaved: () -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSaveAvatar: ((ProfileAvatar) -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ProfileI18n.current
@@ -543,32 +544,36 @@ fun ProfileAvatarEditorScreen(
                                                 } else uri
                                             }.getOrDefault(uri)
                                         }
-                                        ProfileAvatarStore.addAvatar(
-                                            context,
-                                            ProfileAvatar.Photo(
-                                                uriString = exported.toString(),
-                                                zoom = zoom,
-                                                panX = panX,
-                                                panY = panY,
-                                                rotationDegrees = 0,
-                                                mirrorHorizontal = false
-                                            )
+                                        val photoAvatar = ProfileAvatar.Photo(
+                                            uriString = exported.toString(),
+                                            zoom = zoom,
+                                            panX = panX,
+                                            panY = panY,
+                                            rotationDegrees = 0,
+                                            mirrorHorizontal = false
                                         )
+                                        if (onSaveAvatar != null) {
+                                            onSaveAvatar(photoAvatar)
+                                        } else {
+                                            ProfileAvatarStore.addAvatar(context, photoAvatar)
+                                        }
                                     } else {
-                                        ProfileAvatarStore.addAvatar(
-                                            context,
-                                            ProfileAvatar.Video(
-                                                uriString = uri.toString(),
-                                                trimStartMs = trimStartMs,
-                                                trimEndMs = trimEndMs.coerceAtMost(trimStartMs + MAX_PROFILE_VIDEO_MS),
-                                                thumbnailFrameMs = thumbnailFrameMs,
-                                                zoom = zoom,
-                                                panX = panX,
-                                                panY = panY,
-                                                rotationDegrees = rotationDeg,
-                                                mirrorHorizontal = mirrorH
-                                            )
+                                        val videoAvatar = ProfileAvatar.Video(
+                                            uriString = uri.toString(),
+                                            trimStartMs = trimStartMs,
+                                            trimEndMs = trimEndMs.coerceAtMost(trimStartMs + MAX_PROFILE_VIDEO_MS),
+                                            thumbnailFrameMs = thumbnailFrameMs,
+                                            zoom = zoom,
+                                            panX = panX,
+                                            panY = panY,
+                                            rotationDegrees = rotationDeg,
+                                            mirrorHorizontal = mirrorH
                                         )
+                                        if (onSaveAvatar != null) {
+                                            onSaveAvatar(videoAvatar)
+                                        } else {
+                                            ProfileAvatarStore.addAvatar(context, videoAvatar)
+                                        }
                                     }
                                     isSaving = false
                                     onSaved()

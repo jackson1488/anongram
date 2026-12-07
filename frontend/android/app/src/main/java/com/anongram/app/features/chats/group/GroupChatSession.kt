@@ -19,7 +19,10 @@ data class GroupChatSession(
     override val mutedUntil: Long? = null,
     override val lastMessageAttachment: MessageAttachment? = null,
     override val avatarUri: String? = null,
-    val memberCount: Int = 2
+    val memberCount: Int = 2,
+    val description: String = "",
+    val isPublic: Boolean = false,
+    val slowModeSec: Int = 0
 ) : IChatSession {
 
     override val isOnline: Boolean = false

@@ -151,11 +151,31 @@ internal fun ChatTopBar(
                     com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
                     (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
 
+                val isGroupSession = session is com.anongram.app.features.chats.group.GroupChatSession
+                val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+                val allGroupsMap by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
+                val groupDetailsState = remember(allGroupsMap, session.id, isGroupSession) {
+                    if (isGroupSession) {
+                        allGroupsMap[session.id]
+                            ?: com.anongram.app.features.chats.group.data.InMemoryGroupRepository.ensureGroup(
+                                session = session as com.anongram.app.features.chats.group.GroupChatSession,
+                                ownerName = "Anon"
+                            )
+                    } else null
+                }
+                val groupAvatarsMap by com.anongram.app.features.chats.group.data.GroupAvatarStore.avatarsByGroup.collectAsState()
+                val groupPrimaryAvatar = remember(groupAvatarsMap, session.id, isGroupSession) {
+                    if (isGroupSession) {
+                        com.anongram.app.features.chats.group.data.GroupAvatarStore.primaryAvatarFor(session.id)
+                    } else com.anongram.app.features.profile.avatar.ProfileAvatar.None
+                }
+
                 // 3-слойное правило имени:
-                // 1) Удалённый аккаунт -> "Удалённый аккаунт"
-                // 2) Локальный контакт -> имя, заданное пользователем
-                // 3) Не сохранён в контакты -> живое displayName (или @username без @) с сервера
+                // 1) Группа -> живое название из GroupRepository
+                // 2) Удалённый аккаунт -> "Удалённый аккаунт"
+                // 3) Локальный контакт / сервер
                 val displayTitle = when {
+                    isGroupSession -> groupDetailsState?.title?.ifBlank { session.title } ?: session.title
                     isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
                     remotePeer.isBlockedByPeer && savedContact == null -> session.fingerprint.ifBlank { session.id.removePrefix("dm_") }
                     savedContact != null && savedContact.name.isNotBlank() -> savedContact.name
@@ -169,7 +189,13 @@ internal fun ChatTopBar(
                     remotePeer.publicId.isNotBlank() -> null
                     else -> session.avatarUri
                 }
-                if (isPeerDeleted) {
+                if (isGroupSession && groupPrimaryAvatar !is com.anongram.app.features.profile.avatar.ProfileAvatar.None) {
+                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                        avatar = groupPrimaryAvatar,
+                        displayName = displayTitle,
+                        modifier = Modifier.size(34.dp)
+                    )
+                } else if (isPeerDeleted) {
                     com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
                         modifier = Modifier.size(34.dp)
                     )
@@ -215,6 +241,10 @@ internal fun ChatTopBar(
                         }
                         val isPeerInContacts = savedContact != null
                         val resolvedStatus = when {
+                            isGroupSession -> groupStrings.membersCount(
+                                groupDetailsState?.members?.size
+                                    ?: (session as com.anongram.app.features.chats.group.GroupChatSession).memberCount
+                            )
                             isPeerDeleted -> com.anongram.app.features.chats.direct.PeerPresenceStore.formatStatusLine(
                                 rawPeerId = session.id,
                                 isOnlineFallback = false,
@@ -353,7 +383,8 @@ internal fun ChatTopBar(
             com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in topBarDeletedIds ||
             (topBarRemotePeer.publicId.isNotBlank() && topBarRemotePeer.publicId in topBarDeletedIds)
         val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
-        val canCallPeer = devicePerms.acceptCalls && !topBarPeerDeleted && !topBarRemotePeer.isBlockedByPeer && topBarRemotePeer.allowCalls
+        val isGroupTopBar = session is com.anongram.app.features.chats.group.GroupChatSession
+        val canCallPeer = !isGroupTopBar && devicePerms.acceptCalls && !topBarPeerDeleted && !topBarRemotePeer.isBlockedByPeer && topBarRemotePeer.allowCalls
         TopPill(modifier = Modifier.height(50.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -367,16 +398,43 @@ internal fun ChatTopBar(
                         onClick = { /* Аудиозвонок */ }
                     )
                 }
-                ChatMenu(
-                    session = session,
-                    accent = scheme.accent,
-                    onOpenSearch = onOpenSearch,
-                    onCycleWallpaper = onCycleWallpaper,
-                    onOpenChatTheme = onOpenChatTheme,
-                    onOpenNotifications = onOpenNotifications,
-                    onClearHistory = onClearHistory,
-                    onDeleteChat = onDeleteChat
-                )
+                if (isGroupTopBar) {
+                    val allGroupsForMenu by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
+                    val currentGroup = allGroupsForMenu[session.id]
+                    val canClearHistory = currentGroup?.members?.firstOrNull()?.role in setOf(
+                        com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER,
+                        com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
+                    )
+                    var groupMenuExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        CompactIconButton(
+                            icon = Icons.Outlined.MoreVert,
+                            description = "Меню",
+                            tint = scheme.textSecondary,
+                            onClick = { groupMenuExpanded = true }
+                        )
+                        com.anongram.app.features.chats.group.chat.GroupChatOverflowMenu(
+                            expanded = groupMenuExpanded,
+                            canClearHistory = canClearHistory,
+                            onDismiss = { groupMenuExpanded = false },
+                            onNotifications = onOpenNotifications,
+                            onSearch = onOpenSearch,
+                            onClearHistory = { forEveryone -> onClearHistory(forEveryone) },
+                            onDeleteAndLeave = { onDeleteChat(false) }
+                        )
+                    }
+                } else {
+                    ChatMenu(
+                        session = session,
+                        accent = scheme.accent,
+                        onOpenSearch = onOpenSearch,
+                        onCycleWallpaper = onCycleWallpaper,
+                        onOpenChatTheme = onOpenChatTheme,
+                        onOpenNotifications = onOpenNotifications,
+                        onClearHistory = onClearHistory,
+                        onDeleteChat = onDeleteChat
+                    )
+                }
             }
         }
     }

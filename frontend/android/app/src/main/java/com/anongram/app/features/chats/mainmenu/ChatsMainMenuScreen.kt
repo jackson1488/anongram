@@ -106,6 +106,7 @@ fun ChatsMainMenuScreen(
     onOpenArchive: () -> Unit,
     onOpenContacts: () -> Unit,
     onOpenContactsLongClick: () -> Unit = {},
+    onCreateGroup: () -> Unit = {},
     onOpenQr: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -578,6 +579,7 @@ fun ChatsMainMenuScreen(
             } else {
                 ChatsTopBar(
                     onOpenSearch = onOpenSearch,
+                    onCreateGroup = onCreateGroup,
                     onOpenQr = onOpenQr,
                     hazeState = hazeState,
                     glassBlurEnabled = animState.glassBlurEnabled

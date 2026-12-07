@@ -8,11 +8,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -25,17 +28,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.features.chats.group.i18n.GroupI18n
 import com.anongram.app.features.chats.mainmenu.i18n.ChatsMenuI18n
 import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import dev.chrisbanes.haze.HazeState
 
 /**
  * Топбар главного меню чатов (Telegram Liquid Glass):
- * название и отдельная стеклянная кнопка поиска.
+ * название, стеклянная кнопка создания группы и кнопка поиска.
  */
 @Composable
 internal fun ChatsTopBar(
     onOpenSearch: () -> Unit,
+    onCreateGroup: () -> Unit = {},
     onOpenQr: () -> Unit = {},
     modifier: Modifier = Modifier,
     hazeState: HazeState? = null,
@@ -43,6 +48,7 @@ internal fun ChatsTopBar(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ChatsMenuI18n.current
+    val groupStrings = GroupI18n.current
 
     val searchPillModifier = if (hazeState != null) {
         Modifier.settingsGlassPill(

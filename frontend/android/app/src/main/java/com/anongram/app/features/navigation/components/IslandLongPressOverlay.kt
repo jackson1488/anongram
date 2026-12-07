@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GroupAdd
 import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PersonAdd
 import com.anongram.app.core.ui.icons.FluentIcons
@@ -84,6 +85,7 @@ fun IslandLongPressOverlay(
     onSelectAccount: (String) -> Unit,
     onOpenArchive: () -> Unit,
     onAddContact: () -> Unit,
+    onCreateGroup: () -> Unit = {},
     onOpenContact: (Contact) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -341,6 +343,33 @@ fun IslandLongPressOverlay(
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Text(
                                     text = strings.addContact,
+                                    color = scheme.textPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            HorizontalDivider(color = scheme.divider, thickness = 0.6.dp)
+                            val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onDismiss()
+                                        onCreateGroup()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.GroupAdd,
+                                    contentDescription = groupStrings.createGroupTitle,
+                                    tint = scheme.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Text(
+                                    text = groupStrings.createGroupTitle,
                                     color = scheme.textPrimary,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Medium

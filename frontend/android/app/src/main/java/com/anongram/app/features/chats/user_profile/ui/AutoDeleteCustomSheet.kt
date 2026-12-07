@@ -38,7 +38,7 @@ import com.anongram.app.features.chats.user_profile.i18n.UserProfileStrings
 import com.anongram.app.features.chats.user_profile.model.AutoDeleteWheelOption
 
 @Composable
-internal fun AutoDeleteCustomSheet(
+fun AutoDeleteCustomSheet(
     current: SelfDestruct,
     isRu: Boolean,
     strings: UserProfileStrings,

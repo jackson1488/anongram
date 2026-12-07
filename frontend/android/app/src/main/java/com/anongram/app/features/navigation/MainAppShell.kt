@@ -110,6 +110,7 @@ fun MainAppShell(
     var isProfileSubScreenOpen by remember { mutableStateOf(false) }
     var activeLongPressMenu by remember { mutableStateOf(IslandLongPressMenu.NONE) }
     var isQuickNewContactOpen by remember { mutableStateOf(false) }
+    var isCreateGroupOpen by remember { mutableStateOf(false) }
     val rootMenuHaze = remember { HazeState() }
     var selectedSession by remember { mutableStateOf<IChatSession?>(null) }
     val scope = rememberCoroutineScope()
@@ -500,6 +501,7 @@ fun MainAppShell(
                         onOpenArchive = { openArchive() },
                         onOpenContacts = { openContacts() },
                         onOpenContactsLongClick = { activeLongPressMenu = IslandLongPressMenu.CONTACTS },
+                        onCreateGroup = { isCreateGroupOpen = true },
                         onOpenQr = { isQrOpen = true }
                     )
 
@@ -678,7 +680,11 @@ fun MainAppShell(
                         }
                     },
                     onOpenQr = { isQrOpen = true },
-                    onOpenScannerFromQr = { isQrOpen = true }
+                    onOpenScannerFromQr = { isQrOpen = true },
+                    onCreateGroupClick = {
+                        closeContacts()
+                        isCreateGroupOpen = true
+                    }
                 )
             }
         }
@@ -1033,7 +1039,7 @@ fun MainAppShell(
         // (чат, поиск, контакты, архив, QR, язык, AI) его скрывает.
         val isRootScreen = selectedSession == null && !isSearchOpen && !isContactsOpen &&
             !isArchiveOpen && !isQrOpen && !isDirectScannerOpen && !isLanguageOpen && incomingShare == null &&
-            !isLocalAiOpen && !isLocalAiModulesOpen && !isQuickNewContactOpen &&
+            !isLocalAiOpen && !isLocalAiModulesOpen && !isQuickNewContactOpen && !isCreateGroupOpen &&
             !(currentTab == 2 && isSettingsSubScreenOpen) &&
             !(currentTab == 3 && isProfileSubScreenOpen)
 
@@ -1114,6 +1120,7 @@ fun MainAppShell(
             },
             onOpenArchive = { openArchive() },
             onAddContact = { isQuickNewContactOpen = true },
+            onCreateGroup = { isCreateGroupOpen = true },
             onOpenContact = { contact ->
                 scope.launch {
                     val session = chatsViewModel.findOrCreateDirectChat(
@@ -1124,6 +1131,35 @@ fun MainAppShell(
                 }
             }
         )
+
+        if (isCreateGroupOpen) {
+            BackHandler(enabled = true) { isCreateGroupOpen = false }
+            val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
+            val ownerName = activeAccount?.displayName?.ifBlank { activeAccount.handle } ?: "Anon"
+            val ownerAvatarUri = when (val av = currentProfileAvatar) {
+                is com.anongram.app.features.profile.avatar.ProfileAvatar.Photo -> av.uriString
+                is com.anongram.app.features.profile.avatar.ProfileAvatar.Video -> av.uriString
+                else -> null
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(25f)
+            ) {
+                com.anongram.app.features.chats.group.api.CreateGroupFlowHost(
+                    contacts = contactsList,
+                    ownerName = ownerName,
+                    ownerId = activeAccountId ?: "self",
+                    ownerAvatarUri = ownerAvatarUri,
+                    onGroupCreated = { groupSession ->
+                        isCreateGroupOpen = false
+                        chatsViewModel.upsertGroupSession(groupSession)
+                        openSession(groupSession)
+                    },
+                    onClose = { isCreateGroupOpen = false }
+                )
+            }
+        }
 
         if (isQuickNewContactOpen) {
             NewContactScreen(

@@ -1,0 +1,176 @@
+package com.anongram.app.features.chats.group.i18n
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import com.anongram.app.core.i18n.AppLanguage
+import com.anongram.app.core.i18n.LanguageSettingsStore
+
+interface GroupStrings {
+    val back: String
+    val save: String
+    val create: String
+    val cancel: String
+    val search: String
+    val copy: String
+    val share: String
+    val copiedToast: String
+
+    // Создание группы
+    val createGroupTitle: String
+    val selectMembersSubtitle: String
+    val whoWouldYouLikeToAdd: String
+    val globalSearchSection: String
+    val offlineLabel: String
+    val groupNamePlaceholder: String
+    val autoDeleteMessages: String
+    val autoDeleteOff: String
+    val autoDelete1Day: String
+    val autoDelete7Days: String
+    val autoDelete1Month: String
+    val autoDeleteCustom: String
+    val autoDeleteFooter: String
+    val noContactsYet: String
+
+    // Чат группы
+    val addMembers: String
+    val youCreatedGroup: String
+    val groupCapabilitiesTitle: String
+    val capMembersLimit: String
+    val capSharedHistory: String
+    val capPublicLinks: String
+    val capDifferentRights: String
+    val menuNotifications: String
+    val menuSearch: String
+    val menuClearHistory: String
+    val clearHistoryConfirmTitle: String
+    val clearHistoryConfirmMsg: String
+    val clearHistoryForEveryone: String
+    val menuDeleteAndLeave: String
+    val joinedViaLinkSuffix: String
+    fun membersCount(count: Int): String
+
+    // Профиль группы
+    val actionChat: String
+    val actionSound: String
+    val actionMuted: String
+    val actionVideoChat: String
+    val actionLeave: String
+    val emptySectionLabel: String
+    val roleOwner: String
+    val roleAdmin: String
+    val online: String
+    val lastSeenRecently: String
+    val videoChatSoonToast: String
+    val makeAdmin: String
+    val revokeAdmin: String
+    val removeFromGroup: String
+    val leaveGroupConfirmTitle: String
+    val leaveGroupConfirmMsg: String
+    val leaveConfirmBtn: String
+
+    // Добавить участников
+    val inviteViaLink: String
+    val contactsInGroup: String
+    val otherContacts: String
+    val addedToGroupToast: String
+
+    // Изменить группу
+    val editTitle: String
+    val selectPhoto: String
+    val descriptionOptional: String
+    val groupType: String
+    val groupTypePrivate: String
+    val groupTypePublic: String
+    val chatHistory: String
+    val historyHidden: String
+    val historyVisible: String
+    val topics: String
+    val topicsFooter: String
+    val reactions: String
+    val reactionsAll: String
+    val reactionsSome: String
+    val reactionsOff: String
+    val greeting: String
+    val greetingOff: String
+    val greetingOn: String
+    val permissions: String
+    val inviteLinks: String
+    val administrators: String
+    val members: String
+    val addToCommunity: String
+    val addToCommunityFooter: String
+    val deleteAndLeaveGroup: String
+    val protectContent: String
+    val protectContentFooter: String
+    val publicLinkLabel: String
+    val publicLinkPlaceholder: String
+    val groupTypePrivateDesc: String
+    val groupTypePublicDesc: String
+
+    // Разрешения
+    val permissionsTitle: String
+    val memberCapabilitiesHeader: String
+    val permSendText: String
+    val permSendMedia: String
+    val permPhotos: String
+    val permVideos: String
+    val permStickersGifs: String
+    val permMusic: String
+    val permFiles: String
+    val permVoice: String
+    val permVideoMessages: String
+    val permEmbedLinks: String
+    val permPolls: String
+    val permContactsGeo: String
+    val permAddMembers: String
+    val permPinMessages: String
+    val permChangeOwnTag: String
+    val permChangeGroupInfo: String
+    val slowModeTitle: String
+    val slowModeFooter: String
+
+    // Пригласительные ссылки и Новая ссылка
+    val inviteLinksTitle: String
+    val inviteLinksCaption: String
+    val inviteLinkCardTitle: String
+    val getQrCode: String
+    val resetLink: String
+    val linkResetToast: String
+    val createLink: String
+    val createLinkFooter: String
+    val additionalLinksHeader: String
+    val qrCodeTitle: String
+    val qrCodeCaption: String
+    val newLinkTitle: String
+    val timeLimitTitle: String
+    val time1Hour: String
+    val time1Day: String
+    val time1Week: String
+    val infinitySymbol: String
+    val chooseOtherPeriod: String
+    val timeLimitFooter: String
+    val userLimitTitle: String
+    val chooseOtherNumber: String
+    val userLimitFooter: String
+    val joinRequestsTitle: String
+    val joinRequestsFooter: String
+    val linkNameOptional: String
+    val linkNameFooter: String
+    val revokeLink: String
+    val linkRevokedLabel: String
+
+    // Мульти-аватары
+    val menuSetPrimaryPhoto: String
+    val menuDeletePhoto: String
+    val photoCounterOf: String
+    val addPhotoToGroup: String
+}
+
+object GroupI18n {
+    val current: GroupStrings
+        @Composable get() {
+            val lang by LanguageSettingsStore.language.collectAsState()
+            return if (lang == AppLanguage.EN) GroupStringsEn else GroupStringsRu
+        }
+}

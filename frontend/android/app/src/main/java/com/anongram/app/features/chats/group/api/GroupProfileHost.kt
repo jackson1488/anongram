@@ -1,0 +1,278 @@
+package com.anongram.app.features.chats.group.api
+
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
+import com.anongram.app.features.chats.group.GroupChatSession
+import com.anongram.app.features.chats.group.data.InMemoryGroupRepository
+import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
+import com.anongram.app.features.chats.group.domain.GroupReactionsMode
+import com.anongram.app.features.chats.group.domain.IGroupRepository
+import com.anongram.app.features.chats.group.invites.GroupInviteLinksScreen
+import com.anongram.app.features.chats.group.invites.GroupNewLinkScreen
+import com.anongram.app.features.chats.group.members.GroupAddMembersScreen
+import com.anongram.app.features.chats.group.members.GroupMembersListScreen
+import com.anongram.app.features.chats.group.profile.GroupProfileScreen
+import com.anongram.app.features.chats.group.settings.GroupEditScreen
+import com.anongram.app.features.chats.group.settings.GroupPermissionsScreen
+import com.anongram.app.features.chats.group.settings.GroupTypeScreen
+import com.anongram.app.features.chats.messages.domain.ChatMessage
+import com.anongram.app.features.contacts.common.Contact
+
+enum class GroupSubScreen(val depth: Int) {
+    PROFILE(0),
+    ADD_MEMBERS(1),
+    EDIT(1),
+    TYPE(2),
+    PERMISSIONS(2),
+    INVITE_LINKS(2),
+    NEW_LINK(3),
+    ADMINS(2),
+    MEMBERS(2)
+}
+
+/**
+ * Навигационный хост профиля и настроек группы на [AnonGramSubScreenTransitionHost]
+ * с `PredictiveBackHandler` и пробросом `onInnerScreenActiveChange`.
+ */
+@Composable
+fun GroupProfileHost(
+    session: GroupChatSession,
+    messages: List<ChatMessage>,
+    contacts: List<Contact>,
+    ownerName: String = "Anon",
+    initialScreen: GroupSubScreen = GroupSubScreen.PROFILE,
+    repository: IGroupRepository = InMemoryGroupRepository,
+    onInnerScreenActiveChange: (Boolean) -> Unit = {},
+    onLeaveGroup: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ensured = remember(session.id) {
+        repository.ensureGroup(session = session, ownerName = ownerName)
+    }
+    val allGroups by repository.groupsFlow.collectAsState()
+    val group = allGroups[session.id] ?: ensured
+
+    var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
+    var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
+
+    fun navigateTo(target: GroupSubScreen) {
+        backStack = backStack + target
+        currentScreen = target
+    }
+
+    fun popBack() {
+        if (backStack.size > 1) {
+            backStack = backStack.dropLast(1)
+            currentScreen = backStack.last()
+        } else {
+            onClose()
+        }
+    }
+
+    LaunchedEffect(backStack.size) {
+        onInnerScreenActiveChange(backStack.size > 1)
+    }
+
+    AnonGramSubScreenTransitionHost(
+        targetState = currentScreen,
+        depthOf = { it.depth },
+        canGoBack = backStack.size > 1,
+        onBack = ::popBack,
+        modifier = modifier.fillMaxSize()
+    ) { screen ->
+        when (screen) {
+            GroupSubScreen.PROFILE -> {
+                GroupProfileScreen(
+                    group = group,
+                    messages = messages,
+                    onBack = onClose,
+                    onOpenChat = onClose,
+                    onOpenEdit = { navigateTo(GroupSubScreen.EDIT) },
+                    onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
+                    onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onToggleMute = { repository.setMuted(group.groupId, !group.isMuted) },
+                    onMuteForever = { repository.setMuted(group.groupId, true) },
+                    onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
+                    onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
+                    onLeaveGroup = {
+                        repository.deleteOrLeaveGroup(group.groupId)
+                        onLeaveGroup()
+                    }
+                )
+            }
+
+            GroupSubScreen.ADD_MEMBERS -> {
+                GroupAddMembersScreen(
+                    group = group,
+                    contacts = contacts,
+                    onAddMember = { member -> repository.addMembers(group.groupId, listOf(member)) },
+                    onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.EDIT -> {
+                GroupEditScreen(
+                    group = group,
+                    onSaveInfo = { newTitle, newDesc ->
+                        repository.updateGroupInfo(group.groupId, newTitle, newDesc)
+                    },
+                    onToggleHistoryVisibility = {
+                        val next = if (group.historyVisibility == ChatHistoryVisibility.VISIBLE) {
+                            ChatHistoryVisibility.HIDDEN
+                        } else {
+                            ChatHistoryVisibility.VISIBLE
+                        }
+                        repository.updateGroupSettings(
+                            groupId = group.groupId,
+                            groupType = group.groupType,
+                            publicHandle = group.publicHandle,
+                            historyVisibility = next,
+                            topicsEnabled = group.topicsEnabled,
+                            reactionsMode = group.reactionsMode,
+                            greetingEnabled = group.greetingEnabled,
+                            protectContent = group.protectContent
+                        )
+                    },
+                    onToggleTopics = { enabled ->
+                        repository.updateGroupSettings(
+                            groupId = group.groupId,
+                            groupType = group.groupType,
+                            publicHandle = group.publicHandle,
+                            historyVisibility = group.historyVisibility,
+                            topicsEnabled = enabled,
+                            reactionsMode = group.reactionsMode,
+                            greetingEnabled = group.greetingEnabled,
+                            protectContent = group.protectContent
+                        )
+                    },
+                    onCycleReactions = {
+                        val next = when (group.reactionsMode) {
+                            GroupReactionsMode.ALL -> GroupReactionsMode.SOME
+                            GroupReactionsMode.SOME -> GroupReactionsMode.OFF
+                            GroupReactionsMode.OFF -> GroupReactionsMode.ALL
+                        }
+                        repository.updateGroupSettings(
+                            groupId = group.groupId,
+                            groupType = group.groupType,
+                            publicHandle = group.publicHandle,
+                            historyVisibility = group.historyVisibility,
+                            topicsEnabled = group.topicsEnabled,
+                            reactionsMode = next,
+                            greetingEnabled = group.greetingEnabled,
+                            protectContent = group.protectContent
+                        )
+                    },
+                    onToggleGreeting = {
+                        repository.updateGroupSettings(
+                            groupId = group.groupId,
+                            groupType = group.groupType,
+                            publicHandle = group.publicHandle,
+                            historyVisibility = group.historyVisibility,
+                            topicsEnabled = group.topicsEnabled,
+                            reactionsMode = group.reactionsMode,
+                            greetingEnabled = !group.greetingEnabled,
+                            protectContent = group.protectContent
+                        )
+                    },
+                    onOpenGroupType = { navigateTo(GroupSubScreen.TYPE) },
+                    onOpenPermissions = { navigateTo(GroupSubScreen.PERMISSIONS) },
+                    onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onOpenAdmins = { navigateTo(GroupSubScreen.ADMINS) },
+                    onOpenMembers = { navigateTo(GroupSubScreen.MEMBERS) },
+                    onDeleteAndLeave = {
+                        repository.deleteOrLeaveGroup(group.groupId)
+                        onLeaveGroup()
+                    },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.TYPE -> {
+                GroupTypeScreen(
+                    group = group,
+                    onSave = { type, handle, protect ->
+                        repository.updateGroupSettings(
+                            groupId = group.groupId,
+                            groupType = type,
+                            publicHandle = handle,
+                            historyVisibility = group.historyVisibility,
+                            topicsEnabled = group.topicsEnabled,
+                            reactionsMode = group.reactionsMode,
+                            greetingEnabled = group.greetingEnabled,
+                            protectContent = protect
+                        )
+                    },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.PERMISSIONS -> {
+                GroupPermissionsScreen(
+                    group = group,
+                    onSave = { perms, slowMode ->
+                        repository.updatePermissions(group.groupId, perms, slowMode.seconds)
+                    },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.INVITE_LINKS -> {
+                GroupInviteLinksScreen(
+                    group = group,
+                    onResetPrimaryLink = { repository.resetPrimaryInviteLink(group.groupId) },
+                    onOpenCreateLink = { navigateTo(GroupSubScreen.NEW_LINK) },
+                    onRevokeLink = { linkId -> repository.revokeInviteLink(group.groupId, linkId) },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.NEW_LINK -> {
+                GroupNewLinkScreen(
+                    onCreateLink = { name, expiresAt, maxUsers, requiresApproval ->
+                        val expireSec = expiresAt?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(60L) }
+                        repository.createInviteLink(
+                            groupId = group.groupId,
+                            expireSeconds = expireSec,
+                            usageLimit = maxUsers,
+                            requireApproval = requiresApproval,
+                            label = name
+                        )
+                    },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.ADMINS -> {
+                GroupMembersListScreen(
+                    group = group,
+                    adminsOnly = true,
+                    onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
+                    onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
+                    onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.MEMBERS -> {
+                GroupMembersListScreen(
+                    group = group,
+                    adminsOnly = false,
+                    onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
+                    onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
+                    onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
+                    onBack = ::popBack
+                )
+            }
+        }
+    }
+}

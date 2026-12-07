@@ -249,7 +249,16 @@ fun UserProfileScreen(
     }
 
     val buckets = remember(messages) { extractProfileBuckets(messages) }
-    val availableTabs = remember(buckets) { buckets.availableTabs() }
+    val availableTabs = remember(buckets) {
+        buildList {
+            add(UserProfileTab.MEDIA)
+            add(UserProfileTab.FILES)
+            add(UserProfileTab.LINKS)
+            add(UserProfileTab.AUDIO)
+            add(UserProfileTab.VOICE)
+            if (buckets.gifs.isNotEmpty()) add(UserProfileTab.GIF)
+        }
+    }
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { availableTabs.size.coerceAtLeast(1) }
@@ -1333,7 +1342,7 @@ fun UserProfileScreen(
     }
 }
 
-private fun extractProfileBuckets(messages: List<ChatMessage>): UserProfileBuckets {
+internal fun extractProfileBuckets(messages: List<ChatMessage>): UserProfileBuckets {
     val media = mutableListOf<UserProfileMediaItem>()
     val files = mutableListOf<UserProfileFileItem>()
     val links = mutableListOf<UserProfileLinkItem>()

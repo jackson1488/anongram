@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.core.ui.safeStatusBarPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -375,6 +376,14 @@ fun ChatScreen(
             modifier = Modifier.fillMaxSize()
         )
 
+        if (session is com.anongram.app.features.chats.group.GroupChatSession && state.messages.isEmpty()) {
+            com.anongram.app.features.chats.group.chat.GroupChatEmptyWelcomeCard(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .zIndex(0.5f)
+            )
+        }
+
         if (isCircleOverlayActive) {
             VideoCircleRecordOverlay(
                 recordingState = state.recording,
@@ -672,6 +681,11 @@ fun ChatScreen(
                 .align(Alignment.TopCenter)
         )
 
+        var groupProfileInitialScreen by remember(session.id) {
+            mutableStateOf(com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE)
+        }
+        var showGroupAddBanner by remember(session.id) { mutableStateOf(true) }
+
         ChatFloatingTopHeader(
             session = session,
             state = state,
@@ -692,12 +706,40 @@ fun ChatScreen(
                 isMusicSheetOpen = true
                 audioController.openSheet()
             },
-            onOpenProfile = { isUserProfileOpen = true },
+            onOpenProfile = {
+                groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE
+                isUserProfileOpen = true
+            },
             onOpenDirectP2p = { isDirectP2pOpen = true },
             modifier = Modifier
                 .zIndex(1f)
                 .align(Alignment.TopCenter)
         )
+
+        val liveGroupsMap by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
+        val liveGroupMembersCount = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+            liveGroupsMap[session.id]?.members?.size ?: session.memberCount
+        } else 0
+
+        if (session is com.anongram.app.features.chats.group.GroupChatSession &&
+            showGroupAddBanner &&
+            liveGroupMembersCount <= 1 &&
+            !state.isSearchOpen &&
+            !state.isSelectionMode
+        ) {
+            com.anongram.app.features.chats.group.chat.GroupAddMembersBanner(
+                onAddMembersClick = {
+                    groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.ADD_MEMBERS
+                    isUserProfileOpen = true
+                },
+                onDismiss = { showGroupAddBanner = false },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(1.5f)
+                    .safeStatusBarPadding()
+                    .padding(top = 60.dp)
+            )
+        }
 
         // Модальные оверлеи (скрепка, замена вложения, просмотр медиа, меню и т.д.)
         // ВСЕГДА выше шапки (z=1) и поля ввода (z=3).
@@ -745,6 +787,25 @@ fun ChatScreen(
                             }
                         )
                 ) {
+                    if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                        val allContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
+                        com.anongram.app.features.chats.group.api.GroupProfileHost(
+                            session = session,
+                            messages = state.messages,
+                            contacts = allContacts,
+                            initialScreen = groupProfileInitialScreen,
+                            onInnerScreenActiveChange = { isProfileInnerModalOpen = it },
+                            onLeaveGroup = {
+                                isUserProfileOpen = false
+                                viewModel.deleteChat(forEveryone = false)
+                                onBack()
+                            },
+                            onClose = {
+                                isUserProfileOpen = false
+                                groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE
+                            }
+                        )
+                    } else {
                     com.anongram.app.features.chats.user_profile.api.UserProfileScreen(
                         session = session,
                         messages = state.messages,
@@ -794,6 +855,7 @@ fun ChatScreen(
                         },
                         onInnerModalOpenChange = { isProfileInnerModalOpen = it }
                     )
+                    }
                 }
             }
 

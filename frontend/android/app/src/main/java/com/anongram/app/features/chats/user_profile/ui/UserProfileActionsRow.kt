@@ -122,7 +122,7 @@ internal fun UserProfileActionsRow(
 }
 
 @Composable
-private fun UserProfileMuteDropdownMenu(
+internal fun UserProfileMuteDropdownMenu(
     expanded: Boolean,
     isSoundMuted: Boolean,
     strings: UserProfileStrings,

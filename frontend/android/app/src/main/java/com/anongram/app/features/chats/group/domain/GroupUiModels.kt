@@ -1,0 +1,151 @@
+package com.anongram.app.features.chats.group.domain
+
+import com.anongram.app.features.chats.messages.state.SelfDestruct
+import com.anongram.app.features.profile.avatar.ProfileAvatar
+
+enum class GroupMemberRole {
+    OWNER,
+    ADMIN,
+    MEMBER
+}
+
+enum class GroupType {
+    PRIVATE,
+    PUBLIC
+}
+
+enum class ChatHistoryVisibility {
+    HIDDEN,
+    VISIBLE
+}
+
+enum class GroupReactionsMode {
+    ALL,
+    SOME,
+    OFF
+}
+
+data class GroupMemberUi(
+    val id: String,
+    val name: String,
+    val handle: String? = null,
+    val statusText: String = "",
+    val isOnline: Boolean = false,
+    val role: GroupMemberRole = GroupMemberRole.MEMBER,
+    val customTag: String? = null,
+    val avatarUri: String? = null,
+    val avatarResId: Int? = null
+)
+
+/**
+ * Детализированные разрешения участников группы (как в Telegram: 6 основных + 10 подтипов медиа).
+ */
+data class GroupPermissionsUi(
+    val sendText: Boolean = true,
+    val sendPhotos: Boolean = true,
+    val sendVideos: Boolean = true,
+    val sendStickersAndGifs: Boolean = true,
+    val sendMusic: Boolean = true,
+    val sendFiles: Boolean = true,
+    val sendVoiceMessages: Boolean = true,
+    val sendVideoMessages: Boolean = true,
+    val embedLinks: Boolean = true,
+    val sendPolls: Boolean = true,
+    val sendContactsAndGeo: Boolean = true,
+    val addMembers: Boolean = true,
+    val pinMessages: Boolean = true,
+    val changeOwnTag: Boolean = false,
+    val changeGroupInfo: Boolean = true
+) {
+    val mediaEnabledCount: Int
+        get() = listOf(
+            sendPhotos, sendVideos, sendStickersAndGifs, sendMusic, sendFiles,
+            sendVoiceMessages, sendVideoMessages, embedLinks, sendPolls, sendContactsAndGeo
+        ).count { it }
+
+    val anyMediaEnabled: Boolean get() = mediaEnabledCount > 0
+
+    val totalEnabledCount: Int
+        get() = listOf(
+            sendText, sendPhotos, sendVideos, sendStickersAndGifs, sendMusic, sendFiles,
+            sendVoiceMessages, sendVideoMessages, embedLinks, sendPolls, sendContactsAndGeo,
+            addMembers, pinMessages, changeOwnTag, changeGroupInfo
+        ).count { it }
+
+    val totalRulesCount: Int get() = 15
+
+    fun withAllMedia(enabled: Boolean): GroupPermissionsUi = copy(
+        sendPhotos = enabled,
+        sendVideos = enabled,
+        sendStickersAndGifs = enabled,
+        sendMusic = enabled,
+        sendFiles = enabled,
+        sendVoiceMessages = enabled,
+        sendVideoMessages = enabled,
+        embedLinks = enabled,
+        sendPolls = enabled,
+        sendContactsAndGeo = enabled
+    )
+}
+
+enum class SlowModeOption(val seconds: Int, val labelRu: String, val labelEn: String) {
+    OFF(0, "Нет", "Off"),
+    SEC_5(5, "5 сек", "5s"),
+    SEC_10(10, "10 сек", "10s"),
+    SEC_30(30, "30 сек", "30s"),
+    MIN_1(60, "1 мин", "1m"),
+    MIN_5(300, "5 мин", "5m"),
+    MIN_15(900, "15 мин", "15m"),
+    HOUR_1(3600, "1 ч", "1h");
+
+    companion object {
+        fun fromSeconds(sec: Int): SlowModeOption =
+            entries.minByOrNull { kotlin.math.abs(it.seconds - sec) } ?: OFF
+    }
+}
+
+data class GroupInviteLinkUi(
+    val id: String,
+    val url: String,
+    val label: String = "",
+    val isPrimary: Boolean = false,
+    val expireSeconds: Long? = null,
+    val usageLimit: Int? = null,
+    val usesCount: Int = 0,
+    val requireApproval: Boolean = false,
+    val isRevoked: Boolean = false
+)
+
+data class GroupDetailsUi(
+    val groupId: String,
+    val title: String,
+    val description: String = "",
+    val groupType: GroupType = GroupType.PRIVATE,
+    val publicHandle: String = "",
+    val historyVisibility: ChatHistoryVisibility = ChatHistoryVisibility.HIDDEN,
+    val topicsEnabled: Boolean = false,
+    val reactionsMode: GroupReactionsMode = GroupReactionsMode.ALL,
+    val greetingEnabled: Boolean = false,
+    val protectContent: Boolean = false,
+    val selfDestruct: SelfDestruct = SelfDestruct.OFF,
+    val permissions: GroupPermissionsUi = GroupPermissionsUi(),
+    val slowModeSeconds: Int = 0,
+    val members: List<GroupMemberUi> = emptyList(),
+    val inviteLinks: List<GroupInviteLinkUi> = emptyList(),
+    val isMuted: Boolean = false,
+    val showAddMembersBanner: Boolean = true
+) {
+    val primaryInviteLink: GroupInviteLinkUi?
+        get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }
+
+    val adminsCount: Int
+        get() = members.count { it.role == GroupMemberRole.OWNER || it.role == GroupMemberRole.ADMIN }
+}
+
+data class GroupCreateDraft(
+    val title: String,
+    val memberIds: List<String>,
+    val initialMembers: List<GroupMemberUi>,
+    val selfDestruct: SelfDestruct = SelfDestruct.OFF,
+    val initialAvatar: ProfileAvatar? = null
+)
