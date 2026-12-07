@@ -68,6 +68,29 @@ export interface SettingsStrings {
   devicesJustNow: string;
   devicesLastSeen: (when: string) => string;
   devicesLoading: string;
+  linkDeviceTitle: string;
+  linkDeviceDesc: string;
+  linkDevicePlaceholder: string;
+  linkDevicePasteBtn: string;
+  linkDeviceScanQrBtn: string;
+  linkDeviceStopScanBtn: string;
+  linkDeviceBtn: string;
+  linkDeviceLinkingBtn: string;
+  linkDeviceInvalidUri: string;
+  linkDeviceSessionNotPending: string;
+  linkDeviceFpMismatch: string;
+  linkDeviceSuccessToast: (name: string) => string;
+  linkDeviceFailed: string;
+  linkDeviceCameraUnsupported: string;
+  linkDeviceCameraError: string;
+  sessionTtlTitle: string;
+  sessionTtlDesc: string;
+  sessionTtl1h: string;
+  sessionTtl24h: string;
+  sessionTtl7d: string;
+  sessionTtlNever: string;
+  sessionTtlUpdatedToast: string;
+  sessionTtlFailed: string;
   fingerprint: string;
   setPasscodeTitle: string;
   changePasscodeBtn: string;
@@ -260,6 +283,29 @@ const RU: SettingsStrings = {
   devicesJustNow: 'только что',
   devicesLastSeen: (when: string) => `был(а) ${when}`,
   devicesLoading: 'Загрузка устройств…',
+  linkDeviceTitle: 'Привязать устройство',
+  linkDeviceDesc: 'Вставьте ссылку anongram://link?sid=...&fp=... с нового устройства или отсканируйте QR-код.',
+  linkDevicePlaceholder: 'anongram://link?sid=...&fp=...',
+  linkDevicePasteBtn: 'Вставить',
+  linkDeviceScanQrBtn: 'Сканировать QR',
+  linkDeviceStopScanBtn: 'Закрыть камеру',
+  linkDeviceBtn: 'Привязать',
+  linkDeviceLinkingBtn: 'Привязка…',
+  linkDeviceInvalidUri: 'Некорректная ссылка привязки (ожидается anongram://link?sid=...)',
+  linkDeviceSessionNotPending: 'Сессия привязки уже использована или истекла',
+  linkDeviceFpMismatch: 'Отпечаток ключа (fp) не совпадает с сессией сервера',
+  linkDeviceSuccessToast: (name: string) => `Устройство «${name}» успешно привязано`,
+  linkDeviceFailed: 'Не удалось привязать устройство',
+  linkDeviceCameraUnsupported: 'Сканер QR недоступен в этом браузере — вставьте ссылку вручную',
+  linkDeviceCameraError: 'Не удалось получить доступ к камере',
+  sessionTtlTitle: 'Автозавершение неактивных сессий',
+  sessionTtlDesc: 'Срок жизни неактивных сессий на сервере',
+  sessionTtl1h: '1 ч',
+  sessionTtl24h: '24 ч',
+  sessionTtl7d: '7 дн',
+  sessionTtlNever: 'Никогда',
+  sessionTtlUpdatedToast: 'Срок автозавершения сессий обновлён',
+  sessionTtlFailed: 'Не удалось обновить TTL сессий',
   fingerprint: 'Отпечаток',
   setPasscodeTitle: 'Установить код-пароль (4–6 цифр)',
   changePasscodeBtn: 'Изменить код-пароль',
@@ -460,6 +506,29 @@ const EN: SettingsStrings = {
   devicesJustNow: 'just now',
   devicesLastSeen: (when: string) => `last seen ${when}`,
   devicesLoading: 'Loading devices…',
+  linkDeviceTitle: 'Link a Device',
+  linkDeviceDesc: 'Paste an anongram://link?sid=...&fp=... URI from your new device or scan its QR code.',
+  linkDevicePlaceholder: 'anongram://link?sid=...&fp=...',
+  linkDevicePasteBtn: 'Paste',
+  linkDeviceScanQrBtn: 'Scan QR',
+  linkDeviceStopScanBtn: 'Close camera',
+  linkDeviceBtn: 'Link Device',
+  linkDeviceLinkingBtn: 'Linking…',
+  linkDeviceInvalidUri: 'Invalid link URI (expected anongram://link?sid=...)',
+  linkDeviceSessionNotPending: 'Device-link session is already processed or expired',
+  linkDeviceFpMismatch: 'Key fingerprint (fp) does not match server session',
+  linkDeviceSuccessToast: (name: string) => `Device "${name}" linked successfully`,
+  linkDeviceFailed: 'Failed to link device',
+  linkDeviceCameraUnsupported: 'QR camera scanner is unavailable in this browser — paste the link manually',
+  linkDeviceCameraError: 'Unable to access camera',
+  sessionTtlTitle: 'Auto-Terminate Inactive Sessions',
+  sessionTtlDesc: 'Automatically terminate inactive sessions after',
+  sessionTtl1h: '1h',
+  sessionTtl24h: '24h',
+  sessionTtl7d: '7d',
+  sessionTtlNever: 'Never',
+  sessionTtlUpdatedToast: 'Session auto-terminate TTL updated',
+  sessionTtlFailed: 'Failed to update session TTL',
   fingerprint: 'Fingerprint',
   setPasscodeTitle: 'Set passcode (4–6 digits)',
   changePasscodeBtn: 'Change passcode',

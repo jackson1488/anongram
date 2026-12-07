@@ -203,6 +203,85 @@ class ContactsStore {
     this.items = this.items.filter((c) => c.id !== id);
     this.persist();
   }
+
+  /**
+   * Imports contacts from a decrypted AGDT device-link archive.
+   * Supports both Web (`Contact`) and Android (`DeviceTransferManager`) schemas.
+   */
+  importTransferredContacts(contacts: unknown[]): number {
+    const asObj = (v: unknown): Record<string, unknown> | null =>
+      v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    const asStr = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.trim() ? v.trim() : undefined;
+
+    const palette = ['#8B5CF6', '#EC4899', '#10B981', '#F59E0B', '#06B6D4', '#6366F1'];
+    const byId = new Map<string, Contact>();
+    for (const existing of this.items) {
+      byId.set(existing.id, existing);
+    }
+
+    let importedCount = 0;
+    for (let i = 0; i < contacts.length; i++) {
+      const raw = asObj(contacts[i]);
+      if (!raw) continue;
+
+      const id = asStr(raw.id) ?? asStr(raw.userId) ?? asStr(raw.publicId);
+      if (!id) continue;
+
+      const existing = byId.get(id);
+      const displayName = asStr(raw.name) ?? asStr(raw.displayName);
+      const rawFirst = asStr(raw.firstName);
+      const rawLast = asStr(raw.lastName) ?? '';
+      const name =
+        displayName ?? ([rawFirst, rawLast].filter(Boolean).join(' ') || existing?.name || id);
+      const parts = name.split(/\s+/).filter(Boolean);
+      const firstName = rawFirst ?? parts[0] ?? name;
+      const lastName = rawLast || (parts.length > 1 ? parts.slice(1).join(' ') : '');
+
+      const rawHandle = asStr(raw.handle) ?? asStr(raw.username);
+      const handle = rawHandle
+        ? rawHandle.startsWith('@')
+          ? rawHandle
+          : `@${rawHandle}`
+        : existing?.handle ?? `@${id.slice(0, 8)}`;
+
+      const contact: Contact = {
+        id,
+        name,
+        firstName,
+        lastName,
+        handle,
+        fingerprint:
+          asStr(raw.fingerprint) ??
+          asStr(raw.publicKey) ??
+          existing?.fingerprint ??
+          `0x${randomHex(4)}…${randomHex(4)}`,
+        emoji: asStr(raw.emoji) ?? existing?.emoji ?? contactMonogram(name),
+        color: asStr(raw.color) ?? existing?.color ?? palette[i % palette.length],
+        isOnline: typeof raw.isOnline === 'boolean' ? raw.isOnline : existing?.isOnline ?? false,
+        isSasVerified:
+          typeof raw.isSasVerified === 'boolean'
+            ? raw.isSasVerified
+            : existing?.isSasVerified ?? false,
+        sharePhone:
+          typeof raw.sharePhone === 'boolean' ? raw.sharePhone : existing?.sharePhone ?? false,
+        note: asStr(raw.note) ?? asStr(raw.bio) ?? existing?.note ?? '',
+      };
+
+      byId.set(id, contact);
+      importedCount += 1;
+    }
+
+    if (importedCount > 0) {
+      this.items = Array.from(byId.values());
+      this.persist();
+    }
+    return importedCount;
+  }
 }
 
 export const contactsStore = new ContactsStore();
+
+export function importTransferredContacts(contacts: unknown[]): number {
+  return contactsStore.importTransferredContacts(contacts);
+}

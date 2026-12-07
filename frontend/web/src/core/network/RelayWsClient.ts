@@ -191,22 +191,34 @@ class RelayWsClient {
       return;
     }
 
-    if (event.type === 'auth_ok') {
+    if (event.type === 'auth_ack' || event.type === 'auth_ok') {
       this.backoffIndex = 0;
       this.setStatus('connected', event);
       this.startPingLoop(ws);
       return;
     }
 
-    if (event.type === 'device_revoked') {
+    const authErrorCode =
+      event.type === 'auth_error' && typeof event.error === 'string' ? event.error : '';
+    const isTerminalAuthError =
+      authErrorCode === 'device_revoked' ||
+      authErrorCode === 'session_timer_expired' ||
+      authErrorCode === 'account_burned';
+
+    if (event.type === 'device_revoked' || isTerminalAuthError) {
       this.emit(event);
       this.activeSessionKey = null;
       this.disconnect();
       authStore.logout();
+      const isRevoked = event.type === 'device_revoked' || authErrorCode === 'device_revoked';
       showToast(
-        i18nStore.language === 'ru'
-          ? 'Устройство отозвано. Выполнен выход.'
-          : 'Device revoked. Signed out.',
+        isRevoked
+          ? i18nStore.language === 'ru'
+            ? 'Устройство отозвано. Выполнен выход.'
+            : 'Device revoked. Signed out.'
+          : i18nStore.language === 'ru'
+            ? 'Сессия истекла'
+            : 'Session expired',
       );
       return;
     }

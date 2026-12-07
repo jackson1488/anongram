@@ -8,6 +8,7 @@ import {
   buildSignedPassportBase64,
   deriveIdentity,
   deriveLiteRecoveryTokenHex,
+  signDeviceAuthHex,
   signHybridAuth,
   type UserIdentity,
 } from '../../core/crypto/identity';
@@ -236,6 +237,109 @@ class AuthStore {
     };
     kvStore.setJson(KEY_IDENTITY, this.currentIdentity);
     this.emit();
+
+    const hasMasterSeed = this.currentIdentity.seedPhrase.length >= 12;
+    const hasDeviceSeed = Boolean(this.currentIdentity.deviceSeedHex && this.currentIdentity.deviceIdHex);
+    if (hasMasterSeed || hasDeviceSeed) {
+      void this.syncProfileToServer(patch);
+    }
+  }
+
+  private async signAction(
+    identity: AnonIdentity,
+    action: string,
+    nonce: string,
+    extra: string,
+  ): Promise<{ ed25519Hex: string; mldsaBase64: string; deviceIdHex?: string }> {
+    const deviceIdHex = (identity.deviceIdHex || identity.masterDeviceIdHex)?.trim();
+    if (identity.seedPhrase.length >= 12) {
+      const sig = await signHybridAuth(
+        identity.seedPhrase,
+        action,
+        identity.publicId,
+        nonce,
+        extra,
+      );
+      return {
+        ed25519Hex: sig.ed25519Hex,
+        mldsaBase64: sig.mldsaBase64,
+        ...(deviceIdHex ? { deviceIdHex } : {}),
+      };
+    }
+    if (identity.deviceSeedHex && identity.deviceIdHex) {
+      return {
+        ed25519Hex: signDeviceAuthHex(
+          identity.deviceSeedHex,
+          action,
+          identity.publicId,
+          nonce,
+          extra,
+        ),
+        mldsaBase64: '',
+        deviceIdHex: identity.deviceIdHex.trim(),
+      };
+    }
+    throw new Error('no_signing_key');
+  }
+
+  private toAvatarSpec(avatarUrl: string): string {
+    const trimmed = avatarUrl.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('img|') || trimmed.startsWith('emoji|')) {
+      return trimmed;
+    }
+    const base64Marker = ';base64,';
+    const idx = trimmed.indexOf(base64Marker);
+    if (trimmed.startsWith('data:') && idx !== -1) {
+      return `img|${trimmed.slice(idx + base64Marker.length)}`;
+    }
+    return trimmed;
+  }
+
+  private async syncProfileToServer(patch: ProfilePatch): Promise<void> {
+    const identity = this.currentIdentity;
+    if (!identity) return;
+
+    const hasMasterSeed = identity.seedPhrase.length >= 12;
+    const hasDeviceSeed = Boolean(identity.deviceSeedHex && identity.deviceIdHex);
+    if (!hasMasterSeed && !hasDeviceSeed) return;
+
+    const rawDeviceId = (identity.deviceIdHex || identity.masterDeviceIdHex || '').trim().toLowerCase();
+    const actorTag = rawDeviceId || 'master';
+
+    try {
+      if (patch.displayName !== undefined || patch.bio !== undefined) {
+        const nonce = await ApiClient.fetchChallenge(identity.publicId, 'profile_sync');
+        const sig = await this.signAction(identity, 'profile_sync', nonce, actorTag);
+        await ApiClient.updateAccountProfile({
+          publicId: identity.publicId,
+          deviceIdHex: sig.deviceIdHex,
+          ...(patch.displayName !== undefined ? { displayName: identity.displayName } : {}),
+          ...(patch.bio !== undefined ? { bio: identity.bio ?? '' } : {}),
+          nonce,
+          ed25519Hex: sig.ed25519Hex,
+          mldsaBase64: sig.mldsaBase64,
+        });
+      }
+
+      if (patch.avatarUrl !== undefined) {
+        const avatarSpec = this.toAvatarSpec(identity.avatarUrl ?? '');
+        const specByteLen = new TextEncoder().encode(avatarSpec).length;
+        const extra = `${actorTag}:${specByteLen}`;
+        const nonce = await ApiClient.fetchChallenge(identity.publicId, 'set_avatar');
+        const sig = await this.signAction(identity, 'set_avatar', nonce, extra);
+        await ApiClient.setAccountAvatar({
+          publicId: identity.publicId,
+          deviceIdHex: sig.deviceIdHex,
+          avatarSpec,
+          nonce,
+          ed25519Hex: sig.ed25519Hex,
+          mldsaBase64: sig.mldsaBase64,
+        });
+      }
+    } catch {
+      // Non-blocking: local UI stays instant even when offline or unauthenticated on relay
+    }
   }
 
   logout(): void {

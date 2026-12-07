@@ -6,6 +6,8 @@ import {
 import { el } from '../../../../core/ui/dom';
 import { icons } from '../../../../core/ui/icons';
 import { createThemedQrCard } from '../../../qr/qrcode';
+import { chatStore } from '../../../chats/chatStore';
+import { contactsStore } from '../../../contacts/ContactsStore';
 import { authStore } from '../../authStore';
 import { AuthRemoteApi } from '../../data/AuthRemoteApi';
 import { authT } from '../../i18n';
@@ -188,6 +190,25 @@ export function createQrLoginScreen(opts: QrLoginScreenOptions): HTMLElement {
 
           const str = (v: unknown): string | undefined =>
             typeof v === 'string' && v.trim() ? v : undefined;
+
+          if (Array.isArray(parsed.contacts) && parsed.contacts.length > 0) {
+            contactsStore.importTransferredContacts(parsed.contacts);
+          }
+
+          const chatsList = Array.isArray(parsed.chats)
+            ? parsed.chats
+            : Array.isArray(parsed.threads)
+              ? parsed.threads
+              : [];
+          const messagesByChat =
+            parsed.messagesByChat &&
+            typeof parsed.messagesByChat === 'object' &&
+            !Array.isArray(parsed.messagesByChat)
+              ? (parsed.messagesByChat as Record<string, unknown[]>)
+              : undefined;
+          if (chatsList.length > 0 || messagesByChat) {
+            chatStore.importTransferredChats(chatsList, messagesByChat);
+          }
 
           authStore.loginWithLinkedBundle({
             publicId,

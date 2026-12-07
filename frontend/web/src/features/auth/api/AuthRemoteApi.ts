@@ -66,6 +66,17 @@ export interface AccountDevicesResponse {
   revokedDevices: RevokedDeviceDto[];
 }
 
+export interface DeviceLinkSessionInfo {
+  sessionId: string;
+  status: string;
+  ephemeralKemPkB64: string;
+  fingerprintHex: string;
+  deviceName: string;
+  platform: string;
+  appVersion: string;
+  expiresAt: number;
+}
+
 export function isNetworkFailure(err: unknown): boolean {
   let cur: unknown = err;
   const seen = new Set<unknown>();
@@ -428,6 +439,77 @@ export const AuthRemoteApi = {
     return postJson('/api/v1/device-link/reject', { sessionId });
   },
 
+  async fetchLinkSession(sessionId: string): Promise<DeviceLinkSessionInfo> {
+    const json = await getJson<Partial<DeviceLinkSessionInfo>>(
+      `/api/v1/device-link/session/${encodeURIComponent(sessionId)}`,
+    );
+    return {
+      sessionId: typeof json.sessionId === 'string' ? json.sessionId : sessionId,
+      status: typeof json.status === 'string' ? json.status : 'unknown',
+      ephemeralKemPkB64: typeof json.ephemeralKemPkB64 === 'string' ? json.ephemeralKemPkB64 : '',
+      fingerprintHex: typeof json.fingerprintHex === 'string' ? json.fingerprintHex : '',
+      deviceName: typeof json.deviceName === 'string' ? json.deviceName : '',
+      platform: typeof json.platform === 'string' ? json.platform : '',
+      appVersion: typeof json.appVersion === 'string' ? json.appVersion : '',
+      expiresAt: typeof json.expiresAt === 'number' ? json.expiresAt : 0,
+    };
+  },
+
+  async approveDeviceLink(params: {
+    sessionId: string;
+    publicId: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+    passportBlobBase64: string;
+    newDeviceIdHex: string;
+    newDevicePkHex: string;
+    newDeviceName?: string;
+    platform?: string;
+    appVersion?: string;
+    acceptSecretChats?: boolean;
+    acceptCalls?: boolean;
+    encryptedArchiveB64: string;
+  }): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = {
+      sessionId: params.sessionId,
+      publicId: params.publicId,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+      passportBlobBase64: params.passportBlobBase64,
+      newDeviceIdHex: params.newDeviceIdHex,
+      newDevicePkHex: params.newDevicePkHex,
+      encryptedArchiveB64: params.encryptedArchiveB64,
+    };
+    if (params.newDeviceName) body.newDeviceName = params.newDeviceName;
+    if (params.platform) body.platform = params.platform;
+    if (params.appVersion) body.appVersion = params.appVersion;
+    if (params.acceptSecretChats !== undefined) body.acceptSecretChats = params.acceptSecretChats;
+    if (params.acceptCalls !== undefined) body.acceptCalls = params.acceptCalls;
+    return postJson('/api/v1/device-link/approve', body);
+  },
+
+  async updateSessionTtl(params: {
+    publicId: string;
+    ttlSecs: number;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<{ status?: string; sessionAutoTerminateSecs?: number }> {
+    return postJson('/api/v1/account/session-ttl', {
+      publicId: params.publicId,
+      ttlSecs: params.ttlSecs,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    });
+  },
+
   async getAccountDevices(
     publicId: string,
     headers?: Record<string, string>,
@@ -485,5 +567,57 @@ export const AuthRemoteApi = {
       },
       passportBlobBase64: params.passportBlobBase64,
     });
+  },
+
+  async updateAccountProfile(params: {
+    publicId: string;
+    deviceIdHex?: string;
+    displayName?: string;
+    bio?: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<void> {
+    const body: Record<string, unknown> = {
+      publicId: params.publicId,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    };
+    if (params.deviceIdHex && params.deviceIdHex.trim()) {
+      body.deviceIdHex = params.deviceIdHex.trim();
+    }
+    if (params.displayName !== undefined) {
+      body.displayName = params.displayName;
+    }
+    if (params.bio !== undefined) {
+      body.bio = params.bio;
+    }
+    await postJson('/api/v1/account/profile', body);
+  },
+
+  async setAccountAvatar(params: {
+    publicId: string;
+    deviceIdHex?: string;
+    avatarSpec: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<void> {
+    const body: Record<string, unknown> = {
+      publicId: params.publicId,
+      avatarSpec: params.avatarSpec,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    };
+    if (params.deviceIdHex && params.deviceIdHex.trim()) {
+      body.deviceIdHex = params.deviceIdHex.trim();
+    }
+    await postJson('/api/v1/account/avatar', body);
   },
 };

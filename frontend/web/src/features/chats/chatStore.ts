@@ -1,5 +1,6 @@
 import { i18nStore } from '../../core/i18n/i18nStore';
 import type { AppLanguage } from '../../core/i18n/types';
+import { isHexPublicId, relayMessagingBridge } from '../../core/network/RelayMessagingBridge';
 import { kvStore } from '../../core/storage/kvStore';
 import { draftsStore } from '../drafts/draftsStore';
 import { blockedUsersStore } from './user_profile/data/BlockedUsersStore';
@@ -1045,7 +1046,119 @@ class ChatStore {
     );
     this.persist();
     this.emit();
+    if (isHexPublicId(chatId)) {
+      relayMessagingBridge.sendChatMessage(chatId, msg);
+    }
     return msg;
+  }
+
+  receiveRemoteMessage(senderId: string, payload: Record<string, unknown>): ChatMessage | null {
+    const cleanSenderId = senderId.trim();
+    if (!cleanSenderId || blockedUsersStore.isBlocked(cleanSenderId)) {
+      return null;
+    }
+
+    const fallbackTitle =
+      cleanSenderId.length > 12
+        ? `${cleanSenderId.slice(0, 6)}…${cleanSenderId.slice(-4)}`
+        : cleanSenderId;
+    this.ensureChat(cleanSenderId, fallbackTitle, '🛰️', '#6366F1', false);
+
+    const existingThread = this.threadList.find((t) => t.id === cleanSenderId);
+    if (existingThread?.isArchived) {
+      this.threadList = this.threadList.map((t) =>
+        t.id === cleanSenderId ? { ...t, isArchived: false } : t,
+      );
+    }
+
+    const msgId =
+      typeof payload.id === 'string' && payload.id.trim().length > 0
+        ? payload.id.trim()
+        : `remote_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const prev = this.messagesMap[cleanSenderId] ?? [];
+    const existingMsg = prev.find((m) => m.id === msgId);
+    if (existingMsg) {
+      return existingMsg;
+    }
+
+    const createdAt =
+      typeof payload.createdAt === 'number' && Number.isFinite(payload.createdAt)
+        ? payload.createdAt
+        : Date.now();
+    const text = typeof payload.text === 'string' ? payload.text.trim() : '';
+    const replyTo =
+      payload.replyTo && typeof payload.replyTo === 'object'
+        ? (payload.replyTo as ReplyPreview)
+        : undefined;
+    const attachment =
+      payload.attachment && typeof payload.attachment === 'object'
+        ? (payload.attachment as MessageAttachment)
+        : undefined;
+
+    if (!text && !attachment) {
+      return null;
+    }
+
+    const senderName =
+      typeof payload.senderName === 'string' && payload.senderName.trim().length > 0
+        ? payload.senderName.trim()
+        : existingThread?.title ?? fallbackTitle;
+
+    const msg: ChatMessage = {
+      id: msgId,
+      chatId: cleanSenderId,
+      isOutgoing: false,
+      senderName,
+      text,
+      timestamp: formatTime(new Date(createdAt)),
+      createdAt,
+      replyTo,
+      attachment,
+      isUnread: true,
+    };
+
+    this.messagesMap = {
+      ...this.messagesMap,
+      [cleanSenderId]: [...prev, msg],
+    };
+    this.threadList = this.threadList.map((t) =>
+      t.id === cleanSenderId
+        ? {
+            ...t,
+            lastMessageEpochMs: Math.max(t.lastMessageEpochMs ?? 0, createdAt),
+            unreadCount: t.unreadCount + 1,
+          }
+        : t,
+    );
+    this.persist();
+    this.emit();
+    return msg;
+  }
+
+  applyRemoteDelete(senderId: string, messageIds: string[]): void {
+    const cleanSenderId = senderId.trim();
+    if (!cleanSenderId || messageIds.length === 0) return;
+
+    const list = this.messagesMap[cleanSenderId] ?? [];
+    if (list.length === 0) return;
+
+    const idSet = new Set(messageIds);
+    const nextList = list.filter((m) => !idSet.has(m.id));
+    if (nextList.length === list.length) return;
+
+    this.messagesMap = {
+      ...this.messagesMap,
+      [cleanSenderId]: nextList,
+    };
+    const nextLast = nextList[nextList.length - 1];
+    if (nextLast) {
+      this.threadList = this.threadList.map((t) =>
+        t.id === cleanSenderId ? { ...t, lastMessageEpochMs: nextLast.createdAt } : t,
+      );
+    }
+    this.persist();
+    this.emit();
   }
 
   /**
@@ -1061,10 +1174,17 @@ class ChatStore {
     );
   }
 
-  deleteMessage(chatId: string, messageId: string): void {
+  deleteMessage(chatId: string, messageId: string, forEveryone = false): void {
+    this.deleteMessages(chatId, [messageId], forEveryone);
+  }
+
+  deleteMessages(chatId: string, messageIds: string[], forEveryone = false): void {
+    if (messageIds.length === 0) return;
     const list = this.messagesMap[chatId] ?? [];
-    const nextList = list.filter((m) => m.id !== messageId);
+    const idSet = new Set(messageIds);
+    const nextList = list.filter((m) => !idSet.has(m.id));
     if (nextList.length === list.length) return;
+
     this.messagesMap = {
       ...this.messagesMap,
       [chatId]: nextList,
@@ -1077,6 +1197,10 @@ class ChatStore {
     }
     this.persist();
     this.emit();
+
+    if (forEveryone && isHexPublicId(chatId)) {
+      relayMessagingBridge.sendDeleteForAll(chatId, messageIds);
+    }
   }
 
   /** Updates an existing message's text, marks it as edited, and refreshes previews/replies. */
@@ -1229,6 +1353,172 @@ class ChatStore {
     this.emit();
   }
 
+  /** Exports a snapshot of threads and messages for QR Device-Link transfer. */
+  exportTransferSnapshot(): { threads: ChatThread[]; messagesByChat: Record<string, ChatMessage[]> } {
+    const messagesByChat: Record<string, ChatMessage[]> = {};
+    for (const [chatId, list] of Object.entries(this.messagesMap)) {
+      messagesByChat[chatId] = list.map((m) => ({ ...m }));
+    }
+    return {
+      threads: this.threadList.map((t) => ({ ...t })),
+      messagesByChat,
+    };
+  }
+
+  /**
+   * Imports transferred chats and message history from a decrypted AGDT device-link archive.
+   * Supports both Web (`ChatThread` / `ChatMessage`) and Android (`DeviceTransferManager`) schemas.
+   */
+  importTransferredChats(
+    chats: unknown[],
+    messagesByChat?: Record<string, unknown[]>,
+  ): number {
+    const asObj = (v: unknown): Record<string, unknown> | null =>
+      v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    const asStr = (v: unknown): string | undefined =>
+      typeof v === 'string' && v.trim() ? v.trim() : undefined;
+    const asNum = (v: unknown): number | undefined =>
+      typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+
+    const palette = ['#8B5CF6', '#EC4899', '#10B981', '#F59E0B', '#06B6D4', '#6366F1'];
+    const ru = i18nStore.language === 'ru';
+    const selfName = ru ? 'Вы' : 'You';
+
+    const normalizeMessage = (raw: unknown, chatId: string, fallbackSender: string): ChatMessage | null => {
+      const m = asObj(raw);
+      if (!m) return null;
+      const id = asStr(m.id);
+      if (!id) return null;
+      const createdAt = asNum(m.createdAt) ?? asNum(m.epochMs) ?? Date.now();
+      const direction = asStr(m.direction)?.toUpperCase();
+      const isOutgoing =
+        typeof m.isOutgoing === 'boolean' ? m.isOutgoing : direction === 'OUTGOING';
+      const senderName = asStr(m.senderName) ?? (isOutgoing ? selfName : fallbackSender);
+      const text = typeof m.text === 'string' ? m.text : '';
+      const timestamp = asStr(m.timestamp) ?? formatTime(new Date(createdAt));
+      const replyTo = asObj(m.replyTo) as ReplyPreview | null;
+      const attachment = asObj(m.attachment) as MessageAttachment | null;
+      const reactions = asObj(m.reactions) as Record<string, number> | null;
+
+      return {
+        id,
+        chatId: asStr(m.chatId) ?? chatId,
+        isOutgoing,
+        senderName,
+        text,
+        timestamp,
+        createdAt,
+        replyTo: replyTo ?? undefined,
+        attachment: attachment ?? undefined,
+        reactions: reactions ?? undefined,
+        isEdited: Boolean(m.isEdited),
+        isUnread: Boolean(m.isUnread),
+      };
+    };
+
+    const threadMap = new Map<string, ChatThread>();
+    for (const existing of this.threadList) {
+      threadMap.set(existing.id, existing);
+    }
+
+    const nextMessagesMap: Record<string, ChatMessage[]> = { ...this.messagesMap };
+    let importedCount = 0;
+
+    const mergeMessages = (chatId: string, rawList: unknown[], fallbackSender: string) => {
+      const existingList = nextMessagesMap[chatId] ?? [];
+      const byId = new Map<string, ChatMessage>();
+      for (const m of existingList) byId.set(m.id, m);
+      for (const raw of rawList) {
+        const normalized = normalizeMessage(raw, chatId, fallbackSender);
+        if (normalized) {
+          byId.set(normalized.id, normalized);
+        }
+      }
+      nextMessagesMap[chatId] = Array.from(byId.values()).sort(
+        (a, b) => a.createdAt - b.createdAt,
+      );
+    };
+
+    for (let i = 0; i < chats.length; i++) {
+      const raw = asObj(chats[i]);
+      if (!raw) continue;
+      const id = asStr(raw.id) ?? asStr(raw.chatId);
+      if (!id) continue;
+
+      const title = asStr(raw.title) ?? asStr(raw.name) ?? id;
+      const chatType = asStr(raw.chatType)?.toLowerCase() ?? '';
+      const isOtpBurn = Boolean(raw.isOtpBurn) || chatType.includes('otp');
+      const existing = threadMap.get(id);
+
+      const inlineMessages = Array.isArray(raw.messages) ? raw.messages : [];
+      const externalMessages =
+        messagesByChat && Array.isArray(messagesByChat[id]) ? messagesByChat[id] : [];
+      if (inlineMessages.length > 0 || externalMessages.length > 0) {
+        mergeMessages(id, [...inlineMessages, ...externalMessages], title);
+      }
+
+      const lastMsg = nextMessagesMap[id]?.[nextMessagesMap[id].length - 1];
+      const lastMessageEpochMs =
+        asNum(raw.lastMessageEpochMs) ??
+        asNum(raw.lastTs) ??
+        lastMsg?.createdAt ??
+        existing?.lastMessageEpochMs ??
+        Date.now();
+
+      const statusText =
+        asStr(raw.statusText) ??
+        existing?.statusText ??
+        (isOtpBurn
+          ? ru
+            ? 'сгораемый OTP-канал'
+            : 'ephemeral OTP channel'
+          : ru
+            ? 'был(а) недавно'
+            : 'last seen recently');
+
+      const thread: ChatThread = {
+        id,
+        title,
+        avatarEmoji:
+          asStr(raw.avatarEmoji) ?? existing?.avatarEmoji ?? Array.from(title)[0]?.toUpperCase() ?? '💬',
+        avatarColor:
+          asStr(raw.avatarColor) ?? existing?.avatarColor ?? palette[i % palette.length],
+        statusText,
+        isOnline: typeof raw.isOnline === 'boolean' ? raw.isOnline : existing?.isOnline ?? false,
+        isPinned: typeof raw.isPinned === 'boolean' ? raw.isPinned : existing?.isPinned ?? false,
+        unreadCount: asNum(raw.unreadCount) ?? existing?.unreadCount ?? 0,
+        lastMessageEpochMs,
+        securityLabel: asStr(raw.securityLabel) ?? existing?.securityLabel,
+        fingerprint: asStr(raw.fingerprint) ?? existing?.fingerprint,
+        isSavedMessages:
+          typeof raw.isSavedMessages === 'boolean'
+            ? raw.isSavedMessages
+            : existing?.isSavedMessages,
+        isArchived:
+          typeof raw.isArchived === 'boolean' ? raw.isArchived : existing?.isArchived,
+        isOtpBurn,
+      };
+      threadMap.set(id, thread);
+      importedCount += 1;
+    }
+
+    if (messagesByChat) {
+      for (const [chatId, rawList] of Object.entries(messagesByChat)) {
+        if (!Array.isArray(rawList) || rawList.length === 0) continue;
+        const thread = threadMap.get(chatId);
+        mergeMessages(chatId, rawList, thread?.title ?? chatId);
+      }
+    }
+
+    if (importedCount > 0 || (messagesByChat && Object.keys(messagesByChat).length > 0)) {
+      this.threadList = Array.from(threadMap.values());
+      this.messagesMap = nextMessagesMap;
+      this.persist();
+      this.emit();
+    }
+    return importedCount;
+  }
+
   subscribe(fn: ChatListener): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
@@ -1245,4 +1535,18 @@ class ChatStore {
 }
 
 export const chatStore = new ChatStore();
+
+export function importTransferredChats(
+  chats: unknown[],
+  messagesByChat?: Record<string, unknown[]>,
+): number {
+  return chatStore.importTransferredChats(chats, messagesByChat);
+}
+
+export function exportTransferSnapshot(): {
+  threads: ChatThread[];
+  messagesByChat: Record<string, ChatMessage[]>;
+} {
+  return chatStore.exportTransferSnapshot();
+}
 

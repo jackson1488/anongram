@@ -75,13 +75,25 @@ function u64be(value: bigint): Uint8Array {
   return out;
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
+export function bytesToBase64(bytes: Uint8Array): string {
   let binary = '';
   const chunkSize = 0x8000;
   for (let i = 0; i < bytes.length; i += chunkSize) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const normalized = b64.trim().replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4;
+  const padded = pad === 0 ? normalized : normalized + '='.repeat(4 - pad);
+  const bin = atob(padded);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
 }
 
 /**
@@ -374,6 +386,49 @@ export function openTransferArchiveAgdt(kem: LinkKemKeypair, blob: Uint8Array): 
   const nonce = sealedPayload.subarray(0, 24);
   const ct = sealedPayload.subarray(24);
   return xchacha20poly1305(ss, nonce, aad).decrypt(ct);
+}
+
+/**
+ * Seals `plainBytes` into an `AGDT` v1 hybrid PQ transfer archive
+ * (X25519 + ML-KEM-1024 + HKDF-SHA256 + XChaCha20-Poly1305):
+ * `AGDT(4) || format(u8=1) || ephXPk(32) || mlkemCtLen(u32 BE) || mlkemCt || sealedLen(u32 BE) || sealed`.
+ */
+export function sealTransferArchiveAgdt(recipientPkB64: string, plainBytes: Uint8Array): Uint8Array {
+  const recipientPk = base64ToBytes(recipientPkB64);
+  if (recipientPk.length !== 32 + 1568) {
+    throw new Error('agdt_invalid_recipient_pk');
+  }
+  const recipientX25519 = recipientPk.subarray(0, 32);
+  const recipientMlkem = recipientPk.subarray(32, 1600);
+
+  const ephXSk = x25519.utils.randomSecretKey();
+  const ephXPk = x25519.getPublicKey(ephXSk);
+  const ssX = x25519.getSharedSecret(ephXSk, recipientX25519);
+
+  const { cipherText: mlkemCt, sharedSecret: ssM } = ml_kem1024.encapsulate(recipientMlkem);
+  const info = concatBytes(
+    HYBRID_KEM_INFO_PREFIX,
+    ephXPk,
+    recipientX25519,
+    sha256(recipientMlkem),
+    sha256(mlkemCt),
+  );
+  const ss = hkdf(sha256, concatBytes(ssX, ssM), undefined, info, 32);
+
+  const nonce24 = crypto.getRandomValues(new Uint8Array(24));
+  const aad = concatBytes(DEVICE_TRANSFER_AAD_PREFIX, ephXPk, recipientX25519);
+  const ct = xchacha20poly1305(ss, nonce24, aad).encrypt(plainBytes);
+  const sealed = concatBytes(nonce24, ct);
+
+  return concatBytes(
+    AGDT_MAGIC,
+    new Uint8Array([AGDT_FORMAT]),
+    ephXPk,
+    u32be(mlkemCt.length),
+    mlkemCt,
+    u32be(sealed.length),
+    sealed,
+  );
 }
 
 /** Formats `.anongram-key.txt` export text matching `KeyExportManager.kt`. */

@@ -185,14 +185,26 @@ export function createChatRoomView(
   const confirmDeleteMessages = (msgs: ChatMessage[], afterDelete?: () => void) => {
     if (!msgs.length) return;
     const thread = chatStore.getThread(chatId);
-    const canDeleteForAll = !thread?.isSavedMessages && msgs.every((m) => m.isOutgoing);
-    openDeleteMessageDialog(msgs.length, canDeleteForAll, (_forEveryone) => {
-      for (const m of msgs) {
-        chatStore.deleteMessage(chatId, m.id);
-      }
-      showToast(chatScreenT().deletedToast(msgs.length));
-      afterDelete?.();
-    });
+    const isGroupOrChannel = Boolean(
+      thread?.statusText && /\b(\d+\s+(участник|member)|канал|channel)\b/i.test(thread.statusText),
+    );
+    const isDirectChat = Boolean(thread && !thread.isSavedMessages && !isGroupOrChannel);
+    const canDeleteForAll =
+      !thread?.isSavedMessages && (isDirectChat || msgs.every((m) => m.isOutgoing));
+    openDeleteMessageDialog(
+      msgs.length,
+      canDeleteForAll,
+      (forEveryone) => {
+        chatStore.deleteMessages(
+          chatId,
+          msgs.map((m) => m.id),
+          forEveryone,
+        );
+        showToast(chatScreenT().deletedToast(msgs.length));
+        afterDelete?.();
+      },
+      isDirectChat ? (thread?.title ?? '') : '',
+    );
   };
 
   // Composer is created once and kept mounted so the input never loses focus on typing or sending.
