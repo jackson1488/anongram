@@ -664,6 +664,41 @@ object MultiDeviceChatSyncManager {
     }
 
     /**
+     * Досылает все текущие непустые локальные черновики конкретному устройству,
+     * когда Master только что включил для него «Синхронизация черновиков».
+     */
+    fun pushExistingDraftsToDevice(context: Context, targetDeviceIdHex: String) {
+        val cleanTarget = targetDeviceIdHex.trim().lowercase()
+        if (cleanTarget.isEmpty()) return
+        val appCtx = context.applicationContext
+        syncScope.launch {
+            kotlinx.coroutines.delay(450L)
+            val drafts = com.anongram.app.features.drafts.ChatDraftsRepository.instance.drafts.value.values
+            for (draft in drafts) {
+                if (draft.isEmpty) continue
+                val cid = draft.chatId.trim()
+                if (cid.isEmpty() || cid.startsWith("otp_") || cid.startsWith("dev_")) continue
+                val body = JSONObject().apply {
+                    put("kind", "chat_draft_sync")
+                    put("chatId", cid)
+                    put("text", draft.text)
+                    draft.replyToMessageId?.let { put("replyToMessageId", it) }
+                    draft.replyToSubIndex?.let { put("replyToSubIndex", it) }
+                    draft.replySnippet?.let { put("replySnippet", it) }
+                    put("updatedAtMs", draft.updatedAtEpochMs)
+                }
+                sendSiblingEncryptedControl(
+                    appCtx = appCtx,
+                    body = body,
+                    ephemeral = false,
+                    targetDeviceIdFilter = cleanTarget,
+                    replaceMsgTag = "draft_$cid"
+                )
+            }
+        }
+    }
+
+    /**
      * Общий Zero-Knowledge E2EE-отправитель служебных команд синка сиблингам аккаунта.
      * Если `ephemeral = true`, пакет отправляется ТОЛЬКО по активному WebSocket и не ложится в offline_envelopes.
      */
@@ -672,7 +707,8 @@ object MultiDeviceChatSyncManager {
         body: JSONObject,
         ephemeral: Boolean = false,
         targetDeviceIdFilter: String? = null,
-        allowedDeviceIds: Set<String>? = null
+        allowedDeviceIds: Set<String>? = null,
+        replaceMsgTag: String? = null
     ) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
         val client = clientRef.get()
@@ -707,6 +743,10 @@ object MultiDeviceChatSyncManager {
             put("ciphertextB64", sealed.ciphertextB64)
             put("wraps", wrapsArr)
             if (ephemeral) put("ephemeral", true)
+            if (!replaceMsgTag.isNullOrBlank()) {
+                put("clientMsgTag", replaceMsgTag)
+                put("retractMsgTag", replaceMsgTag)
+            }
         }
         if (client != null && isWsReady()) {
             client.enqueueJson(frame)
@@ -836,7 +876,7 @@ object MultiDeviceChatSyncManager {
         immediate: Boolean = false
     ) {
         val cid = draft.chatId.trim()
-        if (cid.isEmpty() || cid == "0" || cid.startsWith("otp_") || cid.startsWith("dev_")) return
+        if (cid.isEmpty() || cid.startsWith("otp_") || cid.startsWith("dev_")) return
         val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
         val creds = loadCredentials(appCtx) ?: return
         if (!creds.isMaster && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts) {
@@ -845,9 +885,8 @@ object MultiDeviceChatSyncManager {
         draftSyncJobs.remove(cid)?.cancel()
         val job = syncScope.launch {
             if (!immediate) {
-                kotlinx.coroutines.delay(700L)
+                kotlinx.coroutines.delay(550L)
             }
-            if (!isWsReady()) return@launch
             if (!creds.isMaster && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts) {
                 return@launch
             }
@@ -866,8 +905,9 @@ object MultiDeviceChatSyncManager {
             sendSiblingEncryptedControl(
                 appCtx = appCtx,
                 body = body,
-                ephemeral = true,
-                allowedDeviceIds = allowedTargets
+                ephemeral = false,
+                allowedDeviceIds = allowedTargets,
+                replaceMsgTag = "draft_$cid"
             )
         }
         draftSyncJobs[cid] = job
@@ -3403,7 +3443,7 @@ object MultiDeviceChatSyncManager {
             "chat_draft_sync" -> if (isSelfSync) {
                 val cid = body.optString("chatId", "").trim()
                 val senderDevId = body.optString("senderDeviceId", senderDeviceId).trim().lowercase()
-                if (cid.isNotBlank() && cid != "0") {
+                if (cid.isNotBlank() && !cid.startsWith("otp_")) {
                     val allowed = if (!creds.isMaster) {
                         com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts
                     } else if (senderDevId.isNotBlank()) {

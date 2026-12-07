@@ -1958,6 +1958,10 @@ class ChatMessagesViewModel(
     }
 
     override fun onCleared() {
+        if (draftJob?.isActive == true) {
+            draftJob?.cancel()
+            persistDraft()
+        }
         super.onCleared()
         voiceRecorder.cancel()
     }

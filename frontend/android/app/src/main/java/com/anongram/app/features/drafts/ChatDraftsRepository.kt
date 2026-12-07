@@ -111,7 +111,7 @@ class ChatDraftsRepository private constructor() {
     ): Boolean {
         if (!allowedByDevicePolicy) return false
         val cleanChatId = chatId.trim()
-        if (cleanChatId.isEmpty() || cleanChatId == "0" || cleanChatId.startsWith("otp_")) return false
+        if (cleanChatId.isEmpty() || cleanChatId.startsWith("otp_")) return false
         val existing = _drafts.value[cleanChatId]
         val effectiveTs = if (updatedAtMs > 0L) updatedAtMs else System.currentTimeMillis()
         if (existing != null && existing.updatedAtEpochMs >= effectiveTs) {

@@ -314,6 +314,10 @@ fun DevicesSettingsScreen(
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager
                             .sendDeviceDelegationUpdate(context, target.deviceIdHex, certJson)
                     }
+                    if (newPolicy.canSyncDrafts && !target.policy.canSyncDrafts) {
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager
+                            .pushExistingDraftsToDevice(context, target.deviceIdHex)
+                    }
                     AnonToastController.show(remoteStrings.policyUpdatedToast)
                 } else {
                     AnonToastController.show(remoteStrings.offlineSavedToast)
