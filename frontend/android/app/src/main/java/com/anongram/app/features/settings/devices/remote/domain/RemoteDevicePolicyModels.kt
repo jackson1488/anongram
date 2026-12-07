@@ -21,6 +21,8 @@ data class DeviceRemotePolicy(
     val canEditPrivacy: Boolean = true,
     val canEditProfile: Boolean = true,
     val canEditAvatars: Boolean = true,
+    /** Разрешена ли E2EE-синхронизация черновиков по WebSocket для этого устройства (по умолчанию ВЫКЛ). */
+    val canSyncDrafts: Boolean = false,
     /** Unix-время (сек), когда это устройство автоматически отключится и его БД очистится (`0L` = без таймера). */
     val sessionExpiresAtSec: Long = 0L,
     val policyVersion: Long = 0L
@@ -37,6 +39,7 @@ data class DeviceRemotePolicy(
         put("canEditPrivacy", canEditPrivacy)
         put("canEditProfile", canEditProfile)
         put("canEditAvatars", canEditAvatars)
+        put("canSyncDrafts", canSyncDrafts)
         put("sessionExpiresAtSec", sessionExpiresAtSec)
         put("policyVersion", policyVersion)
     }
@@ -68,6 +71,7 @@ data class DeviceRemotePolicy(
             canEditPrivacy = true,
             canEditProfile = true,
             canEditAvatars = true,
+            canSyncDrafts = true,
             sessionExpiresAtSec = 0L,
             policyVersion = Long.MAX_VALUE
         )
@@ -84,6 +88,7 @@ data class DeviceRemotePolicy(
             canEditPrivacy = true,
             canEditProfile = true,
             canEditAvatars = true,
+            canSyncDrafts = false,
             sessionExpiresAtSec = 0L,
             policyVersion = 0L
         )
@@ -118,6 +123,7 @@ data class DeviceRemotePolicy(
                 canEditPrivacy = obj.optBoolean("canEditPrivacy", true),
                 canEditProfile = obj.optBoolean("canEditProfile", true),
                 canEditAvatars = obj.optBoolean("canEditAvatars", true),
+                canSyncDrafts = obj.optBoolean("canSyncDrafts", false),
                 sessionExpiresAtSec = obj.optLong("sessionExpiresAtSec", 0L).coerceAtLeast(0L),
                 policyVersion = obj.optLong("policyVersion", 0L)
             )

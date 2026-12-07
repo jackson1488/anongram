@@ -2311,6 +2311,7 @@ pub struct DevicePermissionsRequest {
     pub can_edit_privacy: Option<bool>,
     pub can_edit_profile: Option<bool>,
     pub can_edit_avatars: Option<bool>,
+    pub can_sync_drafts: Option<bool>,
     pub session_expires_at_sec: Option<i64>,
     pub policy_json: Option<String>,
     pub nonce: String,
@@ -2343,6 +2344,7 @@ pub fn build_effective_device_policy(
             "canEditPrivacy": true,
             "canEditProfile": true,
             "canEditAvatars": true,
+            "canSyncDrafts": true,
             "sessionExpiresAtSec": 0,
             "policyVersion": 0
         });
@@ -2378,6 +2380,7 @@ pub fn build_effective_device_policy(
         "canEditPrivacy": read_bool("canEditPrivacy", true),
         "canEditProfile": read_bool("canEditProfile", true),
         "canEditAvatars": read_bool("canEditAvatars", true),
+        "canSyncDrafts": read_bool("canSyncDrafts", false),
         "sessionExpiresAtSec": session_expires_at_sec,
         "policyVersion": policy_version
     })
@@ -2476,6 +2479,7 @@ pub async fn set_device_permissions(
         let can_edit_privacy = pick_bool(req.can_edit_privacy, "canEditPrivacy", true);
         let can_edit_profile = pick_bool(req.can_edit_profile, "canEditProfile", true);
         let can_edit_avatars = pick_bool(req.can_edit_avatars, "canEditAvatars", true);
+        let can_sync_drafts = pick_bool(req.can_sync_drafts, "canSyncDrafts", false);
         let cur_exp = cur
             .get("sessionExpiresAtSec")
             .and_then(Value::as_i64)
@@ -2506,6 +2510,7 @@ pub async fn set_device_permissions(
             "canEditPrivacy": can_edit_privacy,
             "canEditProfile": can_edit_profile,
             "canEditAvatars": can_edit_avatars,
+            "canSyncDrafts": can_sync_drafts,
             "sessionExpiresAtSec": session_expires_at_sec,
             "policyVersion": next_ver
         });

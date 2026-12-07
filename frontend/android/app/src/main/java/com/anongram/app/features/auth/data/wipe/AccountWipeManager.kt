@@ -78,8 +78,7 @@ object AccountWipeManager {
         "anongram_privacy_policy",
         "anongram_blocked_users",
         "anongram_per_chat_themes",
-        "anongram_archive_settings",
-        "anongram_draft_sync_settings"
+        "anongram_archive_settings"
     )
 
     private val shredInProgress = AtomicBoolean(false)

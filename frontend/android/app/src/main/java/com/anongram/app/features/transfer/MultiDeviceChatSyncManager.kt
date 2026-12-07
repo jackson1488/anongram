@@ -209,7 +209,6 @@ object MultiDeviceChatSyncManager {
         com.anongram.app.features.chats.direct.DeletedAccountsStore.load(appCtx)
         com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
         com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(appCtx)
-        com.anongram.app.features.drafts.DraftSyncSettingsStore.ensureInitialized(appCtx)
         onDeviceRevokedCallback = onRevoked
         AccountWipeManager.onVolatileLockHook = {
             com.anongram.app.features.push.service.AnonChatSyncService.stop(appCtx)
@@ -647,6 +646,23 @@ object MultiDeviceChatSyncManager {
 
     private val draftSyncJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
 
+    @Volatile
+    private var cachedDraftAllowedSiblingIds: Set<String> = emptySet()
+
+    /**
+     * Мгновенно обновляет локальный кэш устройств с разрешённой синхронизацией черновиков,
+     * когда Master переключает тумблер «Синхронизация черновиков» для конкретного устройства.
+     */
+    fun updateCachedSiblingDraftSync(deviceIdHex: String, allowed: Boolean) {
+        val clean = deviceIdHex.trim().lowercase()
+        if (clean.isEmpty()) return
+        cachedDraftAllowedSiblingIds = if (allowed) {
+            cachedDraftAllowedSiblingIds + clean
+        } else {
+            cachedDraftAllowedSiblingIds - clean
+        }
+    }
+
     /**
      * Общий Zero-Knowledge E2EE-отправитель служебных команд синка сиблингам аккаунта.
      * Если `ephemeral = true`, пакет отправляется ТОЛЬКО по активному WebSocket и не ложится в offline_envelopes.
@@ -655,7 +671,8 @@ object MultiDeviceChatSyncManager {
         appCtx: Context,
         body: JSONObject,
         ephemeral: Boolean = false,
-        targetDeviceIdFilter: String? = null
+        targetDeviceIdFilter: String? = null,
+        allowedDeviceIds: Set<String>? = null
     ) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
         val client = clientRef.get()
@@ -663,10 +680,10 @@ object MultiDeviceChatSyncManager {
         val creds = loadCredentials(appCtx) ?: return
         refreshSiblings(appCtx, force = false)
         val allTargets = getSiblingTargets(appCtx)
-        val targets = if (!targetDeviceIdFilter.isNullOrBlank()) {
-            allTargets.filter { it.first.equals(targetDeviceIdFilter, ignoreCase = true) }
-        } else {
-            allTargets
+        val targets = allTargets.filter { (devId, _) ->
+            val matchSingle = targetDeviceIdFilter.isNullOrBlank() || devId.equals(targetDeviceIdFilter, ignoreCase = true)
+            val matchSet = allowedDeviceIds == null || devId.lowercase() in allowedDeviceIds
+            matchSingle && matchSet
         }
         if (targets.isEmpty()) return
         if (!body.has("senderDeviceId")) {
@@ -810,23 +827,33 @@ object MultiDeviceChatSyncManager {
 
     /**
      * E2EE-синхронизация черновиков по живому WebSocket (с debounce ~700мс, ephemeral = true).
-     * Строго ничего не отправляет, если в настройках чата выключен тумблер «Синхронизировать черновики» (дефолт OFF).
+     * Управляется Master-устройством индивидуально для каждого связанного устройства (`policy.canSyncDrafts`, дефолт OFF):
+     * - На связанном устройстве ничего не шлёт, если `canSyncDrafts == false`.
+     * - На Master шифрует и отправляет конверт ТОЛЬКО тем устройствам, у которых `canSyncDrafts == true`.
      */
     fun scheduleDraftSync(
         draft: com.anongram.app.features.drafts.ChatDraft,
         immediate: Boolean = false
     ) {
-        if (!com.anongram.app.features.drafts.DraftSyncSettingsStore.isEnabled()) return
         val cid = draft.chatId.trim()
         if (cid.isEmpty() || cid == "0" || cid.startsWith("otp_") || cid.startsWith("dev_")) return
         val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
+        val creds = loadCredentials(appCtx) ?: return
+        if (!creds.isMaster && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts) {
+            return
+        }
         draftSyncJobs.remove(cid)?.cancel()
         val job = syncScope.launch {
             if (!immediate) {
                 kotlinx.coroutines.delay(700L)
             }
-            if (!com.anongram.app.features.drafts.DraftSyncSettingsStore.isEnabled()) return@launch
             if (!isWsReady()) return@launch
+            if (!creds.isMaster && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts) {
+                return@launch
+            }
+            refreshSiblings(appCtx, force = false)
+            val allowedTargets = cachedDraftAllowedSiblingIds
+            if (allowedTargets.isEmpty()) return@launch
             val body = JSONObject().apply {
                 put("kind", "chat_draft_sync")
                 put("chatId", cid)
@@ -836,7 +863,12 @@ object MultiDeviceChatSyncManager {
                 draft.replySnippet?.let { put("replySnippet", it) }
                 put("updatedAtMs", draft.updatedAtEpochMs)
             }
-            sendSiblingEncryptedControl(appCtx, body, ephemeral = true)
+            sendSiblingEncryptedControl(
+                appCtx = appCtx,
+                body = body,
+                ephemeral = true,
+                allowedDeviceIds = allowedTargets
+            )
         }
         draftSyncJobs[cid] = job
     }
@@ -1481,6 +1513,9 @@ object MultiDeviceChatSyncManager {
         }
         clientRef.getAndSet(null)?.stop()
         cachedSiblings = emptyList()
+        cachedDraftAllowedSiblingIds = emptySet()
+        draftSyncJobs.values.forEach { it.cancel() }
+        draftSyncJobs.clear()
         lastSiblingsRefreshMs = 0L
         PendingMediaDownloadStore.resetMemory()
     }
@@ -3366,17 +3401,34 @@ object MultiDeviceChatSyncManager {
                 }
             }
             "chat_draft_sync" -> if (isSelfSync) {
-                com.anongram.app.features.drafts.DraftSyncSettingsStore.ensureInitialized(context)
-                if (com.anongram.app.features.drafts.DraftSyncSettingsStore.isEnabled()) {
-                    val cid = body.optString("chatId", "").trim()
-                    if (cid.isNotBlank() && cid != "0") {
+                val cid = body.optString("chatId", "").trim()
+                val senderDevId = body.optString("senderDeviceId", senderDeviceId).trim().lowercase()
+                if (cid.isNotBlank() && cid != "0") {
+                    val allowed = if (!creds.isMaster) {
+                        com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts
+                    } else if (senderDevId.isNotBlank()) {
+                        val pendingPol = com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
+                            .getPendingPolicy(context, creds.publicId, senderDevId)
+                        if (pendingPol != null) {
+                            pendingPol.canSyncDrafts
+                        } else {
+                            if (cachedDraftAllowedSiblingIds.isEmpty()) {
+                                refreshSiblings(context, force = false)
+                            }
+                            senderDevId in cachedDraftAllowedSiblingIds
+                        }
+                    } else {
+                        false
+                    }
+                    if (allowed) {
                         com.anongram.app.features.drafts.ChatDraftsRepository.instance.applyRemoteDraft(
                             chatId = cid,
                             text = body.optString("text", ""),
                             replyToMessageId = body.optString("replyToMessageId", "").ifBlank { null },
                             replyToSubIndex = if (body.has("replyToSubIndex")) body.optInt("replyToSubIndex") else null,
                             replySnippet = body.optString("replySnippet", "").ifBlank { null },
-                            updatedAtMs = body.optLong("updatedAtMs", System.currentTimeMillis())
+                            updatedAtMs = body.optLong("updatedAtMs", System.currentTimeMillis()),
+                            allowedByDevicePolicy = true
                         )
                     }
                 }
@@ -3744,6 +3796,16 @@ object MultiDeviceChatSyncManager {
             }
         }
         cachedSiblings = siblings
+        cachedDraftAllowedSiblingIds = snapshot.devices
+            .filter { !it.revoked && !it.deviceIdHex.equals(creds.deviceId, ignoreCase = true) }
+            .filter { dev ->
+                val pendingPol = com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
+                    .getPendingPolicy(context, creds.publicId, dev.deviceIdHex)
+                dev.role.equals("master", ignoreCase = true) ||
+                    (pendingPol?.canSyncDrafts ?: dev.policy.canSyncDrafts)
+            }
+            .map { it.deviceIdHex.lowercase() }
+            .toSet()
         lastSiblingsRefreshMs = System.currentTimeMillis()
     }
 

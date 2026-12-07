@@ -3,7 +3,7 @@ package com.anongram.app.features.transfer
 import com.anongram.app.features.auth.domain.repository.LinkedDeviceBundle
 import com.anongram.app.features.chats.user_profile.data.BlockedUsersStore
 import com.anongram.app.features.drafts.ChatDraftsRepository
-import com.anongram.app.features.drafts.DraftSyncSettingsStore
+import com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,23 +28,28 @@ class MultiDeviceSyncExtensionsTest {
     }
 
     @Test
-    fun draftSyncSettings_isDisabledByDefault_andIgnoresRemoteDraftsWhenOff() {
-        DraftSyncSettingsStore.resetForAccountSwitch()
-        assertFalse("Draft sync MUST default to OFF", DraftSyncSettingsStore.isEnabled())
+    fun deviceRemotePolicy_canSyncDrafts_isDisabledByDefaultForLinkedDevices() {
+        assertFalse("Linked devices MUST have canSyncDrafts OFF by default", DeviceRemotePolicy.DEFAULT_LINKED.canSyncDrafts)
+        assertTrue("Master ALL_ALLOWED supports draft sync", DeviceRemotePolicy.ALL_ALLOWED.canSyncDrafts)
+        assertFalse("Parsed empty policy MUST default canSyncDrafts to OFF", DeviceRemotePolicy.fromJsonString("{}").canSyncDrafts)
+
+        val enabled = DeviceRemotePolicy.DEFAULT_LINKED.copy(canSyncDrafts = true)
+        assertTrue(enabled.canSyncDrafts)
 
         val repo = ChatDraftsRepository.instance
         val chatId = "dm_aaaa1111bbbb2222cccc3333dddd4444"
         repo.clearDraft(chatId, fromSync = true)
 
-        val appliedWhileOff = repo.applyRemoteDraft(
+        val appliedWhileDisallowed = repo.applyRemoteDraft(
             chatId = chatId,
             text = "secret unsent text",
             replyToMessageId = null,
             replyToSubIndex = null,
             replySnippet = null,
-            updatedAtMs = 1_000_000L
+            updatedAtMs = 1_000_000L,
+            allowedByDevicePolicy = false
         )
-        assertFalse(appliedWhileOff)
+        assertFalse(appliedWhileDisallowed)
         assertNull(repo.getDraft(chatId))
     }
 
@@ -62,7 +67,7 @@ class MultiDeviceSyncExtensionsTest {
                 replyToSubIndex = 1,
                 replySnippet = "prev msg",
                 updatedAtMs = 2_000L,
-                bypassSettingCheckForTest = true
+                allowedByDevicePolicy = true
             )
         )
         assertEquals("hello from desktop", repo.getDraft(chatId)?.text)
@@ -77,7 +82,7 @@ class MultiDeviceSyncExtensionsTest {
                 replyToSubIndex = null,
                 replySnippet = null,
                 updatedAtMs = 1_500L,
-                bypassSettingCheckForTest = true
+                allowedByDevicePolicy = true
             )
         )
         assertEquals("hello from desktop", repo.getDraft(chatId)?.text)
@@ -91,7 +96,7 @@ class MultiDeviceSyncExtensionsTest {
                 replyToSubIndex = null,
                 replySnippet = null,
                 updatedAtMs = 3_000L,
-                bypassSettingCheckForTest = true
+                allowedByDevicePolicy = true
             )
         )
         assertNull(repo.getDraft(chatId))

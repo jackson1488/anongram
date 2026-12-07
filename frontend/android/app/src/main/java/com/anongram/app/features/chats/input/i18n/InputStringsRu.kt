@@ -184,9 +184,6 @@ object InputStringsRu : InputI18nStrings {
     override val deleteRecording: String = "Удалить запись"
 
     override val chatSettingsTitle: String = "Настройки чатов"
-    override val chatSyncSectionTitle: String = "Синхронизация"
-    override val syncDraftsTitle: String = "Синхронизировать черновики"
-    override val syncDraftsDesc: String = "Показывать незавершённые черновики на других ваших устройствах в реальном времени по E2EE WebSocket. По умолчанию выключено."
     override val chatThemeTitle: String = "Тема чата"
     override val chatThemeSubtitle: String = "Палитры, тема разговора, кастомный редактор"
     override val chatThemePaletteBtn: String = "Палитра тем"

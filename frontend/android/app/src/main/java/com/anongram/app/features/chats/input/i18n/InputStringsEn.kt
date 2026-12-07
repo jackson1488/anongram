@@ -184,9 +184,6 @@ object InputStringsEn : InputI18nStrings {
     override val deleteRecording: String = "Delete recording"
 
     override val chatSettingsTitle: String = "Chat Settings"
-    override val chatSyncSectionTitle: String = "Sync"
-    override val syncDraftsTitle: String = "Sync Drafts"
-    override val syncDraftsDesc: String = "Show unsent drafts across your devices in real time over E2EE WebSocket. Disabled by default."
     override val chatThemeTitle: String = "Chat Theme"
     override val chatThemeSubtitle: String = "Palettes, conversation theme, custom editor"
     override val chatThemePaletteBtn: String = "Theme Palette"

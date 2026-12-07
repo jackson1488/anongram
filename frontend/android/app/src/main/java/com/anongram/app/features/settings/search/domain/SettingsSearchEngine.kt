@@ -55,9 +55,7 @@ object SettingsSearchEngine {
                 iconBackgroundColor = Color(0xFFFFA726),
                 keywords = listOf(
                     "чат", "чаты", "тема", "темы", "оформление", "шрифт", "размер текста", "ночной режим", "обои", "фон",
-                    "черновик", "черновики", "синхронизация черновиков",
-                    "chat", "chats", "theme", "themes", "appearance", "font", "text size", "dark mode", "wallpaper", "colors",
-                    "draft", "drafts", "sync drafts"
+                    "chat", "chats", "theme", "themes", "appearance", "font", "text size", "dark mode", "wallpaper", "colors"
                 )
             ),
             SettingsSearchItem(
@@ -141,7 +139,9 @@ object SettingsSearchEngine {
                 iconBackgroundColor = Color(0xFF26A69A),
                 keywords = listOf(
                     "устройства", "сеансы", "сессии", "подключения", "компьютер", "десктоп", "web", "завершить сес", "qr-вход",
-                    "devices", "sessions", "connections", "desktop", "web", "linked devices", "terminate"
+                    "черновик", "черновики", "синхронизация черновиков", "управление устройством",
+                    "devices", "sessions", "connections", "desktop", "web", "linked devices", "terminate",
+                    "draft", "drafts", "sync drafts", "device control"
                 )
             ),
             SettingsSearchItem(

@@ -70,7 +70,7 @@ class ChatDraftsRepository private constructor() {
                 }
             }
         }
-        if (!fromSync && DraftSyncSettingsStore.isEnabled()) {
+        if (!fromSync) {
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.scheduleDraftSync(
                 draft = fresh,
                 immediate = fresh.isEmpty
@@ -87,7 +87,7 @@ class ChatDraftsRepository private constructor() {
                 db.delete("chat_drafts", "chat_id = ?", arrayOf(chatId))
             }
         }
-        if (!fromSync && hadDraft && DraftSyncSettingsStore.isEnabled()) {
+        if (!fromSync && hadDraft) {
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.scheduleDraftSync(
                 draft = ChatDraft(chatId = chatId, text = "", updatedAtEpochMs = System.currentTimeMillis()),
                 immediate = true
@@ -97,7 +97,7 @@ class ChatDraftsRepository private constructor() {
 
     /**
      * Применяет черновик, пришедший по E2EE WebSocket (`chat_draft_sync`) от другого устройства аккаунта.
-     * Работает ТОЛЬКО если на этом устройстве включён тумблер «Синхронизировать черновики» (`DraftSyncSettingsStore`),
+     * Работает ТОЛЬКО если для устройства разрешена синхронизация черновиков (`policy.canSyncDrafts`, по умолчанию OFF),
      * с проверкой LWW (`updatedAtMs`) и без повторной рассылки.
      */
     fun applyRemoteDraft(
@@ -107,9 +107,9 @@ class ChatDraftsRepository private constructor() {
         replyToSubIndex: Int?,
         replySnippet: String?,
         updatedAtMs: Long,
-        bypassSettingCheckForTest: Boolean = false
+        allowedByDevicePolicy: Boolean = false
     ): Boolean {
-        if (!bypassSettingCheckForTest && !DraftSyncSettingsStore.isEnabled()) return false
+        if (!allowedByDevicePolicy) return false
         val cleanChatId = chatId.trim()
         if (cleanChatId.isEmpty() || cleanChatId == "0" || cleanChatId.startsWith("otp_")) return false
         val existing = _drafts.value[cleanChatId]

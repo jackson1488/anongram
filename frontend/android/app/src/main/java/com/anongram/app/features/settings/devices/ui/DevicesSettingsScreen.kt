@@ -284,6 +284,10 @@ fun DevicesSettingsScreen(
         devices = devices.map {
             if (it.deviceIdHex.equals(target.deviceIdHex, ignoreCase = true)) updated else it
         }
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.updateCachedSiblingDraftSync(
+            deviceIdHex = target.deviceIdHex,
+            allowed = newPolicy.canSyncDrafts
+        )
 
         scope.launch {
             DeviceLinkCoordinator.updateDeviceRemotePolicy(

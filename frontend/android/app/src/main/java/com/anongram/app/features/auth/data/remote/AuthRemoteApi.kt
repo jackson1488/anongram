@@ -462,6 +462,7 @@ object AuthRemoteApi {
                 put("canEditPrivacy", policy.canEditPrivacy)
                 put("canEditProfile", policy.canEditProfile)
                 put("canEditAvatars", policy.canEditAvatars)
+                put("canSyncDrafts", policy.canSyncDrafts)
                 put("sessionExpiresAtSec", policy.sessionExpiresAtSec)
                 put("policyJson", policy.toJsonString())
             }

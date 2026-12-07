@@ -265,6 +265,16 @@ fun DeviceRemoteControlScreen(
                 switchColors = switchColors,
                 onCheckedChange = { onPolicyChange(policy.copy(canForwardMessages = it)) }
             )
+            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
+            PolicySwitchRow(
+                icon = Icons.Outlined.Edit,
+                title = strings.permCanSyncDraftsTitle,
+                subtitle = strings.permCanSyncDraftsDesc,
+                checked = policy.canSyncDrafts,
+                enabled = canEdit,
+                switchColors = switchColors,
+                onCheckedChange = { onPolicyChange(policy.copy(canSyncDrafts = it)) }
+            )
         }
 
         Spacer(modifier = Modifier.height(14.dp))
