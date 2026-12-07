@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -78,10 +80,12 @@ private const val GLOBAL_PREVIEW_CHAT_ID = "__common__"
 @Composable
 fun ChatWallpapersSettingsScreen(
     onBack: () -> Unit,
+    onInnerScreenActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = LocalInputStrings.current
+    val shaderStrings = com.anongram.app.features.wallpapers.shaders.ShaderWallpaperI18n.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -91,6 +95,14 @@ fun ChatWallpapersSettingsScreen(
 
     var showGallerySheet by remember { mutableStateOf(false) }
     var editingPhotoPath by remember { mutableStateOf<String?>(null) }
+    var showShadersSubScreen by remember { mutableStateOf(false) }
+
+    androidx.compose.runtime.LaunchedEffect(showShadersSubScreen) {
+        onInnerScreenActiveChange(showShadersSubScreen)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onInnerScreenActiveChange(false) }
+    }
 
     val photoViewModel = remember(repository, storage) {
         PhotoPickerViewModel(chatId = GLOBAL_PREVIEW_CHAT_ID, repository = repository, storage = storage)
@@ -118,14 +130,45 @@ fun ChatWallpapersSettingsScreen(
     val activeBadgeText = when (val src = resolved.source) {
         is WallpaperSource.Theme -> ThemePreset.find(src.themeId).title
         is WallpaperSource.Photo -> strings.chatWallpapersStatusPhoto
+        is WallpaperSource.Shader -> shaderStrings.styleName(src.config.style)
         is WallpaperSource.None -> strings.chatWallpapersNoneBtn
     }
 
     val permissionCoordinator =
         com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
 
-    Box(modifier = modifier.fillMaxSize()) {
-        SettingsGlassScaffold(
+    val subRoute = if (showShadersSubScreen) "shaders" else "root"
+    com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost(
+        targetState = subRoute,
+        depthOf = { if (it == "shaders") 1 else 0 },
+        canGoBack = showShadersSubScreen,
+        previousState = if (showShadersSubScreen) "root" else null,
+        onBack = { showShadersSubScreen = false },
+        modifier = modifier.fillMaxSize()
+    ) { route ->
+        if (route == "shaders") {
+            com.anongram.app.features.wallpapers.shaders.ShaderWallpapersScreen(
+                previewChatId = GLOBAL_PREVIEW_CHAT_ID,
+                isGlobalScope = true,
+                initialConfig = resolved.shaderConfig
+                    ?: com.anongram.app.features.wallpapers.shaders.ShaderWallpaperConfig.Default,
+                initialDim = resolved.dim,
+                initialBlur = resolved.blur,
+                initialMotion = resolved.motion,
+                onApply = { cfg, newDim, newBlur, newMotion ->
+                    updateGlobal(
+                        source = WallpaperSource.Shader(cfg),
+                        dim = newDim,
+                        blur = newBlur,
+                        motion = newMotion
+                    )
+                    showShadersSubScreen = false
+                },
+                onBack = { showShadersSubScreen = false }
+            )
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                SettingsGlassScaffold(
             title = strings.chatWallpapersTitle,
             onBack = onBack,
             backContentDescription = strings.back
@@ -287,6 +330,62 @@ fun ChatWallpapersSettingsScreen(
                         )
                     }
                 }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // 2.5. Подраздел «Шейдерные обои» (процедурные и GPU-обои из ключей чата)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(scheme.card)
+                    .border(
+                        width = if (resolved.shaderConfig != null) 1.5.dp else 0.8.dp,
+                        color = if (resolved.shaderConfig != null) scheme.accent else scheme.cardBorder,
+                        shape = RoundedCornerShape(22.dp)
+                    )
+                    .clickable { showShadersSubScreen = true }
+                    .padding(horizontal = 14.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(scheme.accent.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = scheme.accent,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = shaderStrings.sectionTitle,
+                        color = scheme.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = resolved.shaderConfig?.let { shaderStrings.styleName(it.style) }
+                            ?: shaderStrings.sectionSubtitle,
+                        color = if (resolved.shaderConfig != null) scheme.accent else scheme.textSecondary,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = scheme.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
             }
 
             Spacer(modifier = Modifier.height(18.dp))
@@ -516,6 +615,8 @@ fun ChatWallpapersSettingsScreen(
                     .fillMaxSize()
                     .zIndex(40f)
             )
+        }
+            }
         }
     }
 }

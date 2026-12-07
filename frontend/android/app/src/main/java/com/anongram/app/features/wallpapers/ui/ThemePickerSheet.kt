@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForwardIos
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.RestartAlt
@@ -61,6 +62,7 @@ fun ThemePickerSheet(
     viewModel: ThemePickerViewModel,
     onDismiss: () -> Unit,
     onNavigateToPhotos: () -> Unit,
+    onNavigateToShaders: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -215,7 +217,62 @@ fun ThemePickerSheet(
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Кнопка «Шейдерные обои» (индивидуально для этого чата)
+        val shaderStrings = com.anongram.app.features.wallpapers.shaders.ShaderWallpaperI18n.current
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(scheme.surface)
+                .clickable(onClick = onNavigateToShaders)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(scheme.accentSoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = scheme.accent,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = shaderStrings.sectionTitle,
+                    color = scheme.textPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = (state.selectedSource as? WallpaperSource.Shader)?.let {
+                        shaderStrings.styleName(it.config.style)
+                    } ?: shaderStrings.sectionSubtitle,
+                    color = scheme.textSecondary,
+                    fontSize = 12.sp
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                contentDescription = null,
+                tint = scheme.textSecondary,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Горизонтальная лента карточек тем
         LazyRow(

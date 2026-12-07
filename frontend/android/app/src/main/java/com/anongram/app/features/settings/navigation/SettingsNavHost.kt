@@ -457,7 +457,8 @@ fun SettingsNavHost(
 
             SettingsRoute.ChatWallpapers -> {
                 ChatWallpapersSettingsScreen(
-                    onBack = popBack
+                    onBack = popBack,
+                    onInnerScreenActiveChange = { active -> hasInnerSubScreen = active }
                 )
             }
 

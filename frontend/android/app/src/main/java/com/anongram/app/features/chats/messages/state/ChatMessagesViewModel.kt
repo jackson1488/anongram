@@ -134,6 +134,7 @@ class ChatMessagesViewModel(
                         next
                     }
                     if (isScreenActive && hasNewIncoming && lastIn != null) {
+                        com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
                         val incomingIds = refreshed
                             .filter { it.direction == MessageDirection.INCOMING }
                             .takeLast(150)
@@ -336,9 +337,12 @@ class ChatMessagesViewModel(
     }
 
     fun onInputChange(value: String) {
-        lastLocalEditMs = System.currentTimeMillis()
-        _uiState.update { it.copy(input = value) }
         val now = System.currentTimeMillis()
+        if (value.isNotEmpty() && now - lastLocalEditMs > 420L) {
+            com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitTyping(sessionId)
+        }
+        lastLocalEditMs = now
+        _uiState.update { it.copy(input = value) }
         val peerNorm = sessionId.removePrefix("dm_").trim().lowercase()
         val isContact = com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.value.any {
             it.publicIdHex.equals(peerNorm, ignoreCase = true) ||
@@ -394,6 +398,7 @@ class ChatMessagesViewModel(
             return
         }
         if (text.isEmpty()) return
+        com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(

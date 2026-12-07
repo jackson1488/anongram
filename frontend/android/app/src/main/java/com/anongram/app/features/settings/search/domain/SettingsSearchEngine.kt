@@ -55,7 +55,9 @@ object SettingsSearchEngine {
                 iconBackgroundColor = Color(0xFFFFA726),
                 keywords = listOf(
                     "чат", "чаты", "тема", "темы", "оформление", "шрифт", "размер текста", "ночной режим", "обои", "фон",
-                    "chat", "chats", "theme", "themes", "appearance", "font", "text size", "dark mode", "wallpaper", "colors"
+                    "шейдер", "шейдерные обои", "живые обои",
+                    "chat", "chats", "theme", "themes", "appearance", "font", "text size", "dark mode", "wallpaper", "colors",
+                    "shader", "shader wallpapers", "live wallpaper"
                 )
             ),
             SettingsSearchItem(

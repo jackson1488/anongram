@@ -1,5 +1,7 @@
 package com.anongram.app.features.wallpapers.model
 
+import com.anongram.app.features.wallpapers.shaders.ShaderWallpaperConfig
+
 /**
  * Источник обоев для чата в стиле Telegram.
  */
@@ -13,6 +15,11 @@ sealed interface WallpaperSource {
      * Пользовательское фото из приватного хранилища приложения.
      */
     data class Photo(val path: String) : WallpaperSource
+
+    /**
+     * Процедурные / GPU-шейдерные обои (симметричные из ключей чата или от темы).
+     */
+    data class Shader(val config: ShaderWallpaperConfig = ShaderWallpaperConfig.Default) : WallpaperSource
 
     /**
      * Без темы: явно пустой фон (общие обои НЕ применяются).
@@ -32,6 +39,7 @@ data class ResolvedWallpaper(
     val isNone: Boolean get() = source is WallpaperSource.None
     val themeId: String? get() = (source as? WallpaperSource.Theme)?.themeId
     val photoPath: String? get() = (source as? WallpaperSource.Photo)?.path
+    val shaderConfig: ShaderWallpaperConfig? get() = (source as? WallpaperSource.Shader)?.config
 
     companion object {
         /**

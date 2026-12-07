@@ -129,6 +129,19 @@ fun WallpaperBackground(
                     modifier = motionModifier
                 )
             }
+
+            is WallpaperSource.Shader -> {
+                val shaderModifier = if (resolved.blur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    motionModifier.blur(18.dp)
+                } else {
+                    motionModifier
+                }
+                com.anongram.app.features.wallpapers.shaders.ShaderWallpaperCanvas(
+                    chatId = chatId,
+                    config = source.config,
+                    modifier = shaderModifier
+                )
+            }
         }
 
         // Слой затемнения (dim 0..100)
