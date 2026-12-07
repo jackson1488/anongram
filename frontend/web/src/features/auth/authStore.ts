@@ -1,6 +1,19 @@
-import { generate12Words, normalizeSeed, validateMnemonic } from '../../core/crypto/bip39';
-import { deriveIdentity, type UserIdentity } from '../../core/crypto/identity';
+import {
+  generate12Words,
+  normalizeSeed,
+  validateMnemonic,
+  validateMnemonic24,
+} from '../../core/crypto/bip39';
+import {
+  buildSignedPassportBase64,
+  deriveIdentity,
+  deriveLiteRecoveryTokenHex,
+  signHybridAuth,
+  type UserIdentity,
+} from '../../core/crypto/identity';
 import { kvStore } from '../../core/storage/kvStore';
+import { AuthRemoteApi as ApiClient } from './api/AuthRemoteApi';
+import { AuthRemoteApi } from './data/AuthRemoteApi';
 
 const KEY_IDENTITY = 'auth.identity';
 
@@ -9,6 +22,9 @@ export type AuthStatus = 'loading' | 'unauthenticated' | 'authenticated';
 export interface AnonIdentity extends UserIdentity {
   avatarUrl?: string;
   bio?: string;
+  isPinSet?: boolean;
+  isLiteSession?: boolean;
+  pendingServerSync?: boolean;
 }
 
 export interface ProfilePatch {
@@ -61,10 +77,89 @@ class AuthStore {
     this.emit();
   }
 
+  async registerOnServer(params: {
+    identity: UserIdentity;
+    handle: string | null;
+    password: string | null;
+  }): Promise<void> {
+    const { identity, handle, password } = params;
+    const handleNorm = handle ? handle.replace(/^@+/, '').toLowerCase() : '';
+    const nonce = await ApiClient.fetchChallenge(identity.publicId, 'register');
+    const passportBlobBase64 = await buildSignedPassportBase64(
+      identity.seedPhrase,
+      1,
+      identity.displayName,
+      handleNorm || null,
+    );
+    const sig = await signHybridAuth(
+      identity.seedPhrase,
+      'register',
+      identity.publicId,
+      nonce,
+      `${handleNorm}|1`,
+    );
+    const liteAuthTokenHex =
+      password && password.length >= 6
+        ? await deriveLiteRecoveryTokenHex(password, identity.publicId)
+        : null;
+
+    await ApiClient.registerAccount({
+      publicId: identity.publicId,
+      passportBlobBase64,
+      nonce,
+      ed25519Hex: sig.ed25519Hex,
+      mldsaBase64: sig.mldsaBase64,
+      handle: handleNorm || null,
+      displayName: identity.displayName,
+      liteAuthTokenHex,
+      deviceIdHex: identity.masterDeviceIdHex || identity.publicId.slice(0, 32),
+      deviceName: 'AnonGram Web',
+    });
+  }
+
   async restoreFromSeed(rawSeed: string): Promise<AnonIdentity | null> {
     const words = normalizeSeed(rawSeed);
-    if (words.length !== 12 || !(await validateMnemonic(words))) return null;
-    const identity = await deriveIdentity(words.slice(0, 12), 'GhostWalker', '', 0);
+    const valid =
+      words.length === 24
+        ? await validateMnemonic24(words)
+        : words.length === 12 && (await validateMnemonic(words));
+    if (!valid) return null;
+    let identity = await deriveIdentity(words, 'AnonUser', '', 0);
+    try {
+      const lookup = await ApiClient.lookupAccountByLogin(identity.publicId);
+      if (lookup.burned) {
+        throw new Error('account_burned');
+      }
+      if (lookup.exists && lookup.handle) {
+        const cleanHandle = lookup.handle.replace(/^@+/, '');
+        identity = {
+          ...identity,
+          displayName: cleanHandle,
+          username: `@${cleanHandle}`,
+        };
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'account_burned') throw err;
+      // Offline restore is still valid cryptographically
+    }
+    this.confirmIdentity(identity);
+    return identity;
+  }
+
+  async loginLite(identifier: string, password: string): Promise<AnonIdentity> {
+    const resp = await AuthRemoteApi.recoverLite({ identifier, password });
+    const cleanHandle = resp.handle?.replace(/^@+/, '') || '';
+    const identity: AnonIdentity = {
+      publicId: resp.publicId,
+      fingerprint: resp.publicId.toUpperCase().match(/.{1,4}/g)?.join(' ') ?? resp.publicId,
+      ed25519PublicKey: resp.masterVkHex ? `ed25519:${resp.masterVkHex}` : `ed25519:${resp.publicId}`,
+      displayName: resp.displayName || cleanHandle || 'AnonUser',
+      username: cleanHandle ? `@${cleanHandle}` : `@${resp.publicId.slice(0, 8)}`,
+      avatarIndex: 0,
+      seedPhrase: [],
+      createdAt: Date.now(),
+      bio: resp.bio,
+    };
     this.confirmIdentity(identity);
     return identity;
   }

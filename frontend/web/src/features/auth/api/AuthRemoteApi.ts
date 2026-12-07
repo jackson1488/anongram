@@ -1,0 +1,356 @@
+import { kvStore } from '../../../core/storage/kvStore';
+
+export const DEFAULT_API_BASE_URL = 'https://api.anongram.kairat.engineer';
+const KEY_API_BASE_URL = 'server.apiBaseUrl';
+const REQUEST_TIMEOUT_MS = 15_000;
+
+export class HttpApiException extends Error {
+  readonly statusCode: number;
+  readonly body?: unknown;
+
+  constructor(statusCode: number, message: string, body?: unknown) {
+    super(message);
+    this.name = 'HttpApiException';
+    this.statusCode = statusCode;
+    this.body = body;
+  }
+}
+
+export interface AccountLookupResult {
+  exists: boolean;
+  burned?: boolean;
+  publicId?: string | null;
+  handle?: string | null;
+}
+
+export interface HandleCheckResponse {
+  valid: boolean;
+  available: boolean;
+  normalized: string;
+  reason: string;
+}
+
+export function isNetworkFailure(err: unknown): boolean {
+  let cur: unknown = err;
+  const seen = new Set<unknown>();
+  while (cur !== null && cur !== undefined && !seen.has(cur)) {
+    seen.add(cur);
+    if (cur instanceof HttpApiException && cur.statusCode >= 500) {
+      return true;
+    }
+    if (cur instanceof TypeError) {
+      return true;
+    }
+    if (typeof DOMException !== 'undefined' && cur instanceof DOMException && cur.name === 'AbortError') {
+      return true;
+    }
+    if (cur instanceof Error && cur.name === 'AbortError') {
+      return true;
+    }
+    if (typeof cur === 'object' && 'cause' in cur) {
+      cur = (cur as { cause?: unknown }).cause;
+    } else {
+      break;
+    }
+  }
+  return false;
+}
+
+export function getApiBaseUrl(): string {
+  const override = kvStore.getJson<string>(KEY_API_BASE_URL, '').trim();
+  const base = override || DEFAULT_API_BASE_URL;
+  return base.replace(/\/+$/, '');
+}
+
+export function setApiBaseUrl(url: string): void {
+  const cleaned = url.trim().replace(/\/+$/, '');
+  if (!cleaned || cleaned === DEFAULT_API_BASE_URL) {
+    kvStore.remove(KEY_API_BASE_URL);
+  } else {
+    kvStore.setJson(KEY_API_BASE_URL, cleaned);
+  }
+}
+
+function parseErrorMessage(raw: string, parsedBody: unknown, statusCode: number): string {
+  if (parsedBody && typeof parsedBody === 'object') {
+    const record = parsedBody as Record<string, unknown>;
+    const errStr = typeof record.error === 'string' ? record.error.trim() : '';
+    if (errStr) return errStr;
+    const msgStr = typeof record.message === 'string' ? record.message.trim() : '';
+    if (msgStr) return msgStr;
+  }
+  const trimmed = raw.trim();
+  if (trimmed) return trimmed.slice(0, 160);
+  return `HTTP ${statusCode}`;
+}
+
+async function requestJson<T = Record<string, unknown>>(
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  const baseUrl = getApiBaseUrl();
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      signal: init.signal ?? controller.signal,
+      headers: {
+        Accept: 'application/json',
+        ...(init.body ? { 'Content-Type': 'application/json; charset=utf-8' } : {}),
+        ...(init.headers ?? {}),
+      },
+    });
+
+    const raw = await response.text();
+    let parsed: unknown = undefined;
+    if (raw.trim().length > 0) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = undefined;
+      }
+    }
+
+    if (!response.ok) {
+      throw new HttpApiException(
+        response.status,
+        parseErrorMessage(raw, parsed, response.status),
+        parsed ?? raw,
+      );
+    }
+
+    return (parsed !== undefined ? parsed : {}) as T;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function getJson<T = Record<string, unknown>>(path: string): Promise<T> {
+  return requestJson<T>(path, { method: 'GET' });
+}
+
+async function postJson<T = Record<string, unknown>>(
+  path: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  return requestJson<T>(path, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+function cleanOptionalString(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null') return null;
+  return trimmed;
+}
+
+export const AuthRemoteApi = {
+  getApiBaseUrl,
+  setApiBaseUrl,
+
+  async fetchChallenge(publicId: string, action: string): Promise<string> {
+    const path = `/api/v1/auth/challenge?publicId=${encodeURIComponent(publicId)}&action=${encodeURIComponent(action)}`;
+    const json = await getJson<{ nonce?: unknown }>(path);
+    const nonce = typeof json.nonce === 'string' ? json.nonce.trim() : '';
+    if (!nonce) {
+      throw new Error('missing_nonce');
+    }
+    return nonce;
+  },
+
+  async checkHandle(handle: string): Promise<HandleCheckResponse> {
+    const json = await getJson<Partial<HandleCheckResponse>>(
+      `/api/v1/handle/check?handle=${encodeURIComponent(handle)}`,
+    );
+    return {
+      valid: Boolean(json.valid),
+      available: Boolean(json.available),
+      normalized: typeof json.normalized === 'string' ? json.normalized : '',
+      reason: typeof json.reason === 'string' ? json.reason : '',
+    };
+  },
+
+  async searchDirectory(query: string): Promise<Array<Record<string, unknown>>> {
+    const json = await getJson<{ results?: unknown }>(
+      `/api/v1/search?q=${encodeURIComponent(query)}`,
+    );
+    return Array.isArray(json.results)
+      ? (json.results.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object')))
+      : [];
+  },
+
+  async resolveKey(keyOrId: string): Promise<AccountLookupResult> {
+    try {
+      const json = await getJson<{ exists?: unknown; publicId?: unknown }>(
+        `/api/v1/account/resolve-key?key=${encodeURIComponent(keyOrId)}`,
+      );
+      return {
+        exists: typeof json.exists === 'boolean' ? json.exists : true,
+        burned: false,
+        publicId: cleanOptionalString(json.publicId),
+      };
+    } catch (err) {
+      if (err instanceof HttpApiException && err.statusCode === 404) {
+        return { exists: false };
+      }
+      if (err instanceof HttpApiException && err.statusCode === 410) {
+        return { exists: false, burned: true };
+      }
+      throw err;
+    }
+  },
+
+  async lookupAccountByLogin(loginInput: string): Promise<AccountLookupResult> {
+    const clean = loginInput.trim();
+    if (!clean) {
+      return { exists: false };
+    }
+
+    const strippedHex = clean.replace(/^0[xX]/, '');
+    const looksLikeHex = strippedHex.length >= 16 && /^[0-9a-fA-F]+$/.test(strippedHex);
+
+    if (looksLikeHex && !clean.startsWith('@')) {
+      const loweredHex = strippedHex.toLowerCase();
+      let resolved: AccountLookupResult | null = null;
+      let resolveErr: unknown = null;
+
+      try {
+        resolved = await AuthRemoteApi.resolveKey(loweredHex);
+        if (resolved.exists || resolved.burned) {
+          return resolved;
+        }
+      } catch (err) {
+        resolveErr = err;
+      }
+
+      let hits: Array<Record<string, unknown>>;
+      try {
+        hits = await AuthRemoteApi.searchDirectory(loweredHex);
+      } catch {
+        if (resolved !== null) return resolved;
+        throw resolveErr;
+      }
+
+      for (const obj of hits) {
+        const pid = typeof obj.publicId === 'string' ? obj.publicId : '';
+        const mvk = typeof obj.masterEd25519Hex === 'string' ? obj.masterEd25519Hex : '';
+        if (pid.toLowerCase() === loweredHex || mvk.toLowerCase() === loweredHex) {
+          return {
+            exists: true,
+            publicId: pid,
+            handle: cleanOptionalString(obj.handle),
+          };
+        }
+      }
+
+      return { exists: false };
+    }
+
+    // Lookup by @handle
+    const rawHandle = clean.startsWith('@') ? clean.slice(1) : clean;
+    const hits = await AuthRemoteApi.searchDirectory(rawHandle);
+    const targetNorm = rawHandle.toLowerCase();
+
+    for (const obj of hits) {
+      const h = cleanOptionalString(obj.handle) ?? '';
+      const hStripped = h.startsWith('@') ? h.slice(1) : h;
+      if (hStripped.toLowerCase() === targetNorm) {
+        return {
+          exists: true,
+          publicId: cleanOptionalString(obj.publicId),
+          handle: h || null,
+        };
+      }
+    }
+
+    return { exists: false };
+  },
+
+  async registerAccount(params: {
+    publicId: string;
+    passportBlobBase64: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+    handle?: string | null;
+    displayName?: string | null;
+    liteAuthTokenHex?: string | null;
+    deviceIdHex: string;
+    deviceName: string;
+  }): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = {
+      publicId: params.publicId,
+      passportBlobBase64: params.passportBlobBase64,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    };
+    if (params.handle && params.handle.trim()) {
+      body.handle = params.handle;
+    }
+    if (params.displayName && params.displayName.trim()) {
+      body.displayName = params.displayName;
+    }
+    if (params.liteAuthTokenHex && params.liteAuthTokenHex.trim()) {
+      body.liteAuthTokenHex = params.liteAuthTokenHex;
+    }
+    if (params.deviceIdHex.trim()) {
+      body.deviceIdHex = params.deviceIdHex;
+    }
+    if (params.deviceName.trim()) {
+      body.deviceName = params.deviceName;
+    }
+    return postJson('/api/v1/account/register', body);
+  },
+
+  async recoverLite(params: {
+    publicId?: string | null;
+    handle?: string | null;
+    liteAuthTokenHex: string;
+    newDeviceIdHex: string;
+    newDevicePkHex: string;
+    newDeviceName: string;
+  }): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = {
+      liteAuthTokenHex: params.liteAuthTokenHex,
+      newDeviceIdHex: params.newDeviceIdHex,
+      newDevicePkHex: params.newDevicePkHex,
+    };
+    if (params.publicId && params.publicId.trim()) {
+      body.publicId = params.publicId;
+    }
+    if (params.handle && params.handle.trim()) {
+      body.handle = params.handle;
+    }
+    if (params.newDeviceName.trim()) {
+      body.newDeviceName = params.newDeviceName;
+    }
+    return postJson('/api/v1/account/recover-lite', body);
+  },
+
+  async fetchPassport(publicId: string): Promise<Record<string, unknown>> {
+    return getJson(`/api/v1/passport/${encodeURIComponent(publicId)}`);
+  },
+
+  async burnAccount(params: {
+    publicId: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<void> {
+    await postJson('/api/v1/account/burn', {
+      publicId: params.publicId,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    });
+  },
+};

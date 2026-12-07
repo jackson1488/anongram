@@ -1,34 +1,93 @@
-import { findSuggestions, isValidWord, normalizeSeed, validateMnemonic } from '../../../../core/crypto/bip39';
+import {
+  findSuggestions,
+  isValidWord,
+  normalizeSeed,
+  validateMnemonic24,
+} from '../../../../core/crypto/bip39';
 import { el } from '../../../../core/ui/dom';
-import { icons } from '../../../../core/ui/icons';
+import { icons, tgIcons } from '../../../../core/ui/icons';
 import { showToast } from '../../../../core/ui/toast';
 import { authStore } from '../../authStore';
 import { authT } from '../../i18n';
 
-/** Restore screen: 12 inputs are created once; updates are in-place so focus is never lost. */
-export function createRestoreAccountScreen(onBack: () => void): HTMLElement {
-  const t = authT();
-  const words = Array.from({ length: 12 }, () => '');
-  let active = 0;
+const WORD_COUNT = 24;
 
-  const error = el('div', { class: 'ag-auth-error' });
+export interface RestoreAccountScreenOptions {
+  onBack: () => void;
+  onRestore?: (words: string[]) => Promise<void>;
+}
+
+/** Restore screen: 24 inputs are created once; updates are in-place so focus is never lost. */
+export function createRestoreAccountScreen(
+  arg: (() => void) | RestoreAccountScreenOptions,
+): HTMLElement {
+  const opts: RestoreAccountScreenOptions =
+    typeof arg === 'function' ? { onBack: arg } : arg;
+  const t = authT();
+  const words = Array.from({ length: WORD_COUNT }, () => '');
+  let active = 0;
+  let submitting = false;
+  let validationSeq = 0;
+
+  const errorEl = el('div', { class: 'ag-auth-error' });
   const sugRow = el('div', { class: 'ag-suggestions-row' });
   const inputs: HTMLInputElement[] = [];
   const slots: HTMLElement[] = [];
 
+  const updateSlotState = (idx: number) => {
+    const val = words[idx];
+    const slot = slots[idx];
+    slot.classList.toggle('is-valid', Boolean(val) && isValidWord(val));
+    slot.classList.toggle('is-invalid', Boolean(val) && !isValidWord(val) && idx !== active);
+  };
+
+  const runLiveChecksumCheck = async () => {
+    const seq = ++validationSeq;
+    const allFilled = words.every((w) => w.trim().length > 0);
+    if (!allFilled) {
+      errorEl.textContent = '';
+      return;
+    }
+    const bad = words.findIndex((w) => !isValidWord(w));
+    if (bad >= 0) {
+      errorEl.textContent = t.restoreInvalidWord(bad + 1);
+      return;
+    }
+    const ok = await validateMnemonic24(words);
+    if (seq !== validationSeq) return;
+    errorEl.textContent = ok ? '' : t.loginSeedInvalidError;
+  };
+
   const setActive = (idx: number) => {
+    const prev = active;
     active = idx;
     slots.forEach((s, i) => s.classList.toggle('is-active', i === idx));
+    updateSlotState(prev);
+    updateSlotState(idx);
     renderSuggestions();
   };
 
-  const applyAll = (list: string[]) => {
-    list.slice(0, 12).forEach((w, i) => {
-      words[i] = w;
-      inputs[i].value = w;
+  const applyAll = (list: string[], startIdx = 0) => {
+    if (startIdx === 0 && list.every((w) => w === '')) {
+      for (let i = 0; i < WORD_COUNT; i++) {
+        words[i] = '';
+        inputs[i].value = '';
+        slots[i].classList.remove('is-valid', 'is-invalid');
+      }
+      errorEl.textContent = '';
+      renderSuggestions();
+      return;
+    }
+    const offset = list.length >= WORD_COUNT ? 0 : startIdx;
+    list.slice(0, WORD_COUNT - offset).forEach((w, i) => {
+      const target = offset + i;
+      words[target] = w;
+      inputs[target].value = w;
+      updateSlotState(target);
     });
-    error.textContent = '';
+    errorEl.textContent = '';
     renderSuggestions();
+    void runLiveChecksumCheck();
   };
 
   function renderSuggestions(): void {
@@ -38,14 +97,16 @@ export function createRestoreAccountScreen(onBack: () => void): HTMLElement {
           'button',
           {
             class: 'ag-chip',
-            // keep focus on the input while tapping a chip
+            type: 'button',
             onMouseDown: (e: Event) => e.preventDefault(),
             onClick: () => {
               words[active] = sug;
               inputs[active].value = sug;
-              const next = Math.min(active + 1, 11);
+              updateSlotState(active);
+              const next = Math.min(active + 1, WORD_COUNT - 1);
               inputs[next].focus();
               setActive(next);
+              void runLiveChecksumCheck();
             },
           },
           sug,
@@ -54,7 +115,7 @@ export function createRestoreAccountScreen(onBack: () => void): HTMLElement {
     );
   }
 
-  for (let idx = 0; idx < 12; idx++) {
+  for (let idx = 0; idx < WORD_COUNT; idx++) {
     const inp = el('input', {
       type: 'text',
       placeholder: t.wordPlaceholder,
@@ -62,45 +123,136 @@ export function createRestoreAccountScreen(onBack: () => void): HTMLElement {
       autocapitalize: 'none',
       spellcheck: 'false',
       onFocus: () => setActive(idx),
+      onBlur: () => updateSlotState(idx),
+      onPaste: (e: Event) => {
+        const ce = e as ClipboardEvent;
+        const text = ce.clipboardData?.getData('text') ?? '';
+        const split = normalizeSeed(text);
+        if (split.length > 1) {
+          ce.preventDefault();
+          applyAll(split, idx);
+          const nextFocus = Math.min(
+            (split.length >= WORD_COUNT ? 0 : idx) + split.length,
+            WORD_COUNT - 1,
+          );
+          inputs[nextFocus].focus();
+        }
+      },
       onKeydown: (e: Event) => {
         const k = e as KeyboardEvent;
-        if ((k.key === ' ' || k.key === 'Enter') && idx < 11) {
+        if ((k.key === ' ' || k.key === 'Enter') && idx < WORD_COUNT - 1) {
           k.preventDefault();
           inputs[idx + 1].focus();
+        } else if (k.key === 'Backspace' && !inputs[idx].value && idx > 0) {
+          k.preventDefault();
+          inputs[idx - 1].focus();
         }
       },
       onInput: (e: Event) => {
         const val = (e.target as HTMLInputElement).value;
         const split = normalizeSeed(val);
         if (split.length > 1) {
-          applyAll(split);
-          inputs[Math.min(split.length, 11)].focus();
+          applyAll(split, idx);
+          const nextFocus = Math.min(
+            (split.length >= WORD_COUNT ? 0 : idx) + split.length,
+            WORD_COUNT - 1,
+          );
+          inputs[nextFocus].focus();
           return;
         }
         words[idx] = val.trim().toLowerCase();
-        error.textContent = '';
+        updateSlotState(idx);
+        errorEl.textContent = '';
         renderSuggestions();
+        void runLiveChecksumCheck();
       },
     }) as HTMLInputElement;
     inputs.push(inp);
-    slots.push(el('div', { class: `ag-restore-slot ${idx === 0 ? 'is-active' : ''}` }, el('span', null, `${idx + 1}.`), inp));
+    slots.push(
+      el(
+        'div',
+        { class: `ag-restore-slot ${idx === 0 ? 'is-active' : ''}` },
+        el('span', null, `${t.loginSeedSlotPrefix}${idx + 1}`),
+        inp,
+      ),
+    );
   }
 
+  const fileInput = el('input', {
+    type: 'file',
+    accept: '.txt,text/plain',
+    style: 'display:none;',
+    onChange: async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!file) return;
+      try {
+        const content = await file.text();
+        const parsed = normalizeSeed(content);
+        if (parsed.length < WORD_COUNT) {
+          showToast(t.loginSeedInvalidError);
+          return;
+        }
+        applyAll(parsed.slice(0, WORD_COUNT), 0);
+      } catch {
+        showToast(t.loginSeedInvalidError);
+      }
+    },
+  }) as HTMLInputElement;
+
+  const submitBtn = el(
+    'button',
+    {
+      class: 'ag-cta-gradient',
+      type: 'button',
+      onClick: () => void submit(),
+    },
+    t.loginSeedEnterButton,
+  ) as HTMLButtonElement;
+
   const submit = async () => {
+    if (submitting) return;
     if (words.some((w) => !w.trim())) {
-      error.textContent = t.restoreFillAll;
+      errorEl.textContent = t.loginSeedInvalidError;
       return;
     }
     const bad = words.findIndex((w) => !isValidWord(w));
     if (bad >= 0) {
-      error.textContent = t.restoreInvalidWord(bad + 1);
+      errorEl.textContent = t.restoreInvalidWord(bad + 1);
       return;
     }
-    if (!(await validateMnemonic(words))) {
-      error.textContent = t.restoreBadChecksum;
+    if (!(await validateMnemonic24(words))) {
+      errorEl.textContent = t.loginSeedInvalidError;
       return;
     }
-    await authStore.restoreFromSeed(words.join(' '));
+
+    submitting = true;
+    submitBtn.disabled = true;
+    submitBtn.textContent = `${t.loginSeedEnterButton}…`;
+    errorEl.textContent = '';
+
+    try {
+      if (opts.onRestore) {
+        await opts.onRestore([...words]);
+      } else {
+        const identity = await authStore.restoreFromSeed(words.join(' '));
+        if (!identity) {
+          errorEl.textContent = t.loginSeedInvalidError;
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      errorEl.textContent =
+        msg === 'account_burned'
+          ? t.loginLookupBurned
+          : msg === 'offline'
+            ? t.qrLoginErrorOffline
+            : msg || t.loginSeedInvalidError;
+    } finally {
+      submitting = false;
+      submitBtn.disabled = false;
+      submitBtn.textContent = t.loginSeedEnterButton;
+    }
   };
 
   return el(
@@ -108,56 +260,73 @@ export function createRestoreAccountScreen(onBack: () => void): HTMLElement {
     { class: 'ag-auth-container' },
     el(
       'div',
-      { style: 'display:flex;flex-direction:column;gap:12px;' },
+      { class: 'ag-auth-body' },
       el(
         'div',
         { class: 'ag-auth-toolbar' },
-        el('button', { class: 'ag-icon-btn', onClick: onBack }, icons.back(22)),
-        el('h2', null, t.restoreTitle),
-      ),
-      el('p', { class: 'ag-auth-desc' }, t.restoreDesc),
-      el('div', { class: 'ag-restore-grid' }, ...slots),
-      sugRow,
-      error,
-    ),
-    el(
-      'div',
-      { class: 'ag-auth-bottom' },
-      el(
-        'div',
-        { style: 'display:flex;gap:10px;' },
         el(
           'button',
           {
-            class: 'ag-cta-outline',
-            style: 'flex:1;',
+            class: 'ag-icon-btn',
+            type: 'button',
+            'aria-label': t.backContentDescription,
+            onClick: opts.onBack,
+          },
+          icons.back(22),
+        ),
+        el('h2', null, t.loginSeedTitle),
+      ),
+      el('p', { class: 'ag-auth-desc' }, t.loginSeedHonestDesc),
+      el(
+        'div',
+        { class: 'ag-restore-actions' },
+        el(
+          'button',
+          {
+            class: 'ag-restore-action-btn',
+            type: 'button',
             onClick: async () => {
               try {
                 const pasted = normalizeSeed(await navigator.clipboard.readText());
-                if (pasted.length >= 12) {
-                  applyAll(pasted);
-                  showToast(t.pasted);
+                if (pasted.length >= WORD_COUNT) {
+                  applyAll(pasted.slice(0, WORD_COUNT), 0);
                 } else {
-                  showToast(t.pasteShort);
+                  showToast(t.loginSeedInvalidError);
                 }
               } catch {
                 showToast(t.pasteFail);
               }
             },
           },
-          t.paste,
+          icons.copy(15),
+          el('span', null, t.loginSeedPasteFromClipboard),
         ),
         el(
           'button',
           {
-            class: 'ag-cta-outline',
-            style: 'width:54px;',
-            onClick: () => applyAll(Array.from({ length: 12 }, () => '')),
+            class: 'ag-restore-action-btn',
+            type: 'button',
+            onClick: () => fileInput.click(),
           },
-          icons.trash(18),
+          tgIcons.upload(15),
+          el('span', null, t.loginSeedImportFile),
         ),
+        el(
+          'button',
+          {
+            class: 'ag-restore-action-btn ag-restore-action-btn--danger',
+            type: 'button',
+            'aria-label': t.cancel,
+            onClick: () => applyAll(Array.from({ length: WORD_COUNT }, () => ''), 0),
+          },
+          icons.trash(15),
+        ),
+        fileInput,
       ),
-      el('button', { class: 'ag-cta-gradient', onClick: submit }, t.restoreCta2),
+      el('div', { class: 'ag-restore-grid' }, ...slots),
+      sugRow,
+      errorEl,
     ),
+    el('div', { class: 'ag-auth-bottom' }, submitBtn),
   );
 }

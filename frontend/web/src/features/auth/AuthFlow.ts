@@ -1,21 +1,21 @@
-import type { UserIdentity } from '../../core/crypto/identity';
 import { clear, el } from '../../core/ui/dom';
+import { settingsStore } from '../settings/settingsStore';
 import './auth.css';
+import { authStore } from './authStore';
+import { createLoginScreen } from './ui/login/LoginScreen';
 import { createRestoreAccountScreen } from './ui/login/RestoreAccountScreen';
-import { createBackupSeedScreen } from './ui/registration/BackupSeedScreen';
-import { createCreateIdentityScreen } from './ui/registration/CreateIdentityScreen';
+import { createRegistrationFlow } from './ui/registration/RegistrationFlow';
 import { createWelcomeScreen, renderAuthShield } from './ui/welcome/WelcomeScreen';
 
 export { renderAuthShield };
 
-type AuthStep = 'welcome' | 'create' | 'backup' | 'restore';
+type AuthStep = 'welcome' | 'login' | 'create' | 'restore';
 type Cleanable = HTMLElement & { __cleanup?: () => void };
 
-/** Mirrors Android AuthNavGraph: welcome -> create -> backup, welcome -> restore. */
+/** Mirrors Android AuthNavGraph: welcome -> 6-step registration, welcome -> login -> 24-word seed recovery. */
 export function createAuthFlow(): HTMLElement {
   const root = el('div', { class: 'ag-auth-screen' }) as Cleanable;
   let childCleanup: (() => void) | null = null;
-  let draft: UserIdentity | null = null;
 
   const go = (step: AuthStep) => {
     childCleanup?.();
@@ -23,24 +23,37 @@ export function createAuthFlow(): HTMLElement {
     clear(root);
     let screen: Cleanable;
     switch (step) {
-      case 'create':
-        screen = createCreateIdentityScreen({
+      case 'login':
+        screen = createLoginScreen({
           onBack: () => go('welcome'),
-          onDone: (identity) => {
-            draft = identity;
-            go('backup');
+          onOpenSeedRecovery: () => go('restore'),
+        });
+        break;
+      case 'create':
+        screen = createRegistrationFlow({
+          onBackToWelcome: () => go('welcome'),
+          onGoToLogin: () => go('login'),
+          onRegisterNetwork: ({ identity, handle, password }) =>
+            authStore.registerOnServer({ identity, handle, password }),
+          onComplete: ({ identity, pin, pendingServerSync }) => {
+            if (pin) {
+              settingsStore.setPasscode(pin);
+            }
+            authStore.confirmIdentity({
+              ...identity,
+              isPinSet: Boolean(pin),
+              pendingServerSync,
+            });
           },
         });
         break;
-      case 'backup':
-        if (!draft) return go('create');
-        screen = createBackupSeedScreen(draft, () => go('create'));
-        break;
       case 'restore':
-        screen = createRestoreAccountScreen(() => go('welcome'));
+        screen = createRestoreAccountScreen({
+          onBack: () => go('login'),
+        });
         break;
       default:
-        screen = createWelcomeScreen(() => go('create'), () => go('restore'));
+        screen = createWelcomeScreen(() => go('create'), () => go('login'));
     }
     childCleanup = screen.__cleanup ?? null;
     root.appendChild(screen);
