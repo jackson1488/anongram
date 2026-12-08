@@ -2804,6 +2804,12 @@ object MultiDeviceChatSyncManager {
             return
         }
         if (msgType == "device_permissions_updated" || msgType == "auth_ack") {
+            if (msgType == "auth_ack") {
+                syncScope.launch {
+                    publishHybridPrekeyIfNeeded(context)
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(context)
+                }
+            }
             val policyObj = envelope.optJSONObject("policy")
             if (policyObj != null) {
                 val targetId = envelope.optString("deviceId", "").trim().lowercase()
@@ -4388,6 +4394,9 @@ object MultiDeviceChatSyncManager {
 
     private val hybridPrekeyCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
 
+    @Volatile
+    private var publishedHybridPkForId: String? = null
+
     suspend fun publishHybridPrekeyIfNeeded(context: Context) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return
         val vault = KeystoreVault(context)
@@ -4397,6 +4406,8 @@ object MultiDeviceChatSyncManager {
         val pair = vault.getOrCreateHybridKemKeypair() ?: return
         val pk = pair.first
         if (pk.size != 1600) return
+        val pkTag = "${creds.publicId}:${pk.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }}"
+        if (publishedHybridPkForId == pkTag) return
 
         val x25519Hex = pk.copyOfRange(0, 32).joinToString("") { "%02x".format(it) }
         val mlkemB64 = Base64.getEncoder().encodeToString(pk.copyOfRange(32, 1600))
@@ -4428,8 +4439,11 @@ object MultiDeviceChatSyncManager {
                 setRequestProperty("Content-Type", "application/json")
             }
             conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
-            conn.responseCode
+            val code = conn.responseCode
             conn.disconnect()
+            if (code in 200..299) {
+                publishedHybridPkForId = pkTag
+            }
         }
     }
 
@@ -4448,6 +4462,7 @@ object MultiDeviceChatSyncManager {
             conn.disconnect()
             if (code !in 200..299 || raw.isBlank()) return@runCatching null
             val obj = JSONObject(raw)
+            if (obj.optString("source") == "passport") return@runCatching null
             val xHex = obj.optString("x25519Hex")
             val mlB64 = obj.optString("mlkemBase64")
             if (xHex.length != 64 || mlB64.isBlank()) return@runCatching null
