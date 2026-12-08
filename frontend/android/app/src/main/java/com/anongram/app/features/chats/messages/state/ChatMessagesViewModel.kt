@@ -416,6 +416,26 @@ class ChatMessagesViewModel(
             return
         }
         if (text.isEmpty()) return
+        val groupMeta = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
+        if (groupMeta != null) {
+            val appCtx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+            val myId = appCtx?.let { com.anongram.app.features.auth.data.crypto.KeystoreVault(it).loadIdentity()?.publicId }.orEmpty()
+            val myRole = groupMeta.members.firstOrNull { it.id == myId }?.role
+            val isPrivileged = myRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
+                myRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
+            if (!isPrivileged && !groupMeta.permissions.sendText) {
+                appCtx?.let { android.widget.Toast.makeText(it, "Отправка сообщений ограничена", android.widget.Toast.LENGTH_SHORT).show() }
+                return
+            }
+            if (!isPrivileged && groupMeta.slowModeSeconds > 0) {
+                val lastOut = state.messages.lastOrNull { it.direction == MessageDirection.OUTGOING }?.epochMs ?: 0L
+                val waitSec = ((groupMeta.slowModeSeconds * 1000L - (System.currentTimeMillis() - lastOut)) / 1000L).toInt()
+                if (waitSec > 0) {
+                    appCtx?.let { android.widget.Toast.makeText(it, "Медленный режим: подождите $waitSec сек", android.widget.Toast.LENGTH_SHORT).show() }
+                    return
+                }
+            }
+        }
         com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L
@@ -440,6 +460,17 @@ class ChatMessagesViewModel(
             repository.addMessage(sessionId, message)
             _uiState.update { s ->
                 s.copy(messages = s.messages + message, input = "", replyTo = null, replyToSubIndex = null)
+            }
+            if (groupMeta != null) {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                    val msgJson = org.json.JSONObject().apply {
+                        put("id", message.id)
+                        put("text", message.text)
+                        put("epochMs", message.epochMs)
+                        message.replyToId?.let { put("replyToId", it) }
+                    }
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupMessage(appCtx, sessionId, msgJson)
+                }
             }
             runDeliveryLifecycle(message.id)
         }

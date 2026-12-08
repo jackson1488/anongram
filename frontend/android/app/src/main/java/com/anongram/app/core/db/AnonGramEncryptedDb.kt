@@ -5,6 +5,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import com.anongram.app.core.db.schema.auth.AuthContactsSchema
 import com.anongram.app.core.db.schema.chats.ChatsTableSchema
+import com.anongram.app.core.db.schema.chats.GroupsSchema
 import com.anongram.app.core.db.schema.chats.MessagesTableSchema
 import com.anongram.app.core.db.schema.core.CoreKvSchema
 import com.anongram.app.core.db.schema.media.MediaIndexSchema
@@ -28,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong
 object AnonGramEncryptedDb {
 
     private const val DB_NAME = "anongram.db"
-    private const val DB_VERSION = 3
+    private const val DB_VERSION = 4
 
     @Volatile
     var activeAccountScope: String = "default"
@@ -138,6 +139,7 @@ object AnonGramEncryptedDb {
     private val schemaModules = mutableListOf<DbSchemaModule>(
         CoreKvSchema,
         ChatsTableSchema,
+        GroupsSchema,
         MessagesTableSchema,
         MediaIndexSchema,
         ProfileSchema,

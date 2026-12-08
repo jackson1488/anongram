@@ -116,6 +116,14 @@ data class GroupInviteLinkUi(
     val isRevoked: Boolean = false
 )
 
+data class GroupAppearanceUi(
+    val profileColorIndex: Int = -1,
+    val backgroundEmoji: String = "",
+    val emojiPackName: String = "",
+    val emojiStatus: String = "",
+    val wallpaperId: String = ""
+)
+
 data class GroupDetailsUi(
     val groupId: String,
     val title: String,
@@ -133,7 +141,10 @@ data class GroupDetailsUi(
     val members: List<GroupMemberUi> = emptyList(),
     val inviteLinks: List<GroupInviteLinkUi> = emptyList(),
     val isMuted: Boolean = false,
-    val showAddMembersBanner: Boolean = true
+    val showAddMembersBanner: Boolean = true,
+    val appearance: GroupAppearanceUi = GroupAppearanceUi(),
+    val encryptionMode: String = "PAIRWISE",
+    val epoch: Int = 1
 ) {
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }

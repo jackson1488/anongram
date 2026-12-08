@@ -1,9 +1,9 @@
-//! Hybrid Group Encryption: StrictPairwise (<= 30) + Scalable Sender Keys (30-300+).
+//! Hybrid Group Encryption: StrictPairwise (<= 20) + Scalable Sender Keys (21-300+).
 //!
 //! Provides two distinct modes with adaptive transition and key erasure:
-//! - `StrictPairwise`: Individual Double Ratchet per participant (max 30 members).
-//! - `SenderKeys`: Signal v2 Group Protocol with single encryption for 300+ members.
-//! - `Adaptive`: Automatic threshold transition with key wiping and system chat alerts.
+//! - `StrictPairwise`: Individual Double Ratchet per participant (max 20 members).
+//! - `SenderKeys`: Signal v2 Group Protocol with single encryption for 21+ members.
+//! - `Adaptive`: Automatic threshold transition at 21 members with key wiping and system chat alerts.
 
 use std::collections::HashMap;
 
@@ -16,15 +16,15 @@ use crate::aead::{self, KEY_LEN};
 use crate::error::CryptoError;
 use crate::ratchet::{DoubleRatchet, RatchetMessage};
 
-pub const MAX_PAIRWISE_PARTICIPANTS: usize = 30;
+pub const MAX_PAIRWISE_PARTICIPANTS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupMode {
-    /// Up to 30 members: individual Double Ratchet per peer.
+    /// Up to 20 members: individual Double Ratchet per peer.
     StrictPairwise,
-    /// 30 to 300+ members: 1 encryption on sender key per message.
+    /// 21 to 300+ members: 1 encryption on sender key per message.
     SenderKeys,
-    /// Automatic transition at 31 members.
+    /// Automatic transition at 21 members.
     Adaptive,
 }
 
@@ -126,7 +126,7 @@ impl GroupEncryptionSession {
     pub fn add_participant(&mut self, peer_id: [u8; 32], public_key: [u8; 32]) {
         self.participants.insert(peer_id, public_key);
 
-        // If in Adaptive mode and count exceeds 30, trigger transition to SenderKeys
+        // If in Adaptive mode and count exceeds 20, trigger transition to SenderKeys
         if self.mode == GroupMode::Adaptive && self.participants.len() > MAX_PAIRWISE_PARTICIPANTS {
             self.transition_to_sender_keys();
         }
@@ -141,11 +141,11 @@ impl GroupEncryptionSession {
         // Immediate rotation of local sender key for Forward Secrecy
         self.our_sender_key = SenderKeyChain::new(self.our_sender_key.chain_id + 1);
 
-        // If in Adaptive mode and count drops <= 30, enable potential downgrade
+        // If in Adaptive mode and count drops <= 20, note that SenderKeys remains active without downgrade
         if self.mode == GroupMode::Adaptive && self.participants.len() <= MAX_PAIRWISE_PARTICIPANTS
         {
             self.pending_system_notification = Some(
-                "Участников стало <= 30. Доступен режим максимальной паранойи (StrictPairwise)."
+                "Участников стало <= 20. Режим Sender Keys сохранён для стабильности."
                     .to_string(),
             );
         }
@@ -161,7 +161,7 @@ impl GroupEncryptionSession {
 
         // 3. Set alert
         self.pending_system_notification = Some(
-            "В группе более 30 участников. Режим шифрования автоматически переключен на высокоскоростной Sender Keys. Старые ключи уничтожены."
+            "В группе более 20 участников. Режим шифрования автоматически переключен на высокоскоростной Sender Keys. Старые ключи уничтожены."
                 .to_string(),
         );
     }
@@ -276,31 +276,31 @@ mod tests {
     }
 
     #[test]
-    fn test_adaptive_threshold_transition_at_31() {
+    fn test_adaptive_threshold_transition_at_21() {
         let group_id = [0x88u8; 32];
         let alice_id = [0x01u8; 32];
 
         let mut group = GroupEncryptionSession::new(group_id, alice_id, GroupMode::Adaptive);
 
-        // Add 30 members -> remains pairwise
-        for i in 1..=30 {
+        // Add 20 members -> remains pairwise
+        for i in 1..=20 {
             let mut peer_id = [0u8; 32];
             peer_id[0] = i as u8;
             group.add_participant(peer_id, [0xAA; 32]);
         }
-        assert_eq!(group.participants.len(), 30);
+        assert_eq!(group.participants.len(), 20);
         assert!(group.pending_system_notification.is_none());
 
-        // Add 31st member -> triggers transition & alert!
-        let mut peer_31 = [0u8; 32];
-        peer_31[0] = 31;
-        group.add_participant(peer_31, [0xAA; 32]);
+        // Add 21st member -> triggers transition & alert!
+        let mut peer_21 = [0u8; 32];
+        peer_21[0] = 21;
+        group.add_participant(peer_21, [0xAA; 32]);
 
-        assert_eq!(group.participants.len(), 31);
+        assert_eq!(group.participants.len(), 21);
         assert!(group.pending_system_notification.is_some());
         assert!(group
             .pending_system_notification
             .unwrap()
-            .contains("В группе более 30 участников"));
+            .contains("В группе более 20 участников"));
     }
 }

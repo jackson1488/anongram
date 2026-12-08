@@ -27,7 +27,9 @@ data class GroupChatSession(
 
     override val isOnline: Boolean = false
 
-    override val avatarGlyph: SessionGlyph = SessionGlyph.GROUP
+    override val avatarGlyph: SessionGlyph = SessionGlyph.MONOGRAM
+    override val avatarMonogram: String
+        get() = title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G"
     override val deleteActionLabel: String = "Покинуть чат"
 
     override fun withPinned(pinned: Boolean): IChatSession = copy(isPinned = pinned)

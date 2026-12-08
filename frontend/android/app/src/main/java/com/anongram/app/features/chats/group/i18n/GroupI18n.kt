@@ -178,6 +178,26 @@ interface GroupStrings {
     val menuDeletePhoto: String
     val photoCounterOf: String
     val addPhotoToGroup: String
+
+    // Оформление группы и передача прав
+    val appearance: String
+    val appearanceResetColor: String
+    val appearanceBgEmoji: String
+    val appearanceEmojiPack: String
+    val appearanceEmojiStatus: String
+    val appearanceColorFooter: String
+    val appearanceEmojiPackFooter: String
+    val appearanceStatusFooter: String
+    val appearanceWallpaperTitle: String
+    val appearanceWallpaperFooter: String
+    val appearanceNoWallpaper: String
+    val appearanceApplyChanges: String
+    val appearanceNone: String
+    val transferOwnership: String
+    val transferOwnershipConfirmTitle: String
+    val transferOwnershipConfirmMsg: String
+    val slowModeWaitToast: String
+    val permissionDeniedToast: String
 }
 
 object GroupI18n {

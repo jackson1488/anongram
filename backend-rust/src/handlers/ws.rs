@@ -375,6 +375,14 @@ async fn handle_socket(
                 handle_multi_envelope(&state, sess, &val, &tx);
             }
 
+            "group_envelope" => {
+                let Some(ref sess) = authed else {
+                    let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
+                    continue;
+                };
+                handle_group_envelope(&state, sess, &val, &tx);
+            }
+
             "ack_up_to" => {
                 let Some(ref sess) = authed else {
                     continue;
@@ -998,13 +1006,13 @@ pub(crate) fn fetch_offline_envelopes_paged(
     let query_limit = safe_limit + 1;
     let rows = state.db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_id
+            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_id, group_id
              FROM offline_envelopes
              WHERE recipient_id = ?1 AND target_device_id = ?2 AND id > ?3
              ORDER BY id ASC
              LIMIT ?4",
         )?;
-        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, String, String, String, i64, i64, String)> {
+        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, String, String, String, i64, i64, String, String)> {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -1015,6 +1023,7 @@ pub(crate) fn fetch_offline_envelopes_paged(
                 r.get(6)?,
                 r.get(7)?,
                 r.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(9)?.unwrap_or_default(),
             ))
         };
         let items: Vec<_> = stmt
@@ -1030,7 +1039,7 @@ pub(crate) fn fetch_offline_envelopes_paged(
             has_more = true;
             items.truncate(safe_limit as usize);
         }
-        for (id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, _expires_at, client_msg_id) in items {
+        for (id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, _expires_at, client_msg_id, group_id) in items {
             let mut obj = json!({
                 "type": "envelope",
                 "serverSeq": id,
@@ -1046,6 +1055,11 @@ pub(crate) fn fetch_offline_envelopes_paged(
             if !client_msg_id.is_empty() {
                 if let Some(m) = obj.as_object_mut() {
                     m.insert("clientMsgId".to_string(), json!(client_msg_id));
+                }
+            }
+            if !group_id.is_empty() {
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert("groupId".to_string(), json!(group_id));
                 }
             }
             out.push(obj);
@@ -1339,6 +1353,214 @@ pub(crate) fn deliver_multi_envelope(
             delivered_count += 1;
         } else {
             queued_count += 1;
+        }
+    }
+
+    Ok((delivered_count, queued_count))
+}
+
+fn handle_group_envelope(
+    state: &AppState,
+    sess: &AuthSession,
+    val: &Value,
+    tx: &mpsc::UnboundedSender<String>,
+) {
+    let client_msg_id = val
+        .get("clientMsgId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    match deliver_group_envelope(state, &sess.public_id, &sess.device_id, val) {
+        Ok((delivered_count, queued_count)) => {
+            let mut ack = json!({
+                "type": "ack",
+                "delivered": delivered_count > 0,
+                "deliveredCount": delivered_count,
+                "queuedCount": queued_count
+            });
+            if !client_msg_id.is_empty() {
+                if let Some(m) = ack.as_object_mut() {
+                    m.insert("clientMsgId".to_string(), json!(client_msg_id));
+                }
+            }
+            let _ = tx.send(ack.to_string());
+        }
+        Err(err) => {
+            let mut err_obj = json!({ "error": err });
+            if !client_msg_id.is_empty() {
+                if let Some(m) = err_obj.as_object_mut() {
+                    m.insert("clientMsgId".to_string(), json!(client_msg_id));
+                }
+            }
+            let _ = tx.send(err_obj.to_string());
+        }
+    }
+}
+
+fn deliver_group_envelope(
+    state: &AppState,
+    sender_id: &str,
+    sender_device_id: &str,
+    val: &Value,
+) -> Result<(usize, usize), &'static str> {
+    let group_id = val
+        .get("groupId")
+        .and_then(Value::as_str)
+        .map(normalize_hex_id)
+        .unwrap_or_default();
+    let shield_level = val
+        .get("shieldLevel")
+        .and_then(Value::as_str)
+        .unwrap_or("pq_v2_pairwise");
+    let ciphertext_b64 = val
+        .get("ciphertextB64")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let default_wrapped = val
+        .get("wrappedCekB64")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let client_msg_id = val
+        .get("clientMsgId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+
+    if group_id.is_empty() || ciphertext_b64.is_empty() {
+        return Err("invalid_group_envelope");
+    }
+
+    let mut per_recipient_wraps = std::collections::HashMap::<String, String>::new();
+    if let Some(arr) = val.get("wraps").and_then(Value::as_array) {
+        for item in arr {
+            let rid = item
+                .get("recipientId")
+                .and_then(Value::as_str)
+                .map(normalize_hex_id)
+                .unwrap_or_default();
+            let wcek = item
+                .get("wrappedCekB64")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            if !rid.is_empty() && !wcek.is_empty() {
+                per_recipient_wraps.insert(rid, wcek);
+            }
+        }
+    }
+
+    let member_devices: Vec<(String, String)> = state
+        .db
+        .with_conn(|conn| {
+            let is_member: Option<String> = conn
+                .query_row(
+                    "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                    params![group_id, sender_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if is_member.is_none() {
+                return Err(AppError::Forbidden("not_group_member".to_string()));
+            }
+            let mut stmt = conn.prepare(
+                "SELECT gm.public_id, d.device_id
+                 FROM group_members gm
+                 JOIN devices d ON d.public_id = gm.public_id
+                 WHERE gm.group_id = ?1 AND d.revoked = 0",
+            )?;
+            let rows = stmt
+                .query_map(params![group_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .map_err(|_| "not_group_member")?;
+
+    let now = now_unix();
+    let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
+    let chat_tag = format!("group:{group_id}");
+    let mut delivered_count = 0usize;
+    let mut queued_count = 0usize;
+
+    for (recipient_id, target_device_id) in member_devices {
+        if recipient_id == sender_id && target_device_id == sender_device_id {
+            continue;
+        }
+        let wrapped_cek = per_recipient_wraps
+            .get(&recipient_id)
+            .map(|s| s.as_str())
+            .unwrap_or(default_wrapped);
+        if wrapped_cek.is_empty() && shield_level == "pq_v2_pairwise" {
+            continue;
+        }
+
+        let seq_res = state.db.with_conn(|conn| {
+            if !client_msg_id.is_empty() {
+                let existing: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM offline_envelopes
+                         WHERE sender_id = ?1 AND recipient_id = ?2 AND target_device_id = ?3 AND client_msg_id = ?4
+                         LIMIT 1",
+                        params![sender_id, recipient_id, target_device_id, client_msg_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if let Some(existing_id) = existing {
+                    return Ok(existing_id);
+                }
+            }
+            conn.execute(
+                "INSERT INTO offline_envelopes(
+                    recipient_id, target_device_id, sender_id, sender_device_id,
+                    shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at,
+                    client_msg_tag, chat_tag, client_msg_id, group_id
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?12)",
+                params![
+                    recipient_id,
+                    target_device_id,
+                    sender_id,
+                    sender_device_id,
+                    shield_level,
+                    wrapped_cek,
+                    ciphertext_b64,
+                    now,
+                    expires_at,
+                    chat_tag,
+                    client_msg_id,
+                    group_id
+                ],
+            )?;
+            Ok(conn.last_insert_rowid())
+        });
+
+        let Ok(seq) = seq_res else {
+            continue;
+        };
+        queued_count += 1;
+
+        let mut outbound = json!({
+            "type": "envelope",
+            "serverSeq": seq,
+            "recipientId": recipient_id,
+            "targetDeviceId": target_device_id,
+            "senderId": sender_id,
+            "senderDeviceId": sender_device_id,
+            "shieldLevel": shield_level,
+            "wrappedCekB64": wrapped_cek,
+            "ciphertextB64": ciphertext_b64,
+            "groupId": group_id,
+            "timestamp": now
+        });
+        if !client_msg_id.is_empty() {
+            if let Some(m) = outbound.as_object_mut() {
+                m.insert("clientMsgId".to_string(), json!(client_msg_id));
+            }
+        }
+        if state
+            .ws_hub
+            .send_to_device(&recipient_id, &target_device_id, &outbound.to_string())
+        {
+            delivered_count += 1;
         }
     }
 

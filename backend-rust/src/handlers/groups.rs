@@ -1,0 +1,1079 @@
+use axum::{
+    extract::{Path, State},
+    Json,
+};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::crypto_auth::{
+    decode_master_vk, normalize_hex_id, random_hex, resolve_signature_fields,
+    verify_device_ed25519_action, verify_hybrid_auth_signature, SignatureDto,
+};
+use crate::db::{now_unix, Db};
+use crate::error::AppError;
+use crate::state::AppState;
+
+const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupAuthFields {
+    pub public_id: String,
+    #[serde(default)]
+    pub device_id: String,
+    pub nonce: String,
+    #[serde(default)]
+    pub signature: Option<SignatureDto>,
+    #[serde(default)]
+    pub ed25519_hex: Option<String>,
+    #[serde(default)]
+    pub mldsa_base64: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateGroupRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    #[serde(default)]
+    pub group_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub group_type: String,
+    #[serde(default)]
+    pub public_username: String,
+    #[serde(default)]
+    pub history_visibility: String,
+    #[serde(default)]
+    pub member_ids: Vec<String>,
+    #[serde(default)]
+    pub permissions_json: String,
+    #[serde(default)]
+    pub appearance_json: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateGroupRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub avatar_spec: Option<String>,
+    #[serde(default)]
+    pub appearance_json: Option<String>,
+    #[serde(default)]
+    pub group_type: Option<String>,
+    #[serde(default)]
+    pub public_username: Option<String>,
+    #[serde(default)]
+    pub history_visibility: Option<String>,
+    #[serde(default)]
+    pub permissions_json: Option<String>,
+    #[serde(default)]
+    pub slow_mode_seconds: Option<i64>,
+    #[serde(default)]
+    pub auto_delete_seconds: Option<i64>,
+    #[serde(default)]
+    pub reactions_mode: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSnapshotRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListGroupsRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManageGroupMemberRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub target_public_id: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub custom_title: Option<String>,
+    #[serde(default)]
+    pub is_anonymous: Option<bool>,
+    #[serde(default)]
+    pub admin_rights_json: Option<String>,
+    #[serde(default)]
+    pub restricted_rights_json: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferOwnershipRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    pub new_owner_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateInviteRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub requires_approval: bool,
+    #[serde(default)]
+    pub max_uses: i64,
+    #[serde(default)]
+    pub expires_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinInviteRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevokeInviteRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    pub code: String,
+}
+
+fn verify_group_actor(
+    state: &AppState,
+    auth: &GroupAuthFields,
+    action: &str,
+    extra: &str,
+) -> Result<String, AppError> {
+    let public_id = normalize_hex_id(&auth.public_id);
+    if public_id.is_empty() {
+        return Err(AppError::BadRequest("missing_public_id".to_string()));
+    }
+    let (ed_hex, ml_b64) =
+        resolve_signature_fields(&auth.signature, &auth.ed25519_hex, &auth.mldsa_base64)?;
+
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?
+        .ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
+    if meta.status == "burned" {
+        return Err(AppError::Gone("account_burned".to_string()));
+    }
+
+    let now = now_unix();
+    state
+        .db
+        .consume_challenge(auth.nonce.trim(), &public_id, action, now)?;
+
+    if !ml_b64.is_empty() {
+        let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
+        verify_hybrid_auth_signature(
+            &master_vk,
+            action,
+            &public_id,
+            auth.nonce.trim(),
+            extra,
+            ed_hex,
+            ml_b64,
+        )?;
+        return Ok(public_id);
+    }
+
+    let device_id = normalize_hex_id(&auth.device_id);
+    if device_id.is_empty() {
+        return Err(AppError::Unauthorized("missing_device_id".to_string()));
+    }
+    let dev: Option<(String, i64)> = state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT device_pk_hex, revoked FROM devices WHERE public_id = ?1 AND device_id = ?2",
+            params![public_id, device_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(Into::into)
+    })?;
+    let (dev_pk, revoked) =
+        dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+    if revoked != 0 {
+        return Err(AppError::Forbidden("device_revoked".to_string()));
+    }
+    verify_device_ed25519_action(&dev_pk, action, &public_id, auth.nonce.trim(), extra, ed_hex)?;
+    Ok(public_id)
+}
+
+fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option<Value>, AppError> {
+    let row: Option<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        i64,
+        i64,
+        String,
+        String,
+        i64,
+        String,
+        i64,
+        i64,
+    )> = conn
+        .query_row(
+            "SELECT title, description, avatar_spec, appearance_json, group_type,
+                    public_username, history_visibility, permissions_json,
+                    slow_mode_seconds, auto_delete_seconds, reactions_mode,
+                    encryption_mode, epoch, owner_id, created_at, updated_at
+             FROM groups WHERE group_id = ?1",
+            params![group_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                    r.get(9)?,
+                    r.get(10)?,
+                    r.get(11)?,
+                    r.get(12)?,
+                    r.get(13)?,
+                    r.get(14)?,
+                    r.get(15)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some((
+        title,
+        description,
+        avatar_spec,
+        appearance_json,
+        group_type,
+        public_username,
+        history_visibility,
+        permissions_json,
+        slow_mode_seconds,
+        auto_delete_seconds,
+        reactions_mode,
+        encryption_mode,
+        epoch,
+        owner_id,
+        created_at,
+        updated_at,
+    )) = row
+    else {
+        return Ok(None);
+    };
+
+    let mut m_stmt = conn.prepare(
+        "SELECT gm.public_id, COALESCE(NULLIF(a.display_name, ''), gm.display_name),
+                gm.role, gm.custom_title, gm.is_anonymous,
+                gm.admin_rights_json, gm.restricted_rights_json, gm.joined_at
+         FROM group_members gm
+         LEFT JOIN accounts a ON a.public_id = gm.public_id
+         WHERE gm.group_id = ?1
+         ORDER BY CASE gm.role WHEN 'OWNER' THEN 0 WHEN 'ADMIN' THEN 1 ELSE 2 END, gm.joined_at ASC",
+    )?;
+    let members: Vec<Value> = m_stmt
+        .query_map(params![group_id], |r| {
+            Ok(json!({
+                "publicId": r.get::<_, String>(0)?,
+                "displayName": r.get::<_, String>(1)?,
+                "role": r.get::<_, String>(2)?,
+                "customTitle": r.get::<_, String>(3)?,
+                "isAnonymous": r.get::<_, i64>(4)? != 0,
+                "adminRightsJson": r.get::<_, String>(5)?,
+                "restrictedRightsJson": r.get::<_, String>(6)?,
+                "joinedAt": r.get::<_, i64>(7)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut i_stmt = conn.prepare(
+        "SELECT code, label, created_by, requires_approval, max_uses, uses, expires_at, revoked, created_at
+         FROM group_invites WHERE group_id = ?1 AND revoked = 0 ORDER BY created_at DESC",
+    )?;
+    let invites: Vec<Value> = i_stmt
+        .query_map(params![group_id], |r| {
+            Ok(json!({
+                "code": r.get::<_, String>(0)?,
+                "label": r.get::<_, String>(1)?,
+                "createdBy": r.get::<_, String>(2)?,
+                "requiresApproval": r.get::<_, i64>(3)? != 0,
+                "maxUses": r.get::<_, i64>(4)?,
+                "uses": r.get::<_, i64>(5)?,
+                "expiresAt": r.get::<_, i64>(6)?,
+                "revoked": r.get::<_, i64>(7)? != 0,
+                "createdAt": r.get::<_, i64>(8)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(Some(json!({
+        "groupId": group_id,
+        "title": title,
+        "description": description,
+        "avatarSpec": avatar_spec,
+        "appearanceJson": appearance_json,
+        "groupType": group_type,
+        "publicUsername": public_username,
+        "historyVisibility": history_visibility,
+        "permissionsJson": permissions_json,
+        "slowModeSeconds": slow_mode_seconds,
+        "autoDeleteSeconds": auto_delete_seconds,
+        "reactionsMode": reactions_mode,
+        "encryptionMode": encryption_mode,
+        "epoch": epoch,
+        "ownerId": owner_id,
+        "memberCount": members.len(),
+        "members": members,
+        "invites": invites,
+        "createdAt": created_at,
+        "updatedAt": updated_at,
+    })))
+}
+
+fn maybe_upgrade_encryption_mode(conn: &Connection, group_id: &str, now: i64) -> Result<(), AppError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
+        params![group_id],
+        |r| r.get(0),
+    )?;
+    if count > ADAPTIVE_PAIRWISE_LIMIT {
+        conn.execute(
+            "UPDATE groups
+             SET encryption_mode = 'SENDER_KEYS',
+                 epoch = CASE WHEN encryption_mode != 'SENDER_KEYS' THEN epoch + 1 ELSE epoch END,
+                 updated_at = ?2
+             WHERE group_id = ?1",
+            params![group_id, now],
+        )?;
+    }
+    Ok(())
+}
+
+fn broadcast_group_update(state: &AppState, group_id: &str, snapshot: &Value) {
+    let member_ids: Vec<String> = state
+        .db
+        .with_conn(|conn| {
+            let mut stmt = conn.prepare("SELECT public_id FROM group_members WHERE group_id = ?1")?;
+            let ids = stmt
+                .query_map(params![group_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })
+        .unwrap_or_default();
+
+    let frame = json!({
+        "type": "group_updated",
+        "groupId": group_id,
+        "group": snapshot
+    })
+    .to_string();
+    for member_id in member_ids {
+        state.ws_hub.send_to_account_devices(&member_id, &frame);
+    }
+}
+
+/// `POST /api/v1/groups/create`
+pub async fn create_group(
+    State(state): State<AppState>,
+    Json(req): Json<CreateGroupRequest>,
+) -> Result<Json<Value>, AppError> {
+    let title = req.title.trim();
+    if title.is_empty() || title.chars().count() > 128 {
+        return Err(AppError::BadRequest("invalid_group_title".to_string()));
+    }
+    let group_id = {
+        let raw = normalize_hex_id(&req.group_id);
+        if raw.is_empty() {
+            random_hex(16)
+        } else {
+            raw
+        }
+    };
+    let actor_id = verify_group_actor(&state, &req.auth, "group_create", title)?;
+    let now = now_unix();
+
+    let group_type = if req.group_type.eq_ignore_ascii_case("PUBLIC") {
+        "PUBLIC"
+    } else {
+        "PRIVATE"
+    };
+    let history_vis = if req.history_visibility.eq_ignore_ascii_case("VISIBLE") {
+        "VISIBLE"
+    } else {
+        "HIDDEN"
+    };
+    let perms_json = if req.permissions_json.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        req.permissions_json.trim().to_string()
+    };
+    let appearance_json = if req.appearance_json.trim().is_empty() {
+        "{}".to_string()
+    } else {
+        req.appearance_json.trim().to_string()
+    };
+
+    let snapshot = state.db.with_conn(|conn| {
+        conn.execute(
+            "INSERT INTO groups(
+                group_id, title, description, appearance_json, group_type,
+                public_username, history_visibility, permissions_json,
+                encryption_mode, epoch, owner_id, created_at, updated_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'PAIRWISE', 1, ?9, ?10, ?10)",
+            params![
+                group_id,
+                title,
+                req.description.trim(),
+                appearance_json,
+                group_type,
+                req.public_username.trim().to_ascii_lowercase(),
+                history_vis,
+                perms_json,
+                actor_id,
+                now
+            ],
+        )?;
+
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
+             VALUES(?1, ?2, 'OWNER', ?3)",
+            params![group_id, actor_id, now],
+        )?;
+
+        for raw_m in &req.member_ids {
+            let member_id = normalize_hex_id(raw_m);
+            if member_id.is_empty() || member_id == actor_id {
+                continue;
+            }
+            let exists: Option<String> = conn
+                .query_row(
+                    "SELECT status FROM accounts WHERE public_id = ?1",
+                    params![member_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if matches!(exists.as_deref(), Some("active")) {
+                conn.execute(
+                    "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
+                     VALUES(?1, ?2, 'MEMBER', ?3)",
+                    params![group_id, member_id, now],
+                )?;
+            }
+        }
+
+        maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::internal("group_create_missing"))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({ "status": "created", "group": snapshot })))
+}
+
+/// `POST /api/v1/groups/update`
+pub async fn update_group(
+    State(state): State<AppState>,
+    Json(req): Json<UpdateGroupRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_group_id".to_string()));
+    }
+    let actor_id = verify_group_actor(&state, &req.auth, "group_update", &group_id)?;
+    let now = now_unix();
+
+    let snapshot = state.db.with_conn(|conn| {
+        let role: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(role) = role else {
+            return Err(AppError::Forbidden("not_group_member".to_string()));
+        };
+        if role != "OWNER" && role != "ADMIN" {
+            return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+        }
+
+        if let Some(ref title) = req.title {
+            let trimmed = title.trim();
+            if !trimmed.is_empty() {
+                conn.execute(
+                    "UPDATE groups SET title = ?2, updated_at = ?3 WHERE group_id = ?1",
+                    params![group_id, trimmed, now],
+                )?;
+            }
+        }
+        if let Some(ref desc) = req.description {
+            conn.execute(
+                "UPDATE groups SET description = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, desc.trim(), now],
+            )?;
+        }
+        if let Some(ref avatar) = req.avatar_spec {
+            conn.execute(
+                "UPDATE groups SET avatar_spec = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, avatar.trim(), now],
+            )?;
+        }
+        if let Some(ref appearance) = req.appearance_json {
+            conn.execute(
+                "UPDATE groups SET appearance_json = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, appearance.trim(), now],
+            )?;
+        }
+        if let Some(ref gtype) = req.group_type {
+            let normalized = if gtype.eq_ignore_ascii_case("PUBLIC") {
+                "PUBLIC"
+            } else {
+                "PRIVATE"
+            };
+            conn.execute(
+                "UPDATE groups SET group_type = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, normalized, now],
+            )?;
+        }
+        if let Some(ref uname) = req.public_username {
+            conn.execute(
+                "UPDATE groups SET public_username = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, uname.trim().to_ascii_lowercase(), now],
+            )?;
+        }
+        if let Some(ref hist) = req.history_visibility {
+            let normalized = if hist.eq_ignore_ascii_case("VISIBLE") {
+                "VISIBLE"
+            } else {
+                "HIDDEN"
+            };
+            conn.execute(
+                "UPDATE groups SET history_visibility = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, normalized, now],
+            )?;
+        }
+        if let Some(ref perms) = req.permissions_json {
+            conn.execute(
+                "UPDATE groups SET permissions_json = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, perms.trim(), now],
+            )?;
+        }
+        if let Some(slow) = req.slow_mode_seconds {
+            conn.execute(
+                "UPDATE groups SET slow_mode_seconds = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, slow.max(0), now],
+            )?;
+        }
+        if let Some(auto_del) = req.auto_delete_seconds {
+            conn.execute(
+                "UPDATE groups SET auto_delete_seconds = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, auto_del.max(0), now],
+            )?;
+        }
+        if let Some(ref react) = req.reactions_mode {
+            conn.execute(
+                "UPDATE groups SET reactions_mode = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, react.trim(), now],
+            )?;
+        }
+
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({ "status": "updated", "group": snapshot })))
+}
+
+/// `POST /api/v1/groups/snapshot`
+pub async fn get_group_snapshot(
+    State(state): State<AppState>,
+    Json(req): Json<GroupSnapshotRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_group_id".to_string()));
+    }
+    let actor_id = verify_group_actor(&state, &req.auth, "group_snapshot", &group_id)?;
+    let snapshot = state.db.with_conn(|conn| {
+        let is_member: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if is_member.is_none() {
+            return Err(AppError::Forbidden("not_group_member".to_string()));
+        }
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+    })?;
+    Ok(Json(json!({ "group": snapshot })))
+}
+
+/// `POST /api/v1/groups/my`
+pub async fn list_my_groups(
+    State(state): State<AppState>,
+    Json(req): Json<ListGroupsRequest>,
+) -> Result<Json<Value>, AppError> {
+    let actor_id = verify_group_actor(&state, &req.auth, "group_list", "")?;
+    let groups = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT gm.group_id FROM group_members gm
+             JOIN groups g ON g.group_id = gm.group_id
+             WHERE gm.public_id = ?1
+             ORDER BY g.updated_at DESC",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![actor_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Vec::with_capacity(ids.len());
+        for gid in ids {
+            if let Some(snap) = fetch_group_snapshot_conn(conn, &gid)? {
+                out.push(snap);
+            }
+        }
+        Ok(out)
+    })?;
+    Ok(Json(json!({ "groups": groups })))
+}
+
+/// `POST /api/v1/groups/member`
+pub async fn manage_group_member(
+    State(state): State<AppState>,
+    Json(req): Json<ManageGroupMemberRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_group_id".to_string()));
+    }
+    let extra = format!("{}:{}", group_id, req.action.trim());
+    let actor_id = verify_group_actor(&state, &req.auth, "group_member", &extra)?;
+    let target_id = normalize_hex_id(&req.target_public_id);
+    let now = now_unix();
+
+    let (snapshot, removed_member) = state.db.with_conn(|conn| {
+        let actor_role: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(actor_role) = actor_role else {
+            return Err(AppError::Forbidden("not_group_member".to_string()));
+        };
+
+        let action = req.action.trim().to_ascii_lowercase();
+        let mut removed = None::<String>;
+
+        match action.as_str() {
+            "leave" => {
+                if actor_role == "OWNER" {
+                    return Err(AppError::BadRequest("owner_must_transfer_before_leave".to_string()));
+                }
+                conn.execute(
+                    "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                    params![group_id, actor_id],
+                )?;
+                removed = Some(actor_id.clone());
+            }
+            "add" => {
+                if actor_role != "OWNER" && actor_role != "ADMIN" {
+                    return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+                }
+                if target_id.is_empty() {
+                    return Err(AppError::BadRequest("missing_target_public_id".to_string()));
+                }
+                conn.execute(
+                    "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
+                     VALUES(?1, ?2, 'MEMBER', ?3)",
+                    params![group_id, target_id, now],
+                )?;
+            }
+            "remove" => {
+                if actor_role != "OWNER" && actor_role != "ADMIN" {
+                    return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+                }
+                let target_role: Option<String> = conn
+                    .query_row(
+                        "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if target_role.as_deref() == Some("OWNER") {
+                    return Err(AppError::Forbidden("cannot_remove_owner".to_string()));
+                }
+                conn.execute(
+                    "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                    params![group_id, target_id],
+                )?;
+                removed = Some(target_id.clone());
+            }
+            "promote" | "demote" | "restrict" | "update" => {
+                if actor_role != "OWNER" && actor_role != "ADMIN" {
+                    return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+                }
+                let target_role: Option<String> = conn
+                    .query_row(
+                        "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if target_role.as_deref() == Some("OWNER") {
+                    return Err(AppError::Forbidden("cannot_modify_owner_role".to_string()));
+                }
+                if !req.role.trim().is_empty() && !req.role.eq_ignore_ascii_case("OWNER") {
+                    let next_role = if req.role.eq_ignore_ascii_case("ADMIN") {
+                        "ADMIN"
+                    } else {
+                        "MEMBER"
+                    };
+                    conn.execute(
+                        "UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id, next_role],
+                    )?;
+                } else if action == "promote" {
+                    conn.execute(
+                        "UPDATE group_members SET role = 'ADMIN' WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id],
+                    )?;
+                } else if action == "demote" {
+                    conn.execute(
+                        "UPDATE group_members SET role = 'MEMBER', admin_rights_json = '{}' WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id],
+                    )?;
+                }
+                if let Some(ref title) = req.custom_title {
+                    conn.execute(
+                        "UPDATE group_members SET custom_title = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id, title.trim()],
+                    )?;
+                }
+                if let Some(anon) = req.is_anonymous {
+                    conn.execute(
+                        "UPDATE group_members SET is_anonymous = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id, if anon { 1 } else { 0 }],
+                    )?;
+                }
+                if let Some(ref rights) = req.admin_rights_json {
+                    conn.execute(
+                        "UPDATE group_members SET admin_rights_json = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id, rights.trim()],
+                    )?;
+                }
+                if let Some(ref restricted) = req.restricted_rights_json {
+                    conn.execute(
+                        "UPDATE group_members SET restricted_rights_json = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id, restricted.trim()],
+                    )?;
+                }
+            }
+            _ => return Err(AppError::BadRequest("unsupported_member_action".to_string())),
+        }
+
+        if removed.is_some() {
+            conn.execute(
+                "UPDATE groups SET epoch = epoch + 1, updated_at = ?2 WHERE group_id = ?1",
+                params![group_id, now],
+            )?;
+        }
+        maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+        let snap = fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        Ok((snap, removed))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    if let Some(removed_id) = removed_member {
+        let notice = json!({
+            "type": "group_removed",
+            "groupId": group_id,
+            "publicId": removed_id
+        })
+        .to_string();
+        state.ws_hub.send_to_account_devices(&removed_id, &notice);
+    }
+    Ok(Json(json!({ "status": "ok", "group": snapshot })))
+}
+
+/// `POST /api/v1/groups/transfer-ownership`
+pub async fn transfer_ownership(
+    State(state): State<AppState>,
+    Json(req): Json<TransferOwnershipRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    let new_owner_id = normalize_hex_id(&req.new_owner_id);
+    if group_id.is_empty() || new_owner_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_transfer_request".to_string()));
+    }
+    let extra = format!("{}:{}", group_id, new_owner_id);
+    let actor_id = verify_group_actor(&state, &req.auth, "group_transfer_ownership", &extra)?;
+    if actor_id == new_owner_id {
+        return Err(AppError::BadRequest("already_owner".to_string()));
+    }
+    let now = now_unix();
+
+    let snapshot = state.db.with_conn(|conn| {
+        let owner_id: Option<String> = conn
+            .query_row(
+                "SELECT owner_id FROM groups WHERE group_id = ?1",
+                params![group_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(owner_id) = owner_id else {
+            return Err(AppError::NotFound("group_not_found".to_string()));
+        };
+        if owner_id != actor_id {
+            return Err(AppError::Forbidden("only_owner_can_transfer".to_string()));
+        }
+
+        let target_exists: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, new_owner_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if target_exists.is_none() {
+            return Err(AppError::NotFound("target_not_group_member".to_string()));
+        }
+
+        conn.execute(
+            "UPDATE group_members SET role = 'ADMIN' WHERE group_id = ?1 AND public_id = ?2",
+            params![group_id, actor_id],
+        )?;
+        conn.execute(
+            "UPDATE group_members SET role = 'OWNER' WHERE group_id = ?1 AND public_id = ?2",
+            params![group_id, new_owner_id],
+        )?;
+        conn.execute(
+            "UPDATE groups SET owner_id = ?2, updated_at = ?3 WHERE group_id = ?1",
+            params![group_id, new_owner_id, now],
+        )?;
+
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({ "status": "transferred", "group": snapshot })))
+}
+
+/// `POST /api/v1/groups/invite/create`
+pub async fn create_invite(
+    State(state): State<AppState>,
+    Json(req): Json<CreateInviteRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_group_id".to_string()));
+    }
+    let actor_id = verify_group_actor(&state, &req.auth, "group_invite_create", &group_id)?;
+    let now = now_unix();
+    let code = random_hex(12);
+
+    let snapshot = state.db.with_conn(|conn| {
+        let role: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+            return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+        }
+        conn.execute(
+            "INSERT INTO group_invites(
+                code, group_id, created_by, label, requires_approval, max_uses, uses, expires_at, revoked, created_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, 0, ?8)",
+            params![
+                code,
+                group_id,
+                actor_id,
+                req.label.trim(),
+                if req.requires_approval { 1 } else { 0 },
+                req.max_uses.max(0),
+                req.expires_at.max(0),
+                now
+            ],
+        )?;
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({
+        "status": "created",
+        "code": code,
+        "inviteUrl": format!("https://anongram.me/+{}", code),
+        "group": snapshot
+    })))
+}
+
+/// `GET /api/v1/groups/invite/:code`
+pub async fn preview_invite(
+    State(state): State<AppState>,
+    Path(raw_code): Path<String>,
+) -> Result<Json<Value>, AppError> {
+    let code = raw_code.trim().trim_start_matches('+').to_string();
+    if code.is_empty() {
+        return Err(AppError::BadRequest("invalid_invite_code".to_string()));
+    }
+    let now = now_unix();
+    let preview = state.db.with_conn(|conn| {
+        let row: Option<(String, i64, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT group_id, requires_approval, max_uses, uses, expires_at
+                 FROM group_invites WHERE code = ?1 AND revoked = 0",
+                params![code],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()?;
+        let Some((group_id, requires_approval, max_uses, uses, expires_at)) = row else {
+            return Err(AppError::NotFound("invite_not_found".to_string()));
+        };
+        if (expires_at > 0 && now > expires_at) || (max_uses > 0 && uses >= max_uses) {
+            return Err(AppError::Gone("invite_expired".to_string()));
+        }
+        let (title, description, avatar_spec, member_count): (String, String, String, i64) = conn.query_row(
+            "SELECT g.title, g.description, g.avatar_spec,
+                    (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
+             FROM groups g WHERE g.group_id = ?1",
+            params![group_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        Ok(json!({
+            "code": code,
+            "groupId": group_id,
+            "title": title,
+            "description": description,
+            "avatarSpec": avatar_spec,
+            "memberCount": member_count,
+            "requiresApproval": requires_approval != 0
+        }))
+    })?;
+    Ok(Json(preview))
+}
+
+/// `POST /api/v1/groups/invite/join`
+pub async fn join_by_invite(
+    State(state): State<AppState>,
+    Json(req): Json<JoinInviteRequest>,
+) -> Result<Json<Value>, AppError> {
+    let code = req.code.trim().trim_start_matches('+').to_string();
+    if code.is_empty() {
+        return Err(AppError::BadRequest("invalid_invite_code".to_string()));
+    }
+    let actor_id = verify_group_actor(&state, &req.auth, "group_invite_join", &code)?;
+    let now = now_unix();
+
+    let (group_id, snapshot) = state.db.with_conn(|conn| {
+        let row: Option<(String, i64, i64, i64)> = conn
+            .query_row(
+                "SELECT group_id, max_uses, uses, expires_at
+                 FROM group_invites WHERE code = ?1 AND revoked = 0",
+                params![code],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((group_id, max_uses, uses, expires_at)) = row else {
+            return Err(AppError::NotFound("invite_not_found".to_string()));
+        };
+        if (expires_at > 0 && now > expires_at) || (max_uses > 0 && uses >= max_uses) {
+            return Err(AppError::Gone("invite_expired".to_string()));
+        }
+
+        conn.execute(
+            "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
+             VALUES(?1, ?2, 'MEMBER', ?3)",
+            params![group_id, actor_id, now],
+        )?;
+        conn.execute(
+            "UPDATE group_invites SET uses = uses + 1 WHERE code = ?1",
+            params![code],
+        )?;
+        maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+        let snap = fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        Ok((group_id, snap))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({ "status": "joined", "group": snapshot })))
+}
+
+/// `POST /api/v1/groups/invite/revoke`
+pub async fn revoke_invite(
+    State(state): State<AppState>,
+    Json(req): Json<RevokeInviteRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    let code = req.code.trim().trim_start_matches('+').to_string();
+    if group_id.is_empty() || code.is_empty() {
+        return Err(AppError::BadRequest("invalid_revoke_request".to_string()));
+    }
+    let extra = format!("{}:{}", group_id, code);
+    let actor_id = verify_group_actor(&state, &req.auth, "group_invite_revoke", &extra)?;
+
+    let snapshot = state.db.with_conn(|conn| {
+        let role: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+            return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+        }
+        conn.execute(
+            "UPDATE group_invites SET revoked = 1 WHERE group_id = ?1 AND code = ?2",
+            params![group_id, code],
+        )?;
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+    })?;
+
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({ "status": "revoked", "group": snapshot })))
+}

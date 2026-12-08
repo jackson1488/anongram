@@ -507,7 +507,26 @@ class MainActivity : FragmentActivity() {
             (data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||
                 data.host.equals("anongram.kairat.engineer", ignoreCase = true)) &&
             data.path.orEmpty().startsWith("/q/", ignoreCase = true)
-        if (isCustomScheme || isAppLink) {
+        val isGroupInviteLink = (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) &&
+            data.host.equals("anongram.me", ignoreCase = true) &&
+            data.path.orEmpty().startsWith("/+", ignoreCase = true)
+        if (isGroupInviteLink) {
+            val code = data.path.orEmpty().removePrefix("/+").trim()
+            if (code.isNotBlank()) {
+                val appCtx = applicationContext
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).run {
+                    java.util.concurrent.Executors.newSingleThreadExecutor().execute {
+                        kotlinx.coroutines.runBlocking {
+                            com.anongram.app.features.chats.group.data.GroupRemoteApi.joinByInvite(appCtx, code)
+                                .onSuccess { group ->
+                                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(group)
+                                }
+                        }
+                    }
+                }
+            }
+        }
+        if (isCustomScheme || isAppLink || isGroupInviteLink) {
             com.anongram.app.core.navigation.PendingDeepLinkBus.emit(raw)
         }
     }

@@ -75,7 +75,9 @@ import dev.chrisbanes.haze.hazeSource
 fun GroupMemberPermissionsScreen(
     group: GroupDetailsUi,
     member: GroupMemberUi,
+    isViewerOwner: Boolean = false,
     onSave: (permissions: GroupPermissionsUi, customTag: String?) -> Unit,
+    onTransferOwnership: () -> Unit = {},
     onRemoveFromGroup: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -94,6 +96,7 @@ fun GroupMemberPermissionsScreen(
 
     var perms by remember(member.id) { mutableStateOf(group.permissions) }
     var tag by remember(member.id) { mutableStateOf(member.customTag.orEmpty()) }
+    var showTransferConfirm by remember { mutableStateOf(false) }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
@@ -313,6 +316,26 @@ fun GroupMemberPermissionsScreen(
                 }
 
                 if (member.role != GroupMemberRole.OWNER) {
+                    if (isViewerOwner) {
+                        item(key = "transfer_ownership_btn") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(scheme.card)
+                                    .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                    .clickable { showTransferConfirm = true }
+                                    .padding(horizontal = 16.dp, vertical = 15.dp)
+                            ) {
+                                Text(
+                                    text = strings.transferOwnership,
+                                    color = scheme.accent,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
                     item(key = "remove_btn") {
                         Box(
                             modifier = Modifier
@@ -395,6 +418,33 @@ fun GroupMemberPermissionsScreen(
                 }
             }
         }
+    }
+
+    if (showTransferConfirm) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showTransferConfirm = false },
+            containerColor = scheme.card,
+            titleContentColor = scheme.textPrimary,
+            textContentColor = scheme.textSecondary,
+            title = { Text(strings.transferOwnershipConfirmTitle) },
+            text = { Text(strings.transferOwnershipConfirmMsg) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showTransferConfirm = false
+                        onTransferOwnership()
+                        onBack()
+                    }
+                ) {
+                    Text(strings.transferOwnership, color = scheme.accent)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showTransferConfirm = false }) {
+                    Text(strings.cancel, color = scheme.textSecondary)
+                }
+            }
+        )
     }
 }
 

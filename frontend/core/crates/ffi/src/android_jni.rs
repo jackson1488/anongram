@@ -631,6 +631,64 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeHybridKemEncapsulate(
+    env: JNIEnv,
+    _class: JClass,
+    hybrid_pk: JByteArray,
+) -> jbyteArray {
+    let Ok(pk_bytes) = env.convert_byte_array(hybrid_pk) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(pk) = HybridPublicKey::from_bytes(&pk_bytes) else {
+        return std::ptr::null_mut();
+    };
+    let Ok((ct, ss)) = crypto::kem::encapsulate(&pk) else {
+        return std::ptr::null_mut();
+    };
+    let mut out = Zeroizing::new(Vec::with_capacity(32 + 32 + ct.mlkem.len()));
+    out.extend_from_slice(&*ss);
+    out.extend_from_slice(&ct.x25519_ephemeral);
+    out.extend_from_slice(&ct.mlkem);
+    env.byte_array_from_slice(&out)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeHybridKemDecapsulate(
+    env: JNIEnv,
+    _class: JClass,
+    hybrid_sk: JByteArray,
+    hybrid_ct: JByteArray,
+) -> jbyteArray {
+    let Ok(sk_raw) = env.convert_byte_array(hybrid_sk) else {
+        return std::ptr::null_mut();
+    };
+    let sk_raw = Zeroizing::new(sk_raw);
+    let Ok(sk) = HybridSecretKey::from_bytes(&sk_raw) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(ct_raw) = env.convert_byte_array(hybrid_ct) else {
+        return std::ptr::null_mut();
+    };
+    if ct_raw.len() <= 32 {
+        return std::ptr::null_mut();
+    }
+    let mut x_eph = [0u8; 32];
+    x_eph.copy_from_slice(&ct_raw[..32]);
+    let ct = crypto::kem::HybridCiphertext {
+        x25519_ephemeral: x_eph,
+        mlkem: ct_raw[32..].to_vec(),
+    };
+    let Ok(ss) = sk.decapsulate(&ct) else {
+        return std::ptr::null_mut();
+    };
+    env.byte_array_from_slice(&*ss)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeShredFile(
     mut env: JNIEnv,
     _class: JClass,

@@ -566,6 +566,19 @@ fun ChatScreen(
             val pendingForward by com.anongram.app.features.chats.tools.forward.PendingForwardStore.state.collectAsState()
             val activePending = pendingForward?.takeIf { it.targetSessionId == session.id }
             var isPendingForwardPreviewOpen by remember(session.id) { mutableStateOf(false) }
+            val groupDetailForInput = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState().value[session.id]
+            } else null
+            val myPidForInput = remember {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                    ?.let { com.anongram.app.features.auth.data.crypto.KeystoreVault(it).loadIdentity()?.publicId }
+                    .orEmpty()
+            }
+            val isGroupPriv = groupDetailForInput?.members?.any {
+                it.id == myPidForInput &&
+                    (it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
+                        it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
+            } == true
 
             ChatInputDock(
                 state = state,
@@ -638,8 +651,8 @@ fun ChatScreen(
                         viewModel.sendForwardedMessages(msgs)
                     }
                 },
-                allowVoice = remotePeer.allowVoice,
-                allowVideo = remotePeer.allowVideo,
+                allowVoice = if (groupDetailForInput != null) (isGroupPriv || groupDetailForInput.permissions.sendVoiceMessages) else remotePeer.allowVoice,
+                allowVideo = if (groupDetailForInput != null) (isGroupPriv || groupDetailForInput.permissions.sendVideoMessages) else remotePeer.allowVideo,
                 modifier = Modifier
                     .zIndex(3f)
                     .align(Alignment.BottomCenter)

@@ -31,6 +31,9 @@ interface IGroupRepository {
     fun addMembers(groupId: String, members: List<GroupMemberUi>)
     fun removeMember(groupId: String, memberId: String)
     fun updateMemberRole(groupId: String, memberId: String, role: GroupMemberRole)
+    fun transferOwnership(groupId: String, newOwnerId: String)
+    fun updateAppearance(groupId: String, appearance: GroupAppearanceUi)
+    fun upsertFromServerSnapshot(group: GroupDetailsUi)
     fun updateMemberTag(groupId: String, memberId: String, customTag: String?)
     fun createInviteLink(
         groupId: String,

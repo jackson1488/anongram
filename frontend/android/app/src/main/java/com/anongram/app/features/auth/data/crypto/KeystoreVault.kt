@@ -284,6 +284,8 @@ class KeystoreVault(private val context: Context) {
             prefs.getString(KEY_ENCRYPTED_DEVICE_SEED, null)?.let { put(KEY_ENCRYPTED_DEVICE_SEED, it) }
             prefs.getString(KEY_PENDING_OFFLINE_CERT, null)?.let { put(KEY_PENDING_OFFLINE_CERT, it) }
             prefs.getString(KEY_DELEGATION_CERT, null)?.let { put(KEY_DELEGATION_CERT, it) }
+            prefs.getString(KEY_HYBRID_KEM_PK, null)?.let { put(KEY_HYBRID_KEM_PK, it) }
+            prefs.getString(KEY_ENCRYPTED_HYBRID_KEM_SK, null)?.let { put(KEY_ENCRYPTED_HYBRID_KEM_SK, it) }
         }
     }
 
@@ -316,9 +318,52 @@ class KeystoreVault(private val context: Context) {
                 ?.let { putString(KEY_PENDING_OFFLINE_CERT, it) }
             snap.optString(KEY_DELEGATION_CERT, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?.let { putString(KEY_DELEGATION_CERT, it) }
+            snap.optString(KEY_HYBRID_KEM_PK, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_HYBRID_KEM_PK, it) }
+            snap.optString(KEY_ENCRYPTED_HYBRID_KEM_SK, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                ?.let { putString(KEY_ENCRYPTED_HYBRID_KEM_SK, it) }
             commit()
         }
         return true
+    }
+
+    /**
+     * Общий гибридный ключ аккаунта (`X25519 + ML-KEM-1024`) для приёма групповых и P2P конвертов v2
+     * на всех связанных устройствах (без N*50 перегрузок при большом числе устройств).
+     */
+    fun getOrCreateHybridKemKeypair(): Pair<ByteArray, ByteArray>? {
+        val existingPkB64 = prefs.getString(KEY_HYBRID_KEM_PK, null)
+        val existingEncSk = prefs.getString(KEY_ENCRYPTED_HYBRID_KEM_SK, null)
+        if (!existingPkB64.isNullOrBlank() && !existingEncSk.isNullOrBlank()) {
+            val pk = runCatching { Base64.decode(existingPkB64, Base64.NO_WRAP) }.getOrNull()
+            val sk = decryptString(existingEncSk)?.let { raw ->
+                runCatching { Base64.decode(raw, Base64.NO_WRAP) }.getOrNull()
+            }
+            if (pk != null && pk.size > 32 && sk != null && sk.size > 32) {
+                return pk to sk
+            }
+        }
+        val rawJson = com.anongram.app.core.crypto.NativeCryptoBridge.generateHybridKemKeypairJson() ?: return null
+        val obj = runCatching { org.json.JSONObject(rawJson) }.getOrNull() ?: return null
+        val pkB64 = obj.optString("public_key_base64", "")
+        val skB64 = obj.optString("secret_key_base64", "")
+        if (pkB64.isBlank() || skB64.isBlank()) return null
+        val pk = runCatching { Base64.decode(pkB64, Base64.NO_WRAP) }.getOrNull() ?: return null
+        val sk = runCatching { Base64.decode(skB64, Base64.NO_WRAP) }.getOrNull() ?: return null
+        ensureMasterKeyExists()
+        prefs.edit()
+            .putString(KEY_HYBRID_KEM_PK, pkB64)
+            .putString(KEY_ENCRYPTED_HYBRID_KEM_SK, encryptString(skB64))
+            .apply()
+        return pk to sk
+    }
+
+    fun loadHybridKemPublicKeyB64(): String? =
+        prefs.getString(KEY_HYBRID_KEM_PK, null)?.takeIf { it.isNotBlank() }
+
+    fun rotateHybridKemKeypair(): Pair<ByteArray, ByteArray>? {
+        prefs.edit().remove(KEY_HYBRID_KEM_PK).remove(KEY_ENCRYPTED_HYBRID_KEM_SK).apply()
+        return getOrCreateHybridKemKeypair()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -447,5 +492,7 @@ class KeystoreVault(private val context: Context) {
         private const val KEY_ENCRYPTED_DEVICE_SEED = "vault_encrypted_device_seed"
         private const val KEY_PENDING_OFFLINE_CERT = "vault_pending_offline_cert"
         private const val KEY_DELEGATION_CERT = "vault_delegation_cert"
+        private const val KEY_HYBRID_KEM_PK = "vault_hybrid_kem_pk_b64"
+        private const val KEY_ENCRYPTED_HYBRID_KEM_SK = "vault_encrypted_hybrid_kem_sk"
     }
 }

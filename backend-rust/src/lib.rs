@@ -16,7 +16,7 @@ use axum::{
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::db::now_unix;
-use crate::handlers::{auth_accounts, dev_ai, device_link, media, ws};
+use crate::handlers::{auth_accounts, dev_ai, device_link, groups, media, ws};
 pub use crate::state::AppState;
 
 fn build_cors_layer() -> CorsLayer {
@@ -236,6 +236,17 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/dev-ai/models", get(dev_ai::list_dev_ai_models))
         .route("/api/v1/dev-ai/chat", post(dev_ai::chat_dev_ai))
         .route("/api/v1/dev-ai/chat/stream", post(dev_ai::chat_dev_ai_stream))
+        // Zero-Knowledge Groups & Invite Links
+        .route("/api/v1/groups/create", post(groups::create_group))
+        .route("/api/v1/groups/update", post(groups::update_group))
+        .route("/api/v1/groups/snapshot", post(groups::get_group_snapshot))
+        .route("/api/v1/groups/my", post(groups::list_my_groups))
+        .route("/api/v1/groups/member", post(groups::manage_group_member))
+        .route("/api/v1/groups/transfer-ownership", post(groups::transfer_ownership))
+        .route("/api/v1/groups/invite/create", post(groups::create_invite))
+        .route("/api/v1/groups/invite/join", post(groups::join_by_invite))
+        .route("/api/v1/groups/invite/revoke", post(groups::revoke_invite))
+        .route("/api/v1/groups/invite/:code", get(groups::preview_invite))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_middleware,

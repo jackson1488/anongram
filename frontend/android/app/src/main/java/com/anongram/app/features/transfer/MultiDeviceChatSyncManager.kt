@@ -219,6 +219,9 @@ object MultiDeviceChatSyncManager {
             stop()
         }
         registerNetworkCallbackIfNeeded(appCtx)
+        com.anongram.app.features.chats.group.data.DbGroupRepository.init(appCtx)
+        com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
+        syncScope.launch { publishHybridPrekeyIfNeeded(appCtx) }
 
         if (clientRef.get() != null) return
 
@@ -2757,6 +2760,22 @@ object MultiDeviceChatSyncManager {
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
         val msgType = envelope.optString("type")
+        if (msgType == "group_updated") {
+            envelope.optJSONObject("group")?.let { groupJson ->
+                val snap = com.anongram.app.features.chats.group.data.GroupRemoteApi.parseGroupSnapshot(groupJson)
+                com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(snap)
+            }
+            return
+        }
+        if (msgType == "group_removed") {
+            val gid = envelope.optString("groupId", "").trim()
+            val pid = envelope.optString("publicId", "").trim().lowercase()
+            val myPid = loadCredentials(context)?.publicId?.lowercase().orEmpty()
+            if (gid.isNotBlank() && pid == myPid) {
+                com.anongram.app.features.chats.group.data.DbGroupRepository.deleteOrLeaveGroup(gid)
+            }
+            return
+        }
         if (msgType == "session_history_deleted") {
             val arr = envelope.optJSONArray("deviceIds")
             if (arr != null && arr.length() > 0) {
@@ -3271,15 +3290,48 @@ object MultiDeviceChatSyncManager {
         val myEdSeed = loadMyEd25519Seed(context) ?: return@withLock null
         val wrappedCekB64 = envelope.optString("wrappedCekB64", "")
         val ciphertextB64 = envelope.optString("ciphertextB64", "")
-        val aadPrefix = if (isSelfSync) "anongram/md-sync/v1" else "anongram/p2p-sync/v1"
-        val aad = "$aadPrefix|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-        val plainBytes = MultiDeviceWsCipher.openForDevice(
-            myDeviceId = creds.deviceId,
-            myEd25519Seed32 = myEdSeed,
-            wrappedCekB64 = wrappedCekB64,
-            ciphertextB64 = ciphertextB64,
-            aad = aad
-        )
+        val shieldLevel = envelope.optString("shieldLevel", "")
+        val envelopeGroupId = envelope.optString("groupId", "").trim()
+        val aadPrefix = when {
+            envelopeGroupId.isNotBlank() -> "anongram/group-sync/v2"
+            isSelfSync -> "anongram/md-sync/v1"
+            else -> "anongram/p2p-sync/v1"
+        }
+        val aadTarget = if (envelopeGroupId.isNotBlank()) envelopeGroupId else creds.publicId
+        val aad = "$aadPrefix|$aadTarget".toByteArray(StandardCharsets.UTF_8)
+
+        val plainBytes: ByteArray? = when {
+            shieldLevel == "pq_v2_sender_key" && envelopeGroupId.isNotBlank() -> {
+                val epoch = envelope.optInt("epoch", 1)
+                com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher.decryptFromSender(
+                    groupId = envelopeGroupId,
+                    senderId = senderId,
+                    epoch = epoch,
+                    ciphertextB64 = ciphertextB64
+                )
+            }
+            else -> {
+                val hybridPair = KeystoreVault(context).getOrCreateHybridKemKeypair()
+                val openedV2 = if (hybridPair != null && wrappedCekB64.isNotBlank()) {
+                    val targetKey = if (envelopeGroupId.isNotBlank()) creds.publicId else creds.deviceId
+                    MultiDeviceWsCipher.openWithHybridSecret(
+                        targetId = targetKey,
+                        hybridSkBytes = hybridPair.second,
+                        hybridPkBytes = hybridPair.first,
+                        wrappedCekB64 = wrappedCekB64,
+                        ciphertextB64 = ciphertextB64,
+                        aad = aad
+                    )
+                } else null
+                openedV2 ?: MultiDeviceWsCipher.openForDevice(
+                    myDeviceId = creds.deviceId,
+                    myEd25519Seed32 = myEdSeed,
+                    wrappedCekB64 = wrappedCekB64,
+                    ciphertextB64 = ciphertextB64,
+                    aad = aad
+                )
+            }
+        }
         myEdSeed.fill(0)
         plainBytes ?: return@withLock null
 
@@ -3294,6 +3346,11 @@ object MultiDeviceChatSyncManager {
         }.getOrNull() ?: return@withLock null
 
         when (body.optString("kind")) {
+            "sender_key_dist" -> {
+                com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher.acceptDistributionJson(
+                    body.toString()
+                )
+            }
             "chat_msg_upsert" -> {
                 if (!isSelfSync && senderId.isNotBlank()) {
                     com.anongram.app.features.chats.direct.DeletedAccountsStore.unmarkActive(context, senderId)
@@ -3721,11 +3778,12 @@ object MultiDeviceChatSyncManager {
     ) {
         val rawChatId = body.optString("chatId", "").ifBlank { return }
         if (rawChatId.startsWith("otp_")) return
+        val groupId = body.optString("groupId", "").trim()
         val existingChats = ChatsDbDao.loadAllChatMeta()
-        val chatId = if (isSelfSync) {
-            rawChatId
-        } else {
-            existingChats.values.firstOrNull {
+        val chatId = when {
+            groupId.isNotBlank() -> groupId
+            isSelfSync -> rawChatId
+            else -> existingChats.values.firstOrNull {
                 it.chatId == "dm_$peerSenderPublicId" ||
                     it.fingerprint.removePrefix("0x").equals(peerSenderPublicId, ignoreCase = true)
             }?.chatId ?: "dm_$peerSenderPublicId"
@@ -4308,5 +4366,165 @@ object MultiDeviceChatSyncManager {
             else -> Unit
         }
         return out
+    }
+
+    private val hybridPrekeyCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+
+    suspend fun publishHybridPrekeyIfNeeded(context: Context) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return
+        val vault = KeystoreVault(context)
+        val creds = loadCredentials(context) ?: return
+        if (!creds.isMaster) return
+        val phrase = vault.loadSeedPhrase() ?: return
+        val pair = vault.getOrCreateHybridKemKeypair() ?: return
+        val pk = pair.first
+        if (pk.size != 1600) return
+
+        val x25519Hex = pk.copyOfRange(0, 32).joinToString("") { "%02x".format(it) }
+        val mlkemB64 = Base64.getEncoder().encodeToString(pk.copyOfRange(32, 1600))
+        runCatching {
+            val nonce = com.anongram.app.features.auth.data.remote.AuthRemoteApi
+                .fetchChallenge(context, creds.publicId, "update_prekeys")
+                .getOrThrow()
+            val msg = com.anongram.app.features.auth.data.crypto.KeyGenerator.buildAuthSigningMessage(
+                action = "update_prekeys",
+                publicId = creds.publicId,
+                nonce = nonce,
+                extra = "$x25519Hex:$mlkemB64"
+            )
+            val sig = com.anongram.app.features.auth.data.crypto.KeyGenerator.signHybridWithSeedPhrase(phrase, msg)
+            val body = JSONObject().apply {
+                put("publicId", creds.publicId)
+                put("x25519Hex", x25519Hex)
+                put("mlkemBase64", mlkemB64)
+                put("nonce", nonce)
+                put("ed25519Hex", sig.ed25519Hex)
+                put("mldsaBase64", sig.mldsaBase64)
+            }
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (java.net.URL("$baseUrl/api/v1/prekeys").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 6_000
+                readTimeout = 8_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            conn.responseCode
+            conn.disconnect()
+        }
+    }
+
+    private fun fetchHybridPrekeyBytes(context: Context, publicId: String): ByteArray? {
+        val clean = publicId.trim().lowercase()
+        hybridPrekeyCache[clean]?.let { return it }
+        return runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (java.net.URL("$baseUrl/api/v1/prekeys/$clean").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            val code = conn.responseCode
+            val raw = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
+            conn.disconnect()
+            if (code !in 200..299 || raw.isBlank()) return@runCatching null
+            val obj = JSONObject(raw)
+            val xHex = obj.optString("x25519Hex")
+            val mlB64 = obj.optString("mlkemBase64")
+            if (xHex.length != 64 || mlB64.isBlank()) return@runCatching null
+            val xBytes = com.anongram.app.features.auth.data.crypto.KeyGenerator.hexToBytes(xHex)
+            val mlBytes = Base64.getDecoder().decode(mlB64)
+            if (xBytes.size != 32 || mlBytes.size != 1568) return@runCatching null
+            val combined = xBytes + mlBytes
+            hybridPrekeyCache[clean] = combined
+            combined
+        }.getOrNull()
+    }
+
+    fun sendGroupMessage(context: Context, groupId: String, msgJson: JSONObject) {
+        val appCtx = context.applicationContext
+        val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
+        val creds = loadCredentials(appCtx) ?: return
+        val client = clientRef.get() ?: return
+
+        syncScope.launch(Dispatchers.IO) {
+            val body = JSONObject().apply {
+                put("kind", "chat_msg_upsert")
+                put("chatId", groupId)
+                put("groupId", groupId)
+                put("msg", msgJson)
+            }
+            val plain = body.toString().toByteArray(StandardCharsets.UTF_8)
+            val aad = "anongram/group-sync/v2|$groupId".toByteArray(StandardCharsets.UTF_8)
+            val memberIds = group.members.map { it.id.lowercase() }.distinct()
+            val useSenderKeys = group.encryptionMode == "SENDER_KEYS" || memberIds.size > 20
+
+            if (!useSenderKeys) {
+                val targets = memberIds.mapNotNull { pid ->
+                    fetchHybridPrekeyBytes(appCtx, pid)?.let { pk -> pid to pk }
+                }
+                if (targets.isEmpty()) return@launch
+                val sealed = MultiDeviceWsCipher.sealForHybridTargets(plain, aad, targets) ?: return@launch
+                val frame = JSONObject().apply {
+                    put("type", "group_envelope")
+                    put("groupId", groupId)
+                    put("clientMsgId", java.util.UUID.randomUUID().toString())
+                    put("shieldLevel", "pq_v2_pairwise")
+                    put("epoch", group.epoch)
+                    put("ciphertextB64", sealed.ciphertextB64)
+                    put("wraps", JSONArray().apply {
+                        sealed.wraps.forEach { w ->
+                            put(JSONObject().apply {
+                                put("recipientId", w.targetDeviceId)
+                                put("wrappedCekB64", w.wrappedCekB64)
+                            })
+                        }
+                    })
+                }
+                client.enqueueJson(frame)
+            } else {
+                val ownChain = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
+                    .getOrCreateOwnChain(groupId, creds.publicId, group.epoch)
+                if (ownChain.counter == 0) {
+                    val distPlain = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
+                        .buildDistributionJson(ownChain)
+                        .toByteArray(StandardCharsets.UTF_8)
+                    val targets = memberIds.mapNotNull { pid ->
+                        fetchHybridPrekeyBytes(appCtx, pid)?.let { pk -> pid to pk }
+                    }
+                    if (targets.isNotEmpty()) {
+                        MultiDeviceWsCipher.sealForHybridTargets(distPlain, aad, targets)?.let { distSealed ->
+                            client.enqueueJson(JSONObject().apply {
+                                put("type", "group_envelope")
+                                put("groupId", groupId)
+                                put("clientMsgId", java.util.UUID.randomUUID().toString())
+                                put("shieldLevel", "pq_v2_pairwise")
+                                put("epoch", group.epoch)
+                                put("ciphertextB64", distSealed.ciphertextB64)
+                                put("wraps", JSONArray().apply {
+                                    distSealed.wraps.forEach { w ->
+                                        put(JSONObject().apply {
+                                            put("recipientId", w.targetDeviceId)
+                                            put("wrappedCekB64", w.wrappedCekB64)
+                                        })
+                                    }
+                                })
+                            })
+                        }
+                    }
+                }
+                val sealedSk = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
+                    .encryptWithOwnChain(groupId, creds.publicId, group.epoch, plain) ?: return@launch
+                client.enqueueJson(JSONObject().apply {
+                    put("type", "group_envelope")
+                    put("groupId", groupId)
+                    put("clientMsgId", java.util.UUID.randomUUID().toString())
+                    put("shieldLevel", "pq_v2_sender_key")
+                    put("epoch", sealedSk.epoch)
+                    put("ciphertextB64", sealedSk.ciphertextB64)
+                })
+            }
+        }
     }
 }

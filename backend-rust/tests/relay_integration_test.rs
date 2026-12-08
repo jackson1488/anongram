@@ -2168,3 +2168,138 @@ async fn test_resumable_chunked_media_upload_status_resume_and_finish() {
     assert_eq!(dl.status().as_u16(), 200);
     assert_eq!(dl.bytes().await.unwrap().as_ref(), payload.as_slice());
 }
+
+#[tokio::test]
+async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
+    let temp_dir = TempDir::new().unwrap();
+    let transfers_dir = temp_dir.path().join("transfers");
+    let db = Db::open_in_memory().unwrap();
+    let state = AppState::new(db.clone(), &transfers_dir);
+    let router = build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr: SocketAddr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let base_url = format!("http://{addr}");
+    let client = Client::new();
+
+    // Register owner + member1 via HTTP, and seed 19 additional active accounts in DB (avoids IP register rate limit)
+    let mut accounts = Vec::new();
+    for _ in 0..2 {
+        let (seed, _dev_sk, _dev_id, pub_id, _p, _p_b64) =
+            register_identity(&client, &base_url, None, "0123456789abcdef0123456789abcdef").await;
+        let sk = seed.master_signing_key();
+        accounts.push((pub_id, Some(sk)));
+    }
+    for i in 2..21usize {
+        let fake_id = format!("{:064x}", i + 1000);
+        db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO accounts(public_id, master_ed25519_hex, master_mldsa_b64, passport_version, passport_blob_b64, lite_recovery_verifier, status, created_at, updated_at)
+                 VALUES(?1, ?1, 'mldsa', 1, 'blob', 'ver', 'active', 1700000000, 1700000000)",
+                rusqlite::params![fake_id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        accounts.push((fake_id, None));
+    }
+
+    let owner_id = &accounts[0].0;
+    let owner_sk = accounts[0].1.as_ref().unwrap();
+    let member1_id = &accounts[1].0;
+
+    // Create group with 20 members -> PAIRWISE mode
+    let initial_members: Vec<String> = accounts[1..20].iter().map(|(id, _)| id.clone()).collect();
+    let nonce = fetch_challenge(&client, &base_url, owner_id, "group_create").await;
+    let sig = sign_auth(owner_sk, "group_create", owner_id, &nonce, "Secret Squad");
+    let create_resp = client
+        .post(format!("{base_url}/api/v1/groups/create"))
+        .json(&json!({
+            "publicId": owner_id,
+            "nonce": nonce,
+            "signature": sig,
+            "title": "Secret Squad",
+            "memberIds": initial_members
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status().as_u16(), 200);
+    let created: Value = create_resp.json().await.unwrap();
+    let group_id = created["group"]["groupId"].as_str().unwrap().to_string();
+    assert_eq!(created["group"]["memberCount"].as_u64().unwrap(), 20);
+    assert_eq!(created["group"]["encryptionMode"].as_str().unwrap(), "PAIRWISE");
+    assert_eq!(created["group"]["epoch"].as_i64().unwrap(), 1);
+
+    // Add 21st member -> auto-upgrade to SENDER_KEYS, epoch 2
+    let member21_id = &accounts[20].0;
+    let nonce = fetch_challenge(&client, &base_url, owner_id, "group_member").await;
+    let sig = sign_auth(owner_sk, "group_member", owner_id, &nonce, &format!("{group_id}:add"));
+    let add_resp = client
+        .post(format!("{base_url}/api/v1/groups/member"))
+        .json(&json!({
+            "publicId": owner_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id,
+            "action": "add",
+            "targetPublicId": member21_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_resp.status().as_u16(), 200);
+    let added: Value = add_resp.json().await.unwrap();
+    assert_eq!(added["group"]["memberCount"].as_u64().unwrap(), 21);
+    assert_eq!(added["group"]["encryptionMode"].as_str().unwrap(), "SENDER_KEYS");
+    assert_eq!(added["group"]["epoch"].as_i64().unwrap(), 2);
+
+    // Remove 21st member -> stays SENDER_KEYS (no downgrade), epoch increments to 3
+    let nonce = fetch_challenge(&client, &base_url, owner_id, "group_member").await;
+    let sig = sign_auth(owner_sk, "group_member", owner_id, &nonce, &format!("{group_id}:remove"));
+    let rem_resp = client
+        .post(format!("{base_url}/api/v1/groups/member"))
+        .json(&json!({
+            "publicId": owner_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id,
+            "action": "remove",
+            "targetPublicId": member21_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rem_resp.status().as_u16(), 200);
+    let removed: Value = rem_resp.json().await.unwrap();
+    assert_eq!(removed["group"]["memberCount"].as_u64().unwrap(), 20);
+    assert_eq!(removed["group"]["encryptionMode"].as_str().unwrap(), "SENDER_KEYS");
+    assert_eq!(removed["group"]["epoch"].as_i64().unwrap(), 3);
+
+    // Transfer ownership to member1 -> owner becomes ADMIN, member1 becomes OWNER
+    let nonce = fetch_challenge(&client, &base_url, owner_id, "group_transfer_ownership").await;
+    let sig = sign_auth(
+        owner_sk,
+        "group_transfer_ownership",
+        owner_id,
+        &nonce,
+        &format!("{group_id}:{member1_id}"),
+    );
+    let tr_resp = client
+        .post(format!("{base_url}/api/v1/groups/transfer-ownership"))
+        .json(&json!({
+            "publicId": owner_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id,
+            "newOwnerId": member1_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tr_resp.status().as_u16(), 200);
+    let transferred: Value = tr_resp.json().await.unwrap();
+    assert_eq!(transferred["group"]["ownerId"].as_str().unwrap(), member1_id);
+}

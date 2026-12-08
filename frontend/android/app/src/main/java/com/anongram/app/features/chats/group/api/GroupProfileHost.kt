@@ -24,6 +24,7 @@ import com.anongram.app.features.chats.group.members.GroupAddMembersScreen
 import com.anongram.app.features.chats.group.members.GroupMemberPermissionsScreen
 import com.anongram.app.features.chats.group.members.GroupMembersListScreen
 import com.anongram.app.features.chats.group.profile.GroupProfileScreen
+import com.anongram.app.features.chats.group.settings.GroupAppearanceScreen
 import com.anongram.app.features.chats.group.settings.GroupEditScreen
 import com.anongram.app.features.chats.group.settings.GroupPermissionsScreen
 import com.anongram.app.features.chats.group.settings.GroupTypeScreen
@@ -36,6 +37,7 @@ enum class GroupSubScreen(val depth: Int) {
     EDIT(1),
     TYPE(2),
     PERMISSIONS(2),
+    APPEARANCE(2),
     INVITE_LINKS(2),
     NEW_LINK(3),
     ADMINS(2),
@@ -212,6 +214,7 @@ fun GroupProfileHost(
                     },
                     onOpenGroupType = { navigateTo(GroupSubScreen.TYPE) },
                     onOpenPermissions = { navigateTo(GroupSubScreen.PERMISSIONS) },
+                    onOpenAppearance = { navigateTo(GroupSubScreen.APPEARANCE) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
                     onOpenAdmins = { navigateTo(GroupSubScreen.ADMINS) },
                     onOpenMembers = { navigateTo(GroupSubScreen.MEMBERS) },
@@ -247,6 +250,16 @@ fun GroupProfileHost(
                     group = group,
                     onSave = { perms, slowMode ->
                         repository.updatePermissions(group.groupId, perms, slowMode.seconds)
+                    },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.APPEARANCE -> {
+                GroupAppearanceScreen(
+                    group = group,
+                    onApply = { app ->
+                        repository.updateAppearance(group.groupId, app)
                     },
                     onBack = ::popBack
                 )
@@ -314,12 +327,18 @@ fun GroupProfileHost(
                 val targetMember = group.members.firstOrNull { it.id == selectedMemberForPermsId }
                     ?: group.members.firstOrNull()
                 if (targetMember != null) {
+                    val myId = com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId ?: "self_owner"
+                    val isViewerOwner = group.members.any { it.id == myId && it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER }
                     GroupMemberPermissionsScreen(
                         group = group,
                         member = targetMember,
+                        isViewerOwner = isViewerOwner,
                         onSave = { perms, newTag ->
                             repository.updatePermissions(group.groupId, perms, group.slowModeSeconds)
                             repository.updateMemberTag(group.groupId, targetMember.id, newTag)
+                        },
+                        onTransferOwnership = {
+                            repository.transferOwnership(group.groupId, targetMember.id)
                         },
                         onRemoveFromGroup = { repository.removeMember(group.groupId, targetMember.id) },
                         onBack = ::popBack

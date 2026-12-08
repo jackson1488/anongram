@@ -149,6 +149,29 @@ object NativeCryptoBridge : ICryptoBridge {
         return runCatching { nativeOpenTransferArchive(secretKeyB64, sealedArchive) }.getOrNull()
     }
 
+    fun generateHybridKemKeypairJson(): String? {
+        if (!loaded) return null
+        return runCatching { nativeGenerateLinkKemKeypairJson() }.getOrNull()
+    }
+
+    /**
+     * Инкапсулирует гибридный ключ (`X25519 + ML-KEM-1024`) под [hybridPkBytes] (`x25519_pk(32) || mlkem_pk`).
+     * Возвращает `shared_secret(32) || x25519_eph_pk(32) || mlkem_ct`.
+     */
+    fun hybridKemEncapsulate(hybridPkBytes: ByteArray): ByteArray? {
+        if (!loaded || hybridPkBytes.size <= 32) return null
+        return runCatching { nativeHybridKemEncapsulate(hybridPkBytes) }.getOrNull()
+    }
+
+    /**
+     * Декапсулирует гибридный шифртекст (`x25519_eph_pk(32) || mlkem_ct`) секретным ключом [hybridSkBytes].
+     * Возвращает `shared_secret(32)`.
+     */
+    fun hybridKemDecapsulate(hybridSkBytes: ByteArray, hybridCtBytes: ByteArray): ByteArray? {
+        if (!loaded || hybridSkBytes.size <= 32 || hybridCtBytes.size <= 32) return null
+        return runCatching { nativeHybridKemDecapsulate(hybridSkBytes, hybridCtBytes) }.getOrNull()
+    }
+
     fun shredFile(path: String): Boolean {
         if (loaded) {
             val nativeResult = runCatching { nativeShredFile(path) }.getOrNull()
@@ -223,5 +246,7 @@ object NativeCryptoBridge : ICryptoBridge {
         secretKeyB64: String,
         sealedArchive: ByteArray
     ): ByteArray?
+    private external fun nativeHybridKemEncapsulate(hybridPk: ByteArray): ByteArray?
+    private external fun nativeHybridKemDecapsulate(hybridSk: ByteArray, hybridCt: ByteArray): ByteArray?
     private external fun nativeShredFile(path: String): Boolean
 }

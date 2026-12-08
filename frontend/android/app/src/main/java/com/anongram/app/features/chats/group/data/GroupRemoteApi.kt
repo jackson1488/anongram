@@ -1,0 +1,352 @@
+package com.anongram.app.features.chats.group.data
+
+import android.content.Context
+import com.anongram.app.features.auth.data.crypto.KeyGenerator
+import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.auth.data.remote.AuthRemoteApi
+import com.anongram.app.features.auth.data.remote.ServerConfigStore
+import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
+import com.anongram.app.features.chats.group.domain.GroupAppearanceUi
+import com.anongram.app.features.chats.group.domain.GroupDetailsUi
+import com.anongram.app.features.chats.group.domain.GroupInviteLinkUi
+import com.anongram.app.features.chats.group.domain.GroupMemberRole
+import com.anongram.app.features.chats.group.domain.GroupMemberUi
+import com.anongram.app.features.chats.group.domain.GroupPermissionsUi
+import com.anongram.app.features.chats.group.domain.GroupReactionsMode
+import com.anongram.app.features.chats.group.domain.GroupType
+import com.anongram.app.features.settings.dev.data.DevModeStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+object GroupRemoteApi {
+
+    private suspend fun signedPost(
+        context: Context,
+        path: String,
+        action: String,
+        extra: String,
+        bodyBuilder: JSONObject.() -> Unit
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        if (!DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IllegalStateException("network_disabled"))
+        }
+        runCatching {
+            val vault = KeystoreVault(context)
+            val identity = vault.loadIdentity() ?: error("no_session")
+            val publicId = identity.publicId
+            val deviceIdHex = vault.loadDeviceIdHex().orEmpty()
+            val isMaster = identity.deviceRole == com.anongram.app.features.auth.domain.model.DeviceRole.MASTER
+            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, action).getOrThrow()
+            val msg = KeyGenerator.buildAuthSigningMessage(
+                action = action,
+                publicId = publicId,
+                nonce = nonce,
+                extra = extra
+            )
+            val phrase = vault.loadSeedPhrase()
+            val edHex: String
+            val mlB64: String
+            if (isMaster && phrase != null && phrase.words.isNotEmpty()) {
+                val sig = KeyGenerator.signHybridWithSeedPhrase(phrase, msg)
+                edHex = sig.ed25519Hex
+                mlB64 = sig.mldsaBase64
+            } else {
+                val devSeedHex = vault.loadDeviceSeedHex() ?: error("no_device_seed")
+                val devBytes = KeyGenerator.hexToBytes(devSeedHex)
+                edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(devBytes, msg))
+                mlB64 = ""
+            }
+
+            val payload = JSONObject().apply {
+                put("publicId", publicId)
+                put("deviceId", deviceIdHex)
+                put("nonce", nonce)
+                put("ed25519Hex", edHex)
+                if (mlB64.isNotBlank()) put("mldsaBase64", mlB64)
+                bodyBuilder()
+            }
+
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8_000
+                readTimeout = 10_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val raw = stream?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                error("http_${code}:$raw")
+            }
+            JSONObject(raw)
+        }
+    }
+
+    suspend fun createGroup(
+        context: Context,
+        groupId: String,
+        title: String,
+        description: String,
+        memberIds: List<String>,
+        permissionsJson: String,
+        appearanceJson: String
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/create",
+        action = "group_create",
+        extra = title.trim()
+    ) {
+        put("groupId", groupId)
+        put("title", title.trim())
+        put("description", description.trim())
+        put("memberIds", JSONArray(memberIds))
+        put("permissionsJson", permissionsJson)
+        put("appearanceJson", appearanceJson)
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    suspend fun updateGroup(
+        context: Context,
+        groupId: String,
+        title: String? = null,
+        description: String? = null,
+        appearanceJson: String? = null,
+        groupType: GroupType? = null,
+        publicHandle: String? = null,
+        historyVisibility: ChatHistoryVisibility? = null,
+        permissionsJson: String? = null,
+        slowModeSeconds: Int? = null,
+        autoDeleteSeconds: Int? = null,
+        reactionsMode: GroupReactionsMode? = null
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/update",
+        action = "group_update",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
+        title?.let { put("title", it) }
+        description?.let { put("description", it) }
+        appearanceJson?.let { put("appearanceJson", it) }
+        groupType?.let { put("groupType", it.name) }
+        publicHandle?.let { put("publicUsername", it) }
+        historyVisibility?.let { put("historyVisibility", it.name) }
+        permissionsJson?.let { put("permissionsJson", it) }
+        slowModeSeconds?.let { put("slowModeSeconds", it) }
+        autoDeleteSeconds?.let { put("autoDeleteSeconds", it) }
+        reactionsMode?.let { put("reactionsMode", it.name) }
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    suspend fun manageMember(
+        context: Context,
+        groupId: String,
+        action: String,
+        targetPublicId: String,
+        role: GroupMemberRole? = null,
+        customTitle: String? = null
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/member",
+        action = "group_member",
+        extra = "$groupId:$action"
+    ) {
+        put("groupId", groupId)
+        put("action", action)
+        put("targetPublicId", targetPublicId)
+        role?.let { put("role", it.name) }
+        customTitle?.let { put("customTitle", it) }
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    suspend fun transferOwnership(
+        context: Context,
+        groupId: String,
+        newOwnerId: String
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/transfer-ownership",
+        action = "group_transfer_ownership",
+        extra = "$groupId:$newOwnerId"
+    ) {
+        put("groupId", groupId)
+        put("newOwnerId", newOwnerId)
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    suspend fun createInvite(
+        context: Context,
+        groupId: String,
+        label: String,
+        requiresApproval: Boolean,
+        maxUses: Int?,
+        expiresAt: Long?
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/invite/create",
+        action = "group_invite_create",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
+        put("label", label)
+        put("requiresApproval", requiresApproval)
+        put("maxUses", maxUses ?: 0)
+        put("expiresAt", expiresAt ?: 0L)
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    suspend fun joinByInvite(
+        context: Context,
+        code: String
+    ): Result<GroupDetailsUi> {
+        val cleanCode = code.trim().removePrefix("+")
+        return signedPost(
+            context = context,
+            path = "/api/v1/groups/invite/join",
+            action = "group_invite_join",
+            extra = cleanCode
+        ) {
+            put("code", cleanCode)
+        }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+    }
+
+    suspend fun revokeInvite(
+        context: Context,
+        groupId: String,
+        code: String
+    ): Result<GroupDetailsUi> {
+        val cleanCode = code.trim().removePrefix("+")
+        return signedPost(
+            context = context,
+            path = "/api/v1/groups/invite/revoke",
+            action = "group_invite_revoke",
+            extra = "$groupId:$cleanCode"
+        ) {
+            put("groupId", groupId)
+            put("code", cleanCode)
+        }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+    }
+
+    suspend fun fetchMyGroups(context: Context): Result<List<GroupDetailsUi>> = signedPost(
+        context = context,
+        path = "/api/v1/groups/my",
+        action = "group_list",
+        extra = ""
+    ) {}.mapCatching { json ->
+        val arr = json.optJSONArray("groups") ?: JSONArray()
+        (0 until arr.length()).map { idx -> parseGroupSnapshot(arr.getJSONObject(idx)) }
+    }
+
+    fun parseGroupSnapshot(obj: JSONObject): GroupDetailsUi {
+        val membersArr = obj.optJSONArray("members") ?: JSONArray()
+        val members = (0 until membersArr.length()).map { i ->
+            val m = membersArr.getJSONObject(i)
+            val roleStr = m.optString("role", "MEMBER")
+            val role = runCatching { GroupMemberRole.valueOf(roleStr) }.getOrDefault(GroupMemberRole.MEMBER)
+            GroupMemberUi(
+                id = m.optString("publicId"),
+                name = m.optString("displayName").ifBlank { m.optString("publicId").take(10) },
+                role = role,
+                customTag = m.optString("customTitle").takeIf { it.isNotBlank() }
+            )
+        }
+        val invitesArr = obj.optJSONArray("invites") ?: JSONArray()
+        val invites = (0 until invitesArr.length()).mapIndexed { idx, _ ->
+            val inv = invitesArr.getJSONObject(idx)
+            val code = inv.optString("code")
+            GroupInviteLinkUi(
+                id = code,
+                url = "https://anongram.me/+$code",
+                label = inv.optString("label"),
+                isPrimary = idx == 0,
+                expireSeconds = inv.optLong("expiresAt").takeIf { it > 0 },
+                usageLimit = inv.optInt("maxUses").takeIf { it > 0 },
+                usesCount = inv.optInt("uses", 0),
+                requireApproval = inv.optBoolean("requiresApproval", false),
+                isRevoked = inv.optBoolean("revoked", false)
+            )
+        }
+        val permsObj = runCatching { JSONObject(obj.optString("permissionsJson", "{}")) }.getOrNull() ?: JSONObject()
+        val permissions = GroupPermissionsUi(
+            sendText = permsObj.optBoolean("sendText", true),
+            sendPhotos = permsObj.optBoolean("sendPhotos", true),
+            sendVideos = permsObj.optBoolean("sendVideos", true),
+            sendStickersAndGifs = permsObj.optBoolean("sendStickersAndGifs", true),
+            sendMusic = permsObj.optBoolean("sendMusic", true),
+            sendFiles = permsObj.optBoolean("sendFiles", true),
+            sendVoiceMessages = permsObj.optBoolean("sendVoiceMessages", true),
+            sendVideoMessages = permsObj.optBoolean("sendVideoMessages", true),
+            embedLinks = permsObj.optBoolean("embedLinks", true),
+            sendPolls = permsObj.optBoolean("sendPolls", true),
+            sendContactsAndGeo = permsObj.optBoolean("sendContactsAndGeo", true),
+            addMembers = permsObj.optBoolean("addMembers", true),
+            pinMessages = permsObj.optBoolean("pinMessages", true),
+            changeOwnTag = permsObj.optBoolean("changeOwnTag", false),
+            changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true)
+        )
+        val appObj = runCatching { JSONObject(obj.optString("appearanceJson", "{}")) }.getOrNull() ?: JSONObject()
+        val appearance = GroupAppearanceUi(
+            profileColorIndex = appObj.optInt("profileColorIndex", -1),
+            backgroundEmoji = appObj.optString("backgroundEmoji", ""),
+            emojiPackName = appObj.optString("emojiPackName", ""),
+            emojiStatus = appObj.optString("emojiStatus", ""),
+            wallpaperId = appObj.optString("wallpaperId", "")
+        )
+        val groupType = if (obj.optString("groupType").equals("PUBLIC", true)) GroupType.PUBLIC else GroupType.PRIVATE
+        val histVis = if (obj.optString("historyVisibility").equals("VISIBLE", true)) {
+            ChatHistoryVisibility.VISIBLE
+        } else {
+            ChatHistoryVisibility.HIDDEN
+        }
+        val reactMode = runCatching {
+            GroupReactionsMode.valueOf(obj.optString("reactionsMode", "ALL"))
+        }.getOrDefault(GroupReactionsMode.ALL)
+
+        return GroupDetailsUi(
+            groupId = obj.optString("groupId"),
+            title = obj.optString("title"),
+            description = obj.optString("description"),
+            groupType = groupType,
+            publicHandle = obj.optString("publicUsername"),
+            historyVisibility = histVis,
+            reactionsMode = reactMode,
+            permissions = permissions,
+            slowModeSeconds = obj.optInt("slowModeSeconds", 0),
+            members = members,
+            inviteLinks = invites,
+            appearance = appearance,
+            encryptionMode = obj.optString("encryptionMode", "PAIRWISE"),
+            epoch = obj.optInt("epoch", 1)
+        )
+    }
+
+    fun encodePermissions(p: GroupPermissionsUi): String = JSONObject().apply {
+        put("sendText", p.sendText)
+        put("sendPhotos", p.sendPhotos)
+        put("sendVideos", p.sendVideos)
+        put("sendStickersAndGifs", p.sendStickersAndGifs)
+        put("sendMusic", p.sendMusic)
+        put("sendFiles", p.sendFiles)
+        put("sendVoiceMessages", p.sendVoiceMessages)
+        put("sendVideoMessages", p.sendVideoMessages)
+        put("embedLinks", p.embedLinks)
+        put("sendPolls", p.sendPolls)
+        put("sendContactsAndGeo", p.sendContactsAndGeo)
+        put("addMembers", p.addMembers)
+        put("pinMessages", p.pinMessages)
+        put("changeOwnTag", p.changeOwnTag)
+        put("changeGroupInfo", p.changeGroupInfo)
+    }.toString()
+
+    fun encodeAppearance(a: GroupAppearanceUi): String = JSONObject().apply {
+        put("profileColorIndex", a.profileColorIndex)
+        put("backgroundEmoji", a.backgroundEmoji)
+        put("emojiPackName", a.emojiPackName)
+        put("emojiStatus", a.emojiStatus)
+        put("wallpaperId", a.wallpaperId)
+    }.toString()
+}
