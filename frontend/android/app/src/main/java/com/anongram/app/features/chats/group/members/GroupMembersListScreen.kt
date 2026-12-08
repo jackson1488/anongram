@@ -106,7 +106,7 @@ fun GroupMembersListScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(hazeState),
-                contentPadding = PaddingValues(top = statusBarTop + 72.dp, bottom = 36.dp, start = 14.dp, end = 14.dp),
+                contentPadding = PaddingValues(top = statusBarTop + 88.dp, bottom = 36.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(key = "list_card") {

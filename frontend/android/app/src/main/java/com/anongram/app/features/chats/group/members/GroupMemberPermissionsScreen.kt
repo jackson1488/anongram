@@ -103,7 +103,7 @@ fun GroupMemberPermissionsScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(hazeState),
-                contentPadding = PaddingValues(top = statusBarTop + 72.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
+                contentPadding = PaddingValues(top = statusBarTop + 88.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Карточка участника
