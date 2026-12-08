@@ -995,7 +995,7 @@ object AuthRemoteApi {
             val conn = (URL("$baseUrl/api/v1/media/upload").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 20_000
-                readTimeout = 300_000
+                readTimeout = 900_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/octet-stream")
                 setRequestProperty("Accept", "application/json")

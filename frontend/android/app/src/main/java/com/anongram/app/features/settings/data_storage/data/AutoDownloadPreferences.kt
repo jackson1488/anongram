@@ -15,7 +15,7 @@ data class AutoDownloadSettings(
     val wifiVideos: Boolean = true,
     val wifiVoiceAndCircles: Boolean = true,
     val wifiFiles: Boolean = false,
-    val wifiMaxSizeMb: Int = 25,
+    val wifiMaxSizeMb: Int = 512,
     val cellularEnabled: Boolean = true,
     val cellularPreset: Int = 1,
     val cellularPhotos: Boolean = true,
@@ -59,6 +59,7 @@ object AutoDownloadPreferences {
     private const val K_AUTODEL_DIRECT = "autodel_direct_days"
     private const val K_AUTODEL_GROUPS = "autodel_group_days"
     private const val K_MAX_CACHE_GB = "max_cache_gb"
+    private const val K_WIFI_MAX_MIGRATED_V2 = "wifi_max_migrated_v2"
 
     private val _state = MutableStateFlow(AutoDownloadSettings())
     val state: StateFlow<AutoDownloadSettings> = _state.asStateFlow()
@@ -70,21 +71,34 @@ object AutoDownloadPreferences {
         if (loaded) return
         loaded = true
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wifiPreset = p.getInt(K_WIFI_PRESET, 2).coerceIn(0, 2)
+        var wifiMaxMb = p.getInt(K_WIFI_MAX_MB, 512).coerceIn(1, 512)
+        if (!p.getBoolean(K_WIFI_MAX_MIGRATED_V2, false)) {
+            if (wifiPreset == 2 && wifiMaxMb <= 32) {
+                wifiMaxMb = 512
+                p.edit()
+                    .putInt(K_WIFI_MAX_MB, wifiMaxMb)
+                    .putBoolean(K_WIFI_MAX_MIGRATED_V2, true)
+                    .apply()
+            } else {
+                p.edit().putBoolean(K_WIFI_MAX_MIGRATED_V2, true).apply()
+            }
+        }
         _state.value = AutoDownloadSettings(
             wifiEnabled = p.getBoolean(K_WIFI_ON, true),
-            wifiPreset = p.getInt(K_WIFI_PRESET, 2).coerceIn(0, 2),
+            wifiPreset = wifiPreset,
             wifiPhotos = p.getBoolean(K_WIFI_PHOTOS, true),
             wifiVideos = p.getBoolean(K_WIFI_VIDEOS, true),
             wifiVoiceAndCircles = p.getBoolean(K_WIFI_VOICE, true),
             wifiFiles = p.getBoolean(K_WIFI_FILES, false),
-            wifiMaxSizeMb = p.getInt(K_WIFI_MAX_MB, 25).coerceIn(1, 64),
+            wifiMaxSizeMb = wifiMaxMb,
             cellularEnabled = p.getBoolean(K_CELL_ON, true),
             cellularPreset = p.getInt(K_CELL_PRESET, 1).coerceIn(0, 2),
             cellularPhotos = p.getBoolean(K_CELL_PHOTOS, true),
             cellularVideos = p.getBoolean(K_CELL_VIDEOS, false),
             cellularVoiceAndCircles = p.getBoolean(K_CELL_VOICE, true),
             cellularFiles = p.getBoolean(K_CELL_FILES, false),
-            cellularMaxSizeMb = p.getInt(K_CELL_MAX_MB, 5).coerceIn(1, 64),
+            cellularMaxSizeMb = p.getInt(K_CELL_MAX_MB, 5).coerceIn(1, 512),
             autoDownloadAvatars = p.getBoolean(K_AVATARS, true),
             saveToGalleryDirect = p.getBoolean(K_SAVE_DIRECT, false),
             saveToGalleryGroups = p.getBoolean(K_SAVE_GROUPS, false),
@@ -100,6 +114,7 @@ object AutoDownloadPreferences {
         val next = transform(_state.value)
         _state.value = next
         persist(context, next)
+        com.anongram.app.features.transfer.RelayMediaTransferManager.retryEligiblePendingDownloads(context)
     }
 
     fun applyPreset(context: Context, isWifi: Boolean, preset: Int) {
@@ -108,10 +123,18 @@ object AutoDownloadPreferences {
             val photos = true
             val videos = clamped >= 1
             val files = clamped >= 2
-            val maxMb = when (clamped) {
-                0 -> 2
-                1 -> 10
-                else -> 32
+            val maxMb = if (isWifi) {
+                when (clamped) {
+                    0 -> 16
+                    1 -> 64
+                    else -> 512
+                }
+            } else {
+                when (clamped) {
+                    0 -> 2
+                    1 -> 10
+                    else -> 50
+                }
             }
             if (isWifi) {
                 cur.copy(

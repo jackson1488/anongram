@@ -64,6 +64,8 @@ object MultiDeviceChatSyncManager {
     private val clientRef = AtomicReference<RelayWsSyncClient?>(null)
     private val recentMessageCache = LruCache<String, Boolean>(512)
     private val outboxFlushMutex = Mutex()
+    private val mediaOutboxPrepareMutex = Mutex()
+    private val mediaUploadInProgress = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
     private val outboxFlushInFlight = AtomicBoolean(false)
     private val outboxFlushPending = AtomicBoolean(false)
     private val outboxForceHttp = AtomicBoolean(false)
@@ -154,6 +156,7 @@ object MultiDeviceChatSyncManager {
                 _deviceNetworkOnlineFlow.value = true
                 clientRef.get()?.notifyNetworkAvailable()
                 triggerPostOfflineSyncIfStarted(appCtx)
+                RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
@@ -164,6 +167,11 @@ object MultiDeviceChatSyncManager {
                     clientRef.get()?.notifyNetworkAvailable()
                     if (wasOffline) {
                         triggerPostOfflineSyncIfStarted(appCtx)
+                    }
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    ) {
+                        RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
                     }
                 } else {
                     clientRef.get()?.notifyNetworkLost()
@@ -260,6 +268,7 @@ object MultiDeviceChatSyncManager {
                     publishPeerAclForKnownPeers(appCtx)
                     queryKnownPeersPresence(appCtx)
                     flushPendingOutboxNow(appCtx)
+                    RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
                     StreamedTransferManager.resumePendingReceiverLoopIfNeeded(appCtx)
                     com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator
                         .flushPendingRevocationsIfNeeded(appCtx)
@@ -1801,6 +1810,7 @@ object MultiDeviceChatSyncManager {
             pullOwnProfileFromServer(appCtx)
             pullOfflineEnvelopesHttpFallback(appCtx)
             flushPendingOutboxForActiveAccount(appCtx)
+            RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
         }
     }
 
@@ -2117,6 +2127,7 @@ object MultiDeviceChatSyncManager {
         clientRef.get()?.forceReconnectIfNeeded()
         pullOfflineEnvelopesHttpFallback(appCtx)
         flushPendingOutboxNow(appCtx)
+        RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
     }
 
     private suspend fun pullOfflineEnvelopesHttpFallback(context: Context) {
@@ -2245,32 +2256,6 @@ object MultiDeviceChatSyncManager {
             }
             val payloadJson = ChatsDbDao.encodeMessagePayload(sanitizedMsg)
 
-            val mediaBlobs = JSONArray()
-            val mediaRelay = JSONArray()
-            val expectedAcks = (siblingTargets.size + peerTargets.size).coerceAtLeast(1)
-            val allMediaAttached = attachMediaArraysForAttachment(
-                ctx = ctx,
-                creds = creds,
-                messageId = sanitizedMsg.id,
-                attachment = sanitizedMsg.attachment,
-                expectedAcks = expectedAcks,
-                mediaRelay = mediaRelay,
-                mediaBlobs = mediaBlobs
-            )
-            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sanitizedMsg.id)) {
-                recentMessageCache.remove(dedupKey)
-                PendingOutboxStore.removeAndMarkDelivered(
-                    context = ctx,
-                    rawAccountScope = accountScope,
-                    chatId = chatId,
-                    messageId = sanitizedMsg.id,
-                    recordReceipt = false
-                )
-                com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
-                return@launch
-            }
-            com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
-
             val senderProfile = ProfileMetaStore.profileFlow.value
             val senderIdentity = runCatching { KeystoreVault(ctx).loadIdentity() }.getOrNull()
             val senderName = senderProfile?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
@@ -2313,19 +2298,70 @@ object MultiDeviceChatSyncManager {
                     put("isEdited", sanitizedMsg.isEdited)
                     put("payloadRaw", payloadJson)
                 })
-                if (mediaRelay.length() > 0) {
-                    put("mediaRelay", mediaRelay)
-                }
-                if (mediaBlobs.length() > 0) {
-                    put("mediaBlobs", mediaBlobs)
-                }
-                if (!allMediaAttached) {
-                    put("_needsMediaUpload", true)
-                }
             }
 
             val isOutgoing = sanitizedMsg.direction == MessageDirection.OUTGOING
             val needsOutbox = isOutgoing && !sanitizedMsg.isEdited && (peerPublicId != null || siblingTargets.isNotEmpty())
+            val hasMediaAttachments = collectMediaRefs(sanitizedMsg.attachment).isNotEmpty()
+            if (needsOutbox && hasMediaAttachments) {
+                baseBody.put("_needsMediaUpload", true)
+                PendingOutboxStore.enqueue(
+                    ctx,
+                    PendingOutboxStore.PendingOutboxItem(
+                        accountScope = accountScope,
+                        senderPublicId = creds.publicId,
+                        chatId = chatId,
+                        messageId = sanitizedMsg.id,
+                        peerPublicId = peerPublicId,
+                        baseBodyJson = baseBody.toString(),
+                        createdAtMs = sanitizedMsg.epochMs
+                    )
+                )
+            }
+
+            val mediaBlobs = JSONArray()
+            val mediaRelay = JSONArray()
+            val expectedAcks = (siblingTargets.size + peerTargets.size).coerceAtLeast(1)
+            mediaUploadInProgress[sanitizedMsg.id] = true
+            val allMediaAttached = try {
+                attachMediaArraysForAttachment(
+                    ctx = ctx,
+                    creds = creds,
+                    messageId = sanitizedMsg.id,
+                    attachment = sanitizedMsg.attachment,
+                    expectedAcks = expectedAcks,
+                    mediaRelay = mediaRelay,
+                    mediaBlobs = mediaBlobs
+                )
+            } finally {
+                mediaUploadInProgress.remove(sanitizedMsg.id)
+            }
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sanitizedMsg.id)) {
+                recentMessageCache.remove(dedupKey)
+                PendingOutboxStore.removeAndMarkDelivered(
+                    context = ctx,
+                    rawAccountScope = accountScope,
+                    chatId = chatId,
+                    messageId = sanitizedMsg.id,
+                    recordReceipt = false
+                )
+                com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
+                return@launch
+            }
+            com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
+
+            if (mediaRelay.length() > 0) {
+                baseBody.put("mediaRelay", mediaRelay)
+            }
+            if (mediaBlobs.length() > 0) {
+                baseBody.put("mediaBlobs", mediaBlobs)
+            }
+            if (allMediaAttached) {
+                baseBody.remove("_needsMediaUpload")
+            } else {
+                baseBody.put("_needsMediaUpload", true)
+            }
+
             if (needsOutbox) {
                 PendingOutboxStore.enqueue(
                     ctx,
@@ -4038,42 +4074,52 @@ object MultiDeviceChatSyncManager {
     suspend fun preparePendingOutboxBodyForSend(context: Context, bodyObj: JSONObject): Boolean {
         if (!bodyObj.optBoolean("_needsMediaUpload", false)) return true
         if (!AnonGramEncryptedDb.isUnlocked()) return false
-        val appCtx = context.applicationContext
-        val creds = loadCredentials(appCtx) ?: return false
         val mObj = bodyObj.optJSONObject("msg") ?: return false
         val msgId = mObj.optString("id", "")
-        val chatId = bodyObj.optString("chatId", "")
-        val decoded = ChatsDbDao.decodeMessage(
-            id = msgId,
-            senderId = mObj.optString("direction", "OUTGOING"),
-            body = mObj.optString("text", ""),
-            replyToId = mObj.optString("replyToId", "").ifEmpty { null },
-            statusOrd = mObj.optInt("statusOrd", 1),
-            payloadRaw = mObj.optString("payloadRaw", "{}"),
-            createdAt = mObj.optLong("epochMs", System.currentTimeMillis()),
-            isEdited = mObj.optBoolean("isEdited", false)
-        )
-        val meta = ChatsDbDao.loadAllChatMeta()[chatId]
-        val peerPid = resolvePeerPublicId(chatId, meta, creds.publicId)
-        val sibCount = getSiblingTargets(appCtx).size
-        val peerCount = if (peerPid != null) getPeerTargets(appCtx, peerPid).size else 0
-        val mediaRelay = JSONArray()
-        val mediaBlobs = JSONArray()
-        val ok = attachMediaArraysForAttachment(
-            ctx = appCtx,
-            creds = creds,
-            messageId = msgId,
-            attachment = decoded.attachment,
-            expectedAcks = (sibCount + peerCount).coerceAtLeast(1),
-            mediaRelay = mediaRelay,
-            mediaBlobs = mediaBlobs
-        )
-        com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(msgId)
-        if (!ok) return false
-        if (mediaRelay.length() > 0) bodyObj.put("mediaRelay", mediaRelay) else bodyObj.remove("mediaRelay")
-        if (mediaBlobs.length() > 0) bodyObj.put("mediaBlobs", mediaBlobs) else bodyObj.remove("mediaBlobs")
-        bodyObj.remove("_needsMediaUpload")
-        return true
+        if (msgId.isNotBlank() && mediaUploadInProgress.containsKey(msgId)) return false
+        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(msgId)) return false
+        return mediaOutboxPrepareMutex.withLock {
+            if (msgId.isNotBlank() && mediaUploadInProgress.containsKey(msgId)) return@withLock false
+            if (msgId.isNotBlank()) mediaUploadInProgress[msgId] = true
+            try {
+                val appCtx = context.applicationContext
+                val creds = loadCredentials(appCtx) ?: return@withLock false
+                val chatId = bodyObj.optString("chatId", "")
+                val decoded = ChatsDbDao.decodeMessage(
+                    id = msgId,
+                    senderId = mObj.optString("direction", "OUTGOING"),
+                    body = mObj.optString("text", ""),
+                    replyToId = mObj.optString("replyToId", "").ifEmpty { null },
+                    statusOrd = mObj.optInt("statusOrd", 1),
+                    payloadRaw = mObj.optString("payloadRaw", "{}"),
+                    createdAt = mObj.optLong("epochMs", System.currentTimeMillis()),
+                    isEdited = mObj.optBoolean("isEdited", false)
+                )
+                val meta = ChatsDbDao.loadAllChatMeta()[chatId]
+                val peerPid = resolvePeerPublicId(chatId, meta, creds.publicId)
+                val sibCount = getSiblingTargets(appCtx).size
+                val peerCount = if (peerPid != null) getPeerTargets(appCtx, peerPid).size else 0
+                val mediaRelay = JSONArray()
+                val mediaBlobs = JSONArray()
+                val ok = attachMediaArraysForAttachment(
+                    ctx = appCtx,
+                    creds = creds,
+                    messageId = msgId,
+                    attachment = decoded.attachment,
+                    expectedAcks = (sibCount + peerCount).coerceAtLeast(1),
+                    mediaRelay = mediaRelay,
+                    mediaBlobs = mediaBlobs
+                )
+                com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(msgId)
+                if (!ok) return@withLock false
+                if (mediaRelay.length() > 0) bodyObj.put("mediaRelay", mediaRelay) else bodyObj.remove("mediaRelay")
+                if (mediaBlobs.length() > 0) bodyObj.put("mediaBlobs", mediaBlobs) else bodyObj.remove("mediaBlobs")
+                bodyObj.remove("_needsMediaUpload")
+                true
+            } finally {
+                if (msgId.isNotBlank()) mediaUploadInProgress.remove(msgId)
+            }
+        }
     }
 
     private fun loadCredentials(context: Context): RelayWsSyncClient.Credentials? {

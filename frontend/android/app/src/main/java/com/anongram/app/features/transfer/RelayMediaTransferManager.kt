@@ -10,7 +10,8 @@ import android.os.Build
 import android.provider.MediaStore
 import android.util.Base64
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.core.db.schema.core.SecureKvDao
@@ -27,6 +28,7 @@ import com.anongram.app.features.transfer.streaming.StreamingRelayMediaDataSourc
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,18 +67,29 @@ data class PendingMediaUiState(
  */
 object PendingMediaDownloadStore {
     private const val DB_KEY_PENDING = "transfer.pending_media_downloads_v2"
-    private val uiStates = mutableStateMapOf<String, PendingMediaUiState>()
+    private val uiStatesFlow = MutableStateFlow<Map<String, PendingMediaUiState>>(emptyMap())
     private val map = ConcurrentHashMap<String, EphemeralMediaDescriptor>()
 
     @Volatile
     private var hydrated = false
 
+    init {
+        AnonGramEncryptedDb.addScopeResetListener { _, unlocked ->
+            resetMemory()
+            if (unlocked) {
+                ensureHydrated()
+            }
+        }
+    }
+
+    @Synchronized
     fun ensureHydrated() {
         if (hydrated || !AnonGramEncryptedDb.isUnlocked()) return
         hydrated = true
         val raw = SecureKvDao.get(DB_KEY_PENDING) ?: return
         runCatching {
             val arr = JSONArray(raw)
+            val loadedMap = LinkedHashMap<String, PendingMediaUiState>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val d = EphemeralMediaDescriptor(
@@ -93,43 +106,57 @@ object PendingMediaDownloadStore {
                 )
                 if (d.fileId.isNotBlank() && d.blobId.isNotBlank()) {
                     map[d.fileId] = d
-                    uiStates[d.fileId] = PendingMediaUiState(d, isDownloading = false)
+                    loadedMap[d.fileId] = PendingMediaUiState(d, isDownloading = false)
                 }
+            }
+            if (loadedMap.isNotEmpty()) {
+                uiStatesFlow.value = loadedMap
             }
         }
     }
 
+    @Synchronized
     fun resetMemory() {
         hydrated = false
         map.clear()
-        uiStates.clear()
+        uiStatesFlow.value = emptyMap()
     }
 
     fun enqueue(descriptor: EphemeralMediaDescriptor) {
         ensureHydrated()
         map[descriptor.fileId] = descriptor
-        uiStates[descriptor.fileId] = PendingMediaUiState(descriptor, isDownloading = false)
+        val cur = uiStatesFlow.value.toMutableMap()
+        val prev = cur[descriptor.fileId]
+        if (prev == null || !prev.isDownloading) {
+            cur[descriptor.fileId] = PendingMediaUiState(descriptor, isDownloading = false)
+            uiStatesFlow.value = cur
+        }
         persist()
     }
 
     fun setDownloading(
         fileId: String,
         downloading: Boolean,
-        downloadedBytes: Long = uiStates[fileId]?.downloadedBytes ?: 0L,
-        totalBytes: Long = uiStates[fileId]?.totalBytes ?: map[fileId]?.sizeBytes ?: 0L
+        downloadedBytes: Long = uiStatesFlow.value[fileId]?.downloadedBytes ?: 0L,
+        totalBytes: Long = uiStatesFlow.value[fileId]?.totalBytes ?: map[fileId]?.sizeBytes ?: 0L
     ) {
         val desc = map[fileId] ?: return
-        uiStates[fileId] = PendingMediaUiState(
+        val cur = uiStatesFlow.value.toMutableMap()
+        cur[fileId] = PendingMediaUiState(
             descriptor = desc,
             isDownloading = downloading,
             downloadedBytes = downloadedBytes.coerceAtLeast(0L),
             totalBytes = totalBytes.coerceAtLeast(desc.sizeBytes)
         )
+        uiStatesFlow.value = cur
     }
 
     fun remove(fileId: String) {
         map.remove(fileId)
-        uiStates.remove(fileId)
+        val cur = uiStatesFlow.value.toMutableMap()
+        if (cur.remove(fileId) != null) {
+            uiStatesFlow.value = cur
+        }
         persist()
     }
 
@@ -138,11 +165,17 @@ object PendingMediaDownloadStore {
         return map[fileId]
     }
 
+    fun listAll(): List<EphemeralMediaDescriptor> {
+        ensureHydrated()
+        return map.values.toList()
+    }
+
     @Composable
     fun rememberState(fileId: String?): PendingMediaUiState? {
         if (fileId.isNullOrBlank()) return null
         ensureHydrated()
-        return uiStates[fileId]
+        val states by uiStatesFlow.collectAsState()
+        return states[fileId]
     }
 
     private fun persist() {
@@ -470,22 +503,42 @@ object RelayMediaTransferManager {
                 ?: MediaVaultCategory.FILES
             val trafficCat = TrafficCategory.fromVaultCategory(cat)
 
-            val okChunked = downloadChunkedToFileWithProgress(context, descriptor, keyBytes, trafficCat, tmpPlain)
-            if (isDownloadCancelled(descriptor.fileId)) return false
-            if (!okChunked) {
+            var downloadedOk = false
+            for (attempt in 1..3) {
+                if (isDownloadCancelled(descriptor.fileId)) return false
+                tmpPlain.delete()
+                tmpEnc.delete()
+                val okChunked = downloadChunkedToFileWithProgress(context, descriptor, keyBytes, trafficCat, tmpPlain)
+                if (isDownloadCancelled(descriptor.fileId)) return false
+                if (okChunked) {
+                    downloadedOk = true
+                    break
+                }
                 val encFile = AuthRemoteApi.downloadEncryptedMediaToFile(
                     context = context,
                     blobId = descriptor.blobId,
                     destFile = tmpEnc,
                     cancelDownloadFileId = descriptor.fileId
-                ).getOrNull() ?: return false
+                ).getOrNull()
                 if (isDownloadCancelled(descriptor.fileId)) return false
-                NetworkTrafficTracker.recordReceived(context, trafficCat, encFile.length())
-                val sealed = encFile.readBytes()
-                val plain = ChunkedE2eeMediaCodec.decryptAny(sealed, keyBytes) ?: return false
-                tmpPlain.writeBytes(plain)
+                if (encFile != null && encFile.length() > 0L) {
+                    NetworkTrafficTracker.recordReceived(context, trafficCat, encFile.length())
+                    if (encFile.length() <= 64L * 1024L * 1024L) {
+                        val sealed = encFile.readBytes()
+                        val plain = ChunkedE2eeMediaCodec.decryptAny(sealed, keyBytes)
+                        if (plain != null) {
+                            tmpPlain.writeBytes(plain)
+                            downloadedOk = true
+                            break
+                        }
+                    }
+                }
+                if (attempt < 3 && com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+                    PendingMediaDownloadStore.setDownloading(descriptor.fileId, true, 0L, descriptor.sizeBytes)
+                    kotlinx.coroutines.delay(800L * attempt)
+                }
             }
-            if (isDownloadCancelled(descriptor.fileId)) return false
+            if (!downloadedOk || isDownloadCancelled(descriptor.fileId)) return false
 
             val storedUri = java.io.BufferedInputStream(java.io.FileInputStream(tmpPlain), 64 * 1024).use { fis ->
                 MediaVaultManager.encryptAndStore(
@@ -532,6 +585,29 @@ object RelayMediaTransferManager {
         }
     }
 
+    private suspend fun downloadRangeWithRetry(
+        context: Context,
+        blobId: String,
+        startByte: Long,
+        endByte: Long,
+        fileId: String
+    ): ByteArray? {
+        for (attempt in 1..3) {
+            if (isDownloadCancelled(fileId)) return null
+            val bytes = AuthRemoteApi.downloadEncryptedMediaRange(
+                context = context,
+                blobId = blobId,
+                startByte = startByte,
+                endByte = endByte,
+                cancelDownloadFileId = fileId
+            ).getOrNull()
+            if (bytes != null) return bytes
+            if (isDownloadCancelled(fileId)) return null
+            if (attempt < 3) kotlinx.coroutines.delay(500L * attempt)
+        }
+        return null
+    }
+
     private suspend fun downloadChunkedToFileWithProgress(
         context: Context,
         descriptor: EphemeralMediaDescriptor,
@@ -539,13 +615,13 @@ object RelayMediaTransferManager {
         trafficCat: TrafficCategory,
         destFile: File
     ): Boolean {
-        val hdrBytes = AuthRemoteApi.downloadEncryptedMediaRange(
-            context,
-            descriptor.blobId,
-            0L,
-            (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong(),
-            cancelDownloadFileId = descriptor.fileId
-        ).getOrNull() ?: return false
+        val hdrBytes = downloadRangeWithRetry(
+            context = context,
+            blobId = descriptor.blobId,
+            startByte = 0L,
+            endByte = (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong(),
+            fileId = descriptor.fileId
+        ) ?: return false
         val hdr = ChunkedE2eeMediaCodec.parseHeader(hdrBytes) ?: return false
         NetworkTrafficTracker.recordReceived(context, trafficCat, hdrBytes.size.toLong())
 
@@ -558,13 +634,13 @@ object RelayMediaTransferManager {
                 val batchEnd = minOf(hdr.chunkCount - 1, idx + batchSize - 1)
                 val rangeStart = hdr.cipherRangeForChunk(idx).first
                 val rangeEnd = hdr.cipherRangeForChunk(batchEnd).last
-                val encBatch = AuthRemoteApi.downloadEncryptedMediaRange(
-                    context,
-                    descriptor.blobId,
-                    rangeStart,
-                    rangeEnd,
-                    cancelDownloadFileId = descriptor.fileId
-                ).getOrNull() ?: return false
+                val encBatch = downloadRangeWithRetry(
+                    context = context,
+                    blobId = descriptor.blobId,
+                    startByte = rangeStart,
+                    endByte = rangeEnd,
+                    fileId = descriptor.fileId
+                ) ?: return false
                 if (isDownloadCancelled(descriptor.fileId)) return false
                 NetworkTrafficTracker.recordReceived(context, trafficCat, encBatch.size.toLong())
 
@@ -634,5 +710,35 @@ object RelayMediaTransferManager {
             downloadAndStoreBlob(appCtx, desc)
         }
         activeDownloadJobs[fileId] = job
+    }
+
+    /**
+     * Дозагружает отложенные медиафайлы (фото, видео, кружки, голосовые, файлы),
+     * которые ещё не были скачаны при временном обрыве связи / смене сети на Wi-Fi
+     * и удовлетворяют локальным правилам автозагрузки текущего устройства.
+     */
+    fun retryEligiblePendingDownloads(context: Context) {
+        if (!AnonGramEncryptedDb.isUnlocked()) return
+        val appCtx = context.applicationContext
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(appCtx)) return
+        ioScope.launch {
+            val pending = PendingMediaDownloadStore.listAll()
+            if (pending.isEmpty()) return@launch
+            for (desc in pending) {
+                if (isDownloadCancelled(desc.fileId)) continue
+                if (activeDownloads.containsKey(desc.fileId)) continue
+                if (MediaVaultManager.getIndexedMetadata(desc.fileId) != null) {
+                    PendingMediaDownloadStore.remove(desc.fileId)
+                    continue
+                }
+                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == desc.categoryFolder }
+                    ?: MediaVaultCategory.FILES
+                if (AutoDownloadPreferences.shouldAutoDownload(appCtx, cat, desc.sizeBytes)) {
+                    launch {
+                        downloadAndStoreBlob(appCtx, desc)
+                    }
+                }
+            }
+        }
     }
 }

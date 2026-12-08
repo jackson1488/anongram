@@ -10,6 +10,7 @@ import com.anongram.app.features.chats.user_profile.data.BlockedUsersStore
 import com.anongram.app.features.chats.media.MediaUploadTracker
 import com.anongram.app.features.chats.media.UploadPhase
 import com.anongram.app.features.drafts.ChatDraftsRepository
+import com.anongram.app.features.settings.data_storage.data.AutoDownloadSettings
 import com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy
 import com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
 import org.junit.Assert.assertArrayEquals
@@ -352,5 +353,17 @@ class MultiDeviceSyncExtensionsTest {
         assertFalse(RelayMediaTransferManager.isDownloadCancelled(fileId))
         RelayMediaTransferManager.cancelDownload(fileId)
         assertTrue(RelayMediaTransferManager.isDownloadCancelled(fileId))
+    }
+
+    @Test
+    fun autoDownloadSettings_defaultsAllowLargeWifiVideosAndStreaming() {
+        val defaults = AutoDownloadSettings()
+        assertTrue(defaults.wifiEnabled)
+        assertTrue(defaults.wifiPhotos)
+        assertTrue(defaults.wifiVideos)
+        assertTrue(defaults.streamingEnabled)
+        assertTrue(defaults.wifiMaxSizeMb >= 512)
+        val largeVideoBytes = 180L * 1024L * 1024L
+        assertTrue(largeVideoBytes <= defaults.wifiMaxSizeMb.toLong() * 1024L * 1024L)
     }
 }

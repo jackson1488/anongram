@@ -141,6 +141,7 @@ class AnonBackgroundSyncWorker(
         }
 
         val regOutcome = PendingRegistrationSyncManager.syncIfPending(appCtx)
+        RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
         var needsRetry = regOutcome is PendingSyncOutcome.DeferredOffline ||
             PendingRegistrationSyncManager.isAnyPending(appCtx)
 
