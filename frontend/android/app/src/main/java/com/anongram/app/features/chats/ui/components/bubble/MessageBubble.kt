@@ -704,10 +704,22 @@ internal fun MessageBubble(
                                                     )
                                                     if (!isIncoming) {
                                                         Spacer(modifier = Modifier.width(4.dp))
+                                                        val isUploadingMedia = com.anongram.app.features.chats.media.MediaUploadTracker
+                                                            .rememberIsMessageUploading(message.id)
+                                                        val hasMediaAttachment = message.attachment is MessageAttachment.Photo ||
+                                                            message.attachment is MessageAttachment.MediaAlbum ||
+                                                            message.attachment is MessageAttachment.File ||
+                                                            message.attachment is MessageAttachment.FileGroup ||
+                                                            message.attachment is MessageAttachment.Music ||
+                                                            message.attachment is MessageAttachment.MusicGroup ||
+                                                            message.attachment is MessageAttachment.Voice ||
+                                                            message.attachment is MessageAttachment.VideoCircle
                                                         DeliveryStatus(
                                                             status = message.status,
                                                             onRetry = onRetry,
-                                                            mutedTint = Color.White.copy(alpha = 0.85f)
+                                                            mutedTint = Color.White.copy(alpha = 0.85f),
+                                                            isMediaLoading = isUploadingMedia ||
+                                                                (hasMediaAttachment && message.status == MessageStatus.SENDING)
                                                         )
                                                     }
                                                 }
@@ -843,6 +855,16 @@ internal fun MessageBubble(
                                             }
                                         }
                                     } else if (!isOverlayTimestampOnMedia && !isTimestampHandledInsideAttachment) {
+                                        val isUploadingMedia = com.anongram.app.features.chats.media.MediaUploadTracker
+                                            .rememberIsMessageUploading(message.id)
+                                        val hasMediaAttachment = message.attachment is MessageAttachment.Photo ||
+                                            message.attachment is MessageAttachment.MediaAlbum ||
+                                            message.attachment is MessageAttachment.File ||
+                                            message.attachment is MessageAttachment.FileGroup ||
+                                            message.attachment is MessageAttachment.Music ||
+                                            message.attachment is MessageAttachment.MusicGroup ||
+                                            message.attachment is MessageAttachment.Voice ||
+                                            message.attachment is MessageAttachment.VideoCircle
                                         BubbleTimestampRow(
                                             timeLabel = message.timeLabel(),
                                             isEdited = message.isEdited,
@@ -850,6 +872,8 @@ internal fun MessageBubble(
                                             status = message.status,
                                             textScale = textScale,
                                             onRetry = onRetry,
+                                            isMediaLoading = isUploadingMedia ||
+                                                (hasMediaAttachment && message.status == MessageStatus.SENDING),
                                             modifier = Modifier.align(Alignment.End)
                                         )
                                     }

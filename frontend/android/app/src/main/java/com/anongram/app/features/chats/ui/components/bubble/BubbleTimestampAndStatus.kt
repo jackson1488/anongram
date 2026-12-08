@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
@@ -47,7 +48,8 @@ fun DeliveryStatus(
     status: MessageStatus,
     onRetry: () -> Unit,
     iconSize: Dp = 13.dp,
-    mutedTint: Color = LocalContentColor.current.copy(alpha = 0.68f)
+    mutedTint: Color = LocalContentColor.current.copy(alpha = 0.68f),
+    isMediaLoading: Boolean = false
 ) {
     val scheme = LocalAnonGramScheme.current
     val animSettings by AnimationsSettingsStore.state.collectAsState()
@@ -55,7 +57,7 @@ fun DeliveryStatus(
     val animateCheck = animSettings.statusCheckAnimEnabled && !animSettings.reduceMotionEnabled
 
     AnimatedContent(
-        targetState = effectiveStatus,
+        targetState = Pair(effectiveStatus, isMediaLoading),
         transitionSpec = {
             if (!animateCheck) {
                 androidx.compose.animation.EnterTransition.None togetherWith
@@ -69,14 +71,23 @@ fun DeliveryStatus(
             }
         },
         label = "DeliveryStatusAnim"
-    ) { currentStatus ->
+    ) { (currentStatus, loadingMedia) ->
         when (currentStatus) {
-            MessageStatus.SENDING -> Icon(
-                imageVector = Icons.Outlined.Schedule,
-                contentDescription = "Отправляется",
-                tint = mutedTint,
-                modifier = Modifier.size(iconSize)
-            )
+            MessageStatus.SENDING -> if (loadingMedia) {
+                CircularProgressIndicator(
+                    color = mutedTint,
+                    trackColor = mutedTint.copy(alpha = 0.22f),
+                    strokeWidth = 1.6.dp,
+                    modifier = Modifier.size((iconSize - 1.dp).coerceAtLeast(10.dp))
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Schedule,
+                    contentDescription = "Отправляется",
+                    tint = mutedTint,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
 
             MessageStatus.SENT -> Icon(
                 painter = painterResource(id = R.drawable.ic_tick_single),
@@ -116,7 +127,8 @@ fun BubbleTimestampRow(
     textScale: Float,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    timeColor: Color = LocalContentColor.current.copy(alpha = 0.68f)
+    timeColor: Color = LocalContentColor.current.copy(alpha = 0.68f),
+    isMediaLoading: Boolean = false
 ) {
     val timeFontSize = (10f * textScale).coerceIn(5.5f, 14f).sp
     val editedFontSize = (9f * textScale).coerceIn(5f, 12.5f).sp
@@ -148,7 +160,8 @@ fun BubbleTimestampRow(
                 status = status,
                 onRetry = onRetry,
                 iconSize = tickSize,
-                mutedTint = timeColor
+                mutedTint = timeColor,
+                isMediaLoading = isMediaLoading
             )
         }
     }

@@ -51,6 +51,7 @@ fun AutoDownloadDetailScreen(
     val photosOn = if (isWifi) settings.wifiPhotos else settings.cellularPhotos
     val videosOn = if (isWifi) settings.wifiVideos else settings.cellularVideos
     val filesOn = if (isWifi) settings.wifiFiles else settings.cellularFiles
+    val voiceOn = if (isWifi) settings.wifiVoiceAndCircles else settings.cellularVoiceAndCircles
 
     SettingsGlassScaffold(
         title = if (isWifi) strings.viaWifiTitle else strings.viaMobileTitle,
@@ -202,6 +203,18 @@ fun AutoDownloadDetailScreen(
                 onCheckedChange = { checked ->
                     AutoDownloadPreferences.update(context) { cur ->
                         if (isWifi) cur.copy(wifiFiles = checked) else cur.copy(cellularFiles = checked)
+                    }
+                }
+            )
+            HorizontalDivider(color = scheme.divider, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
+            MediaTypeSwitchRow(
+                title = strings.voiceAndCirclesLabel,
+                subtitle = if (voiceOn && masterOn) strings.enabledAllChats else strings.disabledLabel,
+                checked = voiceOn,
+                enabled = masterOn,
+                onCheckedChange = { checked ->
+                    AutoDownloadPreferences.update(context) { cur ->
+                        if (isWifi) cur.copy(wifiVoiceAndCircles = checked) else cur.copy(cellularVoiceAndCircles = checked)
                     }
                 }
             )

@@ -109,6 +109,7 @@ internal object HardwareVideoTranscoder {
             var inputDone = false
             var decoderDone = false
             var encoderDone = false
+            var idleIterations = 0
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
             val timeoutUs = 10_000L
@@ -118,10 +119,12 @@ internal object HardwareVideoTranscoder {
                 if (!currentCoroutineContext().isActive) {
                     throw CancellationException("Transcode cancelled")
                 }
+                var progressedThisCycle = false
 
                 if (!inputDone) {
                     val inIdx = decoder.dequeueInputBuffer(timeoutUs)
                     if (inIdx >= 0) {
+                        progressedThisCycle = true
                         val buf = decoder.getInputBuffer(inIdx)
                         val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
                         if (sampleSize < 0) {
@@ -137,6 +140,7 @@ internal object HardwareVideoTranscoder {
                 if (!decoderDone) {
                     val outIdx = decoder.dequeueOutputBuffer(decInfo, timeoutUs)
                     if (outIdx >= 0) {
+                        progressedThisCycle = true
                         val doRender = decInfo.size > 0
                         decoder.releaseOutputBuffer(outIdx, doRender)
                         if (doRender) {
@@ -159,6 +163,7 @@ internal object HardwareVideoTranscoder {
                     if (encIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         break
                     } else if (encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        progressedThisCycle = true
                         if (muxerStarted) break
                         muxVideoTrack = muxer.addTrack(encoder.outputFormat)
                         if (audioTrackIndex >= 0 && audioFormat != null) {
@@ -167,6 +172,7 @@ internal object HardwareVideoTranscoder {
                         muxer.start()
                         muxerStarted = true
                     } else if (encIdx >= 0) {
+                        progressedThisCycle = true
                         val encodedBuf = encoder.getOutputBuffer(encIdx)
                         if ((encInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 &&
                             encInfo.size > 0 && muxerStarted && encodedBuf != null
@@ -180,6 +186,16 @@ internal object HardwareVideoTranscoder {
                             encoderDone = true
                             break
                         }
+                    }
+                }
+
+                if (progressedThisCycle) {
+                    idleIterations = 0
+                } else {
+                    idleIterations++
+                    if (idleIterations > 500) {
+                        runCatching { if (outFile.exists()) outFile.delete() }
+                        return false
                     }
                 }
             }

@@ -361,9 +361,47 @@ class MultiDeviceSyncExtensionsTest {
         assertTrue(defaults.wifiEnabled)
         assertTrue(defaults.wifiPhotos)
         assertTrue(defaults.wifiVideos)
+        assertTrue(defaults.wifiVoiceAndCircles)
+        assertTrue(defaults.cellularVoiceAndCircles)
         assertTrue(defaults.streamingEnabled)
         assertTrue(defaults.wifiMaxSizeMb >= 512)
         val largeVideoBytes = 180L * 1024L * 1024L
         assertTrue(largeVideoBytes <= defaults.wifiMaxSizeMb.toLong() * 1024L * 1024L)
+    }
+
+    @Test
+    fun mediaUploadTracker_transitionToVaultAttachmentPreservesActiveTracking() {
+        val msgId = "msg_vault_trans_${System.nanoTime()}"
+        val origUri = "content://media/external/video/99"
+        val vaultedUri = "vault://f_trans_99"
+        try {
+            MediaUploadTracker.markMessageUploadingInitial(
+                messageId = msgId,
+                attachment = MessageAttachment.Photo(
+                    label = "",
+                    colorSeed = 1,
+                    isVideo = true,
+                    uri = origUri,
+                    isHd = true
+                ),
+                defaultTotalBytes = 12_000L
+            )
+            MediaUploadTracker.transitionToVaultAttachment(
+                messageId = msgId,
+                vaultedAttachment = MessageAttachment.Photo(
+                    label = "",
+                    colorSeed = 1,
+                    isVideo = true,
+                    uri = vaultedUri,
+                    isHd = true
+                )
+            )
+            assertEquals(1, MediaUploadTracker.summaryFlow.value.activeCount)
+            assertTrue(MediaUploadTracker.summaryFlow.value.isUploadingPhase)
+            assertEquals(12_000L, MediaUploadTracker.summaryFlow.value.totalBytes)
+            assertFalse(MediaUploadTracker.isMessageCancelled(msgId))
+        } finally {
+            MediaUploadTracker.completeMessageUploads(msgId)
+        }
     }
 }

@@ -234,7 +234,7 @@ object AutoDownloadPreferences {
             MediaVaultCategory.PHOTO -> if (unmetered) s.wifiPhotos else s.cellularPhotos
             MediaVaultCategory.VIDEO -> if (unmetered) s.wifiVideos else s.cellularVideos
             MediaVaultCategory.VOICE,
-            MediaVaultCategory.VIDEO_NOTES -> true // Голосовые и кружки компактны и загружаются автоматически
+            MediaVaultCategory.VIDEO_NOTES -> if (unmetered) s.wifiVoiceAndCircles else s.cellularVoiceAndCircles
             MediaVaultCategory.FILES,
             MediaVaultCategory.MUSIC -> if (unmetered) s.wifiFiles else s.cellularFiles
         }

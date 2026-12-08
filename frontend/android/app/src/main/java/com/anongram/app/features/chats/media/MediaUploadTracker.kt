@@ -2,7 +2,8 @@ package com.anongram.app.features.chats.media
 
 import android.content.Context
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,7 +41,8 @@ data class MediaUploadSummarySnapshot(
  * - мгновенно прерывает сжатие (`MediaCodec`), шифрование и активный HTTP-стрим при нажатии `✕` или «Отменить».
  */
 internal object MediaUploadTracker {
-    private val itemStates = mutableStateMapOf<String, MediaUploadItemState>()
+    private val itemStatesMap = ConcurrentHashMap<String, MediaUploadItemState>()
+    private val itemStatesFlow = MutableStateFlow<Map<String, MediaUploadItemState>>(emptyMap())
     private val itemJobs = ConcurrentHashMap<String, Job>()
     private val itemCancelCallbacks = ConcurrentHashMap<String, () -> Unit>()
     private val itemTempFiles = ConcurrentHashMap<String, File>()
@@ -68,7 +70,7 @@ internal object MediaUploadTracker {
     }
 
     fun hasActiveTasks(): Boolean =
-        itemStates.isNotEmpty() || itemJobs.isNotEmpty() || messageUploadJobs.isNotEmpty()
+        itemStatesMap.isNotEmpty() || itemJobs.isNotEmpty() || messageUploadJobs.isNotEmpty()
 
     fun isMessageCancelled(messageId: String?): Boolean {
         if (messageId.isNullOrBlank()) return false
@@ -128,7 +130,7 @@ internal object MediaUploadTracker {
         val k = key(messageId, uri)
         itemJobs[k] = job
         itemCancelCallbacks[k] = onCancel
-        itemStates[k] = MediaUploadItemState(
+        itemStatesMap[k] = MediaUploadItemState(
             progress = 0f,
             processedBytes = 0L,
             totalBytes = totalBytes.coerceAtLeast(0L),
@@ -148,7 +150,7 @@ internal object MediaUploadTracker {
         if (isMessageCancelled(messageId)) return
         val k = key(messageId, uri)
         if (!itemJobs.containsKey(k)) return
-        itemStates[k] = MediaUploadItemState(
+        itemStatesMap[k] = MediaUploadItemState(
             progress = progress.coerceIn(0f, 1f),
             processedBytes = processedBytes.coerceAtLeast(0L),
             totalBytes = totalBytes.coerceAtLeast(0L),
@@ -163,7 +165,7 @@ internal object MediaUploadTracker {
 
     fun complete(messageId: String, uri: String) {
         val k = key(messageId, uri)
-        itemStates.remove(k)
+        itemStatesMap.remove(k)
         itemJobs.remove(k)
         itemCancelCallbacks.remove(k)
         itemTempFiles.remove(k)
@@ -179,7 +181,7 @@ internal object MediaUploadTracker {
     ) {
         if (isMessageCancelled(messageId)) return
         val k = key(messageId, uri)
-        itemStates[k] = MediaUploadItemState(
+        itemStatesMap[k] = MediaUploadItemState(
             progress = progress.coerceIn(0f, 1f),
             processedBytes = processedBytes.coerceAtLeast(0L),
             totalBytes = totalBytes.coerceAtLeast(0L),
@@ -188,38 +190,78 @@ internal object MediaUploadTracker {
         publishSummary()
     }
 
-    fun markMessageUploadingInitial(messageId: String, attachment: MessageAttachment?) {
+    private fun extractAttachmentUris(attachment: MessageAttachment?): List<String> = when (attachment) {
+        is MessageAttachment.Photo -> listOfNotNull(attachment.uri?.takeIf { it.isNotBlank() })
+        is MessageAttachment.MediaAlbum -> attachment.items.mapNotNull { it.uri.takeIf { u -> u.isNotBlank() } }
+        is MessageAttachment.File -> listOfNotNull(attachment.uri?.takeIf { it.isNotBlank() })
+        is MessageAttachment.FileGroup -> attachment.items.mapNotNull { it.uri?.takeIf { u -> u.isNotBlank() } }
+        is MessageAttachment.Music -> listOfNotNull(attachment.uri?.takeIf { it.isNotBlank() })
+        is MessageAttachment.MusicGroup -> attachment.items.mapNotNull { it.uri?.takeIf { u -> u.isNotBlank() } }
+        is MessageAttachment.Voice -> listOfNotNull(attachment.uri?.takeIf { it.isNotBlank() })
+        is MessageAttachment.VideoCircle -> listOfNotNull(attachment.uri?.takeIf { it.isNotBlank() })
+        else -> emptyList()
+    }
+
+    fun markMessageUploadingInitial(
+        messageId: String,
+        attachment: MessageAttachment?,
+        defaultTotalBytes: Long = 0L
+    ) {
         if (attachment == null || isMessageCancelled(messageId)) return
-        fun touch(uri: String?) {
-            if (uri.isNullOrBlank()) return
+        val uris = extractAttachmentUris(attachment)
+        if (uris.isEmpty()) return
+        val perItemBytes = if (defaultTotalBytes > 0L) (defaultTotalBytes / uris.size).coerceAtLeast(1L) else 0L
+        uris.forEach { uri ->
             val k = key(messageId, uri)
-            val prev = itemStates[k]
+            val prev = itemStatesMap[k]
             if (prev == null || prev.phase == UploadPhase.COMPRESSING) {
-                itemStates[k] = MediaUploadItemState(
+                itemStatesMap[k] = MediaUploadItemState(
                     progress = 0f,
                     processedBytes = 0L,
-                    totalBytes = prev?.totalBytes ?: 0L,
+                    totalBytes = (prev?.totalBytes ?: 0L).takeIf { it > 0L } ?: perItemBytes,
                     phase = UploadPhase.UPLOADING
                 )
             }
         }
-        when (attachment) {
-            is MessageAttachment.Photo -> touch(attachment.uri)
-            is MessageAttachment.MediaAlbum -> attachment.items.forEach { touch(it.uri) }
-            is MessageAttachment.File -> touch(attachment.uri)
-            is MessageAttachment.FileGroup -> attachment.items.forEach { touch(it.uri) }
-            is MessageAttachment.Music -> touch(attachment.uri)
-            is MessageAttachment.MusicGroup -> attachment.items.forEach { touch(it.uri) }
-            is MessageAttachment.Voice -> touch(attachment.uri)
-            is MessageAttachment.VideoCircle -> touch(attachment.uri)
-            else -> Unit
+        publishSummary()
+    }
+
+    /**
+     * Переносит трекинг активной отправки на финальные `vault://` URI без сброса сервиса и коллбэков отмены.
+     */
+    fun transitionToVaultAttachment(messageId: String, vaultedAttachment: MessageAttachment?) {
+        if (vaultedAttachment == null || isMessageCancelled(messageId)) return
+        val prefix = "$messageId|"
+        val prevKeys = itemStatesMap.keys.filter { it.startsWith(prefix) }.toList()
+        val prevTotals = prevKeys.map { itemStatesMap[it]?.totalBytes ?: 0L }
+        val prevTotal = prevTotals.sum()
+        val newUris = extractAttachmentUris(vaultedAttachment)
+        val newKeys = newUris.map { key(messageId, it) }.toSet()
+        prevKeys.forEach { oldKey ->
+            if (oldKey !in newKeys) {
+                itemStatesMap.remove(oldKey)
+            }
+        }
+        val perItemTotal = if (newUris.isNotEmpty() && prevTotal > 0L) (prevTotal / newUris.size).coerceAtLeast(1L) else 0L
+        newUris.forEachIndexed { idx, uri ->
+            val k = key(messageId, uri)
+            val prevItemTotal = prevTotals.getOrElse(idx) { 0L }
+            val existing = itemStatesMap[k]
+            itemStatesMap[k] = MediaUploadItemState(
+                progress = existing?.progress ?: 0f,
+                processedBytes = existing?.processedBytes ?: 0L,
+                totalBytes = (existing?.totalBytes ?: 0L).takeIf { it > 0L }
+                    ?: prevItemTotal.takeIf { it > 0L }
+                    ?: perItemTotal,
+                phase = UploadPhase.UPLOADING
+            )
         }
         publishSummary()
     }
 
     fun completeMessageUploads(messageId: String) {
         val prefix = "$messageId|"
-        itemStates.keys.filter { it.startsWith(prefix) }.forEach { itemStates.remove(it) }
+        itemStatesMap.keys.filter { it.startsWith(prefix) }.forEach { itemStatesMap.remove(it) }
         messageUploadJobs.remove(messageId)
         messageHttpConnections.remove(messageId)
         messageCancelCallbacks.remove(messageId)
@@ -228,7 +270,7 @@ internal object MediaUploadTracker {
 
     fun cancelItem(messageId: String, uri: String) {
         val k = key(messageId, uri)
-        itemStates.remove(k)
+        itemStatesMap.remove(k)
         val job = itemJobs.remove(k)
         job?.cancel()
         itemTempFiles.remove(k)?.let { runCatching { if (it.exists()) it.delete() } }
@@ -236,7 +278,7 @@ internal object MediaUploadTracker {
         if (perItemCb != null) {
             perItemCb.invoke()
             val prefix = "$messageId|"
-            val stillHasItems = itemStates.keys.any { it.startsWith(prefix) } ||
+            val stillHasItems = itemStatesMap.keys.any { it.startsWith(prefix) } ||
                 itemJobs.keys.any { it.startsWith(prefix) }
             if (!stillHasItems) {
                 cancelMessage(messageId)
@@ -252,11 +294,11 @@ internal object MediaUploadTracker {
         if (messageId.isBlank()) return
         cancelledMessages[messageId] = true
         val prefix = "$messageId|"
-        val matchingKeys = (itemJobs.keys + itemStates.keys + itemTempFiles.keys + itemCancelCallbacks.keys)
+        val matchingKeys = (itemJobs.keys + itemStatesMap.keys + itemTempFiles.keys + itemCancelCallbacks.keys)
             .filter { it.startsWith(prefix) }
             .distinct()
         matchingKeys.forEach { k ->
-            itemStates.remove(k)
+            itemStatesMap.remove(k)
             itemJobs.remove(k)?.cancel()
             itemTempFiles.remove(k)?.let { runCatching { if (it.exists()) it.delete() } }
             itemCancelCallbacks.remove(k)
@@ -271,7 +313,7 @@ internal object MediaUploadTracker {
 
     fun cancelAllActive() {
         val activeMsgIds = (
-            itemStates.keys.map { it.substringBefore('|') } +
+            itemStatesMap.keys.map { it.substringBefore('|') } +
                 itemJobs.keys.map { it.substringBefore('|') } +
                 messageUploadJobs.keys +
                 messageCancelCallbacks.keys
@@ -280,9 +322,10 @@ internal object MediaUploadTracker {
     }
 
     private fun publishSummary() {
-        val values = itemStates.values.toList()
+        itemStatesFlow.value = HashMap(itemStatesMap)
+        val values = itemStatesMap.values.toList()
         val activeMsgIds = (
-            itemStates.keys.map { it.substringBefore('|') } +
+            itemStatesMap.keys.map { it.substringBefore('|') } +
                 messageUploadJobs.keys
             ).filter { it.isNotBlank() }.distinct()
         val count = activeMsgIds.size
@@ -324,6 +367,15 @@ internal object MediaUploadTracker {
     @Composable
     fun rememberState(messageId: String, uri: String?): MediaUploadItemState? {
         if (messageId.isBlank() || uri.isNullOrBlank()) return null
-        return itemStates[key(messageId, uri)]
+        val states by itemStatesFlow.collectAsState()
+        return states[key(messageId, uri)]
+    }
+
+    @Composable
+    fun rememberIsMessageUploading(messageId: String): Boolean {
+        if (messageId.isBlank()) return false
+        val states by itemStatesFlow.collectAsState()
+        val prefix = "$messageId|"
+        return states.keys.any { it.startsWith(prefix) }
     }
 }

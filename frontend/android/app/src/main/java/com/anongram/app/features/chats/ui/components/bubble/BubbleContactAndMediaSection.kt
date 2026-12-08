@@ -26,7 +26,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,9 +36,12 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.LocationOn
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -105,7 +110,12 @@ import kotlin.math.sin
 import android.util.LruCache
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import com.anongram.app.features.chats.media.MediaUploadTracker
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.media.player.ChatPlayerState
+import com.anongram.app.features.transfer.PendingMediaDownloadStore
+import com.anongram.app.features.transfer.RelayMediaTransferManager
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.attachmentColor
 import com.anongram.app.features.chats.ui.components.LocalIsListScrollingState
@@ -417,6 +427,9 @@ internal fun ChatVoiceSection(
     val bubbleBg = if (isIncoming) scheme.incomingBubbleBg else scheme.outgoingBubbleStart
     val context = LocalContext.current
     val audioController = remember { ChatAudioController.getInstance(context) }
+    val uploadState = MediaUploadTracker.rememberState(message.id, attachment.uri)
+    val vaultFileId = remember(attachment.uri) { MediaVaultManager.extractFileId(attachment.uri) }
+    val pendingDownload = PendingMediaDownloadStore.rememberState(vaultFileId)
     val voiceTrackId = "voice_${message.id}"
     val isCurrentVoice by remember(voiceTrackId) {
         audioController.state
@@ -484,20 +497,93 @@ internal fun ChatVoiceSection(
                     .clip(CircleShape)
                     .background(playButtonBg)
                     .clickable {
-                        if (isCurrentVoice) {
-                            audioController.togglePlayPause()
-                        } else {
-                            onPlay()
+                        when {
+                            uploadState != null ->
+                                MediaUploadTracker.cancelItem(message.id, attachment.uri.orEmpty())
+                            pendingDownload?.isDownloading == true ->
+                                vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
+                            pendingDownload != null ->
+                                vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                            isCurrentVoice -> audioController.togglePlayPause()
+                            else -> onPlay()
                         }
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isPlaying) "Пауза" else "Слушать",
-                    tint = playIconTint,
-                    modifier = Modifier.size(24.dp)
-                )
+                when {
+                    uploadState != null -> {
+                        val animatedProg by animateFloatAsState(
+                            targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                            label = "voiceUploadRing"
+                        )
+                        if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                            CircularProgressIndicator(
+                                progress = { animatedProg },
+                                color = playIconTint,
+                                trackColor = playIconTint.copy(alpha = 0.25f),
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                color = playIconTint,
+                                trackColor = playIconTint.copy(alpha = 0.25f),
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = null,
+                            tint = playIconTint,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    pendingDownload != null && pendingDownload.isDownloading -> {
+                        val animatedProg by animateFloatAsState(
+                            targetValue = pendingDownload.progress.coerceIn(0.03f, 1f),
+                            label = "voiceDownloadRing"
+                        )
+                        if (pendingDownload.progress > 0.02f && pendingDownload.totalBytes > 0L) {
+                            CircularProgressIndicator(
+                                progress = { animatedProg },
+                                color = playIconTint,
+                                trackColor = playIconTint.copy(alpha = 0.25f),
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        } else {
+                            CircularProgressIndicator(
+                                color = playIconTint,
+                                trackColor = playIconTint.copy(alpha = 0.25f),
+                                strokeWidth = 2.4.dp,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = null,
+                            tint = playIconTint,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    pendingDownload != null -> {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = null,
+                            tint = playIconTint,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    else -> {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = if (isPlaying) "Пауза" else "Слушать",
+                            tint = playIconTint,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.width(10.dp))
@@ -725,6 +811,11 @@ internal fun ChatVideoCircleSection(
     val scrollingState = LocalIsListScrollingState.current
 
     val audioController = remember { ChatAudioController.getInstance(context) }
+    val uploadState = MediaUploadTracker.rememberState(message.id, attachment.uri)
+    val vaultFileId = remember(attachment.uri) { MediaVaultManager.extractFileId(attachment.uri) }
+    val pendingDownload = PendingMediaDownloadStore.rememberState(vaultFileId)
+    val currentUploadState by rememberUpdatedState(uploadState)
+    val currentPendingDownload by rememberUpdatedState(pendingDownload)
     val circleTrackId = "circle_${message.id}"
     val isExpanded by remember(circleTrackId) {
         audioController.state
@@ -1030,10 +1121,17 @@ internal fun ChatVideoCircleSection(
                             if (currentSelectionMode) {
                                 currentOnSelect()
                             } else if (insideCircle) {
-                                if (!currentExpanded) {
-                                    currentOnPlay()
-                                } else if (!currentDragging) {
-                                    audioController.togglePlayPause()
+                                val curUpload = currentUploadState
+                                val curPending = currentPendingDownload
+                                when {
+                                    curUpload != null ->
+                                        MediaUploadTracker.cancelItem(message.id, attachment.uri.orEmpty())
+                                    curPending?.isDownloading == true ->
+                                        vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
+                                    curPending != null ->
+                                        vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                    !currentExpanded -> currentOnPlay()
+                                    !currentDragging -> audioController.togglePlayPause()
                                 }
                             } else {
                                 currentOnOpenContextMenu()
@@ -1091,6 +1189,25 @@ internal fun ChatVideoCircleSection(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+            } else if (pendingDownload != null && !hasRenderedVideoFrame) {
+                val microThumb = remember(pendingDownload.descriptor.thumbB64) {
+                    val b64 = pendingDownload.descriptor.thumbB64
+                    if (b64.isBlank()) null
+                    else runCatching {
+                        val raw = Base64.decode(b64, Base64.NO_WRAP)
+                        BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (microThumb != null) {
+                    Image(
+                        bitmap = microThumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(18.dp)
+                    )
+                }
             }
 
             if (videoUri != null) {
@@ -1180,6 +1297,94 @@ internal fun ChatVideoCircleSection(
                         .clip(CircleShape)
                         .alpha(if (hasRenderedVideoFrame) 1f else 0f)
                 )
+            }
+
+            // Оверлей загрузки / скачивания / отмены для видеокружка
+            if (uploadState != null || pendingDownload != null) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .clickable {
+                            when {
+                                uploadState != null ->
+                                    MediaUploadTracker.cancelItem(message.id, attachment.uri.orEmpty())
+                                pendingDownload?.isDownloading == true ->
+                                    vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
+                                pendingDownload != null ->
+                                    vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    when {
+                        uploadState != null -> {
+                            val animatedProg by animateFloatAsState(
+                                targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                                label = "circleUploadRing"
+                            )
+                            if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                                CircularProgressIndicator(
+                                    progress = { animatedProg },
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.6.dp,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.6.dp,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        pendingDownload != null && pendingDownload.isDownloading -> {
+                            val animatedProg by animateFloatAsState(
+                                targetValue = pendingDownload.progress.coerceIn(0.03f, 1f),
+                                label = "circleDownloadRing"
+                            )
+                            if (pendingDownload.progress > 0.02f && pendingDownload.totalBytes > 0L) {
+                                CircularProgressIndicator(
+                                    progress = { animatedProg },
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.6.dp,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            } else {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    trackColor = Color.White.copy(alpha = 0.25f),
+                                    strokeWidth = 2.6.dp,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Outlined.Download,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             // Тонкая дуга прогресса показывается только при раскрытом воспроизведении (без ползунка в превью)
@@ -1281,7 +1486,8 @@ internal fun ChatVideoCircleSection(
                             status = message.status,
                             onRetry = {},
                             iconSize = 12.dp,
-                            mutedTint = Color.White.copy(alpha = 0.85f)
+                            mutedTint = Color.White.copy(alpha = 0.85f),
+                            isMediaLoading = true
                         )
                     }
                 }

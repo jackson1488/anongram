@@ -281,8 +281,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                         }
                     }
                     if (vaulted.direction == MessageDirection.OUTGOING && vaulted.attachment != null) {
-                        com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(vaulted.id)
-                        com.anongram.app.features.chats.media.MediaUploadTracker.markMessageUploadingInitial(
+                        com.anongram.app.features.chats.media.MediaUploadTracker.transitionToVaultAttachment(
                             vaulted.id,
                             vaulted.attachment
                         )

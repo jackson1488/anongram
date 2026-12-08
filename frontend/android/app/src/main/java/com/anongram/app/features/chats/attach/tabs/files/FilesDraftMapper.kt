@@ -53,7 +53,7 @@ internal fun buildDraftsFromPickedUris(
             ""
         }
         when {
-            mime.startsWith("video") -> AttachmentDraft.Media(uri = uri, isVideo = true, hd = true)
+            mime.startsWith("video") -> AttachmentDraft.Media(uri = uri, isVideo = true, hd = false)
             mime.startsWith("image") -> AttachmentDraft.Media(uri = uri, isVideo = false)
             else -> {
                 val meta = getFileMetadataHelper(context, uri)

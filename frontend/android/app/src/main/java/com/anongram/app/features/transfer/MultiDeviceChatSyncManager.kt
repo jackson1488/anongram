@@ -2411,6 +2411,17 @@ object MultiDeviceChatSyncManager {
                     body = baseBody,
                     trackingId = trackSib
                 )
+                if (trackSib != null) {
+                    syncScope.launch {
+                        kotlinx.coroutines.delay(650L)
+                        val stillPending = PendingOutboxStore.listForAccount(ctx, accountScope)
+                            .any { it.chatId == chatId && it.messageId == sanitizedMsg.id }
+                        if (stillPending && com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) {
+                            clientRef.get()?.notifyNetworkAvailable()
+                            flushPendingOutboxNow(ctx, forceHttp = true)
+                        }
+                    }
+                }
             }
             if (peerPublicId != null && isOutgoing) {
                 if (peerTargets.isNotEmpty()) {

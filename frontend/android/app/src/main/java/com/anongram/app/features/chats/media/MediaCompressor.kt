@@ -235,9 +235,15 @@ internal object MediaCompressor {
 
         val longest = max(width, height)
         val durationUs = (durationMs * 1000L).coerceAtLeast(1L)
+        val effectiveBitrate = if (bitrate > 0) {
+            bitrate
+        } else if (durationMs > 0L) {
+            val sz = queryMediaSizeBytes(context, sourceUri)
+            if (sz > 0L) ((sz * 8000L) / durationMs).toInt().coerceAtLeast(1) else 0
+        } else 0
 
         // Smart Skip: если видео уже лёгкое (укладывается в целевое разрешение и битрейт), делаем быстрый ремукс без перекодирования
-        val canSmartSkip = longest in 1..targetMaxSide && bitrate in 1..skipBitrateThreshold
+        val canSmartSkip = longest in 1..targetMaxSide && effectiveBitrate in 1..skipBitrateThreshold
         if (!canSmartSkip && width > 0 && height > 0) {
             val scale = targetMaxSide.toFloat() / longest.toFloat().coerceAtLeast(1f)
             val dstW = if (scale < 1f) (width * scale).roundToInt() else width

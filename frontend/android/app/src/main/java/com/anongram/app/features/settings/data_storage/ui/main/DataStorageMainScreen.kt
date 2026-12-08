@@ -75,11 +75,18 @@ fun DataStorageMainScreen(
     val traffic by NetworkTrafficTracker.snapshot.collectAsState()
     val trafficTotalBytes = traffic.totalBytes(TrafficNetworkScope.ALL)
 
-    fun summaryFor(enabled: Boolean, photos: Boolean, videos: Boolean, files: Boolean): String {
+    fun summaryFor(
+        enabled: Boolean,
+        photos: Boolean,
+        videos: Boolean,
+        files: Boolean,
+        voiceAndCircles: Boolean
+    ): String {
         if (!enabled) return strings.noAutoDownload
         val parts = buildList {
             if (photos) add(strings.photosLabel)
             if (videos) add(strings.videosLabel)
+            if (voiceAndCircles) add(strings.tabVoice)
             if (files) add(strings.filesLabel)
         }
         return if (parts.isEmpty()) strings.noAutoDownload else parts.joinToString(", ")
@@ -150,7 +157,13 @@ fun DataStorageMainScreen(
         SectionCard(title = strings.autoDownloadTitle) {
             SplitToggleRow(
                 title = strings.viaMobileTitle,
-                subtitle = summaryFor(settings.cellularEnabled, settings.cellularPhotos, settings.cellularVideos, settings.cellularFiles),
+                subtitle = summaryFor(
+                    settings.cellularEnabled,
+                    settings.cellularPhotos,
+                    settings.cellularVideos,
+                    settings.cellularFiles,
+                    settings.cellularVoiceAndCircles
+                ),
                 checked = settings.cellularEnabled,
                 onRowClick = { onOpenAutoDownload(false) },
                 onCheckedChange = { checked ->
@@ -160,7 +173,13 @@ fun DataStorageMainScreen(
             HorizontalDivider(color = scheme.divider, thickness = 0.6.dp, modifier = Modifier.padding(horizontal = 16.dp))
             SplitToggleRow(
                 title = strings.viaWifiTitle,
-                subtitle = summaryFor(settings.wifiEnabled, settings.wifiPhotos, settings.wifiVideos, settings.wifiFiles),
+                subtitle = summaryFor(
+                    settings.wifiEnabled,
+                    settings.wifiPhotos,
+                    settings.wifiVideos,
+                    settings.wifiFiles,
+                    settings.wifiVoiceAndCircles
+                ),
                 checked = settings.wifiEnabled,
                 onRowClick = { onOpenAutoDownload(true) },
                 onCheckedChange = { checked ->

@@ -38,6 +38,9 @@ class MediaUploadService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observerJob: Job? = null
     private var lastNotifyAtMs = 0L
+    private var lastNotifiedPct = -1
+    private var lastNotifiedPhase = false
+    private var lastNotifiedIndet = true
 
     override fun onCreate() {
         super.onCreate()
@@ -84,8 +87,13 @@ class MediaUploadService : Service() {
                     return@collectLatest
                 }
                 val now = System.currentTimeMillis()
-                if (now - lastNotifyAtMs >= 320L || snap.progressPercent >= 100) {
+                val pctChanged = kotlin.math.abs(snap.progressPercent - lastNotifiedPct) >= 1
+                val phaseChanged = snap.isUploadingPhase != lastNotifiedPhase || snap.indeterminate != lastNotifiedIndet
+                if (now - lastNotifyAtMs >= 260L || pctChanged || phaseChanged || snap.progressPercent >= 100) {
                     lastNotifyAtMs = now
+                    lastNotifiedPct = snap.progressPercent
+                    lastNotifiedPhase = snap.isUploadingPhase
+                    lastNotifiedIndet = snap.indeterminate
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     nm?.notify(NOTIFICATION_ID, buildNotification(snap))
                 }
@@ -170,6 +178,8 @@ class MediaUploadService : Service() {
             .setSmallIcon(R.drawable.ic_notif_cloud)
             .setContentTitle(title)
             .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setProgress(100, snap.progressPercent.coerceIn(0, 100), snap.indeterminate)
             .setOngoing(true)
             .setSilent(true)

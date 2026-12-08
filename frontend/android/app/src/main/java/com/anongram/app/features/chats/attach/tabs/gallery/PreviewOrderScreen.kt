@@ -431,7 +431,7 @@ fun PreviewOrderScreen(
                                     },
                                     onClick = {
                                         isMenuOpen = false
-                                        onSend(orderedList.toList(), true, isUngrouped, isHd)
+                                        onSend(orderedList.toList(), true, isUngrouped, false)
                                     },
                                     leadingIcon = {
                                         Icon(

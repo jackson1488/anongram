@@ -43,7 +43,7 @@ internal fun AttachmentDraft.File.toMessageAttachment(): MessageAttachment.File 
         sizeLabel = sizeLabel,
         kind = kind,
         uri = uri.toString(),
-        isHd = kind == FileKind.VIDEO
+        isHd = false
     )
 }
 

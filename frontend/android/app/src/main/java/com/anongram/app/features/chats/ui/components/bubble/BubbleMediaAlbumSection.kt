@@ -6,6 +6,7 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.view.Surface
 import android.view.TextureView
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -136,60 +137,11 @@ internal fun ChatSinglePhotoSection(
     onOpenPhotoAt: (Int) -> Unit
 ) {
     if (attachment.uri != null) {
-        val context = LocalContext.current
-        val density = LocalDensity.current.density
-        val dims by produceState<Pair<Int, Int>?>(
-            initialValue = mediaSizeCache.get(attachment.uri),
-            key1 = attachment.uri,
-            key2 = attachment.isVideo
-        ) {
-            if (value == null) {
-                value = resolveMediaDimensions(context, attachment.uri, attachment.isVideo)
-            }
-        }
-
-        val sizeModifier = if (dims != null) {
-            val (rawW, rawH) = dims!!
-            val aspect = (rawW.toFloat() / rawH.toFloat()).coerceIn(0.32f, 3.4f)
-            // If photo or video was cropped small (e.g. rawW or rawH < 520px), scale the bubble down proportionally instead of stretching to 325dp!
-            val pixelScale = (maxOf(rawW, rawH).toFloat() / 680f).coerceIn(0.45f, 1f)
-            val maxW = (325f * pixelScale).coerceIn(135f, 325f)
-            val minW = (135f * pixelScale).coerceIn(110f, 190f)
-            val maxH = (480f * pixelScale).coerceIn(150f, 480f)
-            val minH = (110f * pixelScale).coerceIn(95f, 180f)
-
-            if (aspect >= 1.15f && pixelScale >= 0.85f) {
-                val targetH = (325f / aspect).coerceIn(110f, 310f)
-                Modifier
-                    .fillMaxWidth()
-                    .height(targetH.dp)
-                    .clip(RoundedCornerShape(14.dp))
-            } else {
-                var targetW = maxW
-                var targetH = targetW / aspect
-                if (targetH > maxH) {
-                    targetH = maxH
-                    targetW = (targetH * aspect).coerceIn(minW, maxW)
-                } else if (targetH < minH) {
-                    targetH = minH
-                    targetW = (targetH * aspect).coerceIn(minW, maxW)
-                }
-                Modifier
-                    .width(targetW.dp)
-                    .height(targetH.dp)
-                    .clip(RoundedCornerShape(14.dp))
-            }
-        } else if (singlePhotoStretch) {
-            Modifier
-                .fillMaxWidth()
-                .height(290.dp)
-                .clip(RoundedCornerShape(14.dp))
-        } else {
-            Modifier
-                .width(305.dp)
-                .height(390.dp)
-                .clip(RoundedCornerShape(14.dp))
-        }
+        val sizeModifier = rememberAdaptedMediaSizeModifier(
+            uriString = attachment.uri,
+            isVideo = attachment.isVideo,
+            singlePhotoStretch = singlePhotoStretch
+        )
 
         CompositionLocalProvider(LocalUploadingMessageId provides messageId) {
             ChatRealPhotoBox(
@@ -293,6 +245,11 @@ internal fun ChatMediaAlbumGrid(
 
     if (count == 1) {
         val single = items[0]
+        val singleModifier = rememberAdaptedMediaSizeModifier(
+            uriString = single.uri,
+            isVideo = single.isVideo,
+            singlePhotoStretch = true
+        )
         CompositionLocalProvider(LocalUploadingMessageId provides messageId) {
             ChatRealPhotoBox(
                 uriString = single.uri,
@@ -307,10 +264,7 @@ internal fun ChatMediaAlbumGrid(
                 isIncoming = isIncoming,
                 onPhotoClick = { onPhotoClick(0) },
                 onPhotoLongClick = { onPhotoLongClick(0) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                modifier = singleModifier
             )
         }
         return
@@ -945,13 +899,26 @@ internal fun ChatRealPhotoBox(
                     .clickable { MediaUploadTracker.cancelItem(messageId, uriString) },
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(
-                    progress = { uploadState.progress.coerceAtLeast(0.05f) },
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.25f),
-                    strokeWidth = 2.5.dp,
-                    modifier = Modifier.size(40.dp)
+                val animatedUploadProg by animateFloatAsState(
+                    targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                    label = "mediaUploadRing"
                 )
+                if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                    CircularProgressIndicator(
+                        progress = { animatedUploadProg },
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(40.dp)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.25f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = null,
@@ -1029,9 +996,13 @@ internal fun ChatRealPhotoBox(
                 ) {
                     if (pendingDownload.isDownloading) {
                         val prog = pendingDownload.progress
-                        if (prog > 0.02f) {
+                        val animatedDownloadProg by animateFloatAsState(
+                            targetValue = prog.coerceIn(0.03f, 1f),
+                            label = "mediaDownloadRing"
+                        )
+                        if (prog > 0.02f && pendingDownload.totalBytes > 0L) {
                             CircularProgressIndicator(
-                                progress = { prog.coerceIn(0.05f, 1f) },
+                                progress = { animatedDownloadProg },
                                 color = Color.White,
                                 trackColor = Color.White.copy(alpha = 0.24f),
                                 strokeWidth = 2.6.dp,
@@ -1148,7 +1119,7 @@ internal fun ChatRealPhotoBox(
             }
         }
 
-        if (isHd && !showSpoiler && !isLocallyDeleted && !isUploading) {
+        if (isHd && !showSpoiler && !isLocallyDeleted) {
             MediaHdCornerBadge(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1186,6 +1157,69 @@ internal fun ChatRealPhotoBox(
 }
 
 /**
+ * Адаптивно вычисляет размер контейнера для одиночного фото/видео по его реальным пропорциям.
+ */
+@Composable
+private fun rememberAdaptedMediaSizeModifier(
+    uriString: String?,
+    isVideo: Boolean,
+    singlePhotoStretch: Boolean
+): Modifier {
+    val context = LocalContext.current
+    val dims by produceState<Pair<Int, Int>?>(
+        initialValue = uriString?.let { mediaSizeCache.get(it) },
+        key1 = uriString,
+        key2 = isVideo
+    ) {
+        if (value == null && uriString != null) {
+            value = resolveMediaDimensions(context, uriString, isVideo)
+        }
+    }
+
+    return if (dims != null) {
+        val (rawW, rawH) = dims!!
+        val aspect = (rawW.toFloat() / rawH.toFloat()).coerceIn(0.32f, 3.4f)
+        val pixelScale = (maxOf(rawW, rawH).toFloat() / 680f).coerceIn(0.45f, 1f)
+        val maxW = (325f * pixelScale).coerceIn(135f, 325f)
+        val minW = (135f * pixelScale).coerceIn(110f, 190f)
+        val maxH = (480f * pixelScale).coerceIn(150f, 480f)
+        val minH = (110f * pixelScale).coerceIn(95f, 180f)
+
+        if (aspect >= 1.15f && pixelScale >= 0.85f) {
+            val targetH = (325f / aspect).coerceIn(110f, 310f)
+            Modifier
+                .fillMaxWidth()
+                .height(targetH.dp)
+                .clip(RoundedCornerShape(14.dp))
+        } else {
+            var targetW = maxW
+            var targetH = targetW / aspect
+            if (targetH > maxH) {
+                targetH = maxH
+                targetW = (targetH * aspect).coerceIn(minW, maxW)
+            } else if (targetH < minH) {
+                targetH = minH
+                targetW = (targetH * aspect).coerceIn(minW, maxW)
+            }
+            Modifier
+                .width(targetW.dp)
+                .height(targetH.dp)
+                .clip(RoundedCornerShape(14.dp))
+        }
+    } else if (singlePhotoStretch) {
+        Modifier
+            .fillMaxWidth()
+            .height(290.dp)
+            .clip(RoundedCornerShape(14.dp))
+    } else {
+        Modifier
+            .width(305.dp)
+            .height(390.dp)
+            .clip(RoundedCornerShape(14.dp))
+    }
+}
+
+/**
  * Компактная плашка «HD» в левом нижнем углу фото и видео (в стиле Telegram).
  */
 @Composable
@@ -1194,6 +1228,7 @@ private fun MediaHdCornerBadge(modifier: Modifier = Modifier) {
         modifier = modifier
             .clip(RoundedCornerShape(6.dp))
             .background(Color.Black.copy(alpha = 0.56f))
+            .border(0.6.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(6.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {

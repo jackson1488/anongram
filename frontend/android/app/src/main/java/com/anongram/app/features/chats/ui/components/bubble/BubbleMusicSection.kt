@@ -541,7 +541,8 @@ internal fun ChatMusicItemRow(
                     DeliveryStatus(
                         status = message.status,
                         onRetry = onRetry,
-                        mutedTint = bubbleSubtext
+                        mutedTint = bubbleSubtext,
+                        isMediaLoading = true
                     )
                 }
             }

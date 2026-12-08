@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
 import com.anongram.app.features.chats.input.banner.ChatActionBannerBus
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -380,7 +381,7 @@ internal fun ChatFileItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if ((isVideoFile || file.isHd) && !isLocallyDeleted) {
+                    if (file.isHd && !isLocallyDeleted) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
                             modifier = Modifier
@@ -559,7 +560,8 @@ internal fun ChatFileItemRow(
                     DeliveryStatus(
                         status = message.status,
                         onRetry = onRetry,
-                        mutedTint = bubbleSubtext
+                        mutedTint = bubbleSubtext,
+                        isMediaLoading = true
                     )
                 }
             }
@@ -595,9 +597,13 @@ internal fun CircleTransferOverlay(
     ) {
         when {
             uploadState != null -> {
-                if (uploadState.progress > 0.01f && uploadState.totalBytes > 0L) {
+                val animatedProg by animateFloatAsState(
+                    targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                    label = "fileUploadRing"
+                )
+                if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
                     CircularProgressIndicator(
-                        progress = { uploadState.progress },
+                        progress = { animatedProg },
                         color = tint,
                         trackColor = tint.copy(alpha = 0.25f),
                         strokeWidth = 2.5.dp,
@@ -619,9 +625,13 @@ internal fun CircleTransferOverlay(
                 )
             }
             pendingDownload != null && pendingDownload.isDownloading -> {
-                if (pendingDownload.progress > 0.01f && pendingDownload.totalBytes > 0L) {
+                val animatedProg by animateFloatAsState(
+                    targetValue = pendingDownload.progress.coerceIn(0.03f, 1f),
+                    label = "fileDownloadRing"
+                )
+                if (pendingDownload.progress > 0.02f && pendingDownload.totalBytes > 0L) {
                     CircularProgressIndicator(
-                        progress = { pendingDownload.progress },
+                        progress = { animatedProg },
                         color = tint,
                         trackColor = tint.copy(alpha = 0.25f),
                         strokeWidth = 2.5.dp,

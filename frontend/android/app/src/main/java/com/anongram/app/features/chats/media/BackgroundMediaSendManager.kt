@@ -148,6 +148,7 @@ internal object BackgroundMediaSendManager {
         }
 
         sendScope.launch {
+            MediaUploadTracker.attachUploadJob(messageId, coroutineContext[kotlinx.coroutines.Job])
             chatsRepository.saveDraft(sessionId, "")
             com.anongram.app.features.drafts.ChatDraftsRepository.instance.clearDraft(sessionId)
             chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, initialAttachment)
@@ -239,7 +240,8 @@ internal object BackgroundMediaSendManager {
 
             val current = repository.loadMessages(sessionId).firstOrNull { it.id == messageId } ?: message
             val updated = current.copy(attachment = finalAttachment)
-            MediaUploadTracker.markMessageUploadingInitial(messageId, finalAttachment)
+            val compressedBytes = results.sumOf { MediaCompressor.queryMediaSizeBytes(appCtx, it.uri) }
+            MediaUploadTracker.markMessageUploadingInitial(messageId, finalAttachment, defaultTotalBytes = compressedBytes)
             chatsRepository.updateLastMessage(sessionId, updated.text, updated.epochMs, finalAttachment)
             repository.updateMessage(sessionId, updated)
         }
@@ -254,7 +256,7 @@ internal object BackgroundMediaSendManager {
         repository: ChatMessagesRepository,
         chatsRepository: ChatListRepository
     ) {
-        suspend fun enqueueNonMedia(att: MessageAttachment, caption: String = "") {
+        suspend fun enqueueNonMedia(att: MessageAttachment, caption: String = "", totalBytes: Long = 0L) {
             val msg = ChatMessage(
                 id = "out_${System.nanoTime()}",
                 direction = MessageDirection.OUTGOING,
@@ -268,7 +270,7 @@ internal object BackgroundMediaSendManager {
             MediaUploadTracker.registerMessageCancelHandler(msg.id) {
                 sendScope.launch { cancelAndRemoveMessage(appCtx, sessionId, msg.id, repository) }
             }
-            MediaUploadTracker.markMessageUploadingInitial(msg.id, att)
+            MediaUploadTracker.markMessageUploadingInitial(msg.id, att, defaultTotalBytes = totalBytes)
             chatsRepository.saveDraft(sessionId, "")
             com.anongram.app.features.drafts.ChatDraftsRepository.instance.clearDraft(sessionId)
             chatsRepository.updateLastMessage(sessionId, caption, msg.epochMs, att)
@@ -282,10 +284,14 @@ internal object BackgroundMediaSendManager {
                 val chunks = fileDrafts.chunked(10)
                 chunks.forEachIndexed { idx, chunk ->
                     val chunkCap = if (idx == chunks.lastIndex) anyCaption else ""
+                    val totalBytes = chunk.sumOf { d ->
+                        d.size.takeIf { it > 0L } ?: MediaCompressor.queryMediaSizeBytes(appCtx, d.uri)
+                    }
                     val mapped = chunk.map { it.toMessageAttachment() }
                     enqueueNonMedia(
                         if (mapped.size == 1) mapped[0] else MessageAttachment.FileGroup(mapped),
-                        chunkCap
+                        chunkCap,
+                        totalBytes = totalBytes
                     )
                 }
             }
@@ -296,10 +302,12 @@ internal object BackgroundMediaSendManager {
                 val chunks = audioDrafts.chunked(10)
                 chunks.forEachIndexed { idx, chunk ->
                     val chunkCap = if (idx == chunks.lastIndex) anyCaption else ""
+                    val totalBytes = chunk.sumOf { d -> MediaCompressor.queryMediaSizeBytes(appCtx, d.uri) }
                     val mapped = chunk.mapIndexed { i, d -> d.toMessageAttachment(colorSeed = (i % 6) + 1) }
                     enqueueNonMedia(
                         if (mapped.size == 1) mapped[0] else MessageAttachment.MusicGroup(mapped),
-                        chunkCap
+                        chunkCap,
+                        totalBytes = totalBytes
                     )
                 }
             }
