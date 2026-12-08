@@ -128,11 +128,11 @@ internal fun ViewerVideoPage(
         com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uriString)
     }
     val pendingDownload = com.anongram.app.features.transfer.PendingMediaDownloadStore.rememberState(vaultFileId)
-    val isVaultIndexed = remember(vaultFileId, pendingDownload == null) {
+    val isVaultIndexed = remember(vaultFileId, pendingDownload) {
         vaultFileId == null ||
             com.anongram.app.features.chats.media.data.MediaVaultManager.getIndexedMetadata(vaultFileId) != null
     }
-    val canStreamVideo = remember(uriString, pendingDownload == null) {
+    val canStreamVideo = remember(uriString, pendingDownload) {
         vaultFileId != null && com.anongram.app.features.transfer.RelayMediaTransferManager.canStreamUri(context, uriString)
     }
     val isSourceReady = isVaultIndexed || canStreamVideo
@@ -502,7 +502,11 @@ internal fun ViewerVideoPage(
                     }
                     mp.setOnErrorListener { _, _, _ ->
                         isBuffering = false
-                        false
+                        if (vaultFileId != null && !isVaultIndexed) {
+                            com.anongram.app.features.transfer.RelayMediaTransferManager
+                                .downloadPendingByFileId(context, vaultFileId)
+                        }
+                        true
                     }
                     mp.setOnCompletionListener {
                         if (!isLooping) {

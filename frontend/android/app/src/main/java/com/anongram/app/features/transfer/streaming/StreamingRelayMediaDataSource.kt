@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -74,8 +75,8 @@ internal class StreamChunkSession(
     private var raf: RandomAccessFile? = null
     private val diskIoLock = Any()
 
-    // Небольшой горячий LRU на ~3 МБ (12 чанков по 256 КБ) для мгновенных мелких readAt без дискового I/O
-    private val ramLru = object : LruCache<Int, ByteArray>(12) {}
+    // Горячий LRU на ~6 МБ (24 чанка по 256 КБ) для мгновенных мелких readAt без дискового I/O
+    private val ramLru = object : LruCache<Int, ByteArray>(24) {}
     private var completedChunks: BooleanArray = BooleanArray(0)
     private val completedLock = Any()
     private val completedCount = AtomicInteger(0)
@@ -107,9 +108,28 @@ internal class StreamChunkSession(
     private val trafficCat: TrafficCategory = TrafficCategory.fromVaultCategory(vaultCat)
 
     companion object {
-        private const val SEEK_BURST_CHUNKS = 4     // ~1 МБ сразу при скачке/перемотке
-        private const val PREFETCH_BATCH_CHUNKS = 6 // ~1.5 МБ за один HTTP Range в префетче
-        private const val LOOKAHEAD_WINDOW_CHUNKS = 24 // ~6 МБ вперёд от точки просмотра
+        private const val SEEK_BURST_CHUNKS = 6     // ~1.5 МБ сразу при скачке/перемотке
+        private const val PREFETCH_BATCH_CHUNKS = 8 // ~2 МБ за один HTTP Range в префетче
+        private const val LOOKAHEAD_WINDOW_CHUNKS = 32 // ~8 МБ вперёд от точки просмотра
+    }
+
+    private suspend fun downloadRangeWithRetry(startByte: Long, endByte: Long): ByteArray? {
+        for (attempt in 1..3) {
+            if (released.get()) return null
+            val bytes = AuthRemoteApi.downloadEncryptedMediaRange(
+                appCtx,
+                descriptor.blobId,
+                startByte,
+                endByte
+            ).getOrNull()
+            if (bytes != null) return bytes
+            if (attempt < 3 && !released.get() &&
+                com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(appCtx)
+            ) {
+                delay(350L * attempt)
+            }
+        }
+        return null
     }
 
     fun ensureInitialized(): Boolean {
@@ -118,13 +138,11 @@ internal class StreamChunkSession(
             if (header != null || isLegacyMonolith) return true
             if (released.get()) return false
 
+            com.anongram.app.features.transfer.RelayMediaTransferManager
+                .cancelCompetingBackgroundDownloadForStream(descriptor.fileId)
+
             val hdrBytes = runBlocking {
-                AuthRemoteApi.downloadEncryptedMediaRange(
-                    appCtx,
-                    descriptor.blobId,
-                    0L,
-                    (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong()
-                ).getOrNull()
+                downloadRangeWithRetry(0L, (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong())
             } ?: return false
             NetworkTrafficTracker.recordReceived(appCtx, trafficCat, hdrBytes.size.toLong())
 
@@ -185,7 +203,7 @@ internal class StreamChunkSession(
         if (!ensureInitialized()) return -1
 
         if (isLegacyMonolith) {
-            if (position >= legacySize) return -1
+            if (position < 0L || position >= legacySize) return -1
             val toRead = minOf(size.toLong(), legacySize - position).toInt()
             synchronized(diskIoLock) {
                 val r = raf ?: return -1
@@ -201,7 +219,7 @@ internal class StreamChunkSession(
         }
 
         val hdr = header ?: return -1
-        if (position >= hdr.plainTotalLen) return -1
+        if (position < 0L || position >= hdr.plainTotalLen) return -1
         val maxReadable = minOf(size.toLong(), hdr.plainTotalLen - position).toInt()
         val firstNeededChunk = (position / hdr.chunkSize).toInt()
 
@@ -383,12 +401,7 @@ internal class StreamChunkSession(
 
         try {
             val cipherBatch = runBlocking {
-                AuthRemoteApi.downloadEncryptedMediaRange(
-                    appCtx,
-                    descriptor.blobId,
-                    rangeStart,
-                    rangeEnd
-                ).getOrNull()
+                downloadRangeWithRetry(rangeStart, rangeEnd)
             }
             if (cipherBatch == null) {
                 claimed.forEach { (_, def) -> def.complete(null) }

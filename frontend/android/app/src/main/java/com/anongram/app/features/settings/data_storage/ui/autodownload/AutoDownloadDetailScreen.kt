@@ -52,6 +52,7 @@ fun AutoDownloadDetailScreen(
     val videosOn = if (isWifi) settings.wifiVideos else settings.cellularVideos
     val filesOn = if (isWifi) settings.wifiFiles else settings.cellularFiles
     val voiceOn = if (isWifi) settings.wifiVoiceAndCircles else settings.cellularVoiceAndCircles
+    val maxFileMb = (if (isWifi) settings.wifiMaxSizeMb else settings.cellularMaxSizeMb).coerceIn(1, 512)
 
     SettingsGlassScaffold(
         title = if (isWifi) strings.viaWifiTitle else strings.viaMobileTitle,
@@ -154,6 +155,62 @@ fun AutoDownloadDetailScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // Карточка «Максимальный размер одного файла» (1..512 МБ)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(scheme.card)
+                .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+                .padding(16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.maxFileSizeTitle,
+                    color = scheme.accent,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = strings.maxFileSizeUpToMb(maxFileMb),
+                    color = scheme.textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.surface)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(text = "1 MB", color = scheme.textMuted, fontSize = 11.5.sp)
+                Text(text = "512 MB", color = scheme.textMuted, fontSize = 11.5.sp)
+            }
+            Slider(
+                value = maxFileMb.toFloat(),
+                onValueChange = { v ->
+                    AutoDownloadPreferences.setMaxFileSizeMb(context, isWifi, v.roundToInt())
+                },
+                valueRange = 1f..512f,
+                enabled = masterOn,
+                colors = SliderDefaults.colors(
+                    thumbColor = scheme.accent,
+                    activeTrackColor = scheme.accent,
+                    inactiveTrackColor = scheme.surface
+                )
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
         // Карточка «Загружать мультимедиа»
         Column(
             modifier = Modifier
@@ -222,7 +279,7 @@ fun AutoDownloadDetailScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
         Text(
-            text = strings.voiceAlwaysAutoNote,
+            text = "${strings.localAccountOnlyNote}\n${strings.voiceAlwaysAutoNote}",
             color = scheme.textMuted,
             fontSize = 12.sp,
             lineHeight = 16.sp,

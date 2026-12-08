@@ -311,7 +311,7 @@ internal object MediaCompressor {
             }
 
             muxer.start()
-            val buffer = ByteBuffer.allocate(512 * 1024)
+            val buffer = ByteBuffer.allocate(1024 * 1024)
             val bufferInfo = android.media.MediaCodec.BufferInfo()
             while (currentCoroutineContext().isActive) {
                 bufferInfo.offset = 0

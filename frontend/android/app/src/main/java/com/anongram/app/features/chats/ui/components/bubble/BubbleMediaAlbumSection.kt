@@ -669,7 +669,7 @@ internal fun ChatRealPhotoBox(
                 indication = null,
                 onClick = {
                     if (isUploading) {
-                        MediaUploadTracker.cancelItem(messageId, uriString)
+                        // Отмена активной загрузки разрешена ТОЛЬКО по центральному крестику (✕)
                     } else if (pendingDownload != null && vaultFileId != null) {
                         val canStream = isVideo && com.anongram.app.features.transfer.RelayMediaTransferManager
                             .canStreamUri(context, uriString)

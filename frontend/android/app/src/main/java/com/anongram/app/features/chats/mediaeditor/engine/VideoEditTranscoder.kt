@@ -138,6 +138,12 @@ internal object VideoEditTranscoder {
                 setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    runCatching {
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, 1000)
+                    }
+                }
             }
 
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -160,6 +166,12 @@ internal object VideoEditTranscoder {
             lutBitmap.recycle()
 
             val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: return TranscodeResult(false)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                runCatching {
+                    videoFormat.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    videoFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, 1000)
+                }
+            }
             decoder = MediaCodec.createDecoderByType(videoMime)
             decoder.configure(videoFormat, gpuRenderer.surface, null, 0)
             decoder.start()
@@ -191,22 +203,23 @@ internal object VideoEditTranscoder {
             var encoderDone = false
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
-            val timeoutUs = 10_000L
+            val timeoutUs = 2_000L
 
             while (!encoderDone) {
-                if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(timeoutUs)
-                    if (inIdx >= 0) {
-                        val buf = decoder.getInputBuffer(inIdx)
-                        val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
-                        val sampleTimeUs = extractor.sampleTime
-                        if (sampleSize < 0 || sampleTimeUs > trimEndUs + 250_000L) {
-                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
-                            extractor.advance()
-                        }
+                var fed = 0
+                while (!inputDone && fed < 4) {
+                    val inIdx = decoder.dequeueInputBuffer(if (fed == 0) timeoutUs else 0L)
+                    if (inIdx < 0) break
+                    fed++
+                    val buf = decoder.getInputBuffer(inIdx)
+                    val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                    val sampleTimeUs = extractor.sampleTime
+                    if (sampleSize < 0 || sampleTimeUs > trimEndUs + 250_000L) {
+                        decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        decoder.queueInputBuffer(inIdx, 0, sampleSize, sampleTimeUs, 0)
+                        extractor.advance()
                     }
                 }
 
@@ -231,8 +244,10 @@ internal object VideoEditTranscoder {
                     }
                 }
 
+                var drainedOnce = false
                 while (true) {
-                    val encIdx = encoder.dequeueOutputBuffer(encInfo, timeoutUs)
+                    val encIdx = encoder.dequeueOutputBuffer(encInfo, if (!drainedOnce) timeoutUs else 0L)
+                    drainedOnce = true
                     if (encIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         break
                     } else if (encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {

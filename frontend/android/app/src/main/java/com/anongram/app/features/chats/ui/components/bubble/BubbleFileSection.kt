@@ -173,6 +173,9 @@ internal fun ChatFileItemRow(
     val startOrHandleTap = {
         if (isSelectionMode) {
             onItemClick()
+        } else if (uploadState != null) {
+            // Отмена активной отправки разрешена ТОЛЬКО по центральному крестику (✕)
+            Unit
         } else if (pendingDownload != null) {
             if (isVideoFile && RelayMediaTransferManager.canStreamUri(context, file.uri)) {
                 onOpenPhotoAt(fileIndex)

@@ -104,7 +104,8 @@ object PeerPresenceStore {
             hasServerPresence = true,
             isOnline = if (effectiveHideLs) false else online,
             lastActiveMs = if (effectiveHideLs) 0L else maxOf(prev.lastActiveMs, epochMs),
-            peerHidesLastSeen = effectiveHideLs
+            peerHidesLastSeen = effectiveHideLs,
+            isDeleted = false
         )
         putForAllKeys(updated.publicId.ifBlank { pid }, updated.masterVkHex.ifBlank { vk }, updated)
     }
@@ -254,7 +255,8 @@ object PeerPresenceStore {
             allowVideo = if (blocked) false else (allowVideo ?: prev.allowVideo),
             allowCalls = if (blocked) false else (allowCalls ?: prev.allowCalls),
             allowTyping = if (blocked) false else (allowTyping ?: prev.allowTyping),
-            isBlockedByPeer = blocked
+            isBlockedByPeer = blocked,
+            isDeleted = false
         )
         putForAllKeys(updated.publicId.ifBlank { canonical }, updated.masterVkHex.ifBlank { vk }, updated)
     }

@@ -65,12 +65,28 @@ object AutoDownloadPreferences {
     val state: StateFlow<AutoDownloadSettings> = _state.asStateFlow()
 
     @Volatile
-    private var loaded = false
+    private var loadedScope: String? = null
+
+    init {
+        com.anongram.app.core.db.AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            synchronized(this) {
+                loadedScope = null
+                _state.value = AutoDownloadSettings()
+            }
+        }
+    }
+
+    private fun currentScope(): String =
+        com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope.ifBlank { "default" }
+
+    private fun prefsNameForScope(scope: String): String =
+        if (scope == "default") PREFS else "${PREFS}_$scope"
 
     fun ensureLoaded(context: Context) {
-        if (loaded) return
-        loaded = true
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val scope = currentScope()
+        if (loadedScope == scope) return
+        loadedScope = scope
+        val p = context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
         val wifiPreset = p.getInt(K_WIFI_PRESET, 2).coerceIn(0, 2)
         var wifiMaxMb = p.getInt(K_WIFI_MAX_MB, 512).coerceIn(1, 512)
         if (!p.getBoolean(K_WIFI_MAX_MIGRATED_V2, false)) {
@@ -156,6 +172,13 @@ object AutoDownloadPreferences {
         }
     }
 
+    fun setMaxFileSizeMb(context: Context, isWifi: Boolean, maxMb: Int) {
+        val clamped = maxMb.coerceIn(1, 512)
+        update(context) { cur ->
+            if (isWifi) cur.copy(wifiMaxSizeMb = clamped) else cur.copy(cellularMaxSizeMb = clamped)
+        }
+    }
+
     fun resetAutoDownload(context: Context) {
         update(context) { cur ->
             val defaults = AutoDownloadSettings()
@@ -180,7 +203,8 @@ object AutoDownloadPreferences {
     }
 
     private fun persist(context: Context, next: AutoDownloadSettings) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val scope = loadedScope ?: currentScope()
+        context.applicationContext.getSharedPreferences(prefsNameForScope(scope), Context.MODE_PRIVATE)
             .edit()
             .putBoolean(K_WIFI_ON, next.wifiEnabled)
             .putInt(K_WIFI_PRESET, next.wifiPreset)

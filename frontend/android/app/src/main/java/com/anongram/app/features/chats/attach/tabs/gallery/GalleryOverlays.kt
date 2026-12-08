@@ -239,22 +239,38 @@ internal fun GalleryOverlays(
                     }
                     if (existingIdx >= 0) {
                         val old = sheetState.selectedMedia[existingIdx]
+                        val updatedDur = if (edited.isVideo && edited.trimEndMs > edited.trimStartMs) {
+                            (edited.trimEndMs - edited.trimStartMs).coerceAtLeast(1000L)
+                        } else {
+                            old.durationMs
+                        }
                         sheetState.selectedMedia[existingIdx] = old.copy(
                             editedUri = edited.uri,
-                            coverUri = edited.coverUri
+                            coverUri = edited.coverUri,
+                            durationMs = updatedDur
                         )
                     } else {
                         val origUri = runCatching { android.net.Uri.parse(origUriStr) }.getOrNull() ?: edited.uri
+                        val addedDur = if (edited.isVideo && edited.trimEndMs > edited.trimStartMs) {
+                            (edited.trimEndMs - edited.trimStartMs).coerceAtLeast(1000L)
+                        } else {
+                            0L
+                        }
                         sheetState.selectedMedia.add(
                             GalleryMedia(
                                 uri = origUri,
                                 isVideo = edited.isVideo,
+                                durationMs = addedDur,
                                 dateAdded = System.currentTimeMillis(),
                                 editedUri = edited.uri,
                                 coverUri = edited.coverUri
                             )
                         )
                     }
+                }
+                val appliedCap = editedList.lastOrNull { it.caption.isNotBlank() }?.caption
+                if (appliedCap != null) {
+                    sheetState.captionText = appliedCap
                 }
             },
             onAddMore = { sheetState.isEditorOpen = false },

@@ -247,6 +247,19 @@ object RelayMediaTransferManager {
         PendingMediaDownloadStore.setDownloading(fileId, false, 0L, total)
     }
 
+    /**
+     * Отменяет последовательную фоновую загрузку при старте потокового воспроизведения,
+     * чтобы не дублировать HTTP-трафик и позволить StreamChunkSession догрузить чанки в MediaVault.
+     */
+    fun cancelCompetingBackgroundDownloadForStream(fileId: String) {
+        if (fileId.isBlank()) return
+        activeDownloadJobs.remove(fileId)?.cancel()
+        activeDownloadConnections.remove(fileId)?.let { conn ->
+            runCatching { conn.disconnect() }
+        }
+        activeDownloads.remove(fileId)
+    }
+
     fun openStreamingOrVaultDataSource(context: Context, uriOrFileId: String?): MediaDataSource? {
         if (uriOrFileId.isNullOrBlank()) return null
         MediaVaultManager.openMediaDataSource(uriOrFileId)?.let { return it }

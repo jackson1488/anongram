@@ -78,6 +78,12 @@ internal object HardwareVideoTranscoder {
                 setInteger(MediaFormat.KEY_BIT_RATE, targetBitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, 30)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                    runCatching {
+                        setInteger(MediaFormat.KEY_PRIORITY, 0)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE, 1000)
+                    }
+                }
             }
 
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
@@ -92,6 +98,12 @@ internal object HardwareVideoTranscoder {
             val videoMime = videoFormat.getString(MediaFormat.KEY_MIME) ?: return false
             if (videoFormat.containsKey(MediaFormat.KEY_ROTATION)) {
                 videoFormat.setInteger(MediaFormat.KEY_ROTATION, 0)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                runCatching {
+                    videoFormat.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    videoFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, 1000)
+                }
             }
             decoder = MediaCodec.createDecoderByType(videoMime)
             decoder.configure(videoFormat, decodeSurface.surface, null, 0)
@@ -112,7 +124,7 @@ internal object HardwareVideoTranscoder {
             var idleIterations = 0
             val decInfo = MediaCodec.BufferInfo()
             val encInfo = MediaCodec.BufferInfo()
-            val timeoutUs = 10_000L
+            val timeoutUs = 2_000L
             val safeDurUs = durationUs.coerceAtLeast(1L)
 
             while (!encoderDone) {
@@ -121,19 +133,20 @@ internal object HardwareVideoTranscoder {
                 }
                 var progressedThisCycle = false
 
-                if (!inputDone) {
-                    val inIdx = decoder.dequeueInputBuffer(timeoutUs)
-                    if (inIdx >= 0) {
-                        progressedThisCycle = true
-                        val buf = decoder.getInputBuffer(inIdx)
-                        val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
-                        if (sampleSize < 0) {
-                            decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            decoder.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
-                            extractor.advance()
-                        }
+                var fedCount = 0
+                while (!inputDone && fedCount < 4) {
+                    val inIdx = decoder.dequeueInputBuffer(if (fedCount == 0) timeoutUs else 0L)
+                    if (inIdx < 0) break
+                    fedCount++
+                    progressedThisCycle = true
+                    val buf = decoder.getInputBuffer(inIdx)
+                    val sampleSize = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                    if (sampleSize < 0) {
+                        decoder.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        decoder.queueInputBuffer(inIdx, 0, sampleSize, extractor.sampleTime, 0)
+                        extractor.advance()
                     }
                 }
 
@@ -158,8 +171,11 @@ internal object HardwareVideoTranscoder {
                     }
                 }
 
+                var drainedEncOnce = false
                 while (true) {
-                    val encIdx = encoder.dequeueOutputBuffer(encInfo, timeoutUs)
+                    val encTimeout = if (!drainedEncOnce) timeoutUs else 0L
+                    val encIdx = encoder.dequeueOutputBuffer(encInfo, encTimeout)
+                    drainedEncOnce = true
                     if (encIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
                         break
                     } else if (encIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -193,7 +209,7 @@ internal object HardwareVideoTranscoder {
                     idleIterations = 0
                 } else {
                     idleIterations++
-                    if (idleIterations > 500) {
+                    if (idleIterations > 1500) {
                         runCatching { if (outFile.exists()) outFile.delete() }
                         return false
                     }

@@ -199,4 +199,24 @@ class PresenceAndDeletedAccountTest {
             )
         )
     }
+
+    @Test
+    fun livePresenceAndUnmarkActiveRestoreFalseDeletedPeerState() {
+        val peerPid = "99887766554433221100ffeeddccbbaa"
+        val peerVk = "00112233445566778899aabbccddeeff"
+        val now = 1_760_005_000_000L
+
+        DeletedAccountsStore.markDeleted(null, peerPid)
+        PeerPresenceStore.markAccountDeleted(peerPid, peerVk)
+        assertTrue(DeletedAccountsStore.isDeleted(peerPid))
+        assertTrue(PeerPresenceStore.getPeerState(peerPid).isDeleted)
+
+        DeletedAccountsStore.unmarkActive(null, peerPid, peerVk)
+        PeerPresenceStore.markActive(peerPid, epochMs = now, online = true, masterVkHex = peerVk)
+
+        assertFalse(DeletedAccountsStore.isDeleted(peerPid))
+        val restored = PeerPresenceStore.getPeerState(peerPid)
+        assertFalse(restored.isDeleted)
+        assertTrue(restored.isOnline)
+    }
 }

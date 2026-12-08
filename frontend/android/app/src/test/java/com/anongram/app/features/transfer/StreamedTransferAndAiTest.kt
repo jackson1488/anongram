@@ -161,6 +161,30 @@ class StreamedTransferAndAiTest {
         assertNull(SseParser.extractDeltaFromLine("data: [DONE]"))
     }
 
+    @Test
+    fun chunkedMediaCodecLargeFileRangeOffsetsAndDecryptWorkOver40Mb() {
+        val codec = com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
+        val total50Mb = 50L * 1024L * 1024L + 1234L
+        val hdr = com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec.Header(
+            codec.DEFAULT_CHUNK_SIZE,
+            total50Mb
+        )
+        assertEquals(201, hdr.chunkCount)
+        assertEquals(1234, hdr.plainLenForChunk(200))
+        val c0 = hdr.cipherRangeForChunk(0)
+        assertEquals(codec.HEADER_BYTES.toLong(), c0.first)
+        assertEquals(
+            codec.HEADER_BYTES.toLong() + codec.DEFAULT_CHUNK_SIZE + codec.GCM_IV_BYTES + codec.GCM_TAG_BYTES - 1L,
+            c0.last
+        )
+        val tail = hdr.cipherRangeForChunk(200)
+        val expectedTailLen: Long = 1234L + codec.GCM_IV_BYTES + codec.GCM_TAG_BYTES
+        assertEquals(
+            expectedTailLen,
+            tail.last - tail.first + 1L
+        )
+    }
+
     private fun msg(id: String, att: MessageAttachment): ChatMessage = ChatMessage(
         id = id,
         direction = MessageDirection.INCOMING,

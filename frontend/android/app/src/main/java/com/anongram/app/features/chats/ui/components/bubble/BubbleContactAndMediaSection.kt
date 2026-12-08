@@ -1127,10 +1127,9 @@ internal fun ChatVideoCircleSection(
                                 val curUpload = currentUploadState
                                 val curPending = currentPendingDownload
                                 when {
-                                    curUpload != null ->
-                                        MediaUploadTracker.cancelItem(message.id, attachment.uri.orEmpty())
-                                    curPending?.isDownloading == true ->
-                                        vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
+                                    curUpload != null || curPending?.isDownloading == true -> {
+                                        // Отмена загрузки/скачивания разрешена ТОЛЬКО по центральному крестику (✕)
+                                    }
                                     curPending != null ->
                                         vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
                                     !currentExpanded -> currentOnPlay()
@@ -1216,27 +1215,28 @@ internal fun ChatVideoCircleSection(
             if (videoUri != null) {
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
-                        android.view.TextureView(ctx).apply {
-                            layoutParams = android.view.ViewGroup.LayoutParams(
+                        val ovalOutline = object : android.view.ViewOutlineProvider() {
+                            override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
+                                val s = minOf(view.width, view.height)
+                                if (s > 0) {
+                                    val left = (view.width - s) / 2
+                                    val top = (view.height - s) / 2
+                                    outline.setOval(left, top, left + s, top + s)
+                                }
+                            }
+                        }
+                        val tv = android.view.TextureView(ctx).apply {
+                            layoutParams = android.widget.FrameLayout.LayoutParams(
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT
                             )
                             isOpaque = false
                             clipToOutline = true
-                            outlineProvider = object : android.view.ViewOutlineProvider() {
-                                override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                                    val s = minOf(view.width, view.height)
-                                    if (s > 0) {
-                                        val left = (view.width - s) / 2
-                                        val top = (view.height - s) / 2
-                                        outline.setOval(left, top, left + s, top + s)
-                                    }
-                                }
-                            }
+                            outlineProvider = ovalOutline
                             addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                                 v.invalidateOutline()
-                                (v as? android.view.TextureView)?.let { tv ->
-                                    applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
+                                (v as? android.view.TextureView)?.let { tex ->
+                                    applyVideoCircleCenterCrop(tex, videoMeta.width, videoMeta.height)
                                 }
                             }
                             textureViewRef = this
@@ -1285,10 +1285,48 @@ internal fun ChatVideoCircleSection(
                                 }
                             }
                         }
+                        object : android.widget.FrameLayout(ctx) {
+                            private val clipPath = android.graphics.Path()
+
+                            private fun updateClipPath(w: Int, h: Int) {
+                                clipPath.reset()
+                                val s = minOf(w, h).toFloat()
+                                if (s > 0f) {
+                                    clipPath.addCircle(w / 2f, h / 2f, s / 2f, android.graphics.Path.Direction.CW)
+                                }
+                            }
+
+                            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+                                super.onSizeChanged(w, h, oldw, oldh)
+                                updateClipPath(w, h)
+                                invalidateOutline()
+                                tv.invalidateOutline()
+                                applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
+                            }
+
+                            override fun dispatchDraw(canvas: android.graphics.Canvas) {
+                                val save = canvas.save()
+                                if (!clipPath.isEmpty) {
+                                    canvas.clipPath(clipPath)
+                                }
+                                super.dispatchDraw(canvas)
+                                canvas.restoreToCount(save)
+                            }
+                        }.apply {
+                            clipChildren = true
+                            clipToPadding = true
+                            clipToOutline = true
+                            outlineProvider = ovalOutline
+                            addView(tv)
+                        }
                     },
-                    update = { tv ->
-                        tv.invalidateOutline()
-                        applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
+                    update = { container ->
+                        container.invalidateOutline()
+                        val tv = (container as? android.view.ViewGroup)?.getChildAt(0) as? android.view.TextureView
+                        if (tv != null) {
+                            tv.invalidateOutline()
+                            applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
+                        }
                     },
                     modifier = Modifier
                         .fillMaxSize()
@@ -1301,6 +1339,17 @@ internal fun ChatVideoCircleSection(
                         .alpha(if (hasRenderedVideoFrame) 1f else 0f)
                 )
             }
+
+            // Постоянная круглая рамка поверх TextureView, чтобы видео никогда не показывало квадратные углы
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(
+                        width = if (isSelected) 3.dp else 1.5.dp,
+                        color = if (isSelected) scheme.accent else scheme.cardBorder.copy(alpha = 0.72f),
+                        shape = CircleShape
+                    )
+            )
 
             // Оверлей загрузки / скачивания / отмены для видеокружка
             if (uploadState != null || pendingDownload != null) {
@@ -1439,20 +1488,20 @@ internal fun ChatVideoCircleSection(
         if (isExpanded) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .size(32.dp)
+                    .align(if (isIncoming) Alignment.TopEnd else Alignment.TopStart)
+                    .padding(0.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .background(scheme.islandBg.copy(alpha = 0.92f))
+                    .border(1.dp, scheme.islandBorder, CircleShape)
                     .clickable { audioController.stopVideoCircle() },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
                     contentDescription = "Закрыть видеосообщение",
-                    tint = Color.White,
-                    modifier = Modifier.size(17.dp)
+                    tint = scheme.textPrimary,
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

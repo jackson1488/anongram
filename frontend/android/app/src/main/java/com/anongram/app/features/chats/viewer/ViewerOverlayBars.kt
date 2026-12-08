@@ -63,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -571,9 +572,20 @@ internal fun ViewerBottomBar(
 
         // Аккуратная полоса перемотки видео в стиле Telegram + таймер 00:16 / 00:28
         if (isVideo) {
-            val durMs = videoPlaybackState.durationMs.coerceAtLeast(1L)
-            val posMs = videoPlaybackState.currentPositionMs.coerceIn(0L, durMs)
-            val progressFrac = (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                val durMs = videoPlaybackState.durationMs.coerceAtLeast(1L)
+                val posMs = videoPlaybackState.currentPositionMs.coerceIn(0L, durMs)
+                var isDraggingSeek by remember { mutableStateOf(false) }
+                var dragFraction by remember { mutableFloatStateOf(0f) }
+                val progressFrac = if (isDraggingSeek) {
+                    dragFraction
+                } else {
+                    (posMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                }
+                val displayPosMs = if (isDraggingSeek) {
+                    (dragFraction * durMs).toLong().coerceIn(0L, durMs)
+                } else {
+                    posMs
+                }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -595,7 +607,7 @@ internal fun ViewerBottomBar(
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
-                        .height(28.dp)
+                        .height(32.dp)
                         .pointerInput(durMs) {
                             detectTapGestures { offset ->
                                 val frac = (offset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -603,29 +615,42 @@ internal fun ViewerBottomBar(
                             }
                         }
                         .pointerInput(durMs) {
-                            detectHorizontalDragGestures { change, _ ->
+                            detectHorizontalDragGestures(
+                                onDragStart = { startOffset ->
+                                    isDraggingSeek = true
+                                    dragFraction = (startOffset.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                    videoPlaybackState.seekTo((dragFraction * durMs).toLong())
+                                },
+                                onDragEnd = {
+                                    videoPlaybackState.seekTo((dragFraction * durMs).toLong())
+                                    isDraggingSeek = false
+                                },
+                                onDragCancel = {
+                                    isDraggingSeek = false
+                                }
+                            ) { change, _ ->
                                 change.consume()
-                                val frac = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                videoPlaybackState.seekTo((frac * durMs).toLong())
+                                dragFraction = (change.position.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                videoPlaybackState.seekTo((dragFraction * durMs).toLong())
                             }
                         },
                     contentAlignment = Alignment.CenterStart
                 ) {
                     val trackWidth = maxWidth
-                    val thumbSize = 12.dp
+                    val thumbSize = if (isDraggingSeek) 16.dp else 13.dp
                     val thumbOffset = ((trackWidth - thumbSize) * progressFrac).coerceAtLeast(0.dp)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(1.5.dp))
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp))
                             .background(scheme.textMuted.copy(alpha = 0.35f))
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progressFrac)
-                                .height(3.dp)
-                                .clip(RoundedCornerShape(1.5.dp))
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
                                 .background(scheme.accent)
                         )
                     }
@@ -635,11 +660,12 @@ internal fun ViewerBottomBar(
                             .size(thumbSize)
                             .clip(CircleShape)
                             .background(scheme.accent)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape)
                     )
                 }
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
-                    text = "${formatDurationMmSs(posMs)} / ${formatDurationMmSs(videoPlaybackState.durationMs)}",
+                    text = "${formatDurationMmSs(displayPosMs)} / ${formatDurationMmSs(videoPlaybackState.durationMs)}",
                     color = scheme.textPrimary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium

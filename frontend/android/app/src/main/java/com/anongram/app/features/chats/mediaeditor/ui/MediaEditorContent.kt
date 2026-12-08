@@ -342,10 +342,21 @@ fun MediaEditorContent(
 
     fun autoSaveSingleItem(updatedItem: EditableMediaItem) {
         val saveCb = onSaveOnly ?: return
+        // Видео экспортируются по нажатию «Применить» / «Отправить», чтобы ползунки и обрезка работали без задержек
+        if (updatedItem.isVideo) return
         scope.launch {
             val exported = BitmapExportRenderer.exportAll(context, listOf(updatedItem))
             saveCb(exported)
         }
+    }
+
+    fun exportTargetItems(): List<EditableMediaItem> = when {
+        selectedIds.isNotEmpty() -> {
+            val byId = currentItems.associateBy { it.id }
+            selectedIds.mapNotNull { byId[it] }.ifEmpty { listOf(activeItem) }
+        }
+        onToggleSelectItem != null -> listOf(activeItem)
+        else -> currentItems.toList()
     }
 
     BackHandler(enabled = !showFontsModuleScreen) {
@@ -565,6 +576,35 @@ fun MediaEditorContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                // «Применить» button when opened with onSaveOnly callback (returns applied edits to Preview / Gallery)
+                if (onSaveOnly != null) {
+                    Row(
+                        modifier = Modifier
+                            .padding(end = 10.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color.Black.copy(alpha = 0.45f))
+                            .border(1.dp, scheme.accent, RoundedCornerShape(18.dp))
+                            .clickable(enabled = !isExporting) {
+                                isExporting = true
+                                scope.launch {
+                                    val results = BitmapExportRenderer.exportAll(context, exportTargetItems())
+                                    isExporting = false
+                                    onSaveOnly(results)
+                                    onBack()
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.apply,
+                            color = scheme.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 // Selection circle on top-right (toggles selection in gallery or shows index)
@@ -1035,15 +1075,7 @@ fun MediaEditorContent(
                                 if (!isExporting) {
                                     isExporting = true
                                     scope.launch {
-                                        val itemsToExport = when {
-                                            selectedIds.isNotEmpty() -> {
-                                                val byId = currentItems.associateBy { it.id }
-                                                selectedIds.mapNotNull { byId[it] }.ifEmpty { listOf(activeItem) }
-                                            }
-                                            onToggleSelectItem != null -> listOf(activeItem)
-                                            else -> currentItems.toList()
-                                        }
-                                        val results = BitmapExportRenderer.exportAll(context, itemsToExport)
+                                        val results = BitmapExportRenderer.exportAll(context, exportTargetItems())
                                         isExporting = false
                                         onSend(results)
                                     }
