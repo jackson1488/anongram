@@ -1970,7 +1970,19 @@ object MultiDeviceChatSyncManager {
         val cleanRecipient = recipientPublicId.trim().lowercase()
         val aad = "$aadPrefix|$cleanRecipient".toByteArray(StandardCharsets.UTF_8)
         val plain = plainBytes ?: body.toString().toByteArray(StandardCharsets.UTF_8)
-        val sealed = if (targets.size > 1) {
+        val hybridPk = appContext?.let { fetchHybridPrekeyBytes(it, cleanRecipient) }
+        val sealedHybrid = if (hybridPk != null) {
+            MultiDeviceWsCipher.sealForHybridTargets(plain, aad, listOf(cleanRecipient to hybridPk))
+        } else null
+        val sealed = if (sealedHybrid != null && sealedHybrid.wraps.isNotEmpty()) {
+            val sharedWrap = sealedHybrid.wraps.first().wrappedCekB64
+            MultiDeviceWsCipher.SealedEnvelope(
+                ciphertextB64 = sealedHybrid.ciphertextB64,
+                wraps = targets.map { (devId, _) ->
+                    MultiDeviceWsCipher.DeviceWrap(devId, sharedWrap)
+                }
+            )
+        } else if (targets.size > 1) {
             sealForDevicesParallel(plain, aad, targets)
         } else {
             MultiDeviceWsCipher.sealForDevices(plain, aad, targets)
@@ -3313,9 +3325,15 @@ object MultiDeviceChatSyncManager {
             else -> {
                 val hybridPair = KeystoreVault(context).getOrCreateHybridKemKeypair()
                 val openedV2 = if (hybridPair != null && wrappedCekB64.isNotBlank()) {
-                    val targetKey = if (envelopeGroupId.isNotBlank()) creds.publicId else creds.deviceId
                     MultiDeviceWsCipher.openWithHybridSecret(
-                        targetId = targetKey,
+                        targetId = creds.publicId,
+                        hybridSkBytes = hybridPair.second,
+                        hybridPkBytes = hybridPair.first,
+                        wrappedCekB64 = wrappedCekB64,
+                        ciphertextB64 = ciphertextB64,
+                        aad = aad
+                    ) ?: MultiDeviceWsCipher.openWithHybridSecret(
+                        targetId = creds.deviceId,
                         hybridSkBytes = hybridPair.second,
                         hybridPkBytes = hybridPair.first,
                         wrappedCekB64 = wrappedCekB64,
