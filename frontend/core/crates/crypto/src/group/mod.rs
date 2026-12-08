@@ -145,8 +145,7 @@ impl GroupEncryptionSession {
         if self.mode == GroupMode::Adaptive && self.participants.len() <= MAX_PAIRWISE_PARTICIPANTS
         {
             self.pending_system_notification = Some(
-                "Участников стало <= 20. Режим Sender Keys сохранён для стабильности."
-                    .to_string(),
+                "Участников стало <= 20. Режим Sender Keys сохранён для стабильности.".to_string(),
             );
         }
     }
