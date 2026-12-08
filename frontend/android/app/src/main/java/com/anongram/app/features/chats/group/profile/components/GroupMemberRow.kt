@@ -117,20 +117,40 @@ fun GroupMemberRow(
                 )
             }
 
-            if (roleLabel != null) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(scheme.accent.copy(alpha = 0.16f))
-                        .border(0.6.dp, scheme.accent.copy(alpha = 0.32f), RoundedCornerShape(14.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = roleLabel,
-                        color = scheme.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+            if (roleLabel != null || !member.customTag.isNullOrBlank()) {
+                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
+                    if (!member.customTag.isNullOrBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(scheme.surface)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = member.customTag,
+                                color = scheme.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                    if (roleLabel != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(scheme.accent.copy(alpha = 0.16f))
+                                .border(0.6.dp, scheme.accent.copy(alpha = 0.32f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = roleLabel,
+                                color = scheme.accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
         }

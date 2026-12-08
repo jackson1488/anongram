@@ -90,10 +90,9 @@ import kotlinx.coroutines.launch
 private enum class GroupProfileTab {
     MEMBERS,
     MEDIA,
-    SAVED,
     FILES,
     LINKS,
-    AUDIO,
+    MUSIC,
     VOICE,
     GIF
 }
@@ -194,12 +193,11 @@ fun GroupProfileScreen(
     val tabs = remember(buckets) {
         buildList {
             add(GroupProfileTab.MEMBERS)
-            add(GroupProfileTab.MEDIA)
-            add(GroupProfileTab.SAVED)
-            add(GroupProfileTab.FILES)
-            add(GroupProfileTab.LINKS)
-            add(GroupProfileTab.AUDIO)
-            add(GroupProfileTab.VOICE)
+            if (buckets.media.isNotEmpty()) add(GroupProfileTab.MEDIA)
+            if (buckets.files.isNotEmpty()) add(GroupProfileTab.FILES)
+            if (buckets.links.isNotEmpty()) add(GroupProfileTab.LINKS)
+            if (buckets.audio.isNotEmpty()) add(GroupProfileTab.MUSIC)
+            if (buckets.voice.isNotEmpty()) add(GroupProfileTab.VOICE)
             if (buckets.gifs.isNotEmpty()) add(GroupProfileTab.GIF)
         }
     }
@@ -355,10 +353,9 @@ fun GroupProfileScreen(
                                 val label = when (tab) {
                                     GroupProfileTab.MEMBERS -> strings.members
                                     GroupProfileTab.MEDIA -> userProfileStrings.tabMedia
-                                    GroupProfileTab.SAVED -> strings.tabSaved
                                     GroupProfileTab.FILES -> userProfileStrings.tabFiles
                                     GroupProfileTab.LINKS -> userProfileStrings.tabLinks
-                                    GroupProfileTab.AUDIO -> userProfileStrings.tabAudio
+                                    GroupProfileTab.MUSIC -> userProfileStrings.tabAudio
                                     GroupProfileTab.VOICE -> userProfileStrings.tabVoice
                                     GroupProfileTab.GIF -> userProfileStrings.tabGif
                                 }
@@ -430,78 +427,50 @@ fun GroupProfileScreen(
                                 }
 
                                 GroupProfileTab.MEDIA -> {
-                                    if (buckets.media.isEmpty()) {
-                                        GroupEmptyTabCard(strings.emptySectionLabel)
-                                    } else {
-                                        buckets.media.chunked(3).forEach { rowItems ->
-                                            UserProfileMediaGridRow(
-                                                rowItems = rowItems,
-                                                columns = 3,
-                                                selectedKeys = emptySet(),
-                                                onMediaClick = {},
-                                                onMediaLongClick = {}
-                                            )
-                                        }
+                                    buckets.media.chunked(3).forEach { rowItems ->
+                                        UserProfileMediaGridRow(
+                                            rowItems = rowItems,
+                                            columns = 3,
+                                            selectedKeys = emptySet(),
+                                            onMediaClick = {},
+                                            onMediaLongClick = {}
+                                        )
                                     }
                                 }
 
-                                GroupProfileTab.SAVED -> {
-                                    GroupEmptyTabCard(strings.emptySectionLabel)
-                                }
-
                                 GroupProfileTab.FILES -> {
-                                    if (buckets.files.isEmpty()) {
-                                        GroupEmptyTabCard(strings.emptySectionLabel)
-                                    } else {
-                                        buckets.files.forEach { fileItem ->
-                                            UserProfileFileRow(item = fileItem)
-                                        }
+                                    buckets.files.forEach { fileItem ->
+                                        UserProfileFileRow(item = fileItem)
                                     }
                                 }
 
                                 GroupProfileTab.LINKS -> {
-                                    if (buckets.links.isEmpty()) {
-                                        GroupEmptyTabCard(strings.emptySectionLabel)
-                                    } else {
-                                        buckets.links.forEach { linkItem ->
-                                            UserProfileLinkRow(item = linkItem)
-                                        }
+                                    buckets.links.forEach { linkItem ->
+                                        UserProfileLinkRow(item = linkItem)
                                     }
                                 }
 
-                                GroupProfileTab.AUDIO -> {
-                                    if (buckets.audio.isEmpty()) {
-                                        GroupEmptyTabCard(strings.emptySectionLabel)
-                                    } else {
-                                        buckets.audio.forEach { audioItem ->
-                                            UserProfileAudioRow(item = audioItem, onAudioClick = {})
-                                        }
+                                GroupProfileTab.MUSIC -> {
+                                    buckets.audio.forEach { audioItem ->
+                                        UserProfileAudioRow(item = audioItem, onAudioClick = {})
                                     }
                                 }
 
                                 GroupProfileTab.VOICE -> {
-                                    if (buckets.voice.isEmpty()) {
-                                        GroupEmptyTabCard(strings.emptySectionLabel)
-                                    } else {
-                                        buckets.voice.forEach { voiceItem ->
-                                            UserProfileAudioRow(item = voiceItem, onAudioClick = {})
-                                        }
+                                    buckets.voice.forEach { voiceItem ->
+                                        UserProfileAudioRow(item = voiceItem, onAudioClick = {})
                                     }
                                 }
 
                                 GroupProfileTab.GIF -> {
-                                    if (buckets.gifs.isEmpty()) {
-                                        GroupEmptyTabCard(strings.emptySectionLabel)
-                                    } else {
-                                        buckets.gifs.chunked(3).forEach { rowItems ->
-                                            UserProfileMediaGridRow(
-                                                rowItems = rowItems,
-                                                columns = 3,
-                                                selectedKeys = emptySet(),
-                                                onMediaClick = {},
-                                                onMediaLongClick = {}
-                                            )
-                                        }
+                                    buckets.gifs.chunked(3).forEach { rowItems ->
+                                        UserProfileMediaGridRow(
+                                            rowItems = rowItems,
+                                            columns = 3,
+                                            selectedKeys = emptySet(),
+                                            onMediaClick = {},
+                                            onMediaLongClick = {}
+                                        )
                                     }
                                 }
                             }

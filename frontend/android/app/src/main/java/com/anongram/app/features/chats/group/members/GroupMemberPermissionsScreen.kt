@@ -1,0 +1,432 @@
+package com.anongram.app.features.chats.group.members
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
+import com.anongram.app.core.ui.AnonGramScreenSurface
+import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.features.chats.group.domain.GroupDetailsUi
+import com.anongram.app.features.chats.group.domain.GroupMemberRole
+import com.anongram.app.features.chats.group.domain.GroupMemberUi
+import com.anongram.app.features.chats.group.domain.GroupPermissionsUi
+import com.anongram.app.features.chats.group.i18n.GroupI18n
+import com.anongram.app.features.profile.avatar.ProfileAvatar
+import com.anongram.app.features.profile.avatar.ProfileAvatarView
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.features.settings.common.ui.settingsGlassPill
+import com.anongram.app.features.wallpapers.ui.WallpaperBackground
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+
+/**
+ * Экран прав и тега конкретного участника группы:
+ * - Карточка участника сверху;
+ * - Переключатели «Пользователю разрешено:»;
+ * - Живое превью сообщения с тегом поверх актуальных обоев группы [WallpaperBackground] + поле ввода тега;
+ * - Кнопка «Удалить из группы» (если не владелец).
+ */
+@Composable
+fun GroupMemberPermissionsScreen(
+    group: GroupDetailsUi,
+    member: GroupMemberUi,
+    onSave: (permissions: GroupPermissionsUi, customTag: String?) -> Unit,
+    onRemoveFromGroup: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scheme = LocalAnonGramScheme.current
+    val strings = GroupI18n.current
+    val animState by AnimationsSettingsStore.state.collectAsState()
+    val glassBlurEnabled = animState.glassBlurEnabled
+    val hazeState = remember { HazeState() }
+    val listState = rememberLazyListState()
+    val headerScrollFraction by remember {
+        derivedStateOf {
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8) 1f else 0f
+        }
+    }
+
+    var perms by remember(member.id) { mutableStateOf(group.permissions) }
+    var tag by remember(member.id) { mutableStateOf(member.customTag.orEmpty()) }
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .hazeSource(hazeState),
+                contentPadding = PaddingValues(top = statusBarTop + 72.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // Карточка участника
+                item(key = "member_card") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.card)
+                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(scheme.accent.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!member.avatarUri.isNullOrBlank()) {
+                                ProfileAvatarView(
+                                    avatar = ProfileAvatar.Photo(uriString = member.avatarUri),
+                                    displayName = member.name,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = member.name.take(1).uppercase(),
+                                    color = scheme.accent,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = member.name,
+                                color = scheme.textPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (member.isOnline) strings.online else strings.lastSeenRecently,
+                                color = if (member.isOnline) scheme.accent else scheme.textSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
+
+                // Превью сообщения с тегом на актуальных обоях группы + ввод тега
+                item(key = "tag_preview_card") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                        ) {
+                            // Превью поверх актуальных обоев группы
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(106.dp)
+                            ) {
+                                WallpaperBackground(
+                                    chatId = group.groupId,
+                                    modifier = Modifier.matchParentSize()
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(scheme.accent.copy(alpha = 0.26f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (!member.avatarUri.isNullOrBlank()) {
+                                            ProfileAvatarView(
+                                                avatar = ProfileAvatar.Photo(uriString = member.avatarUri),
+                                                displayName = member.name,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = member.name.take(1).uppercase(),
+                                                color = scheme.accent,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(scheme.incomingBubbleBg)
+                                            .border(0.6.dp, scheme.incomingBubbleBorder, RoundedCornerShape(16.dp))
+                                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = member.name,
+                                                color = scheme.accent,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            if (tag.isNotBlank()) {
+                                                Spacer(Modifier.width(12.dp))
+                                                Text(
+                                                    text = tag,
+                                                    color = scheme.textMuted,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = strings.memberTagPreviewSample,
+                                            color = scheme.incomingText,
+                                            fontSize = 13.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = scheme.divider, thickness = 0.6.dp)
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    if (tag.isEmpty()) {
+                                        Text(
+                                            text = strings.memberTagPlaceholder,
+                                            color = scheme.textMuted,
+                                            fontSize = 15.sp
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = tag,
+                                        onValueChange = { tag = it.take(16) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = scheme.textPrimary, fontSize = 15.sp),
+                                        cursorBrush = SolidColor(scheme.accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (tag.isNotEmpty()) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = scheme.textSecondary,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clickable { tag = "" }
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = strings.memberTagFooter,
+                            color = scheme.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
+                    }
+                }
+
+                // Переключатели прав
+                item(key = "perms_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.card)
+                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                    ) {
+                        Text(
+                            text = strings.memberPermissionsHeader,
+                            color = scheme.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp)
+                        )
+                        MemberPermSwitch(strings.permSendText, perms.sendText) { perms = perms.copy(sendText = it) }
+                        MemberPermSwitch(strings.permSendMedia, perms.mediaEnabledCount > 0) { perms = perms.withAllMedia(it) }
+                        MemberPermSwitch(strings.permAddMembers, perms.addMembers) { perms = perms.copy(addMembers = it) }
+                        MemberPermSwitch(strings.permPinMessages, perms.pinMessages) { perms = perms.copy(pinMessages = it) }
+                        MemberPermSwitch(strings.permChangeOwnTag, perms.changeOwnTag) { perms = perms.copy(changeOwnTag = it) }
+                        MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) { perms = perms.copy(changeGroupInfo = it) }
+                    }
+                }
+
+                if (member.role != GroupMemberRole.OWNER) {
+                    item(key = "remove_btn") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable {
+                                    onRemoveFromGroup()
+                                    onBack()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 15.dp)
+                        ) {
+                            Text(
+                                text = strings.removeFromGroup,
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Топбар
+            AnonGramGlassHeaderColumn(
+                hazeState = hazeState,
+                glassBlurEnabled = glassBlurEnabled,
+                scrollFraction = headerScrollFraction,
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .safeStatusBarPadding()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .settingsGlassPill(hazeState, CircleShape, glassBlurEnabled)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = strings.back,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Text(
+                        text = strings.permissionsTitle,
+                        color = scheme.textPrimary,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(scheme.accent)
+                            .clickable {
+                                onSave(perms, tag.trim().ifBlank { null })
+                                onBack()
+                            }
+                            .padding(horizontal = 18.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = strings.save,
+                            color = scheme.onAccent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemberPermSwitch(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            color = scheme.textPrimary,
+            fontSize = 15.sp,
+            modifier = Modifier.weight(1f)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = scheme.onAccent,
+                checkedTrackColor = scheme.accent,
+                uncheckedThumbColor = scheme.textSecondary,
+                uncheckedTrackColor = scheme.surface
+            )
+        )
+    }
+}

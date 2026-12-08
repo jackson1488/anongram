@@ -10,12 +10,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -39,7 +44,30 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     content: @Composable (T) -> Unit
 ) {
     val animState by AnimationsSettingsStore.state.collectAsState()
-    val navConfig = remember(animState) { resolveNavigationConfig(animState) }
+    val density = LocalDensity.current
+    val screenHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }.coerceAtLeast(1f)
+    var predictiveSwipeEdge by remember { mutableIntStateOf(0) }
+    var predictiveTouchYFraction by remember { mutableFloatStateOf(0.5f) }
+    var isPredictiveHolding by remember { mutableStateOf(false) }
+    var predictiveReleaseProgress by remember { mutableFloatStateOf(0f) }
+    var isSystemGestureActive by remember { mutableStateOf(false) }
+
+    val navConfig = remember(
+        animState,
+        predictiveSwipeEdge,
+        predictiveTouchYFraction,
+        isPredictiveHolding,
+        predictiveReleaseProgress,
+        isSystemGestureActive
+    ) {
+        animState.toNavigationTransitionConfig().copy(
+            swipeEdge = predictiveSwipeEdge,
+            touchYFraction = predictiveTouchYFraction,
+            isPredictiveHolding = isPredictiveHolding,
+            predictiveReleaseProgress = predictiveReleaseProgress,
+            isSystemGestureActive = isSystemGestureActive
+        )
+    }
     val animationsEnabled = navConfig.transitionType != TransitionType.INSTANT
     val scope = rememberCoroutineScope()
 
@@ -124,17 +152,29 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                     underlayState = previousState
                 }
                 isExitAnim = true
+                isSystemGestureActive = true
+                isPredictiveHolding = true
+                predictiveReleaseProgress = 0f
                 backEvents.collect { event ->
+                    predictiveSwipeEdge = event.swipeEdge
+                    predictiveTouchYFraction = (event.touchY / screenHeightPx).coerceIn(0.08f, 0.92f)
                     progress.snapTo(event.progress.coerceIn(0f, 1f))
                 }
+                isPredictiveHolding = false
+                predictiveReleaseProgress = 1f
                 val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
                     PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
                 } else {
                     tween<Float>(navConfig.effectiveDurationMs)
                 }
                 progress.animateTo(1f, spec)
+                isSystemGestureActive = false
+                predictiveReleaseProgress = 0f
                 onBack()
             } catch (_: CancellationException) {
+                isPredictiveHolding = false
+                isSystemGestureActive = false
+                predictiveReleaseProgress = 0f
                 val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
                     PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
                 } else {

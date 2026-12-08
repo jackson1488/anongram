@@ -49,7 +49,7 @@ fun GroupChatEmptyWelcomeCard(
         modifier = modifier
             .widthIn(min = 250.dp, max = 310.dp)
             .clip(RoundedCornerShape(22.dp))
-            .background(scheme.card.copy(alpha = 0.88f))
+            .background(scheme.card)
             .border(0.7.dp, scheme.cardBorder, RoundedCornerShape(22.dp))
             .padding(horizontal = 20.dp, vertical = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally

@@ -182,6 +182,17 @@ object InMemoryGroupRepository : IGroupRepository {
         }
     }
 
+    override fun updateMemberTag(groupId: String, memberId: String, customTag: String?) {
+        val cleanTag = customTag?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
+        update(groupId) { current ->
+            current.copy(
+                members = current.members.map { m ->
+                    if (m.id == memberId) m.copy(customTag = cleanTag) else m
+                }
+            )
+        }
+    }
+
     override fun createInviteLink(
         groupId: String,
         expireSeconds: Long?,

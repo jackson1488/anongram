@@ -73,6 +73,11 @@ interface GroupStrings {
     val makeAdmin: String
     val revokeAdmin: String
     val removeFromGroup: String
+    val addAdminTitle: String
+    val memberPermissionsHeader: String
+    val memberTagPlaceholder: String
+    val memberTagFooter: String
+    val memberTagPreviewSample: String
     val leaveGroupConfirmTitle: String
     val leaveGroupConfirmMsg: String
     val leaveConfirmBtn: String

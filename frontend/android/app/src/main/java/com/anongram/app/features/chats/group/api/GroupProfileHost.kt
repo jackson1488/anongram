@@ -21,6 +21,7 @@ import com.anongram.app.features.chats.group.domain.IGroupRepository
 import com.anongram.app.features.chats.group.invites.GroupInviteLinksScreen
 import com.anongram.app.features.chats.group.invites.GroupNewLinkScreen
 import com.anongram.app.features.chats.group.members.GroupAddMembersScreen
+import com.anongram.app.features.chats.group.members.GroupMemberPermissionsScreen
 import com.anongram.app.features.chats.group.members.GroupMembersListScreen
 import com.anongram.app.features.chats.group.profile.GroupProfileScreen
 import com.anongram.app.features.chats.group.settings.GroupEditScreen
@@ -38,7 +39,8 @@ enum class GroupSubScreen(val depth: Int) {
     INVITE_LINKS(2),
     NEW_LINK(3),
     ADMINS(2),
-    MEMBERS(2)
+    MEMBERS(2),
+    MEMBER_PERMISSIONS(3)
 }
 
 /**
@@ -82,6 +84,7 @@ fun GroupProfileHost(
 
     var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
     var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
+    var selectedMemberForPermsId by remember(session.id) { mutableStateOf<String?>(null) }
 
     fun navigateTo(target: GroupSubScreen) {
         backStack = backStack + target
@@ -280,6 +283,11 @@ fun GroupProfileHost(
                     group = group,
                     adminsOnly = true,
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
+                    onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onOpenMemberPermissions = { m ->
+                        selectedMemberForPermsId = m.id
+                        navigateTo(GroupSubScreen.MEMBER_PERMISSIONS)
+                    },
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     onBack = ::popBack
@@ -291,10 +299,32 @@ fun GroupProfileHost(
                     group = group,
                     adminsOnly = false,
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
+                    onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onOpenMemberPermissions = { m ->
+                        selectedMemberForPermsId = m.id
+                        navigateTo(GroupSubScreen.MEMBER_PERMISSIONS)
+                    },
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     onBack = ::popBack
                 )
+            }
+
+            GroupSubScreen.MEMBER_PERMISSIONS -> {
+                val targetMember = group.members.firstOrNull { it.id == selectedMemberForPermsId }
+                    ?: group.members.firstOrNull()
+                if (targetMember != null) {
+                    GroupMemberPermissionsScreen(
+                        group = group,
+                        member = targetMember,
+                        onSave = { perms, newTag ->
+                            repository.updatePermissions(group.groupId, perms, group.slowModeSeconds)
+                            repository.updateMemberTag(group.groupId, targetMember.id, newTag)
+                        },
+                        onRemoveFromGroup = { repository.removeMember(group.groupId, targetMember.id) },
+                        onBack = ::popBack
+                    )
+                }
             }
         }
     }
