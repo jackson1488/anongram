@@ -941,6 +941,7 @@ object AuthRemoteApi {
         signatureHex: String,
         expectedAcks: Int,
         cipherFile: java.io.File,
+        cancelTag: String? = null,
         onProgress: ((bytesSent: Long, totalBytes: Long) -> Unit)? = null
     ): Result<String> {
         val total = cipherFile.length()
@@ -951,13 +952,17 @@ object AuthRemoteApi {
             nonce = nonce,
             signatureHex = signatureHex,
             expectedAcks = expectedAcks,
-            totalLength = total
+            totalLength = total,
+            cancelTag = cancelTag
         ) { os ->
             var sent = 0L
             onProgress?.invoke(0L, total)
             java.io.BufferedInputStream(java.io.FileInputStream(cipherFile), 64 * 1024).use { fis ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
+                    if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                        throw kotlinx.coroutines.CancellationException("upload_cancelled")
+                    }
                     val n = fis.read(buf)
                     if (n <= 0) break
                     os.write(buf, 0, n)
@@ -976,10 +981,14 @@ object AuthRemoteApi {
         signatureHex: String,
         expectedAcks: Int,
         totalLength: Long,
+        cancelTag: String? = null,
         writeBody: (java.io.OutputStream) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
             return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
+        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+            return@withContext Result.failure(kotlinx.coroutines.CancellationException("upload_cancelled"))
         }
         runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
@@ -996,6 +1005,7 @@ object AuthRemoteApi {
                 setRequestProperty("X-AnonGram-Signature", signatureHex)
                 setRequestProperty("X-AnonGram-Expected-Acks", expectedAcks.coerceIn(1, 32).toString())
             }
+            com.anongram.app.features.chats.media.MediaUploadTracker.attachHttpConnection(cancelTag, conn)
             try {
                 conn.setFixedLengthStreamingMode(totalLength)
                 conn.outputStream.use { os ->
@@ -1011,6 +1021,7 @@ object AuthRemoteApi {
                     throw IllegalStateException("missing_blob_id")
                 }
             } finally {
+                com.anongram.app.features.chats.media.MediaUploadTracker.detachHttpConnection(cancelTag, conn)
                 conn.disconnect()
             }
         }
@@ -1019,10 +1030,14 @@ object AuthRemoteApi {
     suspend fun downloadEncryptedMediaToFile(
         context: Context,
         blobId: String,
-        destFile: java.io.File
+        destFile: java.io.File,
+        cancelDownloadFileId: String? = null
     ): Result<java.io.File> = withContext(Dispatchers.IO) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
             return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
+        if (com.anongram.app.features.transfer.RelayMediaTransferManager.isDownloadCancelled(cancelDownloadFileId)) {
+            return@withContext Result.failure(kotlinx.coroutines.CancellationException("download_cancelled"))
         }
         runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
@@ -1031,6 +1046,7 @@ object AuthRemoteApi {
                 connectTimeout = 20_000
                 readTimeout = 180_000
             }
+            com.anongram.app.features.transfer.RelayMediaTransferManager.attachDownloadConnection(cancelDownloadFileId, conn)
             try {
                 val code = conn.responseCode
                 if (code !in 200..299) {
@@ -1042,6 +1058,9 @@ object AuthRemoteApi {
                     java.io.BufferedOutputStream(java.io.FileOutputStream(destFile), 64 * 1024).use { output ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
+                            if (com.anongram.app.features.transfer.RelayMediaTransferManager.isDownloadCancelled(cancelDownloadFileId)) {
+                                throw kotlinx.coroutines.CancellationException("download_cancelled")
+                            }
                             val n = input.read(buf)
                             if (n <= 0) break
                             output.write(buf, 0, n)
@@ -1051,6 +1070,7 @@ object AuthRemoteApi {
                 }
                 destFile
             } finally {
+                com.anongram.app.features.transfer.RelayMediaTransferManager.detachDownloadConnection(cancelDownloadFileId, conn)
                 conn.disconnect()
             }
         }
@@ -1087,18 +1107,30 @@ object AuthRemoteApi {
         context: Context,
         blobId: String,
         startByte: Long,
-        endByte: Long
+        endByte: Long,
+        cancelDownloadFileId: String? = null
     ): Result<ByteArray> = withContext(Dispatchers.IO) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
             return@withContext Result.failure(IOException("dev_simulated_offline"))
         }
         runCatching {
+            if (!cancelDownloadFileId.isNullOrBlank() &&
+                com.anongram.app.features.transfer.RelayMediaTransferManager.isDownloadCancelled(cancelDownloadFileId)
+            ) {
+                throw kotlinx.coroutines.CancellationException("Download cancelled")
+            }
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl/api/v1/media/${urlEncode(blobId)}").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 15_000
                 readTimeout = 45_000
                 setRequestProperty("Range", "bytes=$startByte-$endByte")
+            }
+            if (!cancelDownloadFileId.isNullOrBlank()) {
+                com.anongram.app.features.transfer.RelayMediaTransferManager.attachDownloadConnection(
+                    cancelDownloadFileId,
+                    conn
+                )
             }
             try {
                 val code = conn.responseCode
@@ -1108,6 +1140,12 @@ object AuthRemoteApi {
                 }
                 conn.inputStream.use { it.readBytes() }
             } finally {
+                if (!cancelDownloadFileId.isNullOrBlank()) {
+                    com.anongram.app.features.transfer.RelayMediaTransferManager.detachDownloadConnection(
+                        cancelDownloadFileId,
+                        conn
+                    )
+                }
                 conn.disconnect()
             }
         }

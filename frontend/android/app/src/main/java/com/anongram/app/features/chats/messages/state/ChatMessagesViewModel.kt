@@ -445,6 +445,32 @@ class ChatMessagesViewModel(
         }
     }
 
+    fun dispatchBackgroundAttachDrafts(
+        context: android.content.Context,
+        drafts: List<com.anongram.app.features.chats.attach.api.AttachmentDraft>
+    ) {
+        if (drafts.isEmpty()) return
+        typingIdleJob?.cancel()
+        lastTypingSentMs = 0L
+        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
+            targetPublicId = sessionId,
+            isTyping = false
+        )
+        val state = _uiState.value
+        val replyId = state.replyTo?.id
+        val replySub = state.replyToSubIndex ?: state.replyTo?.replyToSubIndex
+        _uiState.update { it.copy(replyTo = null, replyToSubIndex = null) }
+        com.anongram.app.features.chats.media.BackgroundMediaSendManager.sendDrafts(
+            context = context,
+            sessionId = sessionId,
+            replyToId = replyId,
+            replyToSubIndex = replySub,
+            drafts = drafts,
+            repository = repository,
+            chatsRepository = chatsRepository
+        )
+    }
+
     fun sendAttachment(attachment: MessageAttachment, caption: String = "") {
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L

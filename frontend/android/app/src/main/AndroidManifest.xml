@@ -140,6 +140,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Фоновый Foreground-сервис для долгой обработки и E2EE-выгрузки видео/файлов при выходе из чата -->
+        <service
+            android:name="com.anongram.app.features.chats.media.MediaUploadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <receiver
             android:name="com.anongram.app.features.push.wake.AnonWakePushReceiver"
             android:exported="true">

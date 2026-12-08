@@ -244,7 +244,18 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                 message
             }
             val ctx = AnonGramEncryptedDb.getAppContextOrNull()
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sourceMsg.id)) {
+                return
+            }
+            if (ctx != null) {
+                com.anongram.app.features.chats.media.MediaUploadTracker.bindContext(ctx) { c, active ->
+                    if (active) com.anongram.app.features.chats.media.MediaUploadService.startOrSync(c)
+                }
+            }
             if (sourceMsg.direction == MessageDirection.OUTGOING && sourceMsg.attachment != null) {
+                com.anongram.app.features.chats.media.MediaUploadTracker.registerMessageCancelHandler(sourceMsg.id) {
+                    ioScope.launch { deleteMessage(sessionId, sourceMsg.id, forEveryone = false) }
+                }
                 com.anongram.app.features.chats.media.MediaUploadTracker.markMessageUploadingInitial(
                     sourceMsg.id,
                     sourceMsg.attachment
@@ -256,6 +267,9 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                 )
             } else {
                 sourceMsg.attachment
+            }
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sourceMsg.id)) {
+                return
             }
             val finalMsg = if (encryptedAtt != sourceMsg.attachment) {
                 sourceMsg.copy(attachment = encryptedAtt).also { vaulted ->
@@ -285,6 +299,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun addMessage(sessionId: String, message: ChatMessage, deferPersist: Boolean) {
         thread(sessionId).add(message)
+        _updatesFlow.tryEmit(sessionId)
         if (!deferPersist) {
             ioScope.launch { persistWithMediaEncryption(sessionId, message) }
         }
@@ -306,6 +321,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         val index = list.indexOfFirst { it.id == message.id }
         if (index >= 0) {
             list[index] = message
+            _updatesFlow.tryEmit(sessionId)
             ioScope.launch { persistWithMediaEncryption(sessionId, message) }
         }
     }
@@ -316,6 +332,15 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         ioScope.launch {
             ChatsDbDao.markMessageDeletedTombstone(sessionId, messageId)
             ChatsDbDao.markMessageDeleted(messageId)
+            AnonGramEncryptedDb.getAppContextOrNull()?.let { ctx ->
+                com.anongram.app.features.transfer.PendingOutboxStore.removeAndMarkDelivered(
+                    context = ctx,
+                    rawAccountScope = AnonGramEncryptedDb.activeAccountScope,
+                    chatId = sessionId,
+                    messageId = messageId,
+                    recordReceipt = false
+                )
+            }
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageDelete(
                 sessionId,
                 messageId,

@@ -179,6 +179,40 @@ object RelayMediaTransferManager {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val secureRandom = SecureRandom()
     private val activeDownloads = ConcurrentHashMap<String, Boolean>()
+    private val activeDownloadJobs = ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val activeDownloadConnections = ConcurrentHashMap<String, java.net.HttpURLConnection>()
+    private val cancelledDownloads = ConcurrentHashMap<String, Boolean>()
+
+    fun isDownloadCancelled(fileId: String?): Boolean {
+        if (fileId.isNullOrBlank()) return false
+        return cancelledDownloads[fileId] == true
+    }
+
+    fun attachDownloadConnection(fileId: String?, conn: java.net.HttpURLConnection) {
+        if (fileId.isNullOrBlank()) return
+        if (isDownloadCancelled(fileId)) {
+            runCatching { conn.disconnect() }
+            return
+        }
+        activeDownloadConnections[fileId] = conn
+    }
+
+    fun detachDownloadConnection(fileId: String?, conn: java.net.HttpURLConnection) {
+        if (fileId.isNullOrBlank()) return
+        activeDownloadConnections.remove(fileId, conn)
+    }
+
+    fun cancelDownload(fileId: String) {
+        if (fileId.isBlank()) return
+        cancelledDownloads[fileId] = true
+        activeDownloadJobs.remove(fileId)?.cancel()
+        activeDownloadConnections.remove(fileId)?.let { conn ->
+            runCatching { conn.disconnect() }
+        }
+        activeDownloads.remove(fileId)
+        val total = PendingMediaDownloadStore.get(fileId)?.sizeBytes ?: 0L
+        PendingMediaDownloadStore.setDownloading(fileId, false, 0L, total)
+    }
 
     fun openStreamingOrVaultDataSource(context: Context, uriOrFileId: String?): MediaDataSource? {
         if (uriOrFileId.isNullOrBlank()) return null
@@ -278,9 +312,13 @@ object RelayMediaTransferManager {
         durationMs: Long,
         expectedAcks: Int,
         thumbB64: String = "",
+        cancelTag: String? = null,
         onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)? = null
     ): EphemeralMediaDescriptor? {
         if (plainTotalLen <= 0L || ed25519Seed.size != 32) return null
+        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+            throw kotlinx.coroutines.CancellationException("upload_cancelled")
+        }
         val keyBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
         val tmpEnc = File.createTempFile("ag_up_", ".enc", context.cacheDir)
         return try {
@@ -294,6 +332,10 @@ object RelayMediaTransferManager {
             } ?: run {
                 android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: openDecryptedStream null for fileId=$fileId")
                 return null
+            }
+
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                throw kotlinx.coroutines.CancellationException("upload_cancelled")
             }
 
             val challengeRes = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload")
@@ -317,9 +359,13 @@ object RelayMediaTransferManager {
                 signatureHex = sigHex,
                 expectedAcks = acks,
                 cipherFile = tmpEnc,
+                cancelTag = cancelTag,
                 onProgress = onProgress
             )
             val blobId = uploadRes.getOrNull() ?: run {
+                if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                    throw kotlinx.coroutines.CancellationException("upload_cancelled")
+                }
                 android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: HTTP upload failed fileId=$fileId err=${uploadRes.exceptionOrNull()?.message}")
                 return null
             }
@@ -338,6 +384,8 @@ object RelayMediaTransferManager {
                 sizeBytes = plainTotalLen,
                 thumbB64 = thumbB64
             )
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob exception fileId=$fileId", t)
             null
@@ -409,6 +457,10 @@ object RelayMediaTransferManager {
             return true
         }
         if (activeDownloads.putIfAbsent(descriptor.fileId, true) != null) return false
+        cancelledDownloads.remove(descriptor.fileId)
+        kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { job ->
+            activeDownloadJobs[descriptor.fileId] = job
+        }
         PendingMediaDownloadStore.setDownloading(descriptor.fileId, true, 0L, descriptor.sizeBytes)
         val tmpPlain = File.createTempFile("ag_dl_plain_", ".tmp", context.cacheDir)
         val tmpEnc = File.createTempFile("ag_dl_enc_", ".tmp", context.cacheDir)
@@ -419,14 +471,21 @@ object RelayMediaTransferManager {
             val trafficCat = TrafficCategory.fromVaultCategory(cat)
 
             val okChunked = downloadChunkedToFileWithProgress(context, descriptor, keyBytes, trafficCat, tmpPlain)
+            if (isDownloadCancelled(descriptor.fileId)) return false
             if (!okChunked) {
-                val encFile = AuthRemoteApi.downloadEncryptedMediaToFile(context, descriptor.blobId, tmpEnc)
-                    .getOrNull() ?: return false
+                val encFile = AuthRemoteApi.downloadEncryptedMediaToFile(
+                    context = context,
+                    blobId = descriptor.blobId,
+                    destFile = tmpEnc,
+                    cancelDownloadFileId = descriptor.fileId
+                ).getOrNull() ?: return false
+                if (isDownloadCancelled(descriptor.fileId)) return false
                 NetworkTrafficTracker.recordReceived(context, trafficCat, encFile.length())
                 val sealed = encFile.readBytes()
                 val plain = ChunkedE2eeMediaCodec.decryptAny(sealed, keyBytes) ?: return false
                 tmpPlain.writeBytes(plain)
             }
+            if (isDownloadCancelled(descriptor.fileId)) return false
 
             val storedUri = java.io.BufferedInputStream(java.io.FileInputStream(tmpPlain), 64 * 1024).use { fis ->
                 MediaVaultManager.encryptAndStore(
@@ -461,11 +520,15 @@ object RelayMediaTransferManager {
                 ChatsDbDao.notifyChatUpdated(descriptor.chatId)
             }
             true
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            false
         } finally {
             runCatching { tmpPlain.delete() }
             runCatching { tmpEnc.delete() }
-            PendingMediaDownloadStore.setDownloading(descriptor.fileId, false)
+            PendingMediaDownloadStore.setDownloading(descriptor.fileId, false, 0L, descriptor.sizeBytes)
             activeDownloads.remove(descriptor.fileId)
+            activeDownloadJobs.remove(descriptor.fileId)
+            activeDownloadConnections.remove(descriptor.fileId)
         }
     }
 
@@ -480,7 +543,8 @@ object RelayMediaTransferManager {
             context,
             descriptor.blobId,
             0L,
-            (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong()
+            (ChunkedE2eeMediaCodec.HEADER_BYTES - 1).toLong(),
+            cancelDownloadFileId = descriptor.fileId
         ).getOrNull() ?: return false
         val hdr = ChunkedE2eeMediaCodec.parseHeader(hdrBytes) ?: return false
         NetworkTrafficTracker.recordReceived(context, trafficCat, hdrBytes.size.toLong())
@@ -490,6 +554,7 @@ object RelayMediaTransferManager {
         java.io.BufferedOutputStream(java.io.FileOutputStream(destFile), 64 * 1024).use { bos ->
             var idx = 0
             while (idx < hdr.chunkCount) {
+                if (isDownloadCancelled(descriptor.fileId)) return false
                 val batchEnd = minOf(hdr.chunkCount - 1, idx + batchSize - 1)
                 val rangeStart = hdr.cipherRangeForChunk(idx).first
                 val rangeEnd = hdr.cipherRangeForChunk(batchEnd).last
@@ -497,8 +562,10 @@ object RelayMediaTransferManager {
                     context,
                     descriptor.blobId,
                     rangeStart,
-                    rangeEnd
+                    rangeEnd,
+                    cancelDownloadFileId = descriptor.fileId
                 ).getOrNull() ?: return false
+                if (isDownloadCancelled(descriptor.fileId)) return false
                 NetworkTrafficTracker.recordReceived(context, trafficCat, encBatch.size.toLong())
 
                 var cursor = 0
@@ -561,9 +628,11 @@ object RelayMediaTransferManager {
 
     fun downloadPendingByFileId(context: Context, fileId: String) {
         val desc = PendingMediaDownloadStore.get(fileId) ?: return
+        cancelledDownloads.remove(fileId)
         val appCtx = context.applicationContext
-        ioScope.launch {
+        val job = ioScope.launch {
             downloadAndStoreBlob(appCtx, desc)
         }
+        activeDownloadJobs[fileId] = job
     }
 }

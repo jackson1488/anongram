@@ -1010,12 +1010,21 @@ internal fun ChatRealPhotoBox(
                     .background(Color.Black.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center
             ) {
-                // Современный центральный Telegram-style индикатор загрузки / стриминга
+                // Современный центральный Telegram-style индикатор загрузки / стриминга / отмены
                 Box(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.56f)),
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .clickable {
+                            when {
+                                pendingDownload.isDownloading ->
+                                    vaultFileId?.let { com.anongram.app.features.transfer.RelayMediaTransferManager.cancelDownload(it) }
+                                canStreamVideo -> onPhotoClick()
+                                else ->
+                                    vaultFileId?.let { com.anongram.app.features.transfer.RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     if (pendingDownload.isDownloading) {
@@ -1037,7 +1046,7 @@ internal fun ChatRealPhotoBox(
                             )
                         }
                         Icon(
-                            imageVector = if (canStreamVideo) Icons.Outlined.PlayArrow else Icons.Outlined.Close,
+                            imageVector = Icons.Outlined.Close,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(20.dp)

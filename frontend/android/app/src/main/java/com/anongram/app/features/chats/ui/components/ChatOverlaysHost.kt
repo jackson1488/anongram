@@ -263,12 +263,7 @@ private fun ChatInputAndMediaOverlays(
                 imeMetrics.imeState.wasKeyboardOpenWhenAttached = false
                 imeMetrics.imeState.frozenKeyboardHeightPx = 0
                 viewModel.closeAttach()
-                com.anongram.app.features.chats.input.attach.sendOptimisticAttachDraftsToChat(
-                    context = context,
-                    scope = scope,
-                    drafts = drafts,
-                    viewModel = viewModel
-                )
+                viewModel.dispatchBackgroundAttachDrafts(context, drafts)
             }
         )
     }

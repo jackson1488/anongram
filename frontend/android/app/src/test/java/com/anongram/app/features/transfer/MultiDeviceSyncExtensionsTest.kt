@@ -7,6 +7,8 @@ import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.chats.user_profile.data.BlockedUsersStore
+import com.anongram.app.features.chats.media.MediaUploadTracker
+import com.anongram.app.features.chats.media.UploadPhase
 import com.anongram.app.features.drafts.ChatDraftsRepository
 import com.anongram.app.features.settings.devices.remote.domain.DeviceRemotePolicy
 import com.anongram.app.features.transfer.streaming.ChunkedE2eeMediaCodec
@@ -286,5 +288,69 @@ class MultiDeviceSyncExtensionsTest {
         assertEquals(FileKind.VIDEO, fileAtt.kind)
         assertTrue(fileAtt.isHd)
         assertEquals("clip.mp4", fileAtt.name)
+    }
+
+    @Test
+    fun mediaUploadTracker_tracksPhasesAndCancelsJobsAndMessage() {
+        val msgId = "msg_test_cancel_1"
+        val uri = "content://media/video/1"
+        val itemJob = kotlinx.coroutines.Job()
+        val uploadJob = kotlinx.coroutines.Job()
+        var itemCancelInvoked = false
+        var msgCancelInvoked = false
+
+        try {
+            MediaUploadTracker.registerMessageCancelHandler(msgId) { msgCancelInvoked = true }
+            MediaUploadTracker.register(
+                messageId = msgId,
+                uri = uri,
+                totalBytes = 10_000L,
+                job = itemJob,
+                onCancel = { itemCancelInvoked = true }
+            )
+            MediaUploadTracker.attachUploadJob(msgId, uploadJob)
+            assertTrue(MediaUploadTracker.hasActiveTasks())
+
+            MediaUploadTracker.update(
+                messageId = msgId,
+                uri = uri,
+                progress = 0.5f,
+                processedBytes = 5_000L,
+                totalBytes = 10_000L,
+                phase = UploadPhase.COMPRESSING
+            )
+            val snapCompressing = MediaUploadTracker.summaryFlow.value
+            assertTrue(snapCompressing.activeCount >= 1)
+            assertFalse(snapCompressing.isUploadingPhase)
+
+            MediaUploadTracker.updateUploadProgress(
+                messageId = msgId,
+                uri = uri,
+                progress = 0.75f,
+                processedBytes = 7_500L,
+                totalBytes = 10_000L
+            )
+            val snapUploading = MediaUploadTracker.summaryFlow.value
+            assertTrue(snapUploading.isUploadingPhase)
+            assertEquals(75, snapUploading.progressPercent)
+
+            MediaUploadTracker.cancelItem(msgId, uri)
+            assertTrue(itemJob.isCancelled)
+            assertTrue(uploadJob.isCancelled)
+            assertTrue(itemCancelInvoked)
+            assertTrue(msgCancelInvoked)
+            assertTrue(MediaUploadTracker.isMessageCancelled(msgId))
+            assertEquals(0, MediaUploadTracker.summaryFlow.value.activeCount)
+        } finally {
+            MediaUploadTracker.completeMessageUploads(msgId)
+        }
+    }
+
+    @Test
+    fun relayMediaTransferManager_cancelDownloadMarksFileCancelled() {
+        val fileId = "test_dl_cancel_${System.nanoTime()}"
+        assertFalse(RelayMediaTransferManager.isDownloadCancelled(fileId))
+        RelayMediaTransferManager.cancelDownload(fileId)
+        assertTrue(RelayMediaTransferManager.isDownloadCancelled(fileId))
     }
 }

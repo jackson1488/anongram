@@ -242,10 +242,15 @@ internal fun ChatFileItemRow(
                                 pendingDownload = pendingDownload,
                                 tint = Color.White,
                                 onCancelUpload = {
-                                    file.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                    val u = file.uri
+                                    if (u != null) MediaUploadTracker.cancelItem(message.id, u)
+                                    else MediaUploadTracker.cancelMessage(message.id)
                                 },
                                 onStartDownload = {
                                     vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                },
+                                onCancelDownload = {
+                                    vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
                                 }
                             )
                         } else if (isVideoFile && !isLocallyDeleted) {
@@ -280,10 +285,15 @@ internal fun ChatFileItemRow(
                                 tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
                                 fillScrim = false,
                                 onCancelUpload = {
-                                    file.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                    val u = file.uri
+                                    if (u != null) MediaUploadTracker.cancelItem(message.id, u)
+                                    else MediaUploadTracker.cancelMessage(message.id)
                                 },
                                 onStartDownload = {
                                     vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                },
+                                onCancelDownload = {
+                                    vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
                                 }
                             )
                         } else {
@@ -567,7 +577,8 @@ internal fun CircleTransferOverlay(
     tint: Color,
     fillScrim: Boolean = true,
     onCancelUpload: () -> Unit,
-    onStartDownload: () -> Unit
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -576,6 +587,7 @@ internal fun CircleTransferOverlay(
             .clickable {
                 when {
                     uploadState != null -> onCancelUpload()
+                    pendingDownload != null && pendingDownload.isDownloading -> onCancelDownload()
                     pendingDownload != null && !pendingDownload.isDownloading -> onStartDownload()
                 }
             },
@@ -624,7 +636,7 @@ internal fun CircleTransferOverlay(
                     )
                 }
                 Icon(
-                    imageVector = Icons.Outlined.Download,
+                    imageVector = Icons.Outlined.Close,
                     contentDescription = null,
                     tint = tint,
                     modifier = Modifier.size(16.dp)

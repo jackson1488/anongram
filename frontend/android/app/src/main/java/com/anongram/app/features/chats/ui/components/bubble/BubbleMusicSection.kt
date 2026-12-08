@@ -215,10 +215,15 @@ internal fun ChatMusicItemRow(
                                     tint = Color.White,
                                     fillScrim = false,
                                     onCancelUpload = {
-                                        music.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                        val u = music.uri
+                                        if (u != null) MediaUploadTracker.cancelItem(message.id, u)
+                                        else MediaUploadTracker.cancelMessage(message.id)
                                     },
                                     onStartDownload = {
                                         vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                    },
+                                    onCancelDownload = {
+                                        vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
                                     }
                                 )
                             } else {
@@ -244,10 +249,15 @@ internal fun ChatMusicItemRow(
                                     tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
                                     fillScrim = false,
                                     onCancelUpload = {
-                                        music.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                        val u = music.uri
+                                        if (u != null) MediaUploadTracker.cancelItem(message.id, u)
+                                        else MediaUploadTracker.cancelMessage(message.id)
                                     },
                                     onStartDownload = {
                                         vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                    },
+                                    onCancelDownload = {
+                                        vaultFileId?.let { RelayMediaTransferManager.cancelDownload(it) }
                                     }
                                 )
                             } else {

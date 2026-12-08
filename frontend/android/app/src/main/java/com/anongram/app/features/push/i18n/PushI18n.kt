@@ -71,6 +71,12 @@ interface PushStrings {
     val customNotifResetButton: String
     val customNotifSavedToast: String
     val customNotifResetToast: String
+
+    val mediaUploadChannelName: String
+    val mediaUploadTitle: String
+    val mediaUploadCompressing: String
+    val mediaUploadUploading: String
+    val mediaUploadCancelAction: String
 }
 
 object PushStringsRu : PushStrings {
@@ -144,6 +150,12 @@ object PushStringsRu : PushStrings {
     override val customNotifResetButton = "Сбросить"
     override val customNotifSavedToast = "Настройки уведомления применены"
     override val customNotifResetToast = "Восстановлен базовый вид"
+
+    override val mediaUploadChannelName = "Фоновая отправка медиа"
+    override val mediaUploadTitle = "Отправка медиа"
+    override val mediaUploadCompressing = "Сжатие и шифрование…"
+    override val mediaUploadUploading = "Отправка в чат…"
+    override val mediaUploadCancelAction = "Отменить"
 }
 
 object PushStringsEn : PushStrings {
@@ -217,6 +229,12 @@ object PushStringsEn : PushStrings {
     override val customNotifResetButton = "Reset"
     override val customNotifSavedToast = "Notification settings applied"
     override val customNotifResetToast = "Default appearance restored"
+
+    override val mediaUploadChannelName = "Background media uploads"
+    override val mediaUploadTitle = "Sending media"
+    override val mediaUploadCompressing = "Compressing & encrypting…"
+    override val mediaUploadUploading = "Uploading to chat…"
+    override val mediaUploadCancelAction = "Cancel"
 }
 
 object PushI18n {

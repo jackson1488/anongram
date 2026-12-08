@@ -2214,6 +2214,23 @@ object MultiDeviceChatSyncManager {
         recentMessageCache.put(dedupKey, true)
 
         syncScope.launch {
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(message.id)) {
+                recentMessageCache.remove(dedupKey)
+                val cancelScope = loadCredentials(ctx)?.publicId
+                    ?.let { AnonGramEncryptedDb.normalizeScope(it) }
+                    ?: AnonGramEncryptedDb.activeAccountScope
+                PendingOutboxStore.removeAndMarkDelivered(
+                    context = ctx,
+                    rawAccountScope = cancelScope,
+                    chatId = chatId,
+                    messageId = message.id,
+                    recordReceipt = false
+                )
+                return@launch
+            }
+            val job = coroutineContext[kotlinx.coroutines.Job]
+            com.anongram.app.features.chats.media.MediaUploadTracker.attachUploadJob(message.id, job)
+            try {
             val creds = loadCredentials(ctx) ?: return@launch
             val accountScope = AnonGramEncryptedDb.normalizeScope(creds.publicId)
             val meta = ChatsDbDao.loadAllChatMeta()[chatId]
@@ -2240,6 +2257,18 @@ object MultiDeviceChatSyncManager {
                 mediaRelay = mediaRelay,
                 mediaBlobs = mediaBlobs
             )
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sanitizedMsg.id)) {
+                recentMessageCache.remove(dedupKey)
+                PendingOutboxStore.removeAndMarkDelivered(
+                    context = ctx,
+                    rawAccountScope = accountScope,
+                    chatId = chatId,
+                    messageId = sanitizedMsg.id,
+                    recordReceipt = false
+                )
+                com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
+                return@launch
+            }
             com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
 
             val senderProfile = ProfileMetaStore.profileFlow.value
@@ -2369,6 +2398,9 @@ object MultiDeviceChatSyncManager {
                     flushPendingOutboxNow(ctx, forceHttp = true)
                     AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
                 }
+            }
+            } finally {
+                com.anongram.app.features.chats.media.MediaUploadTracker.detachUploadJob(message.id, job)
             }
         }
     }
@@ -3680,7 +3712,7 @@ object MultiDeviceChatSyncManager {
                     myPublicId = myPidForAck
                 )
                 PendingMediaDownloadStore.enqueue(desc)
-                if (isSelfSync || AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
+                if (AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
                     syncScope.launch {
                         RelayMediaTransferManager.downloadAndStoreBlob(context, desc)
                     }
@@ -3910,29 +3942,45 @@ object MultiDeviceChatSyncManager {
                 if (edSeed != null && networkAvailable) {
                     val attempts = if (info.sizeBytes > MAX_INLINE_MEDIA_BYTES) 3 else 2
                     for (attempt in 1..attempts) {
-                        uploaded = RelayMediaTransferManager.uploadEncryptedVaultBlob(
-                            context = ctx,
-                            publicId = creds.publicId,
-                            deviceIdHex = creds.deviceId,
-                            ed25519Seed = edSeed,
-                            fileId = ref.fileId,
-                            plainTotalLen = info.sizeBytes,
-                            categoryFolder = catFolder,
-                            mimeType = mime,
-                            durationMs = dur,
-                            expectedAcks = expectedAcks,
-                            thumbB64 = thumbB64,
-                            onProgress = { sent, total ->
-                                val frac = if (total > 0L) sent.toFloat() / total.toFloat() else 0f
-                                com.anongram.app.features.chats.media.MediaUploadTracker.updateUploadProgress(
-                                    messageId = messageId,
-                                    uri = vaultUri,
-                                    progress = frac,
-                                    processedBytes = sent,
-                                    totalBytes = total
-                                )
+                        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(messageId)) {
+                            return false
+                        }
+                        uploaded = try {
+                            RelayMediaTransferManager.uploadEncryptedVaultBlob(
+                                context = ctx,
+                                publicId = creds.publicId,
+                                deviceIdHex = creds.deviceId,
+                                ed25519Seed = edSeed,
+                                fileId = ref.fileId,
+                                plainTotalLen = info.sizeBytes,
+                                categoryFolder = catFolder,
+                                mimeType = mime,
+                                durationMs = dur,
+                                expectedAcks = expectedAcks,
+                                thumbB64 = thumbB64,
+                                cancelTag = messageId,
+                                onProgress = { sent, total ->
+                                    val frac = if (total > 0L) sent.toFloat() / total.toFloat() else 0f
+                                    com.anongram.app.features.chats.media.MediaUploadTracker.updateUploadProgress(
+                                        messageId = messageId,
+                                        uri = vaultUri,
+                                        progress = frac,
+                                        processedBytes = sent,
+                                        totalBytes = total
+                                    )
+                                }
+                            )
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(messageId)) {
+                                return false
                             }
-                        )
+                            null
+                        }
+                        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(messageId)) {
+                            return false
+                        }
                         if (uploaded != null) break
                         if (attempt < attempts) kotlinx.coroutines.delay(600L * attempt)
                     }
