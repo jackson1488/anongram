@@ -47,7 +47,8 @@ internal fun buildEditedMediaDrafts(
         caption = m.caption,
         hd = m.hd,
         ttl = m.ttl,
-        coverUri = m.coverUri
+        coverUri = m.coverUri,
+        pendingVideoEdit = m.pendingVideoEdit
     )
 }
 

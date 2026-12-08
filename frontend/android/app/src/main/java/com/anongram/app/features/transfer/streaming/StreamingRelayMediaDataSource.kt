@@ -57,6 +57,11 @@ internal object StreamingChunkSessionRegistry {
     fun release(fileId: String) {
         sessions.remove(fileId)?.release()
     }
+
+    fun getBufferedEndFraction(fileId: String?, fromFraction: Float): Float {
+        if (fileId.isNullOrBlank()) return 0f
+        return sessions[fileId]?.getBufferedEndFraction(fromFraction) ?: 0f
+    }
 }
 
 internal class StreamChunkSession(
@@ -196,6 +201,31 @@ internal class StreamChunkSession(
     fun getSize(): Long {
         if (!ensureInitialized()) return descriptor.sizeBytes.coerceAtLeast(0L)
         return if (isLegacyMonolith) legacySize else (header?.plainTotalLen ?: descriptor.sizeBytes.coerceAtLeast(0L))
+    }
+
+    /**
+     * Возвращает границу непрерывно буферизованного участка [fromFraction .. bufferedEndFraction]
+     * для отображения серой полосы предзагрузки на таймлайне при стриминге.
+     */
+    fun getBufferedEndFraction(fromFraction: Float): Float {
+        if (finalizedToVault.get() || isLegacyMonolith) return 1f
+        val hdr = header ?: return 0f
+        val count = hdr.chunkCount
+        if (count <= 0) return 0f
+        val cur = (fromFraction.coerceIn(0f, 1f) * count).toInt().coerceIn(0, count - 1)
+        var lastContiguous = cur - 1
+        synchronized(completedLock) {
+            if (completedChunks.size < count) return 0f
+            for (i in cur until count) {
+                if (!completedChunks[i]) break
+                lastContiguous = i
+            }
+        }
+        return if (lastContiguous < cur) {
+            fromFraction.coerceIn(0f, 1f)
+        } else {
+            ((lastContiguous + 1).toFloat() / count.toFloat()).coerceIn(0f, 1f)
+        }
     }
 
     fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {

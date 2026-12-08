@@ -16,7 +16,8 @@ sealed interface AttachmentDraft {
         val ttl: MediaTtl = MediaTtl.Never,
         val hasSpoiler: Boolean = false,
         val ungrouped: Boolean = false,
-        val coverUri: Uri? = null
+        val coverUri: Uri? = null,
+        val pendingVideoEdit: com.anongram.app.features.chats.mediaeditor.api.EditableMediaItem? = null
     ) : AttachmentDraft
 
     /** Файл любого типа без сжатия */

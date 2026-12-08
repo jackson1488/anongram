@@ -183,6 +183,12 @@ class StreamedTransferAndAiTest {
             expectedTailLen,
             tail.last - tail.first + 1L
         )
+        assertEquals(tail.last + 1L, codec.computeSealedLength(total50Mb))
+
+        val samplePlain = ByteArray(codec.DEFAULT_CHUNK_SIZE + 517) { (it % 127).toByte() }
+        val key = ByteArray(32) { (it + 1).toByte() }
+        val sealed = codec.encryptChunked(samplePlain, key)
+        assertEquals(sealed.size.toLong(), codec.computeSealedLength(samplePlain.size.toLong()))
     }
 
     private fun msg(id: String, att: MessageAttachment): ChatMessage = ChatMessage(

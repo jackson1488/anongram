@@ -100,6 +100,12 @@ object ChunkedE2eeMediaCodec {
         return out.toByteArray()
     }
 
+    fun computeSealedLength(plainTotalLen: Long, chunkSize: Int = DEFAULT_CHUNK_SIZE): Long {
+        if (plainTotalLen <= 0L) return HEADER_BYTES.toLong()
+        val numChunks = (plainTotalLen + chunkSize.toLong() - 1L) / chunkSize.toLong()
+        return HEADER_BYTES.toLong() + plainTotalLen + numChunks * (GCM_IV_BYTES + GCM_TAG_BYTES).toLong()
+    }
+
     /**
      * Потоково шифрует входной поток чанками `chunkSize` (по умолчанию 256 КБ) прямо в [destFile] на диске,
      * не загружая весь файл в RAM. Возвращает итоговый размер зашифрованного файла.
@@ -110,7 +116,8 @@ object ChunkedE2eeMediaCodec {
         destFile: File,
         key32: ByteArray,
         chunkSize: Int = DEFAULT_CHUNK_SIZE,
-        onProgress: ((plainDone: Long, plainTotal: Long) -> Unit)? = null
+        onProgress: ((plainDone: Long, plainTotal: Long) -> Unit)? = null,
+        onEncryptedBytesFlushed: ((encryptedWritten: Long) -> Unit)? = null
     ): Long {
         val keySpec = SecretKeySpec(key32, "AES")
         val header = ByteBuffer.allocate(HEADER_BYTES)
@@ -152,6 +159,10 @@ object ChunkedE2eeMediaCodec {
                 totalWritten += iv.size + ct.size
                 totalPlainDone += filled
                 chunkIdx++
+                if (onEncryptedBytesFlushed != null && (chunkIdx % 4 == 0 || totalPlainDone >= plainTotalLen)) {
+                    bos.flush()
+                    onEncryptedBytesFlushed(totalWritten)
+                }
                 if (totalPlainDone - lastReportedPlain >= 512L * 1024L || totalPlainDone >= plainTotalLen) {
                     lastReportedPlain = totalPlainDone
                     onProgress?.invoke(totalPlainDone, plainTotalLen)
@@ -159,6 +170,7 @@ object ChunkedE2eeMediaCodec {
             }
             bos.flush()
         }
+        onEncryptedBytesFlushed?.invoke(totalWritten)
         onProgress?.invoke(plainTotalLen, plainTotalLen)
         return totalWritten
     }

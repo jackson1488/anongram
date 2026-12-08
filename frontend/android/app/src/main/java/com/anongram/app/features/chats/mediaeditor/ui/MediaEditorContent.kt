@@ -3,9 +3,7 @@ package com.anongram.app.features.chats.mediaeditor.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -578,35 +576,6 @@ fun MediaEditorContent(
                     )
                 }
 
-                // «Применить» button when opened with onSaveOnly callback (returns applied edits to Preview / Gallery)
-                if (onSaveOnly != null) {
-                    Row(
-                        modifier = Modifier
-                            .padding(end = 10.dp)
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.Black.copy(alpha = 0.45f))
-                            .border(1.dp, scheme.accent, RoundedCornerShape(18.dp))
-                            .clickable(enabled = !isExporting) {
-                                isExporting = true
-                                scope.launch {
-                                    val results = BitmapExportRenderer.exportAll(context, exportTargetItems())
-                                    isExporting = false
-                                    onSaveOnly(results)
-                                    onBack()
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = strings.apply,
-                            color = scheme.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
                 // Selection circle on top-right (toggles selection in gallery or shows index)
                 val selectedIdx = selectedIds.indexOf(activeItem.id)
                 val isSelectedInGallery = selectedIdx >= 0
@@ -1073,11 +1042,31 @@ fun MediaEditorContent(
                             .background(scheme.accent)
                             .clickable {
                                 if (!isExporting) {
-                                    isExporting = true
-                                    scope.launch {
-                                        val results = BitmapExportRenderer.exportAll(context, exportTargetItems())
-                                        isExporting = false
-                                        onSend(results)
+                                    val targets = exportTargetItems()
+                                    val hasPhotos = targets.any { !it.isVideo }
+                                    val hasDeferredVideo = targets.any { item ->
+                                        item.isVideo && BitmapExportRenderer.needsVideoProcessing(item)
+                                    }
+                                    if (hasDeferredVideo && !hasPhotos) {
+                                        // Мгновенно возвращаемся в чат, а GPU-транскод/трим/сжатие идут в фоне с прогрессом и отменой ✕
+                                        onSend(targets.map { BitmapExportRenderer.buildDeferredVideoResult(it) })
+                                    } else {
+                                        isExporting = true
+                                        scope.launch {
+                                            val results = if (hasDeferredVideo) {
+                                                targets.map { item ->
+                                                    if (item.isVideo && BitmapExportRenderer.needsVideoProcessing(item)) {
+                                                        BitmapExportRenderer.buildDeferredVideoResult(item)
+                                                    } else {
+                                                        BitmapExportRenderer.exportAll(context, listOf(item)).first()
+                                                    }
+                                                }
+                                            } else {
+                                                BitmapExportRenderer.exportAll(context, targets)
+                                            }
+                                            isExporting = false
+                                            onSend(results)
+                                        }
                                     }
                                 }
                             },
@@ -1498,8 +1487,9 @@ private fun EditorVideoPreview(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var gpuPreviewRef by remember {
+        mutableStateOf<com.anongram.app.features.chats.mediaeditor.engine.LiveGpuVideoTextureView?>(null)
+    }
 
     var coverBitmap by remember(item.coverUri) { mutableStateOf<ImageBitmap?>(null) }
     LaunchedEffect(item.coverUri) {
@@ -1513,114 +1503,6 @@ private fun EditorVideoPreview(
         }
     }
 
-    LaunchedEffect(item.isMuted, mediaPlayerRef) {
-        val vol = if (item.isMuted) 0f else 1f
-        runCatching { mediaPlayerRef?.setVolume(vol, vol) }
-    }
-
-    LaunchedEffect(isPlaying, videoViewRef) {
-        val vv = videoViewRef ?: return@LaunchedEffect
-        runCatching {
-            if (isPlaying) {
-                if (!vv.isPlaying) vv.start()
-            } else {
-                if (vv.isPlaying) vv.pause()
-            }
-        }
-    }
-
-    // Seek video when user drags trimStartMs
-    LaunchedEffect(item.trimStartMs, videoViewRef) {
-        val vv = videoViewRef ?: return@LaunchedEffect
-        runCatching {
-            vv.seekTo(item.trimStartMs.toInt())
-            onPositionChange(item.trimStartMs)
-        }
-    }
-
-    // Seek video when user drags the Playhead Scrubber bar inside [trimStartMs .. trimEndMs]
-    LaunchedEffect(seekSignal, seekTargetMs, videoViewRef) {
-        val vv = videoViewRef ?: return@LaunchedEffect
-        if (seekSignal > 0 && seekTargetMs >= 0L) {
-            runCatching {
-                val startBound = item.trimStartMs.coerceAtLeast(0L)
-                val endBound = if (item.trimEndMs > startBound + 200L) item.trimEndMs else Long.MAX_VALUE
-                val clamped = seekTargetMs.coerceIn(startBound, endBound)
-                vv.seekTo(clamped.toInt())
-                onPositionChange(clamped)
-            }
-        }
-    }
-
-    // Loop strictly between [trimStartMs .. trimEndMs] and update playhead position in real time
-    LaunchedEffect(isPlaying, item.trimStartMs, item.trimEndMs, videoViewRef) {
-        val vv = videoViewRef ?: return@LaunchedEffect
-        while (isPlaying) {
-            runCatching {
-                val pos = vv.currentPosition.toLong()
-                val startBound = item.trimStartMs.coerceAtLeast(0L)
-                val endBound = if (item.trimEndMs > startBound + 300L) item.trimEndMs else Long.MAX_VALUE
-                if (pos >= endBound || pos < startBound - 300L) {
-                    vv.seekTo(startBound.toInt())
-                    onPositionChange(startBound)
-                    if (!vv.isPlaying) vv.start()
-                } else {
-                    onPositionChange(pos.coerceIn(startBound, endBound))
-                }
-            }
-            delay(50L)
-        }
-    }
-
-    DisposableEffect(item.uri) {
-        onDispose {
-            runCatching { videoViewRef?.stopPlayback() }
-        }
-    }
-
-    val adj = editState.adjustments
-    val curves = editState.curves
-    val blur = editState.blur
-
-    // Fast 360px base frame for 60 FPS live Radial / Linear blur mask generation on playing video
-    val fastBlurSrcBitmap = remember(baseFrameBitmap) {
-        baseFrameBitmap?.let { scaleDownBitmapForInteractivePreview(it, maxDim = 360) }
-    }
-    var liveBlurOverlayBitmap by remember(item.uri) { mutableStateOf<ImageBitmap?>(null) }
-
-    LaunchedEffect(
-        fastBlurSrcBitmap,
-        blur.mode,
-        blur.centerX,
-        blur.centerY,
-        blur.radius,
-        blur.angleDegrees,
-        blur.intensity,
-        adj,
-        curves
-    ) {
-        if (blur.mode == com.anongram.app.features.chats.mediaeditor.model.BlurMode.OFF || blur.intensity <= 0.02f || fastBlurSrcBitmap == null) {
-            liveBlurOverlayBitmap = null
-        } else {
-            liveBlurOverlayBitmap = withContext(Dispatchers.Default) {
-                PhotoFilterEngine.buildSelectiveBlurOverlayBitmap(fastBlurSrcBitmap, editState)?.asImageBitmap()
-            }
-        }
-    }
-
-    val curveAllBias = remember(curves.allPoints) {
-        PhotoFilterEngine.computeCurveChannelBias(curves.allPoints)
-    }
-    val curveRedBias = remember(curves.redPoints) {
-        PhotoFilterEngine.computeCurveChannelBias(curves.redPoints)
-    }
-    val curveGreenBias = remember(curves.greenPoints) {
-        PhotoFilterEngine.computeCurveChannelBias(curves.greenPoints)
-    }
-    val curveBlueBias = remember(curves.bluePoints) {
-        PhotoFilterEngine.computeCurveChannelBias(curves.bluePoints)
-    }
-
     val baseVideoAspect = remember(baseFrameBitmap) {
         val bmp = baseFrameBitmap
         if (bmp != null && bmp.width > 0 && bmp.height > 0) {
@@ -1630,15 +1512,61 @@ private fun EditorVideoPreview(
     val crop = editState.crop
     val isSwapped90 = ((crop.baseRotation90 / 90) % 2 + 2) % 2 != 0
     val rotatedVideoAspect = if (isSwapped90) 1f / baseVideoAspect else baseVideoAspect
-    val rot90VideoComp = if (isSwapped90) maxOf(baseVideoAspect, 1f / baseVideoAspect) else 1f
 
-    // In CROP mode we show the full uncropped video frame so the user can move the crop grid over it;
-    // in MAIN / ADJUST / PAINT modes we clip and fit to the cropped aspect ratio so the video is genuinely cropped!
     val showCroppedViewport = !isEditOverlayActive || isAdjustMode || editState.strokes.isNotEmpty() || editState.textLayers.isNotEmpty()
     val effectiveViewportAspect = if (showCroppedViewport && !crop.cropRect.isFull) {
         (rotatedVideoAspect * (crop.cropRect.width / crop.cropRect.height)).coerceIn(0.25f, 4f)
     } else {
         rotatedVideoAspect
+    }
+
+    LaunchedEffect(gpuPreviewRef, editState, showCroppedViewport, item.isMuted, isPlaying) {
+        gpuPreviewRef?.updateState(
+            state = editState,
+            croppedViewport = showCroppedViewport,
+            isMuted = item.isMuted,
+            isPlaying = isPlaying
+        )
+    }
+
+    LaunchedEffect(item.trimStartMs, gpuPreviewRef) {
+        val pv = gpuPreviewRef ?: return@LaunchedEffect
+        pv.seekToMs(item.trimStartMs)
+        onPositionChange(item.trimStartMs)
+    }
+
+    LaunchedEffect(seekSignal, seekTargetMs, gpuPreviewRef) {
+        val pv = gpuPreviewRef ?: return@LaunchedEffect
+        if (seekSignal > 0 && seekTargetMs >= 0L) {
+            val startBound = item.trimStartMs.coerceAtLeast(0L)
+            val endBound = if (item.trimEndMs > startBound + 200L) item.trimEndMs else Long.MAX_VALUE
+            val clamped = seekTargetMs.coerceIn(startBound, endBound)
+            pv.seekToMs(clamped)
+            onPositionChange(clamped)
+        }
+    }
+
+    LaunchedEffect(isPlaying, item.trimStartMs, item.trimEndMs, gpuPreviewRef) {
+        val pv = gpuPreviewRef ?: return@LaunchedEffect
+        while (isPlaying) {
+            val pos = pv.currentPositionMs()
+            val startBound = item.trimStartMs.coerceAtLeast(0L)
+            val endBound = if (item.trimEndMs > startBound + 300L) item.trimEndMs else Long.MAX_VALUE
+            if (pos >= endBound || pos < startBound - 300L) {
+                pv.seekToMs(startBound)
+                onPositionChange(startBound)
+            } else {
+                onPositionChange(pos.coerceIn(startBound, endBound))
+            }
+            delay(50L)
+        }
+    }
+
+    DisposableEffect(item.uri) {
+        onDispose {
+            runCatching { gpuPreviewRef?.releaseAll() }
+            gpuPreviewRef = null
+        }
     }
 
     Box(
@@ -1660,55 +1588,38 @@ private fun EditorVideoPreview(
                 .clip(RoundedCornerShape(2.dp)),
             contentAlignment = Alignment.Center
         ) {
-            val cropCenterOffsetX = if (showCroppedViewport && !crop.cropRect.isFull) {
-                0.5f - (crop.cropRect.left + crop.cropRect.right) * 0.5f
-            } else 0f
-            val cropCenterOffsetY = if (showCroppedViewport && !crop.cropRect.isFull) {
-                0.5f - (crop.cropRect.top + crop.cropRect.bottom) * 0.5f
-            } else 0f
-            val cropZoomX = if (showCroppedViewport && !crop.cropRect.isFull) {
-                (1f / crop.cropRect.width).coerceIn(1f, 4f)
-            } else 1f
-            val cropZoomY = if (showCroppedViewport && !crop.cropRect.isFull) {
-                (1f / crop.cropRect.height).coerceIn(1f, 4f)
-            } else 1f
-            val uniformCropZoom = maxOf(cropZoomX, cropZoomY)
-
             AndroidView(
                 factory = { ctx ->
-                    VideoView(ctx).apply {
-                        setVideoURI(item.uri)
-                        setOnPreparedListener { mp ->
-                            mediaPlayerRef = mp
-                            mp.isLooping = true
-                            val vol = if (item.isMuted) 0f else 1f
-                            mp.setVolume(vol, vol)
-                            val initialStart = item.trimStartMs.coerceAtLeast(0L)
-                            seekTo(initialStart.toInt())
-                            onPositionChange(initialStart)
-                            if (isPlaying) {
-                                start()
-                            } else {
-                                pause()
-                            }
+                    com.anongram.app.features.chats.mediaeditor.engine.LiveGpuVideoTextureView(ctx).apply {
+                        attachVideo(
+                            uri = item.uri,
+                            initialTrimStartMs = item.trimStartMs,
+                            muted = item.isMuted,
+                            playing = isPlaying
+                        ) { _ ->
+                            onPositionChange(item.trimStartMs.coerceAtLeast(0L))
                         }
-                        videoViewRef = this
+                        updateState(
+                            state = editState,
+                            croppedViewport = showCroppedViewport,
+                            isMuted = item.isMuted,
+                            isPlaying = isPlaying
+                        )
+                        gpuPreviewRef = this
                     }
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        rotationZ = crop.baseRotation90.toFloat() + crop.straightenDegrees
-                        val mirrorSign = if (crop.mirrorHorizontal) -1f else 1f
-                        val totalZoom = uniformCropZoom * rot90VideoComp
-                        scaleX = mirrorSign * totalZoom
-                        scaleY = totalZoom
-                        translationX = cropCenterOffsetX * size.width * uniformCropZoom
-                        translationY = cropCenterOffsetY * size.height * uniformCropZoom
-                    }
+                update = { pv ->
+                    pv.updateState(
+                        state = editState,
+                        croppedViewport = showCroppedViewport,
+                        isMuted = item.isMuted,
+                        isPlaying = isPlaying
+                    )
+                },
+                modifier = Modifier.fillMaxSize()
             )
 
-            // Show custom cover image ONLY when paused in MAIN mode and user explicitly set a custom cover
+            // Кастомная обложка отображается на паузе в MAIN-режиме (если задана пользователем)
             if (!isPlaying && !isEditOverlayActive && coverBitmap != null) {
                 Image(
                     bitmap = coverBitmap!!,
@@ -1716,111 +1627,6 @@ private fun EditorVideoPreview(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize()
                 )
-            }
-
-            // 1. Live Droplet Blur (Radial / Linear Blur) overlay across ALL playing video frames!
-            if (liveBlurOverlayBitmap != null) {
-                Image(
-                    bitmap = liveBlurOverlayBitmap!!,
-                    contentDescription = null,
-                    contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            // 2. Live Sliders + Tone Curves (ALL, RED, GREEN, BLUE) color grading across ALL playing video frames!
-            if (editState.hasAnyAdjustments) {
-                val exposureAlpha = (
-                    adj.exposure * 0.28f +
-                        adj.enhance * 0.12f +
-                        adj.highlights * 0.10f +
-                        curveAllBias * 0.75f
-                    ).coerceIn(-0.55f, 0.55f)
-                val warmthAlpha = (adj.warmth * 0.24f).coerceIn(-0.38f, 0.38f)
-                val contrastDarkAlpha = (adj.contrast * 0.18f - adj.shadows * 0.14f).coerceIn(-0.30f, 0.35f)
-                val saturationAlpha = (adj.saturation * 0.18f).coerceIn(-0.35f, 0.35f)
-                val fadeAlpha = (adj.fade * 0.25f).coerceIn(0f, 0.32f)
-
-                if (exposureAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.White.copy(alpha = exposureAlpha))
-                    )
-                } else if (exposureAlpha < -0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = -exposureAlpha))
-                    )
-                }
-                if (warmthAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFFFF9800).copy(alpha = warmthAlpha))
-                    )
-                } else if (warmthAlpha < -0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFF2196F3).copy(alpha = -warmthAlpha))
-                    )
-                }
-                if (contrastDarkAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = contrastDarkAlpha))
-                    )
-                } else if (contrastDarkAlpha < -0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Gray.copy(alpha = -contrastDarkAlpha * 0.7f))
-                    )
-                }
-                if (saturationAlpha < -0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Gray.copy(alpha = -saturationAlpha))
-                    )
-                } else if (saturationAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFFFF4081).copy(alpha = saturationAlpha * 0.35f))
-                    )
-                }
-                if (fadeAlpha > 0.01f) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0xFFE0E0E0).copy(alpha = fadeAlpha))
-                    )
-                }
-
-                // Tone Curves RGB channel tinting (RED / GREEN / BLUE) across all playing video frames
-                val rShift = (curveRedBias * 0.85f).coerceIn(-0.55f, 0.55f)
-                val gShift = (curveGreenBias * 0.85f).coerceIn(-0.55f, 0.55f)
-                val bShift = (curveBlueBias * 0.85f).coerceIn(-0.55f, 0.55f)
-
-                if (rShift > 0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFF1744).copy(alpha = rShift)))
-                } else if (rShift < -0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF00E5FF).copy(alpha = -rShift * 0.75f)))
-                }
-                if (gShift > 0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF00E676).copy(alpha = gShift)))
-                } else if (gShift < -0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFFD500F9).copy(alpha = -gShift * 0.75f)))
-                }
-                if (bShift > 0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF2979FF).copy(alpha = bShift)))
-                } else if (bShift < -0.01f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFFEA00).copy(alpha = -bShift * 0.75f)))
-                }
             }
 
             // Render strokes and text layers live across ALL frames of the playing video!

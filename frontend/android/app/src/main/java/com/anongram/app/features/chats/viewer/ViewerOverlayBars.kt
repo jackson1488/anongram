@@ -639,13 +639,25 @@ internal fun ViewerBottomBar(
                     val trackWidth = maxWidth
                     val thumbSize = if (isDraggingSeek) 16.dp else 13.dp
                     val thumbOffset = ((trackWidth - thumbSize) * progressFrac).coerceAtLeast(0.dp)
+                    val bufferedFrac = if (videoPlaybackState.isStreamingActive) {
+                        videoPlaybackState.bufferedFraction.coerceIn(progressFrac, 1f)
+                    } else 0f
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(scheme.textMuted.copy(alpha = 0.35f))
+                            .background(scheme.textMuted.copy(alpha = 0.28f))
                     ) {
+                        if (bufferedFrac > 0.005f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(bufferedFrac)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color(0xFF9EA4AE).copy(alpha = 0.65f))
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(progressFrac)

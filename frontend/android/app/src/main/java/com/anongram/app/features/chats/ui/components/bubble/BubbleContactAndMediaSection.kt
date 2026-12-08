@@ -761,30 +761,6 @@ private object VideoCirclePreviewPool {
     }
 }
 
-private fun applyVideoCircleCenterCrop(
-    textureView: android.view.TextureView,
-    videoWidth: Int,
-    videoHeight: Int
-) {
-    val viewW = textureView.width.toFloat()
-    val viewH = textureView.height.toFloat()
-    if (videoWidth <= 0 || videoHeight <= 0 || viewW <= 0f || viewH <= 0f) return
-    val videoAspect = videoWidth.toFloat() / videoHeight.toFloat()
-    val viewAspect = viewW / viewH
-    val scaleX: Float
-    val scaleY: Float
-    if (videoAspect > viewAspect) {
-        scaleX = videoAspect / viewAspect
-        scaleY = 1f
-    } else {
-        scaleX = 1f
-        scaleY = viewAspect / videoAspect
-    }
-    val matrix = android.graphics.Matrix()
-    matrix.setScale(scaleX * 1.03f, scaleY * 1.03f, viewW / 2f, viewH / 2f)
-    textureView.setTransform(matrix)
-}
-
 /**
  * Видео-кружок в стиле Telegram:
  * - Свёрнутый вид (220.dp): зацикленное беззвучное авто-превью, без дуги/ползунка и без кнопок
@@ -830,7 +806,24 @@ internal fun ChatVideoCircleSection(
     val isPlaying = if (isExpanded) (playerState?.isPlaying == true) else true
 
     val normalSize = 220.dp
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+    val currentExpanded by rememberUpdatedState(isExpanded)
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isExpanded) {
+                    Modifier.pointerInput(circleTrackId) {
+                        detectTapGestures(
+                            onTap = {
+                                if (currentExpanded) {
+                                    audioController.stopVideoCircle()
+                                }
+                            }
+                        )
+                    }
+                } else Modifier
+            )
+    ) {
     val maxCircleBound = minOf(
         maxWidth,
         screenWidth - 20.dp,
@@ -867,31 +860,23 @@ internal fun ChatVideoCircleSection(
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
 
-    var surfaceTextureRef by remember { mutableStateOf<android.graphics.SurfaceTexture?>(null) }
-    var mutedSurfaceRef by remember { mutableStateOf<android.view.Surface?>(null) }
-    var playSurfaceRef by remember { mutableStateOf<android.view.Surface?>(null) }
-    var textureViewRef by remember { mutableStateOf<android.view.TextureView?>(null) }
+    var glSurfaceRef by remember { mutableStateOf<android.view.Surface?>(null) }
+    var glCircleViewRef by remember {
+        mutableStateOf<com.anongram.app.features.chats.media.player.CircularVideoGlTextureView?>(null)
+    }
     var mutedPreviewPlayer by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
     val mutedPreparedRef = remember(videoUri?.toString()) { AtomicBoolean(false) }
     var hasRenderedVideoFrame by remember(videoUri?.toString()) { mutableStateOf(false) }
-    val circleScope = rememberCoroutineScope()
 
     suspend fun releaseMutedPreviewSync() {
         VideoCirclePreviewPool.release(circleTrackId)
         mutedPreparedRef.set(false)
         val prev = mutedPreviewPlayer
         mutedPreviewPlayer = null
-        val prevSurf = mutedSurfaceRef
-        mutedSurfaceRef = null
-        if (prev != null || prevSurf != null) {
+        if (prev != null) {
             withContext(Dispatchers.IO) {
-                if (prev != null) {
-                    runCatching { if (prev.isPlaying) prev.stop() }
-                    runCatching { prev.release() }
-                }
-                if (prevSurf != null) {
-                    runCatching { prevSurf.release() }
-                }
+                runCatching { if (prev.isPlaying) prev.stop() }
+                runCatching { prev.release() }
             }
         }
     }
@@ -936,30 +921,21 @@ internal fun ChatVideoCircleSection(
         }
     }
 
-    // При обновлении размеров кружка или видео обновляем CenterCrop-матрицу
-    LaunchedEffect(videoMeta.width, videoMeta.height, currentSizePx) {
-        textureViewRef?.let { tv ->
-            applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
+    // При обновлении размеров видео обновляем CenterCrop-масштабирование в GL-шейдере
+    LaunchedEffect(videoMeta.width, videoMeta.height, glCircleViewRef) {
+        if (videoMeta.width > 0 && videoMeta.height > 0) {
+            glCircleViewRef?.updateVideoDimensions(videoMeta.width, videoMeta.height)
         }
     }
 
-    // Безопасно переключаем SurfaceTexture между muted-превью и воспроизведением со звуком без конфликта BufferQueue
-    LaunchedEffect(isExpanded, surfaceTextureRef, videoUri?.toString()) {
-        val st = surfaceTextureRef ?: return@LaunchedEffect
+    // Безопасно переключаем общую GPU Surface между muted-превью и воспроизведением со звуком (без пересоздания и квадратных вспышек)
+    LaunchedEffect(isExpanded, glSurfaceRef, videoUri?.toString()) {
+        val activeSurf = glSurfaceRef ?: return@LaunchedEffect
         if (isExpanded) {
             releaseMutedPreviewSync()
-            if (playSurfaceRef == null) {
-                val pSurf = android.view.Surface(st)
-                playSurfaceRef = pSurf
-                audioController.attachVideoSurface(circleTrackId, pSurf)
-            }
+            audioController.attachVideoSurface(circleTrackId, activeSurf)
         } else {
-            val oldPlaySurf = playSurfaceRef
-            playSurfaceRef = null
-            if (oldPlaySurf != null) {
-                audioController.detachVideoSurface(oldPlaySurf)
-                withContext(Dispatchers.IO) { runCatching { oldPlaySurf.release() } }
-            }
+            audioController.detachVideoSurface(activeSurf)
             val uri = videoUri ?: return@LaunchedEffect
             snapshotFlow { scrollingState.value }
                 .distinctUntilChanged()
@@ -982,13 +958,11 @@ internal fun ChatVideoCircleSection(
                                 }
                             }
                         } else {
-                            hasRenderedVideoFrame = false
                             mutedPreparedRef.set(false)
-                            val mSurf = mutedSurfaceRef ?: android.view.Surface(st).also { mutedSurfaceRef = it }
                             val preparedMp = withContext(Dispatchers.IO) {
                                 try {
                                     android.media.MediaPlayer().apply {
-                                        setSurface(mSurf)
+                                        setSurface(activeSurf)
                                         val uriStr = attachment.uri.orEmpty()
                                         val ds = com.anongram.app.features.chats.media.data.MediaVaultManager
                                             .openMediaDataSource(uriStr)
@@ -1011,17 +985,11 @@ internal fun ChatVideoCircleSection(
                                     if (mutedPreviewPlayer === preparedMp) {
                                         mutedPreviewPlayer = null
                                         mutedPreparedRef.set(false)
-                                        hasRenderedVideoFrame = false
                                     }
-                                    val sToFree = if (mutedPreviewPlayer == null) {
-                                        val s = mutedSurfaceRef
-                                        mutedSurfaceRef = null
-                                        s
-                                    } else null
-                                    VideoCirclePreviewPool.releasePlayerAsync(preparedMp, sToFree)
+                                    VideoCirclePreviewPool.releasePlayerAsync(preparedMp, null)
                                 }
                                 preparedMp.setOnVideoSizeChangedListener { _, vw, vh ->
-                                    textureViewRef?.let { applyVideoCircleCenterCrop(it, vw, vh) }
+                                    glCircleViewRef?.updateVideoDimensions(vw, vh)
                                 }
                                 preparedMp.setOnInfoListener { _, what, _ ->
                                     if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -1052,20 +1020,15 @@ internal fun ChatVideoCircleSection(
         onDispose {
             VideoCirclePreviewPool.release(circleTrackId)
             mutedPreparedRef.set(false)
-            val pSurf = playSurfaceRef
-            playSurfaceRef = null
-            if (pSurf != null) {
-                audioController.detachVideoSurface(pSurf)
+            val surf = glSurfaceRef
+            glSurfaceRef = null
+            if (surf != null) {
+                audioController.detachVideoSurface(surf)
             }
-            val mSurf = mutedSurfaceRef
-            mutedSurfaceRef = null
             val mp = mutedPreviewPlayer
             mutedPreviewPlayer = null
             hasRenderedVideoFrame = false
-            VideoCirclePreviewPool.releasePlayerAsync(mp, mSurf)
-            if (pSurf != null) {
-                VideoCirclePreviewPool.releasePlayerAsync(null, pSurf)
-            }
+            VideoCirclePreviewPool.releasePlayerAsync(mp, null)
         }
     }
 
@@ -1090,7 +1053,6 @@ internal fun ChatVideoCircleSection(
     val isIncoming = message.direction == MessageDirection.INCOMING
 
     val currentSelectionMode by rememberUpdatedState(isSelectionMode)
-    val currentExpanded by rememberUpdatedState(isExpanded)
     val currentDragging by rememberUpdatedState(isDragging)
     val currentSizePxState by rememberUpdatedState(currentSizePx)
     val currentOnSelect by rememberUpdatedState(onSelect)
@@ -1135,8 +1097,11 @@ internal fun ChatVideoCircleSection(
                                     !currentExpanded -> currentOnPlay()
                                     !currentDragging -> audioController.togglePlayPause()
                                 }
+                            } else if (currentExpanded) {
+                                // Тап в любой свободной зоне вокруг раскрытого кружка (углы слева/справа) закрывает его, не открывая меню
+                                audioController.stopVideoCircle()
                             } else {
-                                currentOnOpenContextMenu()
+                                // Снаружи круга в свёрнутом состоянии обычный тап игнорируем (меню открывается удержанием)
                             }
                         },
                         onLongPress = {
@@ -1215,127 +1180,43 @@ internal fun ChatVideoCircleSection(
             if (videoUri != null) {
                 androidx.compose.ui.viewinterop.AndroidView(
                     factory = { ctx ->
-                        val ovalOutline = object : android.view.ViewOutlineProvider() {
-                            override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                                val s = minOf(view.width, view.height)
-                                if (s > 0) {
-                                    val left = (view.width - s) / 2
-                                    val top = (view.height - s) / 2
-                                    outline.setOval(left, top, left + s, top + s)
-                                }
-                            }
-                        }
-                        val tv = android.view.TextureView(ctx).apply {
-                            layoutParams = android.widget.FrameLayout.LayoutParams(
+                        com.anongram.app.features.chats.media.player.CircularVideoGlTextureView(ctx).apply {
+                            layoutParams = android.view.ViewGroup.LayoutParams(
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                                 android.view.ViewGroup.LayoutParams.MATCH_PARENT
                             )
-                            isOpaque = false
-                            clipToOutline = true
-                            outlineProvider = ovalOutline
-                            addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                                v.invalidateOutline()
-                                (v as? android.view.TextureView)?.let { tex ->
-                                    applyVideoCircleCenterCrop(tex, videoMeta.width, videoMeta.height)
-                                }
+                            if (videoMeta.width > 0 && videoMeta.height > 0) {
+                                updateVideoDimensions(videoMeta.width, videoMeta.height)
                             }
-                            textureViewRef = this
-                            surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(
-                                    st: android.graphics.SurfaceTexture,
-                                    w: Int,
-                                    h: Int
-                                ) {
-                                    invalidateOutline()
-                                    surfaceTextureRef = st
-                                    applyVideoCircleCenterCrop(this@apply, videoMeta.width, videoMeta.height)
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(
-                                    st: android.graphics.SurfaceTexture,
-                                    w: Int,
-                                    h: Int
-                                ) {
-                                    invalidateOutline()
-                                    applyVideoCircleCenterCrop(this@apply, videoMeta.width, videoMeta.height)
-                                }
-
-                                override fun onSurfaceTextureDestroyed(st: android.graphics.SurfaceTexture): Boolean {
-                                    surfaceTextureRef = null
-                                    mutedPreparedRef.set(false)
-                                    val pSurf = playSurfaceRef
-                                    playSurfaceRef = null
-                                    if (pSurf != null) {
-                                        audioController.detachVideoSurface(pSurf)
-                                    }
-                                    val mSurf = mutedSurfaceRef
-                                    mutedSurfaceRef = null
-                                    val mp = mutedPreviewPlayer
-                                    mutedPreviewPlayer = null
-                                    hasRenderedVideoFrame = false
-                                    VideoCirclePreviewPool.releasePlayerAsync(mp, mSurf)
-                                    if (pSurf != null) {
-                                        VideoCirclePreviewPool.releasePlayerAsync(null, pSurf)
-                                    }
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(st: android.graphics.SurfaceTexture) {
-                                    if (!hasRenderedVideoFrame) hasRenderedVideoFrame = true
-                                }
+                            onFirstFrameRendered = {
+                                hasRenderedVideoFrame = true
                             }
-                        }
-                        object : android.widget.FrameLayout(ctx) {
-                            private val clipPath = android.graphics.Path()
-
-                            private fun updateClipPath(w: Int, h: Int) {
-                                clipPath.reset()
-                                val s = minOf(w, h).toFloat()
-                                if (s > 0f) {
-                                    clipPath.addCircle(w / 2f, h / 2f, s / 2f, android.graphics.Path.Direction.CW)
+                            onVideoSurfaceAvailable = { _, surf ->
+                                glSurfaceRef = surf
+                            }
+                            onVideoSurfaceDestroyed = {
+                                val oldSurf = glSurfaceRef
+                                glSurfaceRef = null
+                                mutedPreparedRef.set(false)
+                                if (oldSurf != null) {
+                                    audioController.detachVideoSurface(oldSurf)
                                 }
+                                val mp = mutedPreviewPlayer
+                                mutedPreviewPlayer = null
+                                hasRenderedVideoFrame = false
+                                VideoCirclePreviewPool.releasePlayerAsync(mp, null)
                             }
-
-                            override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-                                super.onSizeChanged(w, h, oldw, oldh)
-                                updateClipPath(w, h)
-                                invalidateOutline()
-                                tv.invalidateOutline()
-                                applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
-                            }
-
-                            override fun dispatchDraw(canvas: android.graphics.Canvas) {
-                                val save = canvas.save()
-                                if (!clipPath.isEmpty) {
-                                    canvas.clipPath(clipPath)
-                                }
-                                super.dispatchDraw(canvas)
-                                canvas.restoreToCount(save)
-                            }
-                        }.apply {
-                            clipChildren = true
-                            clipToPadding = true
-                            clipToOutline = true
-                            outlineProvider = ovalOutline
-                            addView(tv)
+                            glCircleViewRef = this
                         }
                     },
-                    update = { container ->
-                        container.invalidateOutline()
-                        val tv = (container as? android.view.ViewGroup)?.getChildAt(0) as? android.view.TextureView
-                        if (tv != null) {
-                            tv.invalidateOutline()
-                            applyVideoCircleCenterCrop(tv, videoMeta.width, videoMeta.height)
+                    update = { glView ->
+                        if (videoMeta.width > 0 && videoMeta.height > 0) {
+                            glView.updateVideoDimensions(videoMeta.width, videoMeta.height)
                         }
                     },
                     modifier = Modifier
                         .fillMaxSize()
                         .aspectRatio(1f)
-                        .graphicsLayer {
-                            clip = true
-                            shape = CircleShape
-                        }
-                        .clip(CircleShape)
                         .alpha(if (hasRenderedVideoFrame) 1f else 0f)
                 )
             }

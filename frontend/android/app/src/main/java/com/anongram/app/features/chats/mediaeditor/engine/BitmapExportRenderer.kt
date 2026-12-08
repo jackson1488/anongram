@@ -27,6 +27,9 @@ import com.anongram.app.features.chats.mediaeditor.model.TextAlignOption
 import com.anongram.app.features.chats.mediaeditor.model.TextBackgroundStyle
 import com.anongram.app.features.chats.mediaeditor.model.TextLayerItem
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -40,31 +43,68 @@ object BitmapExportRenderer {
         context: Context,
         items: List<EditableMediaItem>
     ): List<EditedMedia> = withContext(Dispatchers.IO) {
-        items.map { item ->
-            if (item.isVideo) {
-                exportVideoItem(context, item)
-            } else {
-                exportPhotoItem(context, item)
-            }
+        coroutineScope {
+            items.map { item ->
+                async {
+                    if (item.isVideo) {
+                        exportVideoItem(context, item)
+                    } else {
+                        exportPhotoItem(context, item)
+                    }
+                }
+            }.awaitAll()
         }
     }
 
-    private fun exportVideoItem(context: Context, item: EditableMediaItem): EditedMedia {
+    fun needsVideoProcessing(item: EditableMediaItem): Boolean {
+        val hasTrim = item.trimStartMs > 0L ||
+            (item.trimEndMs > 0L && (item.durationMs <= 0L || item.trimEndMs < item.durationMs - 150L))
+        return hasVisualEdits(item) || item.isMuted || hasTrim
+    }
+
+    fun buildDeferredVideoResult(item: EditableMediaItem): EditedMedia = EditedMedia(
+        uri = item.uri,
+        isVideo = true,
+        caption = item.caption,
+        hd = item.videoQuality.maxHeight >= 720,
+        ttl = item.ttl,
+        trimStartMs = item.trimStartMs,
+        trimEndMs = item.trimEndMs,
+        isMuted = item.isMuted,
+        coverUri = item.coverUri,
+        quality = item.videoQuality.label,
+        originalId = item.id,
+        pendingVideoEdit = item
+    )
+
+    suspend fun exportSingleVideoDeferred(
+        context: Context,
+        item: EditableMediaItem,
+        onTempFileCreated: (File) -> Unit = {},
+        onProgress: (Float) -> Unit = {}
+    ): EditedMedia = withContext(Dispatchers.IO) {
+        exportVideoItem(context, item, onTempFileCreated, onProgress)
+    }
+
+    private fun hasVisualEdits(item: EditableMediaItem): Boolean =
+        item.editState.crop.isModified ||
+            item.editState.hasAnyAdjustments ||
+            item.editState.hasAnyPaintOrText ||
+            item.rotationDegrees % 360 != 0
+
+    private fun exportVideoItem(
+        context: Context,
+        item: EditableMediaItem,
+        onTempFileCreated: (File) -> Unit = {},
+        onProgress: (Float) -> Unit = {}
+    ): EditedMedia {
         val targetFile = File(
             context.cacheDir,
             "edited_video_${System.currentTimeMillis()}_${item.id.take(4)}.mp4"
         )
+        onTempFileCreated(targetFile)
 
-        val hasVisualEdits = item.editState.crop.isModified ||
-            item.editState.hasAnyAdjustments ||
-            item.editState.hasAnyPaintOrText
-
-        val needsGpuTranscode = !item.editState.crop.cropRect.isFull ||
-            kotlin.math.abs(item.editState.crop.straightenDegrees) > 0.05f ||
-            item.editState.crop.mirrorHorizontal ||
-            item.editState.hasAnyAdjustments ||
-            item.editState.hasAnyPaintOrText
-
+        val visualModified = hasVisualEdits(item)
         var transparentOverlayBmp: Bitmap? = null
         if (item.editState.hasAnyPaintOrText) {
             runCatching {
@@ -74,28 +114,33 @@ object BitmapExportRenderer {
         }
 
         var gpuTranscodeResult = VideoEditTranscoder.TranscodeResult(false)
-        if (needsGpuTranscode) {
+        if (visualModified) {
             gpuTranscodeResult = runCatching {
                 VideoEditTranscoder.transcode(
                     context = context,
                     item = item,
                     outFile = targetFile,
-                    overlayBitmap = transparentOverlayBmp
+                    overlayBitmap = transparentOverlayBmp,
+                    onProgress = onProgress
                 )
             }.getOrDefault(VideoEditTranscoder.TranscodeResult(false))
+            if (!gpuTranscodeResult.success) {
+                throw IllegalStateException("GPU video export failed — refusing unbaked original")
+            }
         }
 
-        val needsRemuxEdit = item.isMuted ||
-            item.trimStartMs > 0L ||
-            (item.trimEndMs > 0L && (item.durationMs <= 0L || item.trimEndMs < item.durationMs - 150L)) ||
-            item.editState.crop.baseRotation90 % 360 != 0 ||
-            item.rotationDegrees % 360 != 0
+        val needsRemuxEdit = !visualModified && (
+            item.isMuted ||
+                item.trimStartMs > 0L ||
+                (item.trimEndMs > 0L && (item.durationMs <= 0L || item.trimEndMs < item.durationMs - 150L))
+            )
 
         var remuxSucceeded = false
         if (!gpuTranscodeResult.success && needsRemuxEdit) {
             remuxSucceeded = runCatching {
                 remuxVideoWithEdits(context, item, targetFile)
             }.getOrDefault(false)
+            onProgress(1f)
         }
 
         if (!gpuTranscodeResult.success && !remuxSucceeded) {
@@ -106,12 +151,12 @@ object BitmapExportRenderer {
                     }
                 }
             }
+            onProgress(1f)
         }
         val finalUri = if (targetFile.exists() && targetFile.length() > 0) Uri.fromFile(targetFile) else item.uri
 
         var finalCoverUri = item.coverUri
-        var blurMaskBmp: Bitmap? = null
-        if (hasVisualEdits || item.coverUri != null) {
+        if (visualModified || item.coverUri != null) {
             runCatching {
                 val baseFrame = if (item.coverUri != null) {
                     decodeBitmapWithExif(context, item.coverUri, maxDim = 1280)
@@ -128,9 +173,6 @@ object BitmapExportRenderer {
                 }
                 if (baseFrame != null) {
                     var working = PhotoFilterEngine.applyCropAndTransform(baseFrame, item.editState)
-                    if (!gpuTranscodeResult.success && item.editState.blur.isModified) {
-                        blurMaskBmp = PhotoFilterEngine.buildSelectiveBlurOverlayBitmap(working, item.editState)
-                    }
                     if (PhotoFilterEngine.needsPixelPipeline(item.editState)) {
                         working = PhotoFilterEngine.applyPixelPipeline(working, item.editState)
                     }
@@ -163,30 +205,10 @@ object BitmapExportRenderer {
             }
         }
 
-        if (gpuTranscodeResult.success) {
-            // Physically baked into the MP4 file: clear VideoLiveEditRegistry for finalUri so effects are never applied twice!
-            com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.put(
-                uriString = finalUri.toString(),
-                state = PhotoEditState()
-            )
-        } else {
-            val liveStateForPlayback = if (remuxSucceeded && item.editState.crop.baseRotation90 % 360 != 0) {
-                item.editState.copy(crop = item.editState.crop.copy(baseRotation90 = 0))
-            } else {
-                item.editState
-            }
-            com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.put(
-                uriString = finalUri.toString(),
-                state = liveStateForPlayback,
-                overlayBitmap = transparentOverlayBmp,
-                blurMaskBitmap = blurMaskBmp
-            )
-        }
+        // Все визуальные правки физически запечены в finalUri — чистим VideoLiveEditRegistry, чтобы оверлеи не дублировались
         com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.put(
-            uriString = item.uri.toString(),
-            state = item.editState,
-            overlayBitmap = transparentOverlayBmp,
-            blurMaskBitmap = blurMaskBmp
+            uriString = finalUri.toString(),
+            state = PhotoEditState()
         )
 
         return EditedMedia(
@@ -214,26 +236,16 @@ object BitmapExportRenderer {
         return try {
             extractor.setDataSource(context, item.uri, null)
             var origRotation = 0
-            val retriever = android.media.MediaMetadataRetriever()
-            try {
-                retriever.setDataSource(context, item.uri)
-                origRotation = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-            } catch (_: Exception) {
-            } finally {
-                runCatching { retriever.release() }
-            }
-
-            val extraRot = if (item.editState.crop.baseRotation90 != 0) item.editState.crop.baseRotation90 else item.rotationDegrees
-            val finalRotation = ((origRotation + extraRot) % 360 + 360) % 360
-
-            muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            muxer.setOrientationHint(finalRotation)
-
             val trackMap = HashMap<Int, Int>()
+            muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+
             for (i in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(i)
                 val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("video/")) {
+                    if (format.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
+                        origRotation = format.getInteger(android.media.MediaFormat.KEY_ROTATION)
+                    }
                     extractor.selectTrack(i)
                     trackMap[i] = muxer.addTrack(format)
                 } else if (mime.startsWith("audio/") && !item.isMuted) {
@@ -247,18 +259,23 @@ object BitmapExportRenderer {
                 return false
             }
 
+            val extraRot = if (item.editState.crop.baseRotation90 != 0) item.editState.crop.baseRotation90 else item.rotationDegrees
+            val finalRotation = ((origRotation + extraRot) % 360 + 360) % 360
+            muxer.setOrientationHint(finalRotation)
             muxer.start()
+
             val startUs = (item.trimStartMs.coerceAtLeast(0L)) * 1000L
             val endUs = if (item.trimEndMs > item.trimStartMs) item.trimEndMs * 1000L else Long.MAX_VALUE
             if (startUs > 0L) {
                 extractor.seekTo(startUs, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
             }
 
-            val buffer = java.nio.ByteBuffer.allocate(512 * 1024)
+            val buffer = java.nio.ByteBuffer.allocateDirect(2 * 1024 * 1024)
             val info = android.media.MediaCodec.BufferInfo()
             var basePtsUs = -1L
 
             while (true) {
+                if (Thread.currentThread().isInterrupted) return false
                 info.offset = 0
                 info.size = extractor.readSampleData(buffer, 0)
                 if (info.size < 0) break

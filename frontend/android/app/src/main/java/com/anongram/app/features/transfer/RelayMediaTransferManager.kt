@@ -28,6 +28,7 @@ import com.anongram.app.features.transfer.streaming.StreamingRelayMediaDataSourc
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -165,6 +166,8 @@ object PendingMediaDownloadStore {
         return map[fileId]
     }
 
+    fun currentProgress(fileId: String): Float = uiStatesFlow.value[fileId]?.progress ?: 0f
+
     fun listAll(): List<EphemeralMediaDescriptor> {
         ensureHydrated()
         return map.values.toList()
@@ -279,6 +282,16 @@ object RelayMediaTransferManager {
             PendingMediaDownloadStore.get(fileId) != null
     }
 
+    fun getStreamingBufferedFraction(context: Context, uriOrFileId: String?, fromFraction: Float): Float {
+        if (uriOrFileId.isNullOrBlank()) return 0f
+        val fileId = MediaVaultManager.extractFileId(uriOrFileId) ?: return 0f
+        if (MediaVaultManager.getIndexedMetadata(fileId) != null) return 1f
+        val streamFrac = com.anongram.app.features.transfer.streaming.StreamingChunkSessionRegistry
+            .getBufferedEndFraction(fileId, fromFraction)
+        if (streamFrac > 0f) return streamFrac
+        return PendingMediaDownloadStore.currentProgress(fileId).coerceIn(0f, 1f)
+    }
+
     fun generateMicroThumbB64(
         context: Context,
         plainBytes: ByteArray? = null,
@@ -371,19 +384,144 @@ object RelayMediaTransferManager {
         }
         val stageFile = PendingMediaUploadStore.stageFileFor(context, fileId)
         val existing = PendingMediaUploadStore.get(context, fileId)
-        val keyBytes: ByteArray
-        val sealedLen: Long
-        if (existing != null &&
+        val hasStageOnDisk = existing != null &&
             existing.sealedLen > 0L &&
             File(existing.stagePath).let { it.exists() && it.length() == existing.sealedLen } &&
             existing.mediaKeyB64.isNotBlank()
-        ) {
+
+        val keyBytes: ByteArray
+        val expectedSealedLen: Long
+        if (hasStageOnDisk && existing != null) {
             keyBytes = Base64.decode(existing.mediaKeyB64, Base64.NO_WRAP)
-            sealedLen = existing.sealedLen
+            expectedSealedLen = existing.sealedLen
             onEncryptProgress?.invoke(plainTotalLen, plainTotalLen)
         } else {
             keyBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
-            sealedLen = try {
+            expectedSealedLen = ChunkedE2eeMediaCodec.computeSealedLength(plainTotalLen)
+        }
+
+        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+            PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
+            throw kotlinx.coroutines.CancellationException("upload_cancelled")
+        }
+
+        val acks = expectedAcks.coerceIn(1, 32)
+        val onlineNow = com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)
+
+        // Одновременный конвейер для файлов > 4 МБ: шифруем в stageFile и параллельно шлём готовые 4 МБ-куски
+        if (!hasStageOnDisk && expectedSealedLen > RESUMABLE_THRESHOLD_BYTES && onlineNow) {
+            return runCatching {
+                kotlinx.coroutines.coroutineScope {
+                    val encryptedFlushed = java.util.concurrent.atomic.AtomicLong(0L)
+                    val encryptCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val encryptFailed = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val progressSignal = kotlinx.coroutines.channels.Channel<Unit>(
+                        kotlinx.coroutines.channels.Channel.CONFLATED
+                    )
+
+                    PendingMediaUploadStore.upsert(
+                        context,
+                        PendingMediaUploadStore.StagedUploadRecord(
+                            fileId = fileId,
+                            messageId = cancelTag.orEmpty(),
+                            stagePath = stageFile.absolutePath,
+                            mediaKeyB64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
+                            plainTotalLen = plainTotalLen,
+                            sealedLen = expectedSealedLen,
+                            expectedAcks = expectedAcks,
+                            categoryFolder = categoryFolder,
+                            mimeType = mimeType,
+                            durationMs = durationMs,
+                            thumbB64 = thumbB64
+                        )
+                    )
+
+                    val encryptJob = async(Dispatchers.IO) {
+                        try {
+                            MediaVaultManager.openDecryptedStream(fileId)?.use { input ->
+                                ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
+                                    source = input,
+                                    plainTotalLen = plainTotalLen,
+                                    destFile = stageFile,
+                                    key32 = keyBytes,
+                                    onProgress = onEncryptProgress,
+                                    onEncryptedBytesFlushed = { flushed ->
+                                        encryptedFlushed.set(flushed)
+                                        progressSignal.trySend(Unit)
+                                    }
+                                )
+                            } ?: run {
+                                encryptFailed.set(true)
+                                progressSignal.trySend(Unit)
+                                return@async 0L
+                            }
+                            encryptedFlushed.set(stageFile.length())
+                            encryptCompleted.set(true)
+                            progressSignal.trySend(Unit)
+                            stageFile.length()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
+                            throw ce
+                        } catch (_: Throwable) {
+                            encryptFailed.set(true)
+                            progressSignal.trySend(Unit)
+                            0L
+                        }
+                    }
+
+                    val blobId = uploadResumableChunks(
+                        context = context,
+                        publicId = publicId,
+                        deviceIdHex = deviceIdHex,
+                        ed25519Seed = ed25519Seed,
+                        fileId = fileId,
+                        stageFile = stageFile,
+                        sealedLen = expectedSealedLen,
+                        expectedAcks = acks,
+                        cancelTag = cancelTag,
+                        waitUntilOffsetReady = { neededEnd ->
+                            while (encryptedFlushed.get() < neededEnd && !encryptCompleted.get()) {
+                                if (encryptFailed.get()) return@uploadResumableChunks false
+                                if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                                    throw kotlinx.coroutines.CancellationException("upload_cancelled")
+                                }
+                                progressSignal.receive()
+                            }
+                            !encryptFailed.get()
+                        },
+                        onProgress = onProgress
+                    )
+
+                    val actualSealed = encryptJob.await()
+                    if (blobId.isNullOrBlank() || actualSealed <= 0L) {
+                        return@coroutineScope null
+                    }
+                    PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
+                    val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == categoryFolder }
+                        ?: MediaVaultCategory.FILES
+                    NetworkTrafficTracker.recordSent(context, TrafficCategory.fromVaultCategory(cat), actualSealed)
+                    EphemeralMediaDescriptor(
+                        fileId = fileId,
+                        blobId = blobId,
+                        mediaKeyB64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
+                        categoryFolder = categoryFolder,
+                        mimeType = mimeType,
+                        durationMs = durationMs,
+                        sizeBytes = actualSealed,
+                        thumbB64 = thumbB64
+                    )
+                }
+            }.getOrElse { t ->
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                android.util.Log.w("AnonMediaRelay", "pipelined upload exception fileId=$fileId", t)
+                null
+            }
+        }
+
+        val sealedLen: Long = if (hasStageOnDisk && existing != null) {
+            existing.sealedLen
+        } else {
+            val computedLen = try {
                 MediaVaultManager.openDecryptedStream(fileId)?.use { input ->
                     ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
                         source = input,
@@ -412,7 +550,7 @@ object RelayMediaTransferManager {
                     stagePath = stageFile.absolutePath,
                     mediaKeyB64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
                     plainTotalLen = plainTotalLen,
-                    sealedLen = sealedLen,
+                    sealedLen = computedLen,
                     expectedAcks = expectedAcks,
                     categoryFolder = categoryFolder,
                     mimeType = mimeType,
@@ -420,6 +558,7 @@ object RelayMediaTransferManager {
                     thumbB64 = thumbB64
                 )
             )
+            computedLen
         }
 
         if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
@@ -432,7 +571,6 @@ object RelayMediaTransferManager {
 
         return try {
             val activeStage = PendingMediaUploadStore.get(context, fileId)?.stagePath?.let { File(it) } ?: stageFile
-            val acks = expectedAcks.coerceIn(1, 32)
             val blobId = if (sealedLen <= RESUMABLE_THRESHOLD_BYTES) {
                 val challengeRes = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload")
                 val nonce = challengeRes.getOrNull() ?: return null
@@ -506,6 +644,7 @@ object RelayMediaTransferManager {
         sealedLen: Long,
         expectedAcks: Int,
         cancelTag: String?,
+        waitUntilOffsetReady: (suspend (neededEndOffset: Long) -> Boolean)? = null,
         onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)?
     ): String? {
         var record = PendingMediaUploadStore.get(context, fileId)
@@ -562,6 +701,9 @@ object RelayMediaTransferManager {
                 throw kotlinx.coroutines.CancellationException("upload_cancelled")
             }
             val nextLen = minOf(chunkSize, sealedLen - offset)
+            if (waitUntilOffsetReady != null && !waitUntilOffsetReady(offset + nextLen)) {
+                return null
+            }
             var chunkDone = false
             for (chunkAttempt in 1..3) {
                 if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {

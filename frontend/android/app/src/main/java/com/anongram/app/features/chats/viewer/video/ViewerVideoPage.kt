@@ -88,6 +88,8 @@ internal class ViewerVideoPlaybackState {
     var isPlaying by mutableStateOf(false)
     var isFillExpanded by mutableStateOf(false)
     var canRotateLandscape by mutableStateOf(false)
+    var bufferedFraction by mutableFloatStateOf(0f)
+    var isStreamingActive by mutableStateOf(false)
     internal var onSeekRequest: ((Long) -> Unit)? = null
     internal var onTogglePlayPauseRequest: (() -> Unit)? = null
 
@@ -316,6 +318,14 @@ internal fun ViewerVideoPage(
                 if (dur > 0) playbackState.durationMs = dur
                 playbackState.isPlaying = playingNow
             }
+            val effDur = playbackState.durationMs.coerceAtLeast(1L)
+            val curFrac = (playbackState.currentPositionMs.toFloat() / effDur).coerceIn(0f, 1f)
+            val streamingNow = vaultFileId != null && !isVaultIndexed
+            playbackState.isStreamingActive = streamingNow
+            playbackState.bufferedFraction = if (streamingNow) {
+                com.anongram.app.features.transfer.RelayMediaTransferManager
+                    .getStreamingBufferedFraction(context, uriString, curFrac)
+            } else 1f
             delay(120)
         }
     }

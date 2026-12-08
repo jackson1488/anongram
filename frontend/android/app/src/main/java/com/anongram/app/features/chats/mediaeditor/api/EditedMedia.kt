@@ -20,5 +20,6 @@ data class EditedMedia(
     val isMuted: Boolean = false,
     val coverUri: Uri? = null,
     val quality: String = "HD",
-    val originalId: String = ""
+    val originalId: String = "",
+    val pendingVideoEdit: EditableMediaItem? = null
 )

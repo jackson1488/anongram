@@ -168,20 +168,43 @@ internal object BackgroundMediaSendManager {
                 val totalBytes = MediaCompressor.queryMediaSizeBytes(appCtx, media.uri)
                 val job = async {
                     try {
+                        val exportedVideo = media.pendingVideoEdit?.let { pendingEdit ->
+                            com.anongram.app.features.chats.mediaeditor.engine.BitmapExportRenderer.exportSingleVideoDeferred(
+                                context = appCtx,
+                                item = pendingEdit,
+                                onTempFileCreated = { tempFile ->
+                                    MediaUploadTracker.attachTempFile(messageId, origUriStr, tempFile)
+                                },
+                                onProgress = { progress ->
+                                    MediaUploadTracker.update(
+                                        messageId = messageId,
+                                        uri = origUriStr,
+                                        progress = (progress * 0.85f).coerceIn(0f, 0.85f),
+                                        processedBytes = (totalBytes * progress * 0.85f).toLong(),
+                                        totalBytes = totalBytes,
+                                        phase = UploadPhase.COMPRESSING
+                                    )
+                                }
+                            )
+                        }
+                        val compressionSourceUri = exportedVideo?.uri ?: media.uri
+                        val effectiveHd = exportedVideo?.hd ?: media.hd
+                        val effectiveCoverUri = exportedVideo?.coverUri ?: media.coverUri
                         val outUri = MediaCompressor.compressSingleMedia(
                             context = appCtx,
-                            sourceUri = media.uri,
+                            sourceUri = compressionSourceUri,
                             isVideo = media.isVideo,
-                            hd = media.hd,
+                            hd = effectiveHd,
                             onTempFileCreated = { tempFile ->
                                 MediaUploadTracker.attachTempFile(messageId, origUriStr, tempFile)
                             },
                             onProgress = { progress ->
+                                val scaled = if (exportedVideo != null) 0.85f + progress * 0.15f else progress
                                 MediaUploadTracker.update(
                                     messageId = messageId,
                                     uri = origUriStr,
-                                    progress = progress,
-                                    processedBytes = (totalBytes * progress).toLong(),
+                                    progress = scaled,
+                                    processedBytes = (totalBytes * scaled).toLong(),
                                     totalBytes = totalBytes,
                                     phase = UploadPhase.COMPRESSING
                                 )
@@ -202,7 +225,12 @@ internal object BackgroundMediaSendManager {
                         com.anongram.app.features.chats.attach.tabs.gallery.mediaSizeCache.get(origUriStr)?.let { (w, h) ->
                             com.anongram.app.features.chats.attach.tabs.gallery.putMediaDimensions(outUriStr, w, h)
                         }
-                        origUriStr to media.copy(uri = outUri)
+                        origUriStr to media.copy(
+                            uri = outUri,
+                            hd = effectiveHd,
+                            coverUri = effectiveCoverUri,
+                            pendingVideoEdit = null
+                        )
                     } catch (_: CancellationException) {
                         MediaUploadTracker.complete(messageId, origUriStr)
                         null
