@@ -333,7 +333,7 @@ class MultiDeviceSyncExtensionsTest {
             )
             val snapUploading = MediaUploadTracker.summaryFlow.value
             assertTrue(snapUploading.isUploadingPhase)
-            assertEquals(75, snapUploading.progressPercent)
+            assertEquals(86, snapUploading.progressPercent)
 
             MediaUploadTracker.cancelItem(msgId, uri)
             assertTrue(itemJob.isCancelled)

@@ -148,7 +148,16 @@ internal object BackgroundMediaSendManager {
         }
 
         sendScope.launch {
-            MediaUploadTracker.attachUploadJob(messageId, coroutineContext[kotlinx.coroutines.Job])
+            val sendJob = coroutineContext[kotlinx.coroutines.Job]
+            MediaUploadTracker.attachUploadJob(messageId, sendJob)
+            try {
+            val initBytes = chunk.sumOf { MediaCompressor.queryMediaSizeBytes(appCtx, it.uri) }
+            MediaUploadTracker.markMessageUploadingInitial(
+                messageId = messageId,
+                attachment = initialAttachment,
+                defaultTotalBytes = initBytes,
+                phase = UploadPhase.COMPRESSING
+            )
             chatsRepository.saveDraft(sessionId, "")
             com.anongram.app.features.drafts.ChatDraftsRepository.instance.clearDraft(sessionId)
             chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, initialAttachment)
@@ -267,6 +276,9 @@ internal object BackgroundMediaSendManager {
             )
             chatsRepository.updateLastMessage(sessionId, updated.text, updated.epochMs, finalAttachment)
             repository.updateMessage(sessionId, updated)
+            } finally {
+                MediaUploadTracker.detachUploadJob(messageId, sendJob)
+            }
         }
     }
 

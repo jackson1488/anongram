@@ -46,6 +46,7 @@ data class MediaUploadSummarySnapshot(
 internal object MediaUploadTracker {
     private val itemStatesMap = ConcurrentHashMap<String, MediaUploadItemState>()
     private val itemStatesFlow = MutableStateFlow<Map<String, MediaUploadItemState>>(emptyMap())
+    private val uriAliases = ConcurrentHashMap<String, String>()
     private val itemJobs = ConcurrentHashMap<String, Job>()
     private val itemCancelCallbacks = ConcurrentHashMap<String, () -> Unit>()
     private val itemTempFiles = ConcurrentHashMap<String, File>()
@@ -80,6 +81,14 @@ internal object MediaUploadTracker {
     fun isMessageCancelled(messageId: String?): Boolean {
         if (messageId.isNullOrBlank()) return false
         return cancelledMessages[messageId] == true
+    }
+
+    fun isMessageTracked(messageId: String?): Boolean {
+        if (messageId.isNullOrBlank() || isMessageCancelled(messageId)) return false
+        val prefix = "$messageId|"
+        return itemStatesMap.keys.any { it.startsWith(prefix) } ||
+            itemJobs.keys.any { it.startsWith(prefix) } ||
+            messageUploadJobs.containsKey(messageId)
     }
 
     fun registerMessageCancelHandler(messageId: String, onCancel: () -> Unit) {
@@ -215,6 +224,8 @@ internal object MediaUploadTracker {
         val newKey = key(messageId, toUri)
         val prevState = if (oldKey != newKey) itemStatesMap.remove(oldKey) else itemStatesMap[oldKey]
         if (oldKey != newKey) {
+            uriAliases[oldKey] = newKey
+            uriAliases.entries.filter { it.value == oldKey }.forEach { it.setValue(newKey) }
             itemJobs.remove(oldKey)?.let { itemJobs[newKey] = it }
             itemCancelCallbacks.remove(oldKey)?.let { itemCancelCallbacks[newKey] = it }
             itemTempFiles.remove(oldKey)?.let { itemTempFiles[newKey] = it }
@@ -332,11 +343,18 @@ internal object MediaUploadTracker {
         prevKeys.forEach { oldKey ->
             if (oldKey !in newKeys) {
                 itemStatesMap.remove(oldKey)
+                itemJobs.remove(oldKey)
+                itemTempFiles.remove(oldKey)
             }
         }
         val perItemTotal = if (newUris.isNotEmpty() && prevTotal > 0L) (prevTotal / newUris.size).coerceAtLeast(1L) else 0L
         newUris.forEachIndexed { idx, uri ->
             val k = key(messageId, uri)
+            val prevKey = prevKeys.getOrNull(idx)
+            if (prevKey != null && prevKey != k) {
+                uriAliases[prevKey] = k
+                uriAliases.entries.filter { it.value == prevKey }.forEach { it.setValue(k) }
+            }
             val prevItemTotal = prevTotals.getOrElse(idx) { 0L }
             val existing = itemStatesMap[k]
             itemStatesMap[k] = MediaUploadItemState(
@@ -354,6 +372,10 @@ internal object MediaUploadTracker {
     fun completeMessageUploads(messageId: String) {
         val prefix = "$messageId|"
         itemStatesMap.keys.filter { it.startsWith(prefix) }.forEach { itemStatesMap.remove(it) }
+        uriAliases.keys.filter { it.startsWith(prefix) }.forEach { uriAliases.remove(it) }
+        itemJobs.keys.filter { it.startsWith(prefix) }.forEach { itemJobs.remove(it) }
+        itemCancelCallbacks.keys.filter { it.startsWith(prefix) }.forEach { itemCancelCallbacks.remove(it) }
+        itemTempFiles.keys.filter { it.startsWith(prefix) }.forEach { itemTempFiles.remove(it) }
         messageUploadJobs.remove(messageId)
         messageHttpConnections.remove(messageId)
         messageCancelCallbacks.remove(messageId)
@@ -433,25 +455,30 @@ internal object MediaUploadTracker {
         }
         var sumTotal = 0L
         var sumProcessed = 0L
-        var weightedSum = 0f
+        var weightedOverall = 0f
         var anyUploading = false
         var anyEncrypting = false
         for (st in runningValues) {
             if (st.phase == UploadPhase.UPLOADING) anyUploading = true
             if (st.phase == UploadPhase.ENCRYPTING) anyEncrypting = true
-            weightedSum += st.progress.coerceIn(0f, 1f)
+            val p = st.progress.coerceIn(0f, 1f)
+            val scaled = when (st.phase) {
+                UploadPhase.COMPRESSING -> p * 0.35f
+                UploadPhase.ENCRYPTING -> 0.35f + p * 0.15f
+                UploadPhase.UPLOADING -> 0.50f + p * 0.49f
+                UploadPhase.WAITING_NETWORK -> 0.50f + p * 0.49f
+            }
+            weightedOverall += scaled
             if (st.totalBytes > 0L) {
                 sumTotal += st.totalBytes
                 sumProcessed += st.processedBytes.coerceIn(0L, st.totalBytes)
             }
         }
-        val avgFrac = when {
-            sumTotal > 0L -> (sumProcessed.toFloat() / sumTotal.toFloat()).coerceIn(0f, 1f)
-            runningValues.isNotEmpty() -> (weightedSum / runningValues.size.toFloat()).coerceIn(0f, 1f)
-            else -> 0f
-        }
-        val pct = (avgFrac * 100f).toInt().coerceIn(0, 100)
-        val indeterminate = runningValues.isEmpty() || (sumTotal <= 0L && avgFrac <= 0.01f)
+        val avgOverall = if (runningValues.isNotEmpty()) {
+            (weightedOverall / runningValues.size.toFloat()).coerceIn(0f, 0.99f)
+        } else 0f
+        val pct = (avgOverall * 100f).toInt().coerceIn(0, 99)
+        val indeterminate = runningValues.isEmpty() || (sumTotal <= 0L && avgOverall <= 0.01f)
         val primaryPhase = when {
             anyUploading -> UploadPhase.UPLOADING
             anyEncrypting -> UploadPhase.ENCRYPTING
@@ -473,7 +500,11 @@ internal object MediaUploadTracker {
     fun rememberState(messageId: String, uri: String?): MediaUploadItemState? {
         if (messageId.isBlank() || uri.isNullOrBlank()) return null
         val states by itemStatesFlow.collectAsState()
-        return states[key(messageId, uri)]
+        val k = key(messageId, uri)
+        states[k]?.let { return it }
+        val alias = uriAliases[k]
+        if (alias != null) states[alias]?.let { return it }
+        return null
     }
 
     @Composable

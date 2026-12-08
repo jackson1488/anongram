@@ -210,8 +210,9 @@ class MediaUploadService : Service() {
 
         fun startOrSync(context: Context) {
             if (!MediaUploadTracker.hasActiveTasks()) return
+            if (serviceRunning) return
             val now = System.currentTimeMillis()
-            if (serviceRunning && now - lastServiceStartMs < 750L) return
+            if (now - lastServiceStartMs < 750L) return
             lastServiceStartMs = now
             val appCtx = context.applicationContext
             runCatching {

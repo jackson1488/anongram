@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -63,7 +64,18 @@ fun ChatMiniPlayer(
         modifier = modifier
     ) {
         val track = state.currentTrack ?: return@AnimatedVisibility
-        val label = if (track.artist.isNotBlank()) "${track.artist} — ${track.title}" else track.title
+        val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+        val isRu = lang == com.anongram.app.core.i18n.AppLanguage.RU
+        val elapsedSec = (state.positionMs / 1000L).toInt().coerceAtLeast(0)
+        val elapsedStr = "%02d:%02d".format(elapsedSec / 60, elapsedSec % 60)
+        val label = when {
+            track.isVideoCircle -> {
+                val prefix = if (isRu) "Видеосообщение" else "Video message"
+                "$prefix · $elapsedStr"
+            }
+            track.artist.isNotBlank() -> "${track.artist} — ${track.title}"
+            else -> track.title
+        }
 
         Box(
             modifier = Modifier
@@ -89,7 +101,7 @@ fun ChatMiniPlayer(
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Кнопка Play / Pause
+                    // Слева в углу: круглая кнопка для видеосообщения / Play-Pause
                     IconButton(
                         onClick = { ctrl.toggle() },
                         modifier = Modifier.size(36.dp)
@@ -98,11 +110,20 @@ fun ChatMiniPlayer(
                             modifier = Modifier
                                 .size(30.dp)
                                 .clip(CircleShape)
-                                .background(scheme.accent.copy(alpha = 0.22f)),
+                                .background(scheme.accent.copy(alpha = 0.22f))
+                                .then(
+                                    if (track.isVideoCircle) {
+                                        Modifier.border(1.dp, scheme.accent.copy(alpha = 0.55f), CircleShape)
+                                    } else Modifier
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                imageVector = when {
+                                    track.isVideoCircle && !state.isPlaying -> Icons.Outlined.Videocam
+                                    state.isPlaying -> Icons.Filled.Pause
+                                    else -> Icons.Filled.PlayArrow
+                                },
                                 contentDescription = if (state.isPlaying) "Пауза" else "Слушать",
                                 tint = scheme.accent,
                                 modifier = Modifier.size(18.dp)
@@ -112,7 +133,7 @@ fun ChatMiniPlayer(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    // Название трека и исполнитель с циклической бегущей строкой
+                    // Название трека / видеосообщения с циклической бегущей строкой
                     Box(
                         modifier = Modifier.weight(1f)
                     ) {
@@ -127,9 +148,11 @@ fun ChatMiniPlayer(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    // Кнопка закрытия [ X ]
+                    // Справа: кнопка закрытия [ X ] (мгновенно закрывает и кружок, и мини-бар)
                     IconButton(
-                        onClick = { ctrl.stop() },
+                        onClick = {
+                            if (track.isVideoCircle) ctrl.stopVideoCircle() else ctrl.stop()
+                        },
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(

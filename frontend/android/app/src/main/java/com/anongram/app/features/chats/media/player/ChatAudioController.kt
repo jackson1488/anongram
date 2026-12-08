@@ -90,7 +90,7 @@ class ChatAudioController private constructor(
                 durationMs = track.durationMs,
                 positionMs = 0L,
                 isPlaying = autoStart,
-                isVisible = !track.isVoice
+                isVisible = !track.isVoice || track.isVideoCircle
             )
         }
 

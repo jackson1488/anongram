@@ -155,11 +155,25 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         val currentInMem = synchronized(threads) { threads[sessionId]?.toList().orEmpty() }
         if (force) {
             val fromDb = ChatsDbDao.loadMessages(sessionId, limit = 1500)
+            val dbIds = HashSet<String>(fromDb.size).apply {
+                fromDb.forEach { add(it.id) }
+            }
+            val missingPending = currentInMem.filter { m ->
+                m.id !in dbIds &&
+                    !ChatsDbDao.isMessageDeletedTombstone(sessionId, m.id) &&
+                    (m.status == MessageStatus.SENDING ||
+                        com.anongram.app.features.chats.media.MediaUploadTracker.isMessageTracked(m.id))
+            }
+            val merged = if (missingPending.isEmpty()) {
+                fromDb
+            } else {
+                (fromDb + missingPending).sortedBy { it.epochMs }
+            }
             synchronized(threads) {
-                if (fromDb.isEmpty()) {
+                if (merged.isEmpty()) {
                     threads.remove(sessionId)
                 } else {
-                    threads[sessionId] = fromDb.toMutableList()
+                    threads[sessionId] = merged.toMutableList()
                 }
             }
             return
@@ -262,20 +276,24 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                     phase = com.anongram.app.features.chats.media.UploadPhase.ENCRYPTING
                 )
             }
-            val encryptedAtt = if (ctx != null && sourceMsg.attachment != null) {
-                com.anongram.app.features.chats.media.data.MediaVaultManager.encryptAttachment(
-                    ctx,
-                    sessionId,
+            val encryptedAtt = try {
+                if (ctx != null && sourceMsg.attachment != null) {
+                    com.anongram.app.features.chats.media.data.MediaVaultManager.encryptAttachment(
+                        ctx,
+                        sessionId,
+                        sourceMsg.attachment
+                    ) { itemUri, written, total ->
+                        com.anongram.app.features.chats.media.MediaUploadTracker.updateEncryptProgress(
+                            messageId = sourceMsg.id,
+                            uri = itemUri,
+                            processedBytes = written,
+                            totalBytes = total
+                        )
+                    }
+                } else {
                     sourceMsg.attachment
-                ) { itemUri, written, total ->
-                    com.anongram.app.features.chats.media.MediaUploadTracker.updateEncryptProgress(
-                        messageId = sourceMsg.id,
-                        uri = itemUri,
-                        processedBytes = written,
-                        totalBytes = total
-                    )
                 }
-            } else {
+            } catch (_: Throwable) {
                 sourceMsg.attachment
             }
             if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sourceMsg.id)) {
@@ -327,12 +345,16 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun updateMessage(sessionId: String, message: ChatMessage) {
         val list = thread(sessionId)
-        val index = list.indexOfFirst { it.id == message.id }
-        if (index >= 0) {
-            list[index] = message
-            _updatesFlow.tryEmit(sessionId)
-            ioScope.launch { persistWithMediaEncryption(sessionId, message) }
+        synchronized(threads) {
+            val index = list.indexOfFirst { it.id == message.id }
+            if (index >= 0) {
+                list[index] = message
+            } else {
+                list.add(message)
+            }
         }
+        _updatesFlow.tryEmit(sessionId)
+        ioScope.launch { persistWithMediaEncryption(sessionId, message) }
     }
 
     override suspend fun deleteMessage(sessionId: String, messageId: String, forEveryone: Boolean) {

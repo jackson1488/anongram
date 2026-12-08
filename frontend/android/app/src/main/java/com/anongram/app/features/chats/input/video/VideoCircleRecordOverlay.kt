@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -57,6 +58,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -339,6 +341,11 @@ fun VideoCircleRecordOverlay(
                 Box(
                     modifier = Modifier
                         .size(innerCircleSize)
+                        .aspectRatio(1f)
+                        .graphicsLayer {
+                            clip = true
+                            shape = CircleShape
+                        }
                         .clip(CircleShape)
                         .background(Color.Black)
                         .then(
@@ -397,9 +404,15 @@ fun VideoCircleRecordOverlay(
                                         clipToOutline = true
                                         outlineProvider = object : android.view.ViewOutlineProvider() {
                                             override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                                                outline.setOval(0, 0, view.width, view.height)
+                                                val s = minOf(view.width, view.height)
+                                                if (s > 0) {
+                                                    val l = (view.width - s) / 2
+                                                    val t = (view.height - s) / 2
+                                                    outline.setOval(l, t, l + s, t + s)
+                                                }
                                             }
                                         }
+                                        addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.invalidateOutline() }
                                         surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
                                                 invalidateOutline()
@@ -469,6 +482,11 @@ fun VideoCircleRecordOverlay(
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .aspectRatio(1f)
+                                    .graphicsLayer {
+                                        clip = true
+                                        shape = CircleShape
+                                    }
                                     .clip(CircleShape)
                                     .alpha(if (hasReviewFrame) 1f else 0f)
                             )
@@ -491,15 +509,23 @@ fun VideoCircleRecordOverlay(
                             }
                         }
                     } else {
+                        var hasLiveCameraFrame by remember { mutableStateOf(false) }
                         AndroidView(
                             factory = { ctx ->
                                 TextureView(ctx).apply {
+                                    isOpaque = false
                                     clipToOutline = true
                                     outlineProvider = object : android.view.ViewOutlineProvider() {
                                         override fun getOutline(view: android.view.View, outline: android.graphics.Outline) {
-                                            outline.setOval(0, 0, view.width, view.height)
+                                            val s = minOf(view.width, view.height)
+                                            if (s > 0) {
+                                                val l = (view.width - s) / 2
+                                                val t = (view.height - s) / 2
+                                                outline.setOval(l, t, l + s, t + s)
+                                            }
                                         }
                                     }
+                                    addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> v.invalidateOutline() }
                                     liveTextureViewRef = this
                                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
@@ -519,17 +545,26 @@ fun VideoCircleRecordOverlay(
                                         }
 
                                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                            hasLiveCameraFrame = false
                                             if (liveTextureViewRef === this@apply) liveTextureViewRef = null
                                             cameraManager.detachPreviewSurface(st)
                                             return true
                                         }
-                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                            if (!hasLiveCameraFrame) hasLiveCameraFrame = true
+                                        }
                                     }
                                 }
                             },
                             modifier = Modifier
                                 .fillMaxSize()
+                                .aspectRatio(1f)
+                                .graphicsLayer {
+                                    clip = true
+                                    shape = CircleShape
+                                }
                                 .clip(CircleShape)
+                                .alpha(if (hasLiveCameraFrame) 1f else 0f)
                         )
 
                         focusTapState?.let { (nx, ny, _) ->

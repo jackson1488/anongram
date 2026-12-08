@@ -576,7 +576,7 @@ internal fun ChatRealPhotoBox(
         coverUriString?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
     }
     val thumbTargetUri = parsedCoverUri ?: parsedUri
-    var bitmap by remember(uriString, coverUriString) {
+    var bitmap by remember(messageId.ifBlank { uriString }, coverUriString) {
         mutableStateOf<ImageBitmap?>(
             thumbTargetUri?.let { com.anongram.app.features.chats.attach.tabs.gallery.getCachedGalleryBitmap(it)?.asImageBitmap() }
         )

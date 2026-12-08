@@ -1102,9 +1102,10 @@ internal fun ChatVideoCircleSection(
         horizontalAlignment = if (isIncoming) Alignment.Start else Alignment.End,
         modifier = Modifier.fillMaxWidth()
     ) {
+        Box(modifier = Modifier.size(currentSize)) {
         Box(
             modifier = Modifier
-                .size(currentSize)
+                .fillMaxSize()
                 .aspectRatio(1f)
                 .clip(CircleShape)
                 .background(scheme.surface)
@@ -1434,6 +1435,27 @@ internal fun ChatVideoCircleSection(
                         .border(2.dp, scheme.accent, CircleShape)
                 )
             }
+        }
+        if (isExpanded) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .border(0.8.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                    .clickable { audioController.stopVideoCircle() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Закрыть видеосообщение",
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
