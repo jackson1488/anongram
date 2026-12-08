@@ -496,6 +496,13 @@ pub async fn create_group(
         }
 
         maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+        let primary_code = random_hex(12);
+        conn.execute(
+            "INSERT OR IGNORE INTO group_invites(
+                code, group_id, created_by, label, requires_approval, max_uses, uses, expires_at, revoked, created_at
+             ) VALUES(?1, ?2, ?3, 'primary', 0, 0, 0, 0, 0, ?4)",
+            params![primary_code, group_id, actor_id, now],
+        )?;
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::internal("group_create_missing"))
     })?;

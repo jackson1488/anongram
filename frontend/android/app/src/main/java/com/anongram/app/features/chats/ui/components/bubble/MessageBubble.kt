@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -133,6 +134,10 @@ internal fun MessageBubble(
     item: MessageRenderItem,
     replyTo: ChatMessage?,
     peerName: String,
+    isGroupChat: Boolean = false,
+    groupSenderName: String? = null,
+    groupSenderAvatarSpec: String? = null,
+    groupSenderRoleTag: String? = null,
     searchQuery: String = "",
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
@@ -546,6 +551,38 @@ internal fun MessageBubble(
                         val shapeScale = if (message.attachment == null) textScale else 1f
                         val currentBubbleShape = bubbleShape(item, isIncoming, shapeScale)
 
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            if (isGroupChat && isIncoming) {
+                                val senderTitle = groupSenderName?.takeIf { it.isNotBlank() } ?: peerName
+                                val senderAvatar: com.anongram.app.features.profile.avatar.ProfileAvatar? = remember(groupSenderAvatarSpec) {
+                                    groupSenderAvatarSpec?.takeIf { it.isNotBlank() }?.let {
+                                        com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it)
+                                    }?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 6.dp, bottom = 2.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(scheme.accent.copy(alpha = 0.85f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (senderAvatar != null) {
+                                        com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                                            avatar = senderAvatar,
+                                            displayName = senderTitle,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = senderTitle.take(1).uppercase(),
+                                            color = scheme.onAccent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                         Surface(
                             shape = currentBubbleShape,
                             color = bubbleColor,
@@ -609,6 +646,35 @@ internal fun MessageBubble(
                                         )
                                     }
                                 ) {
+                                    if (isGroupChat && isIncoming) {
+                                        val senderTitle = groupSenderName?.takeIf { it.isNotBlank() } ?: peerName
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 2.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = senderTitle,
+                                                color = scheme.accent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (!groupSenderRoleTag.isNullOrBlank()) {
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    text = groupSenderRoleTag,
+                                                    color = scheme.textSecondary,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
                                     // Пометка пересылки (шаг 10)
                                     message.forwardedFrom?.let { author ->
                                         Box(
@@ -887,6 +953,7 @@ internal fun MessageBubble(
                                     )
                                 }
                             }
+                        }
                         }
                     }
 

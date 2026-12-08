@@ -1,5 +1,8 @@
 package com.anongram.app.features.chats.group.settings
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,8 +31,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,7 +52,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -55,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anongram.app.features.profile.avatar.ProfileAvatar
+import com.anongram.app.features.profile.avatar.ProfileAvatarView
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
 import com.anongram.app.core.ui.AnonGramScreenSurface
@@ -133,6 +139,13 @@ fun GroupAppearanceScreen(
     var emojiPack by remember(group.groupId) { mutableStateOf(group.appearance.emojiPackName) }
     var emojiStatus by remember(group.groupId) { mutableStateOf(group.appearance.emojiStatus) }
     var wallpaperId by remember(group.groupId) { mutableStateOf(group.appearance.wallpaperId) }
+    var previewDark by remember { mutableStateOf(true) }
+
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            wallpaperId = "uri:$uri"
+        }
+    }
 
     var pickerTarget by remember { mutableStateOf<String?>(null) }
 
@@ -356,6 +369,11 @@ fun GroupAppearanceScreen(
                 // Превью чата + карусель обоев группы
                 item(key = "wallpaper_preview_card") {
                     val preset = GROUP_WALLPAPERS.firstOrNull { it.id == wallpaperId }
+                    val customUri = wallpaperId.removePrefix("uri:").takeIf { wallpaperId.startsWith("uri:") && it.isNotBlank() }
+                    val previewBgTop = if (previewDark) Color(0xFF0E1117) else Color(0xFFF3F5F8)
+                    val previewBgBot = if (previewDark) Color(0xFF171C26) else Color(0xFFE7ECF2)
+                    val previewBubbleIn = if (previewDark) Color(0xFF1F2633) else Color(0xFFFFFFFF)
+                    val previewTextIn = if (previewDark) Color(0xFFF2F4F8) else Color(0xFF11141A)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(
                             modifier = Modifier
@@ -364,52 +382,81 @@ fun GroupAppearanceScreen(
                                 .background(scheme.card)
                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                         ) {
-                            // Живое превью чата
+                            // Живое превью чата (аватар собеседника слева, без моего аватара справа)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(160.dp)
+                                    .height(172.dp)
                                     .background(
                                         if (preset != null) {
                                             Brush.verticalGradient(listOf(preset.bgTop, preset.bgBottom))
                                         } else {
-                                            Brush.verticalGradient(listOf(scheme.background, scheme.surface))
+                                            Brush.verticalGradient(listOf(previewBgTop, previewBgBot))
                                         }
                                     )
-                                    .padding(14.dp)
                             ) {
-                                if (preset != null) {
+                                if (customUri != null) {
+                                    ProfileAvatarView(
+                                        avatar = ProfileAvatar.Photo(uriString = customUri),
+                                        displayName = "",
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else if (preset != null) {
                                     Text(
                                         text = "${preset.badgeEmoji}   ${preset.badgeEmoji}   ${preset.badgeEmoji}",
                                         fontSize = 18.sp,
-                                        color = scheme.textMuted.copy(alpha = 0.25f),
+                                        color = previewTextIn.copy(alpha = 0.22f),
                                         modifier = Modifier.align(Alignment.Center)
                                     )
                                 }
                                 Column(
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(14.dp),
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    // Входящее
-                                    Column(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .background(scheme.surface.copy(alpha = 0.92f))
-                                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                                    ) {
-                                        Text(
-                                            text = "Anon",
-                                            color = selectedSwatchColor,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = strings.memberTagPreviewSample,
-                                            color = scheme.textPrimary,
-                                            fontSize = 13.sp
-                                        )
+                                    // Входящее сообщение с маленьким круглым аватаром слева и тегом справа
+                                    Row(verticalAlignment = Alignment.Bottom) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFE67E22)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("M", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(previewBubbleIn.copy(alpha = 0.94f))
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Моника",
+                                                    color = selectedSwatchColor,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "админ",
+                                                    color = previewTextIn.copy(alpha = 0.55f),
+                                                    fontSize = 10.sp
+                                                )
+                                            }
+                                            Text(
+                                                text = strings.memberTagPreviewSample,
+                                                color = previewTextIn,
+                                                fontSize = 13.sp
+                                            )
+                                        }
                                     }
-                                    // Исходящее
+                                    // Исходящее сообщение (без моего аватара)
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.End)
@@ -461,6 +508,38 @@ fun GroupAppearanceScreen(
                                             modifier = Modifier.size(22.dp)
                                         )
                                         Spacer(Modifier.height(2.dp))
+                                    }
+                                }
+                                item(key = "wp_pick_photo") {
+                                    Column(
+                                        modifier = Modifier
+                                            .width(72.dp)
+                                            .height(100.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(scheme.surface)
+                                            .border(
+                                                width = if (wallpaperId.startsWith("uri:")) 2.dp else 0.8.dp,
+                                                color = if (wallpaperId.startsWith("uri:")) scheme.accent else scheme.cardBorder,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { galleryLauncher.launch("image/*") }
+                                            .padding(6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.AddPhotoAlternate,
+                                            contentDescription = null,
+                                            tint = scheme.accent,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            text = strings.selectPhoto,
+                                            color = scheme.textSecondary,
+                                            fontSize = 10.sp,
+                                            maxLines = 2
+                                        )
                                     }
                                 }
                                 items(GROUP_WALLPAPERS, key = { it.id }) { wp ->
@@ -538,12 +617,21 @@ fun GroupAppearanceScreen(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
-                    Icon(
-                        imageVector = Icons.Outlined.Palette,
-                        contentDescription = null,
-                        tint = scheme.accent,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .settingsGlassPill(hazeState, CircleShape, animState.glassBlurEnabled)
+                            .clickable { previewDark = !previewDark },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (previewDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            contentDescription = null,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 

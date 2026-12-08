@@ -387,24 +387,35 @@ fun CreateGroupMembersScreen(
                 }
             }
 
-            // FAB «Далее ->»
-            FloatingActionButton(
-                onClick = onNext,
-                shape = CircleShape,
-                containerColor = scheme.accent,
-                contentColor = scheme.onAccent,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+            // Капсульная кнопка «Далее →»
+            androidx.compose.foundation.layout.Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .safeNavigationBarPadding()
                     .padding(end = 18.dp, bottom = 20.dp)
-                    .size(56.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(scheme.accent)
+                    .clickable(onClick = onNext)
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                    contentDescription = strings.create,
-                    modifier = Modifier.size(24.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (strings.back == "Back") "Next" else "Далее",
+                        color = scheme.onAccent,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                        contentDescription = strings.create,
+                        tint = scheme.onAccent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -501,6 +512,13 @@ internal fun SmallContactAvatar(
     sizeDp: Int
 ) {
     val scheme = LocalAnonGramScheme.current
+    val peers by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+    val liveSpec = peers[contact.publicIdHex.lowercase()]?.avatarSpec?.takeIf { it.isNotBlank() }
+        ?: contact.avatarUri?.takeIf { it.isNotBlank() }
+    val parsedAvatar: ProfileAvatar? = remember(liveSpec) {
+        liveSpec?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+            ?.takeIf { it !is ProfileAvatar.None }
+    }
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
@@ -508,9 +526,9 @@ internal fun SmallContactAvatar(
             .background(scheme.accent.copy(alpha = 0.22f)),
         contentAlignment = Alignment.Center
     ) {
-        if (!contact.avatarUri.isNullOrBlank()) {
+        if (parsedAvatar != null) {
             ProfileAvatarView(
-                avatar = ProfileAvatar.Photo(uriString = contact.avatarUri),
+                avatar = parsedAvatar,
                 displayName = contact.name,
                 modifier = Modifier.fillMaxSize()
             )

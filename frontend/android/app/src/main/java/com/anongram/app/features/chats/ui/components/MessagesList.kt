@@ -85,6 +85,7 @@ internal fun MessagesList(
     messages: List<ChatMessage>,
     peerName: String,
     listState: LazyListState,
+    groupDetails: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null,
     searchQuery: String = "",
     selection: Set<String> = emptySet(),
     firstUnreadId: String? = null,
@@ -375,10 +376,29 @@ internal fun MessagesList(
                     }
                 }
 
+                val groupMember = remember(groupDetails, item.message.id) {
+                    groupDetails?.members?.firstOrNull { m ->
+                        val tag = item.message.forwardedFrom
+                        !tag.isNullOrBlank() && (m.id.equals(tag, true) || m.name.equals(tag, true))
+                    } ?: groupDetails?.members?.firstOrNull { it.role != com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER }
+                }
+                val groupRoleLabel = remember(groupMember) {
+                    when {
+                        groupMember == null -> null
+                        !groupMember.customTag.isNullOrBlank() -> groupMember.customTag
+                        groupMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER -> "владелец"
+                        groupMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN -> "админ"
+                        else -> null
+                    }
+                }
                 MessageBubble(
                     item = item,
                     replyTo = replyMsg,
                     peerName = peerName,
+                    isGroupChat = groupDetails != null,
+                    groupSenderName = groupMember?.name,
+                    groupSenderAvatarSpec = groupMember?.avatarUri,
+                    groupSenderRoleTag = groupRoleLabel,
                     searchQuery = searchQuery,
                     isSelectionMode = isSelectionMode,
                     isSelected = isBubbleSelected,

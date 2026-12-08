@@ -254,6 +254,8 @@ object MultiDeviceChatSyncManager {
             },
             onConnected = {
                 syncScope.launch {
+                    publishHybridPrekeyIfNeeded(appCtx)
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
                     loadCredentials(appCtx)?.let {
                         // Запрашиваем все неподтверждённые конверты с 0, чтобы ни один пропущенный serverSeq не потерялся.
                         clientRef.get()?.sendSyncSince(0L)

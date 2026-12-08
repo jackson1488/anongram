@@ -435,8 +435,7 @@ fun GroupAvatarFullscreenViewer(
                     displayName = title,
                     fitInside = true,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(420.dp)
+                        .fillMaxSize()
                         .graphicsLayer {
                             scaleX = scale
                             scaleY = scale

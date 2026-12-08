@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -113,10 +115,15 @@ internal fun ChatMessagesBody(
                 bottomPadding = bottomListPadding
             )
         } else {
+            val allGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+            val groupDetailsForChat = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                allGroupsMap[session.id]
+            } else null
             MessagesList(
                 messages = state.messages,
                 peerName = session.title,
                 listState = listState,
+                groupDetails = groupDetailsForChat,
                 searchQuery = if (state.isSearchOpen) state.searchQuery else "",
                 selection = state.selection,
                 firstUnreadId = state.firstUnreadId,
