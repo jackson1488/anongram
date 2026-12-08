@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -900,10 +901,12 @@ internal fun ChatRealPhotoBox(
                 contentAlignment = Alignment.Center
             ) {
                 val animatedUploadProg by animateFloatAsState(
-                    targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                    targetValue = uploadState.progress.coerceIn(0.05f, 1f),
                     label = "mediaUploadRing"
                 )
-                if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                if ((uploadState.progress > 0.02f && uploadState.totalBytes > 0L) ||
+                    uploadState.phase == com.anongram.app.features.chats.media.UploadPhase.WAITING_NETWORK
+                ) {
                     CircularProgressIndicator(
                         progress = { animatedUploadProg },
                         color = Color.White,
@@ -1242,17 +1245,34 @@ private fun MediaHdCornerBadge(modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
 private fun formatUploadMbLabel(state: com.anongram.app.features.chats.media.MediaUploadItemState): String {
-    if (state.totalBytes <= 0L) {
+    val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+    val isRu = lang == com.anongram.app.core.i18n.AppLanguage.RU
+    val base = if (state.totalBytes <= 0L) {
         val pct = (state.progress * 100).toInt().coerceIn(0, 100)
-        return "$pct%"
-    }
-    val doneMb = state.processedBytes / (1024f * 1024f)
-    val totalMb = state.totalBytes / (1024f * 1024f)
-    return if (totalMb < 1f) {
-        String.format("%.1f / %.1f МБ", doneMb, totalMb)
+        "$pct%"
     } else {
-        String.format("%.1f / %.1f МБ", doneMb, totalMb)
+        val doneStr = com.anongram.app.features.settings.data_storage.data.StorageUsageManager.formatSize(
+            state.processedBytes,
+            isRu
+        )
+        val totalStr = com.anongram.app.features.settings.data_storage.data.StorageUsageManager.formatSize(
+            state.totalBytes,
+            isRu
+        )
+        "$doneStr / $totalStr"
+    }
+    return when (state.phase) {
+        com.anongram.app.features.chats.media.UploadPhase.WAITING_NETWORK -> {
+            val waitText = com.anongram.app.features.push.i18n.PushI18n.current.mediaUploadWaitingNetwork
+            "$waitText · $base"
+        }
+        com.anongram.app.features.chats.media.UploadPhase.ENCRYPTING -> {
+            val encText = com.anongram.app.features.push.i18n.PushI18n.current.mediaUploadEncrypting
+            "$encText · $base"
+        }
+        else -> base
     }
 }
 

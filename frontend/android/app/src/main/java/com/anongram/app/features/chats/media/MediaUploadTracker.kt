@@ -15,7 +15,9 @@ import java.util.concurrent.ConcurrentHashMap
 
 enum class UploadPhase {
     COMPRESSING,
-    UPLOADING
+    ENCRYPTING,
+    UPLOADING,
+    WAITING_NETWORK
 }
 
 data class MediaUploadItemState(
@@ -30,6 +32,7 @@ data class MediaUploadSummarySnapshot(
     val progressPercent: Int = 0,
     val indeterminate: Boolean = true,
     val isUploadingPhase: Boolean = false,
+    val primaryPhase: UploadPhase = UploadPhase.COMPRESSING,
     val processedBytes: Long = 0L,
     val totalBytes: Long = 0L
 )
@@ -70,7 +73,9 @@ internal object MediaUploadTracker {
     }
 
     fun hasActiveTasks(): Boolean =
-        itemStatesMap.isNotEmpty() || itemJobs.isNotEmpty() || messageUploadJobs.isNotEmpty()
+        itemStatesMap.values.any { it.phase != UploadPhase.WAITING_NETWORK } ||
+            itemJobs.isNotEmpty() ||
+            messageUploadJobs.isNotEmpty()
 
     fun isMessageCancelled(messageId: String?): Boolean {
         if (messageId.isNullOrBlank()) return false
@@ -172,6 +177,92 @@ internal object MediaUploadTracker {
         publishSummary()
     }
 
+    fun updateEncryptProgress(
+        messageId: String,
+        uri: String,
+        processedBytes: Long,
+        totalBytes: Long
+    ) {
+        if (isMessageCancelled(messageId) || messageId.isBlank() || uri.isBlank()) return
+        val k = key(messageId, uri)
+        val prev = itemStatesMap[k]
+        val resolvedTotal = totalBytes.takeIf { it > 0L } ?: (prev?.totalBytes ?: 0L)
+        val frac = if (resolvedTotal > 0L) {
+            (processedBytes.toFloat() / resolvedTotal.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+        itemStatesMap[k] = MediaUploadItemState(
+            progress = frac,
+            processedBytes = processedBytes.coerceAtLeast(0L),
+            totalBytes = resolvedTotal.coerceAtLeast(0L),
+            phase = UploadPhase.ENCRYPTING
+        )
+        publishSummary()
+    }
+
+    /**
+     * Атомарно переносит трекинг с исходного/промежуточного URI на новый URI без зануления очереди,
+     * чтобы прогресс-бар в чате и шторке не мигал и не исчезал между этапами сжатия/шифрования/выгрузки.
+     */
+    fun transitionItemUri(
+        messageId: String,
+        fromUri: String,
+        toUri: String,
+        totalBytes: Long,
+        phase: UploadPhase = UploadPhase.ENCRYPTING
+    ) {
+        if (isMessageCancelled(messageId) || messageId.isBlank() || toUri.isBlank()) return
+        val oldKey = key(messageId, fromUri)
+        val newKey = key(messageId, toUri)
+        val prevState = if (oldKey != newKey) itemStatesMap.remove(oldKey) else itemStatesMap[oldKey]
+        if (oldKey != newKey) {
+            itemJobs.remove(oldKey)?.let { itemJobs[newKey] = it }
+            itemCancelCallbacks.remove(oldKey)?.let { itemCancelCallbacks[newKey] = it }
+            itemTempFiles.remove(oldKey)?.let { itemTempFiles[newKey] = it }
+        }
+        val resolvedTotal = totalBytes.takeIf { it > 0L } ?: (prevState?.totalBytes ?: 0L)
+        itemStatesMap[newKey] = MediaUploadItemState(
+            progress = 0f,
+            processedBytes = 0L,
+            totalBytes = resolvedTotal.coerceAtLeast(0L),
+            phase = phase
+        )
+        publishSummary()
+    }
+
+    fun transitionAttachmentUris(
+        messageId: String,
+        fromUris: List<String>,
+        toUris: List<String>,
+        totalBytesList: List<Long>,
+        phase: UploadPhase = UploadPhase.ENCRYPTING
+    ) {
+        if (isMessageCancelled(messageId) || messageId.isBlank()) return
+        val pairCount = minOf(fromUris.size, toUris.size)
+        for (i in 0 until pairCount) {
+            transitionItemUri(
+                messageId = messageId,
+                fromUri = fromUris[i],
+                toUri = toUris[i],
+                totalBytes = totalBytesList.getOrElse(i) { 0L },
+                phase = phase
+            )
+        }
+    }
+
+    fun markMessageWaitingForNetwork(messageId: String) {
+        if (isMessageCancelled(messageId) || messageId.isBlank()) return
+        val prefix = "$messageId|"
+        messageUploadJobs.remove(messageId)
+        val keys = itemStatesMap.keys.filter { it.startsWith(prefix) }
+        keys.forEach { k ->
+            val cur = itemStatesMap[k]
+            if (cur != null) {
+                itemStatesMap[k] = cur.copy(phase = UploadPhase.WAITING_NETWORK)
+            }
+        }
+        publishSummary()
+    }
+
     fun updateUploadProgress(
         messageId: String,
         uri: String,
@@ -205,7 +296,8 @@ internal object MediaUploadTracker {
     fun markMessageUploadingInitial(
         messageId: String,
         attachment: MessageAttachment?,
-        defaultTotalBytes: Long = 0L
+        defaultTotalBytes: Long = 0L,
+        phase: UploadPhase = UploadPhase.UPLOADING
     ) {
         if (attachment == null || isMessageCancelled(messageId)) return
         val uris = extractAttachmentUris(attachment)
@@ -214,12 +306,12 @@ internal object MediaUploadTracker {
         uris.forEach { uri ->
             val k = key(messageId, uri)
             val prev = itemStatesMap[k]
-            if (prev == null || prev.phase == UploadPhase.COMPRESSING) {
+            if (prev == null || prev.phase == UploadPhase.COMPRESSING || prev.phase == UploadPhase.WAITING_NETWORK) {
                 itemStatesMap[k] = MediaUploadItemState(
                     progress = 0f,
                     processedBytes = 0L,
                     totalBytes = (prev?.totalBytes ?: 0L).takeIf { it > 0L } ?: perItemBytes,
-                    phase = UploadPhase.UPLOADING
+                    phase = phase
                 )
             }
         }
@@ -308,6 +400,9 @@ internal object MediaUploadTracker {
             runCatching { conn.disconnect() }
         }
         messageCancelCallbacks.remove(messageId)?.invoke()
+        appContextRef?.let { ctx ->
+            com.anongram.app.features.transfer.PendingMediaUploadStore.removeByMessageIdAndCleanup(ctx, messageId)
+        }
         publishSummary()
     }
 
@@ -323,13 +418,15 @@ internal object MediaUploadTracker {
 
     private fun publishSummary() {
         itemStatesFlow.value = HashMap(itemStatesMap)
-        val values = itemStatesMap.values.toList()
+        val runningValues = itemStatesMap.values.filter { it.phase != UploadPhase.WAITING_NETWORK }
         val activeMsgIds = (
-            itemStatesMap.keys.map { it.substringBefore('|') } +
+            itemStatesMap.entries
+                .filter { it.value.phase != UploadPhase.WAITING_NETWORK }
+                .map { it.key.substringBefore('|') } +
                 messageUploadJobs.keys
             ).filter { it.isNotBlank() }.distinct()
         val count = activeMsgIds.size
-        if (count == 0 && values.isEmpty()) {
+        if (count == 0 && runningValues.isEmpty()) {
             _summaryFlow.value = MediaUploadSummarySnapshot()
             appContextRef?.let { onTrackerActiveChanged?.invoke(it, false) }
             return
@@ -338,8 +435,10 @@ internal object MediaUploadTracker {
         var sumProcessed = 0L
         var weightedSum = 0f
         var anyUploading = false
-        for (st in values) {
+        var anyEncrypting = false
+        for (st in runningValues) {
             if (st.phase == UploadPhase.UPLOADING) anyUploading = true
+            if (st.phase == UploadPhase.ENCRYPTING) anyEncrypting = true
             weightedSum += st.progress.coerceIn(0f, 1f)
             if (st.totalBytes > 0L) {
                 sumTotal += st.totalBytes
@@ -348,16 +447,22 @@ internal object MediaUploadTracker {
         }
         val avgFrac = when {
             sumTotal > 0L -> (sumProcessed.toFloat() / sumTotal.toFloat()).coerceIn(0f, 1f)
-            values.isNotEmpty() -> (weightedSum / values.size.toFloat()).coerceIn(0f, 1f)
+            runningValues.isNotEmpty() -> (weightedSum / runningValues.size.toFloat()).coerceIn(0f, 1f)
             else -> 0f
         }
         val pct = (avgFrac * 100f).toInt().coerceIn(0, 100)
-        val indeterminate = values.isEmpty() || (sumTotal <= 0L && avgFrac <= 0.01f)
+        val indeterminate = runningValues.isEmpty() || (sumTotal <= 0L && avgFrac <= 0.01f)
+        val primaryPhase = when {
+            anyUploading -> UploadPhase.UPLOADING
+            anyEncrypting -> UploadPhase.ENCRYPTING
+            else -> UploadPhase.COMPRESSING
+        }
         _summaryFlow.value = MediaUploadSummarySnapshot(
             activeCount = maxOf(count, 1),
             progressPercent = pct,
             indeterminate = indeterminate,
             isUploadingPhase = anyUploading,
+            primaryPhase = primaryPhase,
             processedBytes = sumProcessed,
             totalBytes = sumTotal
         )

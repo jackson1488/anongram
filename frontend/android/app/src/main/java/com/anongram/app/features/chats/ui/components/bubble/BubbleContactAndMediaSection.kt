@@ -513,10 +513,12 @@ internal fun ChatVoiceSection(
                 when {
                     uploadState != null -> {
                         val animatedProg by animateFloatAsState(
-                            targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                            targetValue = uploadState.progress.coerceIn(0.05f, 1f),
                             label = "voiceUploadRing"
                         )
-                        if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                        if ((uploadState.progress > 0.02f && uploadState.totalBytes > 0L) ||
+                            uploadState.phase == com.anongram.app.features.chats.media.UploadPhase.WAITING_NETWORK
+                        ) {
                             CircularProgressIndicator(
                                 progress = { animatedProg },
                                 color = playIconTint,
@@ -1321,10 +1323,12 @@ internal fun ChatVideoCircleSection(
                     when {
                         uploadState != null -> {
                             val animatedProg by animateFloatAsState(
-                                targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                                targetValue = uploadState.progress.coerceIn(0.05f, 1f),
                                 label = "circleUploadRing"
                             )
-                            if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                            if ((uploadState.progress > 0.02f && uploadState.totalBytes > 0L) ||
+                                uploadState.phase == com.anongram.app.features.chats.media.UploadPhase.WAITING_NETWORK
+                            ) {
                                 CircularProgressIndicator(
                                     progress = { animatedProg },
                                     color = Color.White,

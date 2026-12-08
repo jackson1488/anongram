@@ -2069,3 +2069,102 @@ async fn test_streaming_media_upload_burst_range_seek_and_multi_ack_lifecycle() 
         assert_eq!(r.status().as_u16(), 200, "burst upload #{idx} failed");
     }
 }
+
+#[tokio::test]
+async fn test_resumable_chunked_media_upload_status_resume_and_finish() {
+    let srv = spawn_test_server().await;
+    let client = reqwest::Client::new();
+    let (_seed, dev_sk, dev_id, pid, _passport, _tok) =
+        register_identity(&client, &srv.base_url, Some("alice_resume"), "22".repeat(16).as_str()).await;
+    let dev_id_hex = hex::encode(dev_id);
+
+    let payload: Vec<u8> = (0..(900 * 1024)).map(|i| (i % 251) as u8).collect();
+    let nonce = fetch_challenge(&client, &srv.base_url, &pid, "media_upload_init").await;
+    let auth_msg = build_auth_message(
+        "media_upload_init",
+        &pid,
+        &nonce,
+        &format!("{}:1", payload.len()),
+    );
+    let sig = dev_sk.sign(auth_msg.as_bytes());
+    let init_resp = client
+        .post(format!("{}/api/v1/media/upload/init", srv.base_url))
+        .header("X-AnonGram-PublicId", &pid)
+        .header("X-AnonGram-DeviceId", &dev_id_hex)
+        .header("X-AnonGram-Nonce", &nonce)
+        .header("X-AnonGram-Signature", hex::encode(sig.ed25519))
+        .header("X-AnonGram-Total-Size", payload.len().to_string())
+        .header("X-AnonGram-Expected-Acks", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(init_resp.status().as_u16(), 200);
+    let init_json: Value = init_resp.json().await.unwrap();
+    let upload_id = init_json["uploadId"].as_str().unwrap().to_string();
+    let upload_token = init_json["uploadToken"].as_str().unwrap().to_string();
+
+    let mid = 400 * 1024;
+    let c1 = client
+        .put(format!("{}/api/v1/media/upload/{upload_id}/chunk", srv.base_url))
+        .header("X-AnonGram-Upload-Token", &upload_token)
+        .header("X-AnonGram-Offset", "0")
+        .body(payload[..mid].to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(c1.status().as_u16(), 200);
+    let c1_json: Value = c1.json().await.unwrap();
+    assert_eq!(c1_json["uploadedBytes"].as_u64().unwrap(), mid as u64);
+
+    // Offset mismatch (> current uploadedBytes) returns 409 Conflict with exact uploadedBytes
+    let bad = client
+        .put(format!("{}/api/v1/media/upload/{upload_id}/chunk", srv.base_url))
+        .header("X-AnonGram-Upload-Token", &upload_token)
+        .header("X-AnonGram-Offset", (mid + 128).to_string())
+        .body(vec![1u8; 32])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status().as_u16(), 409);
+
+    // Query status to simulate resume after network drop
+    let st = client
+        .get(format!("{}/api/v1/media/upload/{upload_id}/status", srv.base_url))
+        .header("X-AnonGram-Upload-Token", &upload_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(st.status().as_u16(), 200);
+    let st_json: Value = st.json().await.unwrap();
+    let resume_offset = st_json["uploadedBytes"].as_u64().unwrap() as usize;
+    assert_eq!(resume_offset, mid);
+
+    // Upload remaining slice and finalize
+    let c2 = client
+        .put(format!("{}/api/v1/media/upload/{upload_id}/chunk", srv.base_url))
+        .header("X-AnonGram-Upload-Token", &upload_token)
+        .header("X-AnonGram-Offset", resume_offset.to_string())
+        .body(payload[resume_offset..].to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(c2.status().as_u16(), 200);
+
+    let fin = client
+        .post(format!("{}/api/v1/media/upload/{upload_id}/finish", srv.base_url))
+        .header("X-AnonGram-Upload-Token", &upload_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fin.status().as_u16(), 200);
+    let fin_json: Value = fin.json().await.unwrap();
+    let blob_id = fin_json["blobId"].as_str().unwrap();
+
+    let dl = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl.status().as_u16(), 200);
+    assert_eq!(dl.bytes().await.unwrap().as_ref(), payload.as_slice());
+}

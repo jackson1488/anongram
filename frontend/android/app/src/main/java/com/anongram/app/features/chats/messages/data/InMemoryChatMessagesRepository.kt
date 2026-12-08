@@ -257,14 +257,24 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                     ioScope.launch { deleteMessage(sessionId, sourceMsg.id, forEveryone = false) }
                 }
                 com.anongram.app.features.chats.media.MediaUploadTracker.markMessageUploadingInitial(
-                    sourceMsg.id,
-                    sourceMsg.attachment
+                    messageId = sourceMsg.id,
+                    attachment = sourceMsg.attachment,
+                    phase = com.anongram.app.features.chats.media.UploadPhase.ENCRYPTING
                 )
             }
             val encryptedAtt = if (ctx != null && sourceMsg.attachment != null) {
                 com.anongram.app.features.chats.media.data.MediaVaultManager.encryptAttachment(
-                    ctx, sessionId, sourceMsg.attachment
-                )
+                    ctx,
+                    sessionId,
+                    sourceMsg.attachment
+                ) { itemUri, written, total ->
+                    com.anongram.app.features.chats.media.MediaUploadTracker.updateEncryptProgress(
+                        messageId = sourceMsg.id,
+                        uri = itemUri,
+                        processedBytes = written,
+                        totalBytes = total
+                    )
+                }
             } else {
                 sourceMsg.attachment
             }

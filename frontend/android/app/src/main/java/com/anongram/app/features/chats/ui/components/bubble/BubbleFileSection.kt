@@ -598,10 +598,12 @@ internal fun CircleTransferOverlay(
         when {
             uploadState != null -> {
                 val animatedProg by animateFloatAsState(
-                    targetValue = uploadState.progress.coerceIn(0.03f, 1f),
+                    targetValue = uploadState.progress.coerceIn(0.05f, 1f),
                     label = "fileUploadRing"
                 )
-                if (uploadState.progress > 0.02f && uploadState.totalBytes > 0L) {
+                if ((uploadState.progress > 0.02f && uploadState.totalBytes > 0L) ||
+                    uploadState.phase == com.anongram.app.features.chats.media.UploadPhase.WAITING_NETWORK
+                ) {
                     CircularProgressIndicator(
                         progress = { animatedProg },
                         color = tint,

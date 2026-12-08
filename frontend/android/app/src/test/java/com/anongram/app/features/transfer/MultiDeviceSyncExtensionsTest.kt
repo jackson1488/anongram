@@ -404,4 +404,72 @@ class MultiDeviceSyncExtensionsTest {
             MediaUploadTracker.completeMessageUploads(msgId)
         }
     }
+
+    @Test
+    fun mediaUploadTracker_transitionAndWaitingForNetworkKeepItemVisibleAndPauseService() {
+        val msgId = "msg_wait_net_${System.nanoTime()}"
+        val origUri = "content://media/external/video/200"
+        val encUri = "file:///cache/compressed_200.mp4"
+        try {
+            MediaUploadTracker.markMessageUploadingInitial(
+                messageId = msgId,
+                attachment = MessageAttachment.Photo(
+                    label = "",
+                    colorSeed = 1,
+                    isVideo = true,
+                    uri = origUri,
+                    isHd = true
+                ),
+                defaultTotalBytes = 250_000_000L,
+                phase = UploadPhase.COMPRESSING
+            )
+            assertTrue(MediaUploadTracker.hasActiveTasks())
+
+            MediaUploadTracker.transitionItemUri(
+                messageId = msgId,
+                fromUri = origUri,
+                toUri = encUri,
+                totalBytes = 180_000_000L,
+                phase = UploadPhase.ENCRYPTING
+            )
+            assertTrue(MediaUploadTracker.hasActiveTasks())
+            assertEquals(UploadPhase.ENCRYPTING, MediaUploadTracker.summaryFlow.value.primaryPhase)
+
+            MediaUploadTracker.updateUploadProgress(msgId, encUri, 0.5f, 90_000_000L, 180_000_000L)
+            MediaUploadTracker.markMessageWaitingForNetwork(msgId)
+            assertFalse("Waiting-only tasks should pause foreground service", MediaUploadTracker.hasActiveTasks())
+            assertFalse(MediaUploadTracker.isMessageCancelled(msgId))
+        } finally {
+            MediaUploadTracker.completeMessageUploads(msgId)
+        }
+    }
+
+    @Test
+    fun pendingMediaUploadStore_roundTripsStagedUploadRecords() {
+        val sample = listOf(
+            PendingMediaUploadStore.StagedUploadRecord(
+                fileId = "file_big_video_1",
+                messageId = "out_991",
+                stagePath = "/data/user/0/com.anongram.app/files/media_enc/_upload_stage/file_big_video_1.agst",
+                mediaKeyB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                plainTotalLen = 240_000_000L,
+                sealedLen = 240_120_000L,
+                uploadId = "up_sess_77",
+                uploadToken = "tok_secret_77",
+                uploadedBytes = 128_000_000L,
+                expectedAcks = 2,
+                categoryFolder = "video",
+                mimeType = "video/mp4",
+                durationMs = 45_000L,
+                thumbB64 = "/9j/4AAQ"
+            )
+        )
+        val encoded = PendingMediaUploadStore.encodeJson(sample)
+        val decoded = PendingMediaUploadStore.parseJson(encoded)
+        assertEquals(1, decoded.size)
+        assertEquals("file_big_video_1", decoded[0].fileId)
+        assertEquals("up_sess_77", decoded[0].uploadId)
+        assertEquals(128_000_000L, decoded[0].uploadedBytes)
+        assertEquals(240_120_000L, decoded[0].sealedLen)
+    }
 }

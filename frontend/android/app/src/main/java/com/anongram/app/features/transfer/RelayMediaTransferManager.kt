@@ -330,8 +330,11 @@ object RelayMediaTransferManager {
     }
 
     /**
-     * Потоково шифрует файл из `MediaVaultManager` в `AGST`-файл на диске (чанками по 256 КБ)
-     * и загружает на ретранслятор, не держа весь медиафайл в RAM.
+     * Потоково шифрует файл из `MediaVaultManager` в персистентный `AGST`-файл на диске (чанками по 256 КБ)
+     * и выгружает на ретранслятор:
+     * - для файлов `> 4 МБ` использует возобновляемую чанковую выгрузку (`4 МБ` на запрос), поэтому обрыв
+     *   связи на 80% не сбрасывает загрузку в `0`;
+     * - при отсутствии сети сохраняет уже зашифрованный стейдж и прогресс в [PendingMediaUploadStore] для авто-доотправки.
      */
     suspend fun uploadEncryptedVaultBlob(
         context: Context,
@@ -346,63 +349,114 @@ object RelayMediaTransferManager {
         expectedAcks: Int,
         thumbB64: String = "",
         cancelTag: String? = null,
+        onEncryptProgress: ((doneBytes: Long, totalBytes: Long) -> Unit)? = null,
         onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)? = null
     ): EphemeralMediaDescriptor? {
         if (plainTotalLen <= 0L || ed25519Seed.size != 32) return null
         if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
             throw kotlinx.coroutines.CancellationException("upload_cancelled")
         }
-        val keyBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
-        val tmpEnc = File.createTempFile("ag_up_", ".enc", context.cacheDir)
-        return try {
-            val sealedLen = MediaVaultManager.openDecryptedStream(fileId)?.use { input ->
-                ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
-                    source = input,
-                    plainTotalLen = plainTotalLen,
-                    destFile = tmpEnc,
-                    key32 = keyBytes
-                )
-            } ?: run {
-                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: openDecryptedStream null for fileId=$fileId")
-                return null
-            }
-
-            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
-                throw kotlinx.coroutines.CancellationException("upload_cancelled")
-            }
-
-            val challengeRes = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload")
-            val nonce = challengeRes.getOrNull() ?: run {
-                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: fetchChallenge failed fileId=$fileId err=${challengeRes.exceptionOrNull()?.message}")
-                return null
-            }
-            val acks = expectedAcks.coerceIn(1, 32)
-            val authMsg = KeyGenerator.buildAuthSigningMessage(
-                action = "media_upload",
-                publicId = publicId,
-                nonce = nonce,
-                extra = "${sealedLen}:$acks"
-            )
-            val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(ed25519Seed, authMsg))
-            val uploadRes = AuthRemoteApi.uploadEncryptedMediaFile(
-                context = context,
-                publicId = publicId,
-                deviceIdHex = deviceIdHex,
-                nonce = nonce,
-                signatureHex = sigHex,
-                expectedAcks = acks,
-                cipherFile = tmpEnc,
-                cancelTag = cancelTag,
-                onProgress = onProgress
-            )
-            val blobId = uploadRes.getOrNull() ?: run {
-                if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
-                    throw kotlinx.coroutines.CancellationException("upload_cancelled")
+        val stageFile = PendingMediaUploadStore.stageFileFor(context, fileId)
+        val existing = PendingMediaUploadStore.get(context, fileId)
+        val keyBytes: ByteArray
+        val sealedLen: Long
+        if (existing != null &&
+            existing.sealedLen > 0L &&
+            File(existing.stagePath).let { it.exists() && it.length() == existing.sealedLen } &&
+            existing.mediaKeyB64.isNotBlank()
+        ) {
+            keyBytes = Base64.decode(existing.mediaKeyB64, Base64.NO_WRAP)
+            sealedLen = existing.sealedLen
+            onEncryptProgress?.invoke(plainTotalLen, plainTotalLen)
+        } else {
+            keyBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
+            sealedLen = try {
+                MediaVaultManager.openDecryptedStream(fileId)?.use { input ->
+                    ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
+                        source = input,
+                        plainTotalLen = plainTotalLen,
+                        destFile = stageFile,
+                        key32 = keyBytes,
+                        onProgress = onEncryptProgress
+                    )
+                } ?: run {
+                    android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: openDecryptedStream null for fileId=$fileId")
+                    return null
                 }
-                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: HTTP upload failed fileId=$fileId err=${uploadRes.exceptionOrNull()?.message}")
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { if (stageFile.exists()) stageFile.delete() }
+                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob encrypt failed fileId=$fileId", t)
                 return null
             }
+            PendingMediaUploadStore.upsert(
+                context,
+                PendingMediaUploadStore.StagedUploadRecord(
+                    fileId = fileId,
+                    messageId = cancelTag.orEmpty(),
+                    stagePath = stageFile.absolutePath,
+                    mediaKeyB64 = Base64.encodeToString(keyBytes, Base64.NO_WRAP),
+                    plainTotalLen = plainTotalLen,
+                    sealedLen = sealedLen,
+                    expectedAcks = expectedAcks,
+                    categoryFolder = categoryFolder,
+                    mimeType = mimeType,
+                    durationMs = durationMs,
+                    thumbB64 = thumbB64
+                )
+            )
+        }
 
+        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+            PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
+            throw kotlinx.coroutines.CancellationException("upload_cancelled")
+        }
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return null
+        }
+
+        return try {
+            val activeStage = PendingMediaUploadStore.get(context, fileId)?.stagePath?.let { File(it) } ?: stageFile
+            val acks = expectedAcks.coerceIn(1, 32)
+            val blobId = if (sealedLen <= RESUMABLE_THRESHOLD_BYTES) {
+                val challengeRes = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload")
+                val nonce = challengeRes.getOrNull() ?: return null
+                val authMsg = KeyGenerator.buildAuthSigningMessage(
+                    action = "media_upload",
+                    publicId = publicId,
+                    nonce = nonce,
+                    extra = "${sealedLen}:$acks"
+                )
+                val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(ed25519Seed, authMsg))
+                AuthRemoteApi.uploadEncryptedMediaFile(
+                    context = context,
+                    publicId = publicId,
+                    deviceIdHex = deviceIdHex,
+                    nonce = nonce,
+                    signatureHex = sigHex,
+                    expectedAcks = acks,
+                    cipherFile = activeStage,
+                    cancelTag = cancelTag,
+                    onProgress = onProgress
+                ).getOrNull() ?: return null
+            } else {
+                uploadResumableChunks(
+                    context = context,
+                    publicId = publicId,
+                    deviceIdHex = deviceIdHex,
+                    ed25519Seed = ed25519Seed,
+                    fileId = fileId,
+                    stageFile = activeStage,
+                    sealedLen = sealedLen,
+                    expectedAcks = acks,
+                    cancelTag = cancelTag,
+                    onProgress = onProgress
+                ) ?: return null
+            }
+
+            PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
             val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == categoryFolder }
                 ?: MediaVaultCategory.FILES
             NetworkTrafficTracker.recordSent(context, TrafficCategory.fromVaultCategory(cat), sealedLen)
@@ -418,13 +472,125 @@ object RelayMediaTransferManager {
                 thumbB64 = thumbB64
             )
         } catch (ce: kotlinx.coroutines.CancellationException) {
+            PendingMediaUploadStore.removeAndDeleteStage(context, fileId)
             throw ce
         } catch (t: Throwable) {
             android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob exception fileId=$fileId", t)
             null
-        } finally {
-            runCatching { tmpEnc.delete() }
         }
+    }
+
+    private const val RESUMABLE_THRESHOLD_BYTES = 4L * 1024L * 1024L
+    private const val DEFAULT_UPLOAD_CHUNK_BYTES = 4L * 1024L * 1024L
+
+    private suspend fun uploadResumableChunks(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        ed25519Seed: ByteArray,
+        fileId: String,
+        stageFile: File,
+        sealedLen: Long,
+        expectedAcks: Int,
+        cancelTag: String?,
+        onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)?
+    ): String? {
+        var record = PendingMediaUploadStore.get(context, fileId)
+        var uploadId = record?.uploadId.orEmpty()
+        var uploadToken = record?.uploadToken.orEmpty()
+        var offset = 0L
+        var chunkSize = DEFAULT_UPLOAD_CHUNK_BYTES
+
+        if (uploadId.isNotBlank() && uploadToken.isNotBlank()) {
+            val stRes = AuthRemoteApi.getResumableMediaUploadStatus(context, uploadId, uploadToken)
+            val serverOffset = stRes.getOrNull()
+            if (serverOffset != null) {
+                offset = serverOffset.coerceIn(0L, sealedLen)
+            } else {
+                val err = stRes.exceptionOrNull()
+                if (AuthRemoteApi.isNetworkFailure(err)) {
+                    return null
+                }
+                uploadId = ""
+                uploadToken = ""
+            }
+        }
+
+        if (uploadId.isBlank() || uploadToken.isBlank()) {
+            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload_init").getOrNull()
+                ?: return null
+            val authMsg = KeyGenerator.buildAuthSigningMessage(
+                action = "media_upload_init",
+                publicId = publicId,
+                nonce = nonce,
+                extra = "${sealedLen}:$expectedAcks"
+            )
+            val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(ed25519Seed, authMsg))
+            val init = AuthRemoteApi.initResumableMediaUpload(
+                context = context,
+                publicId = publicId,
+                deviceIdHex = deviceIdHex,
+                nonce = nonce,
+                signatureHex = sigHex,
+                totalSize = sealedLen,
+                expectedAcks = expectedAcks
+            ).getOrNull() ?: return null
+            uploadId = init.uploadId
+            uploadToken = init.uploadToken
+            chunkSize = init.chunkSize.toLong().coerceAtLeast(512L * 1024L)
+            offset = init.uploadedBytes.coerceIn(0L, sealedLen)
+            PendingMediaUploadStore.updateSessionProgress(context, fileId, uploadId, uploadToken, offset)
+        }
+
+        onProgress?.invoke(offset, sealedLen)
+
+        while (offset < sealedLen) {
+            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                throw kotlinx.coroutines.CancellationException("upload_cancelled")
+            }
+            val nextLen = minOf(chunkSize, sealedLen - offset)
+            var chunkDone = false
+            for (chunkAttempt in 1..3) {
+                if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                    throw kotlinx.coroutines.CancellationException("upload_cancelled")
+                }
+                val chunkRes = AuthRemoteApi.uploadResumableMediaChunk(
+                    context = context,
+                    uploadId = uploadId,
+                    uploadToken = uploadToken,
+                    offset = offset,
+                    chunkLen = nextLen,
+                    cipherFile = stageFile,
+                    cancelTag = cancelTag
+                ) { sentInChunk ->
+                    onProgress?.invoke((offset + sentInChunk).coerceAtMost(sealedLen), sealedLen)
+                }
+                val outcome = chunkRes.getOrNull()
+                if (outcome != null) {
+                    offset = outcome.uploadedBytes.coerceIn(0L, sealedLen)
+                    PendingMediaUploadStore.updateSessionProgress(context, fileId, uploadId, uploadToken, offset)
+                    onProgress?.invoke(offset, sealedLen)
+                    chunkDone = true
+                    break
+                }
+                val err = chunkRes.exceptionOrNull()
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                if (err is com.anongram.app.features.auth.data.remote.HttpApiException &&
+                    (err.statusCode == 404 || err.statusCode == 410)
+                ) {
+                    PendingMediaUploadStore.updateSessionProgress(context, fileId, "", "", 0L)
+                    return null
+                }
+                if (chunkAttempt < 3 && com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+                    kotlinx.coroutines.delay(500L * chunkAttempt)
+                } else {
+                    break
+                }
+            }
+            if (!chunkDone) return null
+        }
+
+        return AuthRemoteApi.finishResumableMediaUpload(context, uploadId, uploadToken).getOrNull()
     }
 
     suspend fun uploadEncryptedBlob(

@@ -154,7 +154,7 @@ internal object BackgroundMediaSendManager {
             chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, initialAttachment)
             repository.addMessage(sessionId, message, deferPersist = true)
 
-            val results = chunk.map { media ->
+            val resultsWithOrig = chunk.map { media ->
                 val origUriStr = media.uri.toString()
                 val totalBytes = MediaCompressor.queryMediaSizeBytes(appCtx, media.uri)
                 val job = async {
@@ -178,19 +178,35 @@ internal object BackgroundMediaSendManager {
                                 )
                             }
                         )
-                        MediaUploadTracker.complete(messageId, origUriStr)
                         val outUriStr = outUri.toString()
+                        val outBytes = MediaCompressor.queryMediaSizeBytes(appCtx, outUri)
+                            .takeIf { it > 0L } ?: totalBytes
+                        MediaUploadTracker.update(
+                            messageId = messageId,
+                            uri = origUriStr,
+                            progress = 0f,
+                            processedBytes = 0L,
+                            totalBytes = outBytes,
+                            phase = UploadPhase.ENCRYPTING
+                        )
                         com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.alias(origUriStr, outUriStr)
                         com.anongram.app.features.chats.attach.tabs.gallery.mediaSizeCache.get(origUriStr)?.let { (w, h) ->
                             com.anongram.app.features.chats.attach.tabs.gallery.putMediaDimensions(outUriStr, w, h)
                         }
-                        media.copy(uri = outUri)
+                        origUriStr to media.copy(uri = outUri)
                     } catch (_: CancellationException) {
                         MediaUploadTracker.complete(messageId, origUriStr)
                         null
                     } catch (_: Throwable) {
-                        MediaUploadTracker.complete(messageId, origUriStr)
-                        media
+                        MediaUploadTracker.update(
+                            messageId = messageId,
+                            uri = origUriStr,
+                            progress = 0f,
+                            processedBytes = 0L,
+                            totalBytes = totalBytes,
+                            phase = UploadPhase.ENCRYPTING
+                        )
+                        origUriStr to media
                     }
                 }
                 MediaUploadTracker.register(
@@ -207,10 +223,11 @@ internal object BackgroundMediaSendManager {
                 job
             }.awaitAll().filterNotNull()
 
-            if (results.isEmpty() || MediaUploadTracker.isMessageCancelled(messageId)) {
+            if (resultsWithOrig.isEmpty() || MediaUploadTracker.isMessageCancelled(messageId)) {
                 cancelAndRemoveMessage(appCtx, sessionId, messageId, repository)
                 return@launch
             }
+            val results = resultsWithOrig.map { it.second }
 
             val finalAttachment: MessageAttachment = if (results.size == 1) {
                 val m = results[0]
@@ -240,8 +257,14 @@ internal object BackgroundMediaSendManager {
 
             val current = repository.loadMessages(sessionId).firstOrNull { it.id == messageId } ?: message
             val updated = current.copy(attachment = finalAttachment)
-            val compressedBytes = results.sumOf { MediaCompressor.queryMediaSizeBytes(appCtx, it.uri) }
-            MediaUploadTracker.markMessageUploadingInitial(messageId, finalAttachment, defaultTotalBytes = compressedBytes)
+            val perItemSizes = results.map { MediaCompressor.queryMediaSizeBytes(appCtx, it.uri) }
+            MediaUploadTracker.transitionAttachmentUris(
+                messageId = messageId,
+                fromUris = resultsWithOrig.map { it.first },
+                toUris = results.map { it.uri.toString() },
+                totalBytesList = perItemSizes,
+                phase = UploadPhase.ENCRYPTING
+            )
             chatsRepository.updateLastMessage(sessionId, updated.text, updated.epochMs, finalAttachment)
             repository.updateMessage(sessionId, updated)
         }
@@ -270,7 +293,12 @@ internal object BackgroundMediaSendManager {
             MediaUploadTracker.registerMessageCancelHandler(msg.id) {
                 sendScope.launch { cancelAndRemoveMessage(appCtx, sessionId, msg.id, repository) }
             }
-            MediaUploadTracker.markMessageUploadingInitial(msg.id, att, defaultTotalBytes = totalBytes)
+            MediaUploadTracker.markMessageUploadingInitial(
+                messageId = msg.id,
+                attachment = att,
+                defaultTotalBytes = totalBytes,
+                phase = UploadPhase.ENCRYPTING
+            )
             chatsRepository.saveDraft(sessionId, "")
             com.anongram.app.features.drafts.ChatDraftsRepository.instance.clearDraft(sessionId)
             chatsRepository.updateLastMessage(sessionId, caption, msg.epochMs, att)
@@ -382,6 +410,7 @@ internal object BackgroundMediaSendManager {
         repository: ChatMessagesRepository
     ) {
         MediaUploadTracker.completeMessageUploads(messageId)
+        com.anongram.app.features.transfer.PendingMediaUploadStore.removeByMessageIdAndCleanup(appCtx, messageId)
         val pid = runCatching { KeystoreVault(appCtx).loadIdentity()?.publicId }.getOrNull()
         val scope = pid?.let { AnonGramEncryptedDb.normalizeScope(it) } ?: AnonGramEncryptedDb.activeAccountScope
         runCatching {

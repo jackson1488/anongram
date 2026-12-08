@@ -91,7 +91,9 @@ object MediaVaultManager {
         source: InputStream,
         mimeType: String = "application/octet-stream",
         durationMs: Long = 0L,
-        fileId: String = UUID.randomUUID().toString()
+        fileId: String = UUID.randomUUID().toString(),
+        knownTotalBytes: Long = 0L,
+        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
     ): IndexedMediaEntry? {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
         val outFile = File(targetDir(context, category, chatId), "$fileId.enc")
@@ -100,10 +102,12 @@ object MediaVaultManager {
         val ivSpec = IvParameterSpec(keyNonce, KEY_BYTES, IV_BYTES)
 
         var totalBytes = 0L
+        var lastReported = -1L
         return runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.ENCRYPT_MODE, keySpec, ivSpec)
             }
+            if (knownTotalBytes > 0L) onProgress?.invoke(0L, knownTotalBytes)
             CipherOutputStream(FileOutputStream(outFile), cipher).use { cos ->
                 val buf = ByteArray(BUFFER_SIZE)
                 while (true) {
@@ -111,8 +115,13 @@ object MediaVaultManager {
                     if (read <= 0) break
                     cos.write(buf, 0, read)
                     totalBytes += read
+                    if (knownTotalBytes > 0L && (totalBytes - lastReported >= 512L * 1024L || totalBytes >= knownTotalBytes)) {
+                        lastReported = totalBytes
+                        onProgress?.invoke(totalBytes, knownTotalBytes)
+                    }
                 }
             }
+            if (totalBytes > 0L) onProgress?.invoke(totalBytes, knownTotalBytes.coerceAtLeast(totalBytes))
 
             val now = System.currentTimeMillis()
             val cv = ContentValues().apply {
@@ -458,7 +467,8 @@ object MediaVaultManager {
         chatId: String,
         category: MediaVaultCategory,
         uriString: String?,
-        durationMs: Long = 0L
+        durationMs: Long = 0L,
+        onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
     ): String? {
         if (uriString.isNullOrBlank()) return uriString
         if (uriString.startsWith(VAULT_URI_PREFIX) || uriString.startsWith("android.resource://")) {
@@ -537,7 +547,9 @@ object MediaVaultManager {
                 category = category,
                 source = s,
                 mimeType = mime,
-                durationMs = durationMs
+                durationMs = durationMs,
+                knownTotalBytes = knownSourceSize.coerceAtLeast(0L),
+                onProgress = onProgress
             )
         }
         if (entry != null) {
@@ -549,13 +561,22 @@ object MediaVaultManager {
         return uriString
     }
 
-    fun encryptAttachment(context: Context, chatId: String, att: MessageAttachment?): MessageAttachment? {
+    fun encryptAttachment(
+        context: Context,
+        chatId: String,
+        att: MessageAttachment?,
+        onProgress: ((itemUri: String, writtenBytes: Long, totalBytes: Long) -> Unit)? = null
+    ): MessageAttachment? {
         if (att == null) return null
+        fun enc(cat: MediaVaultCategory, uri: String?): String? =
+            encryptFromUri(context, chatId, cat, uri) { w, t ->
+                if (!uri.isNullOrBlank()) onProgress?.invoke(uri, w, t)
+            }
         return when (att) {
             is MessageAttachment.Photo -> {
                 val cat = if (att.isVideo) MediaVaultCategory.VIDEO else MediaVaultCategory.PHOTO
                 att.copy(
-                    uri = encryptFromUri(context, chatId, cat, att.uri),
+                    uri = enc(cat, att.uri),
                     coverUri = encryptFromUri(context, chatId, MediaVaultCategory.PHOTO, att.coverUri)
                 )
             }
@@ -563,28 +584,28 @@ object MediaVaultManager {
                 items = att.items.map { item ->
                     val cat = if (item.isVideo) MediaVaultCategory.VIDEO else MediaVaultCategory.PHOTO
                     item.copy(
-                        uri = encryptFromUri(context, chatId, cat, item.uri) ?: item.uri,
+                        uri = enc(cat, item.uri) ?: item.uri,
                         coverUri = encryptFromUri(context, chatId, MediaVaultCategory.PHOTO, item.coverUri)
                     )
                 }
             )
             is MessageAttachment.File -> att.copy(
-                uri = encryptFromUri(context, chatId, MediaVaultCategory.FILES, att.uri)
+                uri = enc(MediaVaultCategory.FILES, att.uri)
             )
             is MessageAttachment.FileGroup -> att.copy(
-                items = att.items.map { it.copy(uri = encryptFromUri(context, chatId, MediaVaultCategory.FILES, it.uri)) }
+                items = att.items.map { it.copy(uri = enc(MediaVaultCategory.FILES, it.uri)) }
             )
             is MessageAttachment.Music -> att.copy(
-                uri = encryptFromUri(context, chatId, MediaVaultCategory.MUSIC, att.uri)
+                uri = enc(MediaVaultCategory.MUSIC, att.uri)
             )
             is MessageAttachment.MusicGroup -> att.copy(
-                items = att.items.map { it.copy(uri = encryptFromUri(context, chatId, MediaVaultCategory.MUSIC, it.uri)) }
+                items = att.items.map { it.copy(uri = enc(MediaVaultCategory.MUSIC, it.uri)) }
             )
             is MessageAttachment.Voice -> att.copy(
-                uri = encryptFromUri(context, chatId, MediaVaultCategory.VOICE, att.uri)
+                uri = enc(MediaVaultCategory.VOICE, att.uri)
             )
             is MessageAttachment.VideoCircle -> att.copy(
-                uri = encryptFromUri(context, chatId, MediaVaultCategory.VIDEO_NOTES, att.uri)
+                uri = enc(MediaVaultCategory.VIDEO_NOTES, att.uri)
             )
             else -> att
         }

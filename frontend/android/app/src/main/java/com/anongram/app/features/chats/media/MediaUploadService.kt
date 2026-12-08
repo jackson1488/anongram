@@ -39,11 +39,12 @@ class MediaUploadService : Service() {
     private var observerJob: Job? = null
     private var lastNotifyAtMs = 0L
     private var lastNotifiedPct = -1
-    private var lastNotifiedPhase = false
+    private var lastNotifiedPhase: UploadPhase? = null
     private var lastNotifiedIndet = true
 
     override fun onCreate() {
         super.onCreate()
+        serviceRunning = true
         createChannel()
         val snap = MediaUploadTracker.summaryFlow.value
         val notif = buildNotification(snap)
@@ -88,11 +89,11 @@ class MediaUploadService : Service() {
                 }
                 val now = System.currentTimeMillis()
                 val pctChanged = kotlin.math.abs(snap.progressPercent - lastNotifiedPct) >= 1
-                val phaseChanged = snap.isUploadingPhase != lastNotifiedPhase || snap.indeterminate != lastNotifiedIndet
+                val phaseChanged = snap.primaryPhase != lastNotifiedPhase || snap.indeterminate != lastNotifiedIndet
                 if (now - lastNotifyAtMs >= 260L || pctChanged || phaseChanged || snap.progressPercent >= 100) {
                     lastNotifyAtMs = now
                     lastNotifiedPct = snap.progressPercent
-                    lastNotifiedPhase = snap.isUploadingPhase
+                    lastNotifiedPhase = snap.primaryPhase
                     lastNotifiedIndet = snap.indeterminate
                     val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     nm?.notify(NOTIFICATION_ID, buildNotification(snap))
@@ -102,6 +103,7 @@ class MediaUploadService : Service() {
     }
 
     private fun stopSelfCleanly() {
+        serviceRunning = false
         observerJob?.cancel()
         observerJob = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -116,6 +118,7 @@ class MediaUploadService : Service() {
     }
 
     override fun onDestroy() {
+        serviceRunning = false
         observerJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
@@ -148,7 +151,12 @@ class MediaUploadService : Service() {
         } else {
             s.mediaUploadTitle
         }
-        val baseStatus = if (snap.isUploadingPhase) s.mediaUploadUploading else s.mediaUploadCompressing
+        val baseStatus = when (snap.primaryPhase) {
+            UploadPhase.COMPRESSING -> s.mediaUploadCompressing
+            UploadPhase.ENCRYPTING -> s.mediaUploadEncrypting
+            UploadPhase.UPLOADING -> s.mediaUploadUploading
+            UploadPhase.WAITING_NETWORK -> s.mediaUploadWaitingNetwork
+        }
         val body = when {
             snap.totalBytes > 0L -> {
                 val doneStr = StorageUsageManager.formatSize(snap.processedBytes, isRu)
@@ -197,10 +205,13 @@ class MediaUploadService : Service() {
         @Volatile
         private var lastServiceStartMs = 0L
 
+        @Volatile
+        private var serviceRunning = false
+
         fun startOrSync(context: Context) {
             if (!MediaUploadTracker.hasActiveTasks()) return
             val now = System.currentTimeMillis()
-            if (now - lastServiceStartMs < 750L) return
+            if (serviceRunning && now - lastServiceStartMs < 750L) return
             lastServiceStartMs = now
             val appCtx = context.applicationContext
             runCatching {

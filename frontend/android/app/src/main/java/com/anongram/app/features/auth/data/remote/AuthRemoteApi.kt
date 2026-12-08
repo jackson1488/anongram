@@ -29,6 +29,19 @@ data class AccountLookupResult(
     val handle: String? = null
 )
 
+data class ResumableMediaUploadInit(
+    val uploadId: String,
+    val uploadToken: String,
+    val chunkSize: Int,
+    val uploadedBytes: Long,
+    val totalSize: Long
+)
+
+data class ResumableMediaChunkOutcome(
+    val uploadedBytes: Long,
+    val conflictOffset: Boolean = false
+)
+
 /**
  * Клиент REST API авторизации, регистрации, поиска, QR device-link и управления устройствами.
  * Все пути, параметры и JSON-поля строго синхронизированы с `backend-rust`.
@@ -1022,6 +1035,178 @@ object AuthRemoteApi {
                 }
             } finally {
                 com.anongram.app.features.chats.media.MediaUploadTracker.detachHttpConnection(cancelTag, conn)
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun initResumableMediaUpload(
+        context: Context,
+        publicId: String,
+        deviceIdHex: String,
+        nonce: String,
+        signatureHex: String,
+        totalSize: Long,
+        expectedAcks: Int
+    ): Result<ResumableMediaUploadInit> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/upload/init").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-AnonGram-PublicId", publicId)
+                setRequestProperty("X-AnonGram-DeviceId", deviceIdHex)
+                setRequestProperty("X-AnonGram-Nonce", nonce)
+                setRequestProperty("X-AnonGram-Signature", signatureHex)
+                setRequestProperty("X-AnonGram-Total-Size", totalSize.toString())
+                setRequestProperty("X-AnonGram-Expected-Acks", expectedAcks.coerceIn(1, 32).toString())
+                setFixedLengthStreamingMode(0)
+            }
+            try {
+                conn.outputStream.use {}
+                val code = conn.responseCode
+                val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+                if (code !in 200..299) {
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                val j = JSONObject(raw)
+                ResumableMediaUploadInit(
+                    uploadId = j.getString("uploadId"),
+                    uploadToken = j.getString("uploadToken"),
+                    chunkSize = j.optInt("chunkSize", 4 * 1024 * 1024).coerceAtLeast(256 * 1024),
+                    uploadedBytes = j.optLong("uploadedBytes", 0L),
+                    totalSize = j.optLong("totalSize", totalSize)
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun getResumableMediaUploadStatus(
+        context: Context,
+        uploadId: String,
+        uploadToken: String
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        getJson(
+            context = context,
+            path = "/api/v1/media/upload/${urlEncode(uploadId)}/status",
+            extraHeaders = mapOf("X-AnonGram-Upload-Token" to uploadToken)
+        ).map { it.optLong("uploadedBytes", 0L) }
+    }
+
+    suspend fun uploadResumableMediaChunk(
+        context: Context,
+        uploadId: String,
+        uploadToken: String,
+        offset: Long,
+        chunkLen: Long,
+        cipherFile: java.io.File,
+        cancelTag: String? = null,
+        onChunkProgress: ((sentInChunk: Long) -> Unit)? = null
+    ): Result<ResumableMediaChunkOutcome> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
+        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+            return@withContext Result.failure(kotlinx.coroutines.CancellationException("upload_cancelled"))
+        }
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/upload/${urlEncode(uploadId)}/chunk").openConnection() as HttpURLConnection).apply {
+                requestMethod = "PUT"
+                connectTimeout = 20_000
+                readTimeout = 120_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-AnonGram-Upload-Token", uploadToken)
+                setRequestProperty("X-AnonGram-Offset", offset.toString())
+            }
+            com.anongram.app.features.chats.media.MediaUploadTracker.attachHttpConnection(cancelTag, conn)
+            try {
+                conn.setFixedLengthStreamingMode(chunkLen)
+                conn.outputStream.use { os ->
+                    java.io.RandomAccessFile(cipherFile, "r").use { raf ->
+                        raf.seek(offset)
+                        val buf = ByteArray(64 * 1024)
+                        var remaining = chunkLen
+                        var sent = 0L
+                        while (remaining > 0L) {
+                            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(cancelTag)) {
+                                throw kotlinx.coroutines.CancellationException("upload_cancelled")
+                            }
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val n = raf.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            os.write(buf, 0, n)
+                            sent += n
+                            remaining -= n
+                            onChunkProgress?.invoke(sent)
+                        }
+                    }
+                    os.flush()
+                }
+                val code = conn.responseCode
+                val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+                if (code == 409) {
+                    val j = runCatching { JSONObject(raw) }.getOrNull()
+                    return@runCatching ResumableMediaChunkOutcome(
+                        uploadedBytes = j?.optLong("uploadedBytes", 0L) ?: 0L,
+                        conflictOffset = true
+                    )
+                }
+                if (code !in 200..299) {
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                val j = JSONObject(raw)
+                ResumableMediaChunkOutcome(
+                    uploadedBytes = j.optLong("uploadedBytes", offset + chunkLen),
+                    conflictOffset = false
+                )
+            } finally {
+                com.anongram.app.features.chats.media.MediaUploadTracker.detachHttpConnection(cancelTag, conn)
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun finishResumableMediaUpload(
+        context: Context,
+        uploadId: String,
+        uploadToken: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
+            return@withContext Result.failure(IOException("dev_simulated_offline"))
+        }
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/media/upload/${urlEncode(uploadId)}/finish").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = 60_000
+                doOutput = true
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("X-AnonGram-Upload-Token", uploadToken)
+                setFixedLengthStreamingMode(0)
+            }
+            try {
+                conn.outputStream.use {}
+                val code = conn.responseCode
+                val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
+                if (code !in 200..299) {
+                    throw HttpApiException(code, parseErrorMessage(raw, code))
+                }
+                JSONObject(raw).optString("blobId", "").ifBlank {
+                    throw IllegalStateException("missing_blob_id")
+                }
+            } finally {
                 conn.disconnect()
             }
         }

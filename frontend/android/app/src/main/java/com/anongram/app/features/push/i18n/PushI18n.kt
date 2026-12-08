@@ -75,7 +75,9 @@ interface PushStrings {
     val mediaUploadChannelName: String
     val mediaUploadTitle: String
     val mediaUploadCompressing: String
+    val mediaUploadEncrypting: String
     val mediaUploadUploading: String
+    val mediaUploadWaitingNetwork: String
     val mediaUploadCancelAction: String
 }
 
@@ -153,8 +155,10 @@ object PushStringsRu : PushStrings {
 
     override val mediaUploadChannelName = "Фоновая отправка медиа"
     override val mediaUploadTitle = "Отправка медиа"
-    override val mediaUploadCompressing = "Сжатие и шифрование…"
+    override val mediaUploadCompressing = "Сжатие видео/фото…"
+    override val mediaUploadEncrypting = "Шифрование…"
     override val mediaUploadUploading = "Отправка в чат…"
+    override val mediaUploadWaitingNetwork = "Ожидание сети…"
     override val mediaUploadCancelAction = "Отменить"
 }
 
@@ -232,8 +236,10 @@ object PushStringsEn : PushStrings {
 
     override val mediaUploadChannelName = "Background media uploads"
     override val mediaUploadTitle = "Sending media"
-    override val mediaUploadCompressing = "Compressing & encrypting…"
+    override val mediaUploadCompressing = "Compressing media…"
+    override val mediaUploadEncrypting = "Encrypting…"
     override val mediaUploadUploading = "Uploading to chat…"
+    override val mediaUploadWaitingNetwork = "Waiting for network…"
     override val mediaUploadCancelAction = "Cancel"
 }
 

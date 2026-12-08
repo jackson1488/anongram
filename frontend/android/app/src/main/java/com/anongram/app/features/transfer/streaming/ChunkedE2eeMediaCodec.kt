@@ -109,7 +109,8 @@ object ChunkedE2eeMediaCodec {
         plainTotalLen: Long,
         destFile: File,
         key32: ByteArray,
-        chunkSize: Int = DEFAULT_CHUNK_SIZE
+        chunkSize: Int = DEFAULT_CHUNK_SIZE,
+        onProgress: ((plainDone: Long, plainTotal: Long) -> Unit)? = null
     ): Long {
         val keySpec = SecretKeySpec(key32, "AES")
         val header = ByteBuffer.allocate(HEADER_BYTES)
@@ -121,8 +122,11 @@ object ChunkedE2eeMediaCodec {
         val buf = ByteArray(chunkSize)
         val aadBuf = ByteBuffer.allocate(4)
         var totalWritten = 0L
+        var totalPlainDone = 0L
+        var lastReportedPlain = -1L
         var chunkIdx = 0
 
+        onProgress?.invoke(0L, plainTotalLen)
         BufferedOutputStream(FileOutputStream(destFile), 64 * 1024).use { bos ->
             bos.write(header)
             totalWritten += header.size
@@ -146,10 +150,16 @@ object ChunkedE2eeMediaCodec {
                 bos.write(iv)
                 bos.write(ct)
                 totalWritten += iv.size + ct.size
+                totalPlainDone += filled
                 chunkIdx++
+                if (totalPlainDone - lastReportedPlain >= 512L * 1024L || totalPlainDone >= plainTotalLen) {
+                    lastReportedPlain = totalPlainDone
+                    onProgress?.invoke(totalPlainDone, plainTotalLen)
+                }
             }
             bos.flush()
         }
+        onProgress?.invoke(plainTotalLen, plainTotalLen)
         return totalWritten
     }
 

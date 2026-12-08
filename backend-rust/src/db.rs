@@ -156,6 +156,19 @@ impl Db {
             );
             CREATE INDEX IF NOT EXISTS idx_media_blobs_expires ON media_blobs(expires_at);
 
+            CREATE TABLE IF NOT EXISTS media_upload_sessions (
+                upload_id TEXT PRIMARY KEY,
+                uploader_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                token_hash TEXT NOT NULL,
+                total_size INTEGER NOT NULL,
+                expected_acks INTEGER NOT NULL DEFAULT 1,
+                part_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_media_upload_sessions_expires ON media_upload_sessions(expires_at);
+
             CREATE TABLE IF NOT EXISTS peer_acl (
                 owner_id TEXT NOT NULL,
                 target_id TEXT NOT NULL,
@@ -336,6 +349,23 @@ impl Db {
             }
             let _ = conn.execute(
                 "DELETE FROM media_blobs WHERE expires_at < ?1 OR remaining_acks <= 0",
+                params![now],
+            );
+
+            let mut up_stmt = conn.prepare(
+                "SELECT part_path FROM media_upload_sessions WHERE expires_at < ?1",
+            )?;
+            let expired_parts: Vec<String> = up_stmt
+                .query_map(params![now], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(up_stmt);
+            for up in expired_parts {
+                if !up.is_empty() {
+                    paths.push(up);
+                }
+            }
+            let _ = conn.execute(
+                "DELETE FROM media_upload_sessions WHERE expires_at < ?1",
                 params![now],
             );
 

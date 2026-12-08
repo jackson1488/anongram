@@ -10,7 +10,7 @@ use axum::{
     http::{header, HeaderName, HeaderValue, Method},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -154,10 +154,26 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/devices/activate-offline-cert",
             post(device_link::activate_offline_cert),
         )
-        // Ephemeral E2EE media relay (up to 512 MB encrypted chunked streams)
+        // Ephemeral E2EE media relay (single-shot up to 1 GiB + resumable 4 MB chunks)
         .route(
             "/api/v1/media/upload",
-            post(media::upload_media_blob).layer(DefaultBodyLimit::max(540 * 1024 * 1024)),
+            post(media::upload_media_blob).layer(DefaultBodyLimit::max(1040 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/media/upload/init",
+            post(media::init_resumable_upload),
+        )
+        .route(
+            "/api/v1/media/upload/:uploadId/status",
+            get(media::resumable_upload_status),
+        )
+        .route(
+            "/api/v1/media/upload/:uploadId/chunk",
+            put(media::upload_resumable_chunk).layer(DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route(
+            "/api/v1/media/upload/:uploadId/finish",
+            post(media::finish_resumable_upload),
         )
         .route("/api/v1/media/:blobId", get(media::download_media_blob))
         .route("/api/v1/media/:blobId/ack", post(media::ack_media_blob))
