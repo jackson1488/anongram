@@ -27,6 +27,7 @@ data class AutoDownloadSettings(
     val saveToGalleryDirect: Boolean = false,
     val saveToGalleryGroups: Boolean = false,
     val streamingEnabled: Boolean = true,
+    val autoplayChatVideos: Boolean = false,
     val autoDeleteDirectDays: Int = 0, // 0 = Никогда, 1, 7, 30
     val autoDeleteGroupDays: Int = 0,
     val maxCacheGb: Int = 0 // 5, 16, 32, 0 = ∞
@@ -56,6 +57,7 @@ object AutoDownloadPreferences {
     private const val K_SAVE_DIRECT = "save_gallery_direct"
     private const val K_SAVE_GROUPS = "save_gallery_groups"
     private const val K_STREAMING = "streaming_enabled"
+    private const val K_AUTOPLAY_CHAT_VIDEOS = "autoplay_chat_videos"
     private const val K_AUTODEL_DIRECT = "autodel_direct_days"
     private const val K_AUTODEL_GROUPS = "autodel_group_days"
     private const val K_MAX_CACHE_GB = "max_cache_gb"
@@ -119,6 +121,7 @@ object AutoDownloadPreferences {
             saveToGalleryDirect = p.getBoolean(K_SAVE_DIRECT, false),
             saveToGalleryGroups = p.getBoolean(K_SAVE_GROUPS, false),
             streamingEnabled = p.getBoolean(K_STREAMING, true),
+            autoplayChatVideos = p.getBoolean(K_AUTOPLAY_CHAT_VIDEOS, false),
             autoDeleteDirectDays = p.getInt(K_AUTODEL_DIRECT, 0),
             autoDeleteGroupDays = p.getInt(K_AUTODEL_GROUPS, 0),
             maxCacheGb = p.getInt(K_MAX_CACHE_GB, 0)
@@ -224,6 +227,7 @@ object AutoDownloadPreferences {
             .putBoolean(K_SAVE_DIRECT, next.saveToGalleryDirect)
             .putBoolean(K_SAVE_GROUPS, next.saveToGalleryGroups)
             .putBoolean(K_STREAMING, next.streamingEnabled)
+            .putBoolean(K_AUTOPLAY_CHAT_VIDEOS, next.autoplayChatVideos)
             .putInt(K_AUTODEL_DIRECT, next.autoDeleteDirectDays)
             .putInt(K_AUTODEL_GROUPS, next.autoDeleteGroupDays)
             .putInt(K_MAX_CACHE_GB, next.maxCacheGb)

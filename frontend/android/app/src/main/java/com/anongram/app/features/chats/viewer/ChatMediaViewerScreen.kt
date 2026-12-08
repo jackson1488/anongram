@@ -146,7 +146,7 @@ internal fun ChatMediaFullscreenViewer(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var dragScale by remember { mutableFloatStateOf(1f) }
-    var backdropAlpha by remember { mutableFloatStateOf(0.96f) }
+    var backdropAlpha by remember { mutableFloatStateOf(1f) }
     var closeCardAlpha by remember { mutableFloatStateOf(1f) }
     var closeCornerDp by remember { mutableFloatStateOf(0f) }
     var isVerticalDragging by remember { mutableStateOf(false) }
@@ -323,7 +323,7 @@ internal fun ChatMediaFullscreenViewer(
                                     dragOffsetX = startX * (1f - p)
                                     dragOffsetY = startY * (1f - p)
                                     dragScale = startScale + (1f - startScale) * p
-                                    backdropAlpha = startBg + (0.96f - startBg) * p
+                                    backdropAlpha = startBg + (1f - startBg) * p
                                     closeCornerDp = startCorner * (1f - p)
                                 }
                                 isVerticalDragging = false

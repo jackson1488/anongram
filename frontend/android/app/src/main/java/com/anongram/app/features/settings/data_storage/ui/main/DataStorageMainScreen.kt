@@ -280,6 +280,56 @@ fun DataStorageMainScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        // 4.1. Локальное автовоспроизведение видеопревью в пузырях чата (базово выключено)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(scheme.card)
+                .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(22.dp))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        AutoDownloadPreferences.update(context) { it.copy(autoplayChatVideos = !it.autoplayChatVideos) }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = strings.autoplayChatVideosTitle,
+                    color = scheme.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = settings.autoplayChatVideos,
+                    onCheckedChange = { checked ->
+                        AutoDownloadPreferences.update(context) { it.copy(autoplayChatVideos = checked) }
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = scheme.onAccent,
+                        checkedTrackColor = scheme.accent,
+                        uncheckedThumbColor = scheme.textMuted,
+                        uncheckedTrackColor = scheme.surface
+                    )
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = strings.autoplayChatVideosSubtitle,
+            color = scheme.textMuted,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+
+        Spacer(modifier = Modifier.height(14.dp))
+
         // 5. Удалить черновики
         Box(
             modifier = Modifier

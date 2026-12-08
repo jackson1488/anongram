@@ -65,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
@@ -167,6 +168,7 @@ internal fun ViewerVideoPage(
     var isPrepared by remember(uriString) { mutableStateOf(false) }
     var isPlaying by remember(uriString) { mutableStateOf(false) }
     var isBuffering by remember(uriString) { mutableStateOf(true) }
+    var hasRenderedFirstFrame by remember(uriString) { mutableStateOf(false) }
     var previewThumb by remember(uriString) { mutableStateOf<ImageBitmap?>(null) }
 
     var pendingSeekTargetMs by remember(uriString) { mutableLongStateOf(-1L) }
@@ -192,18 +194,16 @@ internal fun ViewerVideoPage(
     var holdMode by remember { mutableIntStateOf(0) } // -1 = left rewind, +1 = right 2x, 0 = none
     var rewindHoldSec by remember { mutableIntStateOf(0) }
 
-    // Определение реальных пропорций видео (учитывая rotation) + мгновенный кадр-превью
-    LaunchedEffect(parsedUri, isSourceReady) {
+    // Определение реальных пропорций видео (учитывая rotation) + мгновенный кадр-превью (при стриминге не дублируем сетевой запрос)
+    LaunchedEffect(parsedUri, isSourceReady, isVaultIndexed) {
         if (parsedUri != null && isSourceReady) {
-            if (previewThumb == null) {
+            if (isVaultIndexed && previewThumb == null) {
                 val quickThumb = withContext(Dispatchers.IO) { loadMediaThumbnail(context, parsedUri) }
                 if (quickThumb != null) {
                     previewThumb = quickThumb.asImageBitmap()
-                    if (!mmrAspectResolved && quickThumb.width > 0 && quickThumb.height > 0) {
-                        videoAspect = (quickThumb.width.toFloat() / quickThumb.height.toFloat()).coerceIn(0.35f, 3.0f)
-                    }
                 }
             }
+            if (!isVaultIndexed) return@LaunchedEffect
             val (aspect, detectedRot, resolved) = withContext(Dispatchers.IO) {
                 val retriever = MediaMetadataRetriever()
                 val ds = com.anongram.app.features.transfer.RelayMediaTransferManager
@@ -518,66 +518,27 @@ internal fun ViewerVideoPage(
                     Modifier
                         .fillMaxHeight()
                         .aspectRatio(videoAspect)
+                        .clipToBounds()
                 } else {
                     Modifier
                         .fillMaxWidth()
                         .aspectRatio(videoAspect)
+                        .clipToBounds()
                 }
             } else {
-                // Вместить целиком (Fit, стандартный режим для фильмов и видео)
+                // Вместить целиком по центру (Fit, натуральные пропорции с чёрными полями)
                 if (videoAspect >= containerAspect) {
                     Modifier
                         .fillMaxWidth()
                         .aspectRatio(videoAspect)
+                        .clipToBounds()
                 } else {
                     Modifier
                         .fillMaxHeight()
                         .aspectRatio(videoAspect)
+                        .clipToBounds()
                 }
             }
-
-            val liveVideoEditState = remember(uriString) {
-                com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.getState(uriString)
-            }
-            val liveVideoOverlayBmp = remember(uriString) {
-                com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.getOverlayBitmap(uriString)?.asImageBitmap()
-            }
-            val liveVideoBlurMaskBmp = remember(uriString) {
-                com.anongram.app.features.chats.mediaeditor.model.VideoLiveEditRegistry.getBlurMaskBitmap(uriString)?.asImageBitmap()
-            }
-
-            val crop = liveVideoEditState?.crop
-            val effectiveVideoAspect = if (crop != null && !crop.cropRect.isFull) {
-                (videoAspect * (crop.cropRect.width / crop.cropRect.height)).coerceIn(0.32f, 3.2f)
-            } else {
-                videoAspect
-            }
-
-            val croppedVideoBoxModifier = if (playbackState.isFillExpanded) {
-                if (effectiveVideoAspect >= containerAspect) {
-                    Modifier.fillMaxHeight().aspectRatio(effectiveVideoAspect).clipToBounds()
-                } else {
-                    Modifier.fillMaxWidth().aspectRatio(effectiveVideoAspect).clipToBounds()
-                }
-            } else {
-                if (effectiveVideoAspect >= containerAspect) {
-                    Modifier.fillMaxWidth().aspectRatio(effectiveVideoAspect).clipToBounds()
-                } else {
-                    Modifier.fillMaxHeight().aspectRatio(effectiveVideoAspect).clipToBounds()
-                }
-            }
-
-            val cropCenterOffsetX = if (crop != null && !crop.cropRect.isFull) {
-                0.5f - (crop.cropRect.left + crop.cropRect.right) * 0.5f
-            } else 0f
-            val cropCenterOffsetY = if (crop != null && !crop.cropRect.isFull) {
-                0.5f - (crop.cropRect.top + crop.cropRect.bottom) * 0.5f
-            } else 0f
-            val cropZoom = if (crop != null && !crop.cropRect.isFull) {
-                maxOf(1f / crop.cropRect.width, 1f / crop.cropRect.height).coerceIn(1f, 4f)
-            } else 1f
-            val mirrorSign = if (crop?.mirrorHorizontal == true) -1f else 1f
-            val extraRot = (crop?.baseRotation90?.toFloat() ?: 0f) + (crop?.straightenDegrees ?: 0f)
 
             LaunchedEffect(uriString, activeSurfaceTexture, isSourceReady) {
                 val st = activeSurfaceTexture ?: return@LaunchedEffect
@@ -600,12 +561,12 @@ internal fun ViewerVideoPage(
                     }
                     activeDataSource = openedDs
                     mp.setSurface(surface)
+                    runCatching { mp.setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT) }
                     mp.isLooping = isLooping
                     mp.setOnPreparedListener { preparedMp ->
                         val vw = preparedMp.videoWidth
                         val vh = preparedMp.videoHeight
                         if (!mmrAspectResolved && vw > 0 && vh > 0) {
-                            // MediaPlayer обычно уже возвращает размеры с учётом rotation; поворачиваем только если не было замечено
                             videoAspect = (vw.toFloat() / vh.toFloat()).coerceIn(0.35f, 3.0f)
                         }
                         playbackState.durationMs = preparedMp.duration.toLong().coerceAtLeast(0L)
@@ -625,8 +586,11 @@ internal fun ViewerVideoPage(
                     mp.setOnInfoListener { _, what, _ ->
                         when (what) {
                             MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-                            MediaPlayer.MEDIA_INFO_BUFFERING_END,
-                            MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
+                            MediaPlayer.MEDIA_INFO_BUFFERING_END -> isBuffering = false
+                            MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> {
+                                isBuffering = false
+                                hasRenderedFirstFrame = true
+                            }
                         }
                         false
                     }
@@ -653,7 +617,7 @@ internal fun ViewerVideoPage(
                 }
             }
 
-            Box(modifier = croppedVideoBoxModifier) {
+            Box(modifier = videoBoxModifier) {
                 AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
@@ -671,6 +635,7 @@ internal fun ViewerVideoPage(
                                     mediaPlayer = null
                                     activeDataSource = null
                                     isPrepared = false
+                                    hasRenderedFirstFrame = false
                                     pendingSeekTargetMs = -1L
                                     if (oldMp != null || oldDs != null) {
                                         CoroutineScope(Dispatchers.IO).launch {
@@ -688,80 +653,10 @@ internal fun ViewerVideoPage(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            rotationZ = extraRot
-                            scaleX = mirrorSign * cropZoom
-                            scaleY = cropZoom
-                            translationX = cropCenterOffsetX * size.width * cropZoom
-                            translationY = cropCenterOffsetY * size.height * cropZoom
-                        }
+                        .alpha(if (hasRenderedFirstFrame || isPrepared) 1f else 0f)
                 )
 
-                // 1. Live Droplet Blur (Radial / Linear) mask across ALL playing video frames in fullscreen viewer
-                if (liveVideoBlurMaskBmp != null) {
-                    Image(
-                        bitmap = liveVideoBlurMaskBmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.FillBounds,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                // 2. Render live color adjustments + Tone Curves (ALL / RED / GREEN / BLUE) across ALL frames of the playing video in fullscreen viewer
-                if (liveVideoEditState != null && liveVideoEditState.hasAnyAdjustments) {
-                    val adj = liveVideoEditState.adjustments
-                    val curves = liveVideoEditState.curves
-                    val curveAll = com.anongram.app.features.chats.mediaeditor.engine.PhotoFilterEngine.computeCurveChannelBias(curves.allPoints)
-                    val curveRed = com.anongram.app.features.chats.mediaeditor.engine.PhotoFilterEngine.computeCurveChannelBias(curves.redPoints)
-                    val curveGreen = com.anongram.app.features.chats.mediaeditor.engine.PhotoFilterEngine.computeCurveChannelBias(curves.greenPoints)
-                    val curveBlue = com.anongram.app.features.chats.mediaeditor.engine.PhotoFilterEngine.computeCurveChannelBias(curves.bluePoints)
-
-                    val exposureAlpha = (adj.exposure * 0.28f + adj.enhance * 0.12f + curveAll * 0.75f).coerceIn(-0.52f, 0.52f)
-                    val warmthAlpha = (adj.warmth * 0.22f).coerceIn(-0.35f, 0.35f)
-                    val contrastDarkAlpha = (adj.contrast * 0.16f - adj.shadows * 0.12f).coerceIn(-0.25f, 0.32f)
-                    if (exposureAlpha > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = exposureAlpha)))
-                    } else if (exposureAlpha < -0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = -exposureAlpha)))
-                    }
-                    if (warmthAlpha > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFF9800).copy(alpha = warmthAlpha)))
-                    } else if (warmthAlpha < -0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF2196F3).copy(alpha = -warmthAlpha)))
-                    }
-                    if (contrastDarkAlpha > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = contrastDarkAlpha)))
-                    }
-
-                    val rShift = (curveRed * 0.85f).coerceIn(-0.52f, 0.52f)
-                    val gShift = (curveGreen * 0.85f).coerceIn(-0.52f, 0.52f)
-                    val bShift = (curveBlue * 0.85f).coerceIn(-0.52f, 0.52f)
-                    if (rShift > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFF1744).copy(alpha = rShift)))
-                    } else if (rShift < -0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF00E5FF).copy(alpha = -rShift * 0.75f)))
-                    }
-                    if (gShift > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF00E676).copy(alpha = gShift)))
-                    } else if (gShift < -0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFFD500F9).copy(alpha = -gShift * 0.75f)))
-                    }
-                    if (bShift > 0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF2979FF).copy(alpha = bShift)))
-                    } else if (bShift < -0.01f) {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFFFFEA00).copy(alpha = -bShift * 0.75f)))
-                    }
-                }
-                if (liveVideoOverlayBmp != null) {
-                    Image(
-                        bitmap = liveVideoOverlayBmp,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                if (!isPrepared && previewThumb != null) {
+                if (!hasRenderedFirstFrame && previewThumb != null) {
                     Image(
                         bitmap = previewThumb!!,
                         contentDescription = null,

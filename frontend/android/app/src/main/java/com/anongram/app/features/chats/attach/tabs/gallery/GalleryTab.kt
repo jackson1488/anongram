@@ -1122,10 +1122,18 @@ internal fun loadMediaThumbnail(context: Context, uri: Uri): Bitmap? {
             }
         }
         if (loaded == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && uri.scheme == "content" && vaultId == null) {
-            loaded = try {
-                context.contentResolver.loadThumbnail(uri, Size(360, 360), null)
-            } catch (_: Throwable) {
-                null
+            val mimeCheck = try { context.contentResolver.getType(uri) } catch (_: Throwable) { null }
+            val uriLowerCheck = uri.toString().lowercase()
+            val isVidCheck = mimeCheck?.startsWith("video/") == true ||
+                uriLowerCheck.endsWith(".mp4") || uriLowerCheck.endsWith(".mov") ||
+                uriLowerCheck.endsWith(".mkv") || uriLowerCheck.endsWith(".webm") ||
+                uriLowerCheck.endsWith(".3gp") || uriLowerCheck.endsWith(".m4v")
+            if (!isVidCheck) {
+                loaded = try {
+                    context.contentResolver.loadThumbnail(uri, Size(360, 360), null)
+                } catch (_: Throwable) {
+                    null
+                }
             }
         }
         if (loaded == null) {
