@@ -9,11 +9,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -154,6 +157,7 @@ fun CreateGroupMembersScreen(
 
     val selectedList = remember(selectedContactsMap) { selectedContactsMap.values.toList() }
 
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
@@ -162,12 +166,12 @@ fun CreateGroupMembersScreen(
                     .fillMaxSize()
                     .hazeSource(hazeState),
                 contentPadding = PaddingValues(
-                    top = 136.dp,
+                    top = statusBarTop + 124.dp,
                     bottom = 110.dp,
                     start = 14.dp,
                     end = 14.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (selectedList.isNotEmpty()) {
                     item(key = "selected_chips") {
@@ -216,7 +220,6 @@ fun CreateGroupMembersScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                         ) {
                             Row(
                                 modifier = Modifier
@@ -239,20 +242,12 @@ fun CreateGroupMembersScreen(
                                     )
                                 }
                             }
-
-                            globalResults.forEachIndexed { idx, contact ->
+                            globalResults.forEach { contact ->
                                 ContactPickRow(
                                     contact = contact,
                                     isSelected = contact.id in selectedContactsMap,
                                     onClick = { onToggleMember(contact) }
                                 )
-                                if (idx < globalResults.lastIndex) {
-                                    HorizontalDivider(
-                                        color = scheme.divider,
-                                        thickness = 0.5.dp,
-                                        modifier = Modifier.padding(start = 68.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -281,21 +276,13 @@ fun CreateGroupMembersScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                         ) {
-                            filteredLocal.forEachIndexed { idx, contact ->
+                            filteredLocal.forEach { contact ->
                                 ContactPickRow(
                                     contact = contact,
                                     isSelected = contact.id in selectedContactsMap,
                                     onClick = { onToggleMember(contact) }
                                 )
-                                if (idx < filteredLocal.lastIndex) {
-                                    HorizontalDivider(
-                                        color = scheme.divider,
-                                        thickness = 0.5.dp,
-                                        modifier = Modifier.padding(start = 68.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -350,7 +337,7 @@ fun CreateGroupMembersScreen(
                     }
                 }
 
-                // Поле поиска с плейсхолдером «Кого бы Вы хотели пригласить?»
+                // Чистое поле поиска без лишних рамок/линий
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -358,7 +345,6 @@ fun CreateGroupMembersScreen(
                         .height(42.dp)
                         .clip(RoundedCornerShape(21.dp))
                         .background(scheme.surface.copy(alpha = 0.85f))
-                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(21.dp))
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

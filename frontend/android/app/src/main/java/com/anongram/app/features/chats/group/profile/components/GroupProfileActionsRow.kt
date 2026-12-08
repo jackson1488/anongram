@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.Icon
@@ -58,6 +59,7 @@ fun GroupProfileActionsRow(
     onChatClick: () -> Unit,
     onToggleMute: () -> Unit,
     onMuteForever: () -> Unit,
+    onVideoChatClick: () -> Unit = {},
     onLeaveClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -117,6 +119,16 @@ fun GroupProfileActionsRow(
                 }
             )
         }
+
+        GroupActionTile(
+            icon = Icons.Outlined.GraphicEq,
+            label = strings.actionVideoChat,
+            hazeState = hazeState,
+            glassBlurEnabled = glassBlurEnabled,
+            overlayOnHero = overlayOnHero,
+            onClick = onVideoChatClick,
+            modifier = Modifier.weight(1f)
+        )
 
         GroupActionTile(
             icon = Icons.AutoMirrored.Outlined.ExitToApp,

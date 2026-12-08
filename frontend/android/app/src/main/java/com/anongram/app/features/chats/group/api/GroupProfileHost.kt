@@ -110,16 +110,7 @@ fun GroupProfileHost(
         depthOf = { it.depth },
         canGoBack = backStack.size > 1,
         onBack = ::popBack,
-        modifier = modifier
-            .fillMaxSize()
-            .swipeBackGesture(
-                enabled = navConfig.allowFullWidthSwipe && backStack.size > 1,
-                onDragStart = {},
-                onDragProgress = {},
-                onDragEnd = { shouldClose ->
-                    if (shouldClose) popBack()
-                }
-            )
+        modifier = modifier.fillMaxSize()
     ) { screen ->
         when (screen) {
             GroupSubScreen.PROFILE -> {

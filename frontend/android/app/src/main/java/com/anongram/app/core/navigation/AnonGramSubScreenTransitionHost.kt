@@ -2,40 +2,29 @@ package com.anongram.app.core.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.unit.dp
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /**
- * Универсальный контейнер анимированных переходов между подэкранами с поддержкой
- * Predictive Back Gesture и всех стилей из [AnimationsSettingsStore].
- *
- * Всегда использовать при создании новых экранов/подэкранов вместо голого `when (route)`.
+ * Универсальный контейнер анимированных переходов между подэкранами с поддержкой:
+ * - ВСЕХ 12 стилей из [AnimationsSettingsStore] через [AnonGramTransitionScreen] (3D Cube, Book, Windmill, Card Stack, Cupertino, Spring и т.д.);
+ * - 1:1 свайпа назад по экрану ([swipeBackGesture]) и системного Predictive Back Gesture;
+ * - Рендера реального [previousState] под верхним экраном без чёрного фона.
  */
 @Composable
 fun <T : Any> AnonGramSubScreenTransitionHost(
@@ -46,27 +35,113 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     modifier: Modifier = Modifier,
     previousState: T? = null,
     contentKey: (T) -> Any = { it },
+    enableSwipeBack: Boolean = true,
     content: @Composable (T) -> Unit
 ) {
     val animState by AnimationsSettingsStore.state.collectAsState()
-    val animationsEnabled = animState.screenTransitionsEnabled &&
-        !animState.reduceMotionEnabled &&
-        animState.screenTransitionType != TransitionType.INSTANT
+    val navConfig = remember(animState) { resolveNavigationConfig(animState) }
+    val animationsEnabled = navConfig.transitionType != TransitionType.INSTANT
+    val scope = rememberCoroutineScope()
 
-    var predictiveProgress by remember { mutableFloatStateOf(0f) }
-    var predictiveEdgeSign by remember { mutableIntStateOf(1) }
+    var displayedState by remember { mutableStateOf(targetState) }
+    var underlayState by remember { mutableStateOf(previousState) }
+    var isExitAnim by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(0f) }
+
+    LaunchedEffect(targetState, previousState) {
+        val prevDisplayed = displayedState
+        if (contentKey(targetState) == contentKey(prevDisplayed)) {
+            underlayState = previousState
+            return@LaunchedEffect
+        }
+        val isForward = depthOf(targetState) >= depthOf(prevDisplayed)
+        if (!animationsEnabled) {
+            displayedState = targetState
+            underlayState = previousState
+            isExitAnim = false
+            progress.snapTo(0f)
+            return@LaunchedEffect
+        }
+
+        if (isForward) {
+            underlayState = previousState ?: prevDisplayed
+            displayedState = targetState
+            isExitAnim = false
+            progress.snapTo(1f)
+            withFrameNanos { }
+            if (navConfig.transitionType == TransitionType.PARTICLE_DISSOLVE) {
+                withFrameNanos { }
+            }
+            val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+            } else {
+                tween<Float>(navConfig.effectiveDurationMs)
+            }
+            progress.animateTo(0f, spec)
+        } else {
+            // Возврат назад по кнопке ← или смене targetState
+            if (progress.value < 0.99f) {
+                underlayState = targetState
+                isExitAnim = true
+                val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                    PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+                } else {
+                    tween<Float>(navConfig.effectiveDurationMs)
+                }
+                progress.animateTo(1f, spec)
+            }
+            displayedState = targetState
+            underlayState = previousState
+            isExitAnim = false
+            progress.snapTo(0f)
+        }
+    }
+
+    fun triggerAnimatedBack() {
+        if (!animationsEnabled) {
+            onBack()
+            return
+        }
+        scope.launch {
+            if (previousState != null) {
+                underlayState = previousState
+            }
+            isExitAnim = true
+            val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+            } else {
+                tween<Float>(navConfig.effectiveDurationMs)
+            }
+            progress.animateTo(1f, spec)
+            onBack()
+        }
+    }
 
     if (animationsEnabled) {
         PredictiveBackHandler(enabled = canGoBack) { backEvents ->
             try {
-                backEvents.collect { event ->
-                    predictiveProgress = event.progress.coerceIn(0f, 1f)
-                    predictiveEdgeSign = if (event.swipeEdge == 1) -1 else 1
+                if (previousState != null) {
+                    underlayState = previousState
                 }
-                predictiveProgress = 0f
+                isExitAnim = true
+                backEvents.collect { event ->
+                    progress.snapTo(event.progress.coerceIn(0f, 1f))
+                }
+                val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                    PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+                } else {
+                    tween<Float>(navConfig.effectiveDurationMs)
+                }
+                progress.animateTo(1f, spec)
                 onBack()
             } catch (_: CancellationException) {
-                predictiveProgress = 0f
+                val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                    PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+                } else {
+                    tween<Float>(navConfig.effectiveDurationMs)
+                }
+                progress.animateTo(0f, spec)
+                isExitAnim = false
             }
         }
     } else {
@@ -75,82 +150,58 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         }
     }
 
-    val cornerDp = (predictiveProgress * 28f).dp
-    Box(modifier = modifier.fillMaxSize()) {
-        // Во время Predictive Back жеста рендерим реальный предыдущий экран снизу (без чёрного фона!)
-        if (predictiveProgress > 0.005f && previousState != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        translationX = -predictiveEdgeSign * (1f - predictiveProgress) * size.width * 0.12f
+    val swipeEnabled = enableSwipeBack && canGoBack && navConfig.allowFullWidthSwipe
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .swipeBackGesture(
+                enabled = swipeEnabled,
+                onDragStart = {
+                    if (previousState != null) {
+                        underlayState = previousState
                     }
-            ) {
-                content(previousState)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = ((1f - predictiveProgress) * 0.28f).coerceIn(0f, 0.35f)))
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (predictiveProgress > 0.005f) {
-                        Modifier
-                            .graphicsLayer {
-                                val s = 1f - predictiveProgress * 0.08f
-                                scaleX = s
-                                scaleY = s
-                                translationX = predictiveEdgeSign * predictiveProgress * size.width * 0.14f
-                            }
-                            .clip(RoundedCornerShape(cornerDp))
-                    } else Modifier
-                )
-        ) {
-            AnimatedContent(
-            targetState = targetState,
-            contentKey = contentKey,
-            transitionSpec = {
-                if (!animationsEnabled) {
-                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                } else {
-                    val isForward = depthOf(targetState) >= depthOf(initialState)
-                    val duration = 260
-                    when (animState.screenTransitionType) {
-                        TransitionType.SPRING_SWIPE,
-                        TransitionType.CUPERTINO_PARALLAX -> {
-                            if (isForward) {
-                                (slideInHorizontally(tween(duration, easing = FastOutSlowInEasing)) { it } +
-                                    fadeIn(tween(duration / 2))) togetherWith
-                                    (slideOutHorizontally(tween(duration, easing = FastOutSlowInEasing)) { -it / 4 } +
-                                        fadeOut(tween(duration)))
+                    isExitAnim = true
+                },
+                onDragProgress = { p ->
+                    scope.launch { progress.snapTo(p.coerceIn(0f, 1f)) }
+                },
+                onDragEnd = { shouldClose ->
+                    if (shouldClose) {
+                        triggerAnimatedBack()
+                    } else {
+                        scope.launch {
+                            val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                                PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
                             } else {
-                                (slideInHorizontally(tween(duration, easing = FastOutSlowInEasing)) { -it / 4 } +
-                                    fadeIn(tween(duration))) togetherWith
-                                    (slideOutHorizontally(tween(duration, easing = FastOutSlowInEasing)) { it } +
-                                        fadeOut(tween(duration / 2)))
+                                tween<Float>(navConfig.effectiveDurationMs)
                             }
-                        }
-                        else -> {
-                            if (isForward) {
-                                (fadeIn(tween(duration)) + scaleIn(tween(duration), initialScale = 0.94f)) togetherWith
-                                    (fadeOut(tween(duration)) + scaleOut(tween(duration), targetScale = 1.03f))
-                            } else {
-                                (fadeIn(tween(duration)) + scaleIn(tween(duration), initialScale = 1.03f)) togetherWith
-                                    (fadeOut(tween(duration)) + scaleOut(tween(duration), targetScale = 0.94f))
-                            }
+                            progress.animateTo(0f, spec)
+                            isExitAnim = false
                         }
                     }
                 }
-            },
-            label = "anongramSubScreenTransition"
-        ) { state ->
-            content(state)
+            )
+    ) {
+        val bgState = underlayState ?: previousState
+        if (bgState != null && contentKey(bgState) != contentKey(displayedState) && progress.value > 0.001f) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                content(bgState)
+            }
         }
+
+        if (progress.value > 0.001f && animationsEnabled) {
+            AnonGramTransitionScreen(
+                progress = progress.value,
+                isExit = isExitAnim,
+                config = navConfig,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                content(displayedState)
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize()) {
+                content(displayedState)
+            }
         }
     }
 }

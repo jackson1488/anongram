@@ -78,16 +78,7 @@ fun CreateGroupFlowHost(
                 onClose()
             }
         },
-        modifier = modifier
-            .fillMaxSize()
-            .swipeBackGesture(
-                enabled = navConfig.allowFullWidthSwipe && step == CreateGroupStep.DETAILS,
-                onDragStart = {},
-                onDragProgress = {},
-                onDragEnd = { shouldClose ->
-                    if (shouldClose) step = CreateGroupStep.MEMBERS
-                }
-            )
+        modifier = modifier.fillMaxSize()
     ) { currentStep ->
         when (currentStep) {
             CreateGroupStep.MEMBERS -> {

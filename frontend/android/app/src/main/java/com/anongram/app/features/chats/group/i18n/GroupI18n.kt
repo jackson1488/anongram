@@ -63,6 +63,13 @@ interface GroupStrings {
     val online: String
     val lastSeenRecently: String
     val videoChatSoonToast: String
+    val videoChatTitle: String
+    val videoChatE2eeReady: String
+    val videoChatMicOn: String
+    val videoChatMicOff: String
+    val videoChatCamOn: String
+    val videoChatCamOff: String
+    val videoChatEnd: String
     val makeAdmin: String
     val revokeAdmin: String
     val removeFromGroup: String

@@ -1,9 +1,9 @@
 package com.anongram.app.features.chats.group.profile
 
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,12 +16,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -48,7 +51,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
@@ -66,6 +68,7 @@ import com.anongram.app.features.chats.group.profile.components.GroupAvatarFulls
 import com.anongram.app.features.chats.group.profile.components.GroupMemberRow
 import com.anongram.app.features.chats.group.profile.components.GroupProfileActionsRow
 import com.anongram.app.features.chats.group.profile.components.GroupProfileHeader
+import com.anongram.app.features.chats.group.profile.components.GroupVideoChatOverlay
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.user_profile.api.extractProfileBuckets
 import com.anongram.app.features.chats.user_profile.i18n.UserProfileI18n
@@ -73,8 +76,10 @@ import com.anongram.app.features.chats.user_profile.ui.UserProfileAudioRow
 import com.anongram.app.features.chats.user_profile.ui.UserProfileFileRow
 import com.anongram.app.features.chats.user_profile.ui.UserProfileLinkRow
 import com.anongram.app.features.chats.user_profile.ui.UserProfileMediaGridRow
+import com.anongram.app.features.profile.avatar.ProfileAvatar
 import com.anongram.app.features.profile.avatar.ProfileAvatarEditorScreen
 import com.anongram.app.features.profile.avatar.ProfileAvatarPickerScreen
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -96,10 +101,11 @@ private enum class GroupProfileTab {
 /**
  * Экран профиля группы:
  * - 3-стадийный [GroupProfileHeader] с растягиванием фото по свайпу вниз и мульти-аватарами;
- * - 4 стеклянные плитки действий (`Чат`, `Звук`, `Видеочат`, `Покинуть`);
- * - Базовая панель вкладок в порядке: Участники -> Медиа -> Файлы -> Ссылки -> Музыка -> Голосовые (+ GIF),
- *   где все базовые разделы всегда доступны, даже если медиа ещё нет.
+ * - 4 стеклянные плитки действий (`Чат`, `Звук`, `Видеочат`, `Покинуть`), ложащиеся матово поверх Hero-фото;
+ * - Свайпаемый [HorizontalPager] вкладок (`Участники • Медиа • Избранное • Файлы • Ссылки • Музыка • Голосовые`)
+ *   с прилипающей матовой панелью и гарантированной прокруткой до низа экрана даже при 1 элементе.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun GroupProfileScreen(
     group: GroupDetailsUi,
@@ -116,11 +122,12 @@ fun GroupProfileScreen(
     onLeaveGroup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
     val appLang by LanguageSettingsStore.language.collectAsState()
     val userProfileStrings = UserProfileI18n.forLanguage(appLang)
+    val animState by AnimationsSettingsStore.state.collectAsState()
+    val glassBlurEnabled = animState.glassBlurEnabled
     val hazeState = remember { HazeState() }
 
     val allGroupAvatarsMap by GroupAvatarStore.avatarsByGroup.collectAsState()
@@ -131,6 +138,7 @@ fun GroupProfileScreen(
     var isHeroExpanded by remember { mutableStateOf(false) }
     var fullscreenIndex by remember { mutableStateOf<Int?>(null) }
     var showLeaveDialog by remember { mutableStateOf(false) }
+    var showVideoChat by remember { mutableStateOf(false) }
     var showAvatarPicker by remember { mutableStateOf(false) }
     var pendingMedia by remember { mutableStateOf<Triple<Uri, Boolean, Long>?>(null) }
 
@@ -195,7 +203,7 @@ fun GroupProfileScreen(
             if (buckets.gifs.isNotEmpty()) add(GroupProfileTab.GIF)
         }
     }
-    var selectedTab by remember { mutableStateOf(GroupProfileTab.MEMBERS) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -234,6 +242,7 @@ fun GroupProfileScreen(
                                 onChatClick = onOpenChat,
                                 onToggleMute = onToggleMute,
                                 onMuteForever = onMuteForever,
+                                onVideoChatClick = { showVideoChat = true },
                                 onLeaveClick = { showLeaveDialog = true },
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
@@ -252,12 +261,12 @@ fun GroupProfileScreen(
                             onChatClick = onOpenChat,
                             onToggleMute = onToggleMute,
                             onMuteForever = onMuteForever,
+                            onVideoChatClick = { showVideoChat = true },
                             onLeaveClick = { showLeaveDialog = true }
                         )
                     }
                 }
 
-                // Карточка «Добавить участников» сразу под действиями и над таблеткой табов (как на скрине)
                 item(key = "add_members_card") {
                     Row(
                         modifier = Modifier
@@ -307,34 +316,42 @@ fun GroupProfileScreen(
                     }
                 }
 
-                // Горизонтальная стеклянная панель вкладок: Участники -> Медиа -> Файлы -> Ссылки -> Музыка -> Голосовые
-                item(key = "profile_tabs") {
+                // Прилипающая матовая панель вкладок (свайпаемая)
+                stickyHeader(key = "profile_tabs_sticky") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            modifier = Modifier
+                        val barModifier = if (glassBlurEnabled) {
+                            Modifier
                                 .clip(RoundedCornerShape(24.dp))
                                 .hazeEffect(
                                     state = hazeState,
                                     style = HazeStyle(
-                                        backgroundColor = scheme.card.copy(alpha = 0.50f),
-                                        tint = HazeTint(color = scheme.surface.copy(alpha = 0.45f)),
-                                        blurRadius = 20.dp,
+                                        backgroundColor = scheme.card.copy(alpha = 0.45f),
+                                        tint = HazeTint(color = scheme.surface.copy(alpha = 0.48f)),
+                                        blurRadius = 22.dp,
                                         noiseFactor = 0.02f
                                     )
                                 )
+                        } else {
+                            Modifier
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(scheme.card.copy(alpha = 0.92f))
+                        }
+
+                        Row(
+                            modifier = barModifier
                                 .border(0.6.dp, scheme.islandBorder, RoundedCornerShape(24.dp))
                                 .horizontalScroll(rememberScrollState())
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            tabs.forEach { tab ->
-                                val isSelected = tab == selectedTab
+                            tabs.forEachIndexed { idx, tab ->
+                                val isSelected = idx == pagerState.currentPage
                                 val label = when (tab) {
                                     GroupProfileTab.MEMBERS -> strings.members
                                     GroupProfileTab.MEDIA -> userProfileStrings.tabMedia
@@ -349,7 +366,9 @@ fun GroupProfileScreen(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(20.dp))
                                         .background(if (isSelected) scheme.accentSoft else Color.Transparent)
-                                        .clickable { selectedTab = tab }
+                                        .clickable {
+                                            scope.launch { pagerState.animateScrollToPage(idx) }
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
                                     Text(
@@ -364,115 +383,142 @@ fun GroupProfileScreen(
                     }
                 }
 
-                when (selectedTab) {
-                    GroupProfileTab.MEMBERS -> {
-                        if (group.members.isNotEmpty()) {
-                            item(key = "members_card") {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp)
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .background(scheme.card)
-                                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                ) {
-                                    group.members.forEachIndexed { idx, member ->
-                                        GroupMemberRow(
-                                            member = member,
-                                            canManage = true,
-                                            onSetRole = { role -> onSetMemberRole(member.id, role) },
-                                            onRemove = { onRemoveMember(member.id) }
-                                        )
-                                        if (idx < group.members.lastIndex) {
-                                            HorizontalDivider(
-                                                color = scheme.divider,
-                                                thickness = 0.5.dp,
-                                                modifier = Modifier.padding(start = 72.dp)
+                // Свайпаемый HorizontalPager между разделами + минимальная высота для скролла до конца при 1 медиа
+                item(key = "tabs_pager") {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 520.dp),
+                        verticalAlignment = Alignment.Top
+                    ) { pageIdx ->
+                        val pageTab = tabs[pageIdx]
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when (pageTab) {
+                                GroupProfileTab.MEMBERS -> {
+                                    if (group.members.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp)
+                                                .clip(RoundedCornerShape(20.dp))
+                                                .background(scheme.card)
+                                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                        ) {
+                                            group.members.forEachIndexed { idx, member ->
+                                                GroupMemberRow(
+                                                    member = member,
+                                                    canManage = true,
+                                                    onSetRole = { role -> onSetMemberRole(member.id, role) },
+                                                    onRemove = { onRemoveMember(member.id) }
+                                                )
+                                                if (idx < group.members.lastIndex) {
+                                                    HorizontalDivider(
+                                                        color = scheme.divider,
+                                                        thickness = 0.5.dp,
+                                                        modifier = Modifier.padding(start = 72.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                GroupProfileTab.MEDIA -> {
+                                    if (buckets.media.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        buckets.media.chunked(3).forEach { rowItems ->
+                                            UserProfileMediaGridRow(
+                                                rowItems = rowItems,
+                                                columns = 3,
+                                                selectedKeys = emptySet(),
+                                                onMediaClick = {},
+                                                onMediaLongClick = {}
+                                            )
+                                        }
+                                    }
+                                }
+
+                                GroupProfileTab.SAVED -> {
+                                    GroupEmptyTabCard(strings.emptySectionLabel)
+                                }
+
+                                GroupProfileTab.FILES -> {
+                                    if (buckets.files.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        buckets.files.forEach { fileItem ->
+                                            UserProfileFileRow(item = fileItem)
+                                        }
+                                    }
+                                }
+
+                                GroupProfileTab.LINKS -> {
+                                    if (buckets.links.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        buckets.links.forEach { linkItem ->
+                                            UserProfileLinkRow(item = linkItem)
+                                        }
+                                    }
+                                }
+
+                                GroupProfileTab.AUDIO -> {
+                                    if (buckets.audio.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        buckets.audio.forEach { audioItem ->
+                                            UserProfileAudioRow(item = audioItem, onAudioClick = {})
+                                        }
+                                    }
+                                }
+
+                                GroupProfileTab.VOICE -> {
+                                    if (buckets.voice.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        buckets.voice.forEach { voiceItem ->
+                                            UserProfileAudioRow(item = voiceItem, onAudioClick = {})
+                                        }
+                                    }
+                                }
+
+                                GroupProfileTab.GIF -> {
+                                    if (buckets.gifs.isEmpty()) {
+                                        GroupEmptyTabCard(strings.emptySectionLabel)
+                                    } else {
+                                        buckets.gifs.chunked(3).forEach { rowItems ->
+                                            UserProfileMediaGridRow(
+                                                rowItems = rowItems,
+                                                columns = 3,
+                                                selectedKeys = emptySet(),
+                                                onMediaClick = {},
+                                                onMediaLongClick = {}
                                             )
                                         }
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(120.dp))
                         }
                     }
+                }
+            }
 
-                    GroupProfileTab.SAVED -> {
-                        item(key = "empty_saved") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                    }
-
-                    GroupProfileTab.MEDIA -> {
-                        if (buckets.media.isEmpty()) {
-                            item(key = "empty_media") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                        } else {
-                            val rows = buckets.media.chunked(3)
-                            items(rows, key = { row -> row.first().itemKey }) { rowItems ->
-                                UserProfileMediaGridRow(
-                                    rowItems = rowItems,
-                                    columns = 3,
-                                    selectedKeys = emptySet(),
-                                    onMediaClick = {},
-                                    onMediaLongClick = {}
-                                )
-                            }
-                        }
-                    }
-
-                    GroupProfileTab.FILES -> {
-                        if (buckets.files.isEmpty()) {
-                            item(key = "empty_files") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                        } else {
-                            items(buckets.files, key = { "file_${it.message.id}_${it.file.name}" }) { fileItem ->
-                                UserProfileFileRow(item = fileItem)
-                            }
-                        }
-                    }
-
-                    GroupProfileTab.LINKS -> {
-                        if (buckets.links.isEmpty()) {
-                            item(key = "empty_links") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                        } else {
-                            items(buckets.links, key = { "link_${it.message.id}_${it.url}" }) { linkItem ->
-                                UserProfileLinkRow(item = linkItem)
-                            }
-                        }
-                    }
-
-                    GroupProfileTab.AUDIO -> {
-                        if (buckets.audio.isEmpty()) {
-                            item(key = "empty_audio") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                        } else {
-                            items(buckets.audio, key = { "audio_${it.message.id}_${it.title}" }) { audioItem ->
-                                UserProfileAudioRow(item = audioItem, onAudioClick = {})
-                            }
-                        }
-                    }
-
-                    GroupProfileTab.VOICE -> {
-                        if (buckets.voice.isEmpty()) {
-                            item(key = "empty_voice") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                        } else {
-                            items(buckets.voice, key = { "voice_${it.message.id}_${it.uri}" }) { voiceItem ->
-                                UserProfileAudioRow(item = voiceItem, onAudioClick = {})
-                            }
-                        }
-                    }
-
-                    GroupProfileTab.GIF -> {
-                        if (buckets.gifs.isEmpty()) {
-                            item(key = "empty_gif") { GroupEmptyTabCard(strings.emptySectionLabel) }
-                        } else {
-                            val rows = buckets.gifs.chunked(3)
-                            items(rows, key = { row -> row.first().itemKey }) { rowItems ->
-                                UserProfileMediaGridRow(
-                                    rowItems = rowItems,
-                                    columns = 3,
-                                    selectedKeys = emptySet(),
-                                    onMediaClick = {},
-                                    onMediaLongClick = {}
-                                )
-                            }
-                        }
-                    }
+            if (showVideoChat) {
+                Box(modifier = Modifier.fillMaxSize().zIndex(35f)) {
+                    GroupVideoChatOverlay(
+                        groupTitle = group.title,
+                        membersCountText = strings.membersCount(group.members.size),
+                        primaryAvatar = avatars.firstOrNull() ?: ProfileAvatar.None,
+                        onClose = { showVideoChat = false }
+                    )
                 }
             }
 
