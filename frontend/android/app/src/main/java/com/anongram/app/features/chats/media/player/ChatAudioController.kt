@@ -145,14 +145,17 @@ class ChatAudioController private constructor(
                         videoSurface?.let { runCatching { setSurface(it) } }
                     }
                 }
+                val uriStr = track.uri.toString()
                 val vaultSource = com.anongram.app.features.transfer.RelayMediaTransferManager
-                    .openStreamingOrVaultDataSource(appContext, track.uri.toString())
+                    .openStreamingOrVaultDataSource(appContext, uriStr)
                 if (vaultSource != null) {
                     setDataSource(vaultSource)
+                } else if (uriStr.startsWith(com.anongram.app.features.chats.media.data.MediaVaultManager.VAULT_URI_PREFIX)) {
+                    throw IllegalStateException("Vault media not available locally yet")
                 } else if (track.uri.scheme == "content" || track.uri.scheme == "file") {
                     setDataSource(appContext, track.uri)
-                } else if (track.uri.toString().isNotBlank()) {
-                    setDataSource(track.uri.toString())
+                } else if (uriStr.isNotBlank()) {
+                    setDataSource(uriStr)
                 }
                 setOnPreparedListener { mp ->
                     isPlayerPrepared = true

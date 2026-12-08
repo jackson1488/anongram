@@ -17,15 +17,19 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.FileProvider
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.viewer.savePhotoToDeviceGallery
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * Открытие файла (.pdf, .apk, .doc, .zip и т.д.) в системном приложении просмотра/установки Android.
+ * При работе с private `vault://` URI предварительно потоково расшифровывает во временный файл `FileProvider`.
  */
 internal fun openFileInSystemViewer(context: Context, file: MessageAttachment.File) {
     val ext = file.name.substringAfterLast('.', "").lowercase()
@@ -36,8 +40,44 @@ internal fun openFileInSystemViewer(context: Context, file: MessageAttachment.Fi
             FileKind.ARCHIVE -> "application/zip"
             FileKind.DOC -> "application/msword"
             FileKind.IMAGE -> "image/*"
+            FileKind.VIDEO -> "video/*"
             else -> "*/*"
         }
+
+    val vaultFileId = MediaVaultManager.extractFileId(file.uri)
+    if (vaultFileId != null) {
+        val appCtx = context.applicationContext
+        CoroutineScope(Dispatchers.IO).launch {
+            val sharedUri = runCatching {
+                val safeName = file.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "$vaultFileId.bin" }
+                val outDir = File(appCtx.cacheDir, "shared_files").apply { mkdirs() }
+                val outFile = File(outDir, safeName)
+                MediaVaultManager.openDecryptedStream(vaultFileId)?.use { input ->
+                    outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+                } ?: return@runCatching null
+                FileProvider.getUriForFile(appCtx, "com.anongram.app.provider", outFile)
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (sharedUri != null) {
+                    runCatching {
+                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(sharedUri, mimeType)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        val chooser = Intent.createChooser(viewIntent, file.name).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(chooser)
+                    }.onFailure {
+                        ChatActionBannerBus.show(Icons.Outlined.ErrorOutline, isError = true) { it.bannerNoAppForFileNamed(file.name) }
+                    }
+                } else {
+                    ChatActionBannerBus.show(Icons.Outlined.ErrorOutline, isError = true) { it.bannerNoAppForFileNamed(file.name) }
+                }
+            }
+        }
+        return
+    }
 
     runCatching {
         val targetUri: Uri? = if (!file.uri.isNullOrBlank()) {
@@ -86,6 +126,7 @@ internal suspend fun saveFileToDeviceDownloads(context: Context, file: MessageAt
             val ext = file.name.substringAfterLast('.', "").lowercase()
             val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
             val resolver = context.contentResolver
+            val vaultFileId = MediaVaultManager.extractFileId(file.uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, file.name)
@@ -95,12 +136,16 @@ internal suspend fun saveFileToDeviceDownloads(context: Context, file: MessageAt
                 val destUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return@withContext false
                 resolver.openOutputStream(destUri)?.use { out ->
-                    val srcUri = file.uri?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                    val copied = if (srcUri != null) {
-                        resolver.openInputStream(srcUri)?.use { input -> input.copyTo(out) }
-                    } else null
+                    val copied = if (vaultFileId != null) {
+                        MediaVaultManager.openDecryptedStream(vaultFileId)?.use { input -> input.copyTo(out) }
+                    } else {
+                        val srcUri = file.uri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        if (srcUri != null) {
+                            resolver.openInputStream(srcUri)?.use { input -> input.copyTo(out) }
+                        } else null
+                    }
                     if (copied == null) {
-                        out.write("AnonGram File: ${file.name} (${file.sizeLabel})".toByteArray())
+                        return@withContext false
                     }
                 }
             }
@@ -116,6 +161,7 @@ internal suspend fun saveMusicToDeviceMusic(context: Context, music: MessageAtta
         runCatching {
             val safeFileName = "${music.artist} - ${music.title}.mp3".replace(Regex("[\\\\/:*?\"<>|]"), "_")
             val resolver = context.contentResolver
+            val vaultFileId = MediaVaultManager.extractFileId(music.uri)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Audio.Media.DISPLAY_NAME, safeFileName)
@@ -127,12 +173,16 @@ internal suspend fun saveMusicToDeviceMusic(context: Context, music: MessageAtta
                 val destUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                     ?: return@withContext false
                 resolver.openOutputStream(destUri)?.use { out ->
-                    val srcUri = music.uri?.let { runCatching { Uri.parse(it) }.getOrNull() }
-                    val copied = if (srcUri != null) {
-                        resolver.openInputStream(srcUri)?.use { input -> input.copyTo(out) }
-                    } else null
+                    val copied = if (vaultFileId != null) {
+                        MediaVaultManager.openDecryptedStream(vaultFileId)?.use { input -> input.copyTo(out) }
+                    } else {
+                        val srcUri = music.uri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                        if (srcUri != null) {
+                            resolver.openInputStream(srcUri)?.use { input -> input.copyTo(out) }
+                        } else null
+                    }
                     if (copied == null) {
-                        out.write("ID3 AnonGram Audio Track: $safeFileName".toByteArray())
+                        return@withContext false
                     }
                 }
             }

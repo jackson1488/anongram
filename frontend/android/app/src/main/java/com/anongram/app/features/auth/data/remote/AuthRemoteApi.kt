@@ -940,22 +940,30 @@ object AuthRemoteApi {
         nonce: String,
         signatureHex: String,
         expectedAcks: Int,
-        cipherFile: java.io.File
-    ): Result<String> = uploadEncryptedMediaStream(
-        context = context,
-        publicId = publicId,
-        deviceIdHex = deviceIdHex,
-        nonce = nonce,
-        signatureHex = signatureHex,
-        expectedAcks = expectedAcks,
-        totalLength = cipherFile.length()
-    ) { os ->
-        java.io.BufferedInputStream(java.io.FileInputStream(cipherFile), 64 * 1024).use { fis ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = fis.read(buf)
-                if (n <= 0) break
-                os.write(buf, 0, n)
+        cipherFile: java.io.File,
+        onProgress: ((bytesSent: Long, totalBytes: Long) -> Unit)? = null
+    ): Result<String> {
+        val total = cipherFile.length()
+        return uploadEncryptedMediaStream(
+            context = context,
+            publicId = publicId,
+            deviceIdHex = deviceIdHex,
+            nonce = nonce,
+            signatureHex = signatureHex,
+            expectedAcks = expectedAcks,
+            totalLength = total
+        ) { os ->
+            var sent = 0L
+            onProgress?.invoke(0L, total)
+            java.io.BufferedInputStream(java.io.FileInputStream(cipherFile), 64 * 1024).use { fis ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    os.write(buf, 0, n)
+                    sent += n
+                    onProgress?.invoke(sent, total)
+                }
             }
         }
     }

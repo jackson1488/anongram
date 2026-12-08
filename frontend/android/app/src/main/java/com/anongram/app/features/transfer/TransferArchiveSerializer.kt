@@ -495,7 +495,8 @@ object TransferArchiveSerializer {
         "name" to f.name,
         "sizeLabel" to f.sizeLabel,
         "kind" to f.kind.name,
-        "uri" to f.uri
+        "uri" to f.uri,
+        "isHd" to f.isHd
     )
 
     private fun serializeMusic(m: MessageAttachment.Music): Map<String, Any?> = linkedMapOf(
@@ -583,7 +584,8 @@ object TransferArchiveSerializer {
         name = (o["name"] as? String).orEmpty(),
         sizeLabel = (o["sizeLabel"] as? String).orEmpty(),
         kind = FileKind.entries.firstOrNull { it.name == (o["kind"] as? String) } ?: FileKind.UNKNOWN,
-        uri = (o["uri"] as? String)?.ifBlank { null }
+        uri = (o["uri"] as? String)?.ifBlank { null },
+        isHd = (o["isHd"] as? Boolean) ?: false
     )
 
     private fun deserializeMusic(o: Map<String, Any?>) = MessageAttachment.Music(

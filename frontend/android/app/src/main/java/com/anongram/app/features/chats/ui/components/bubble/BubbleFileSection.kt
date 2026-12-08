@@ -1,11 +1,14 @@
 package com.anongram.app.features.chats.ui.components.bubble
 
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import com.anongram.app.features.chats.input.banner.ChatActionBannerBus
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
@@ -32,8 +36,11 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Forward
 import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -48,6 +55,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -62,12 +70,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.attach.tabs.gallery.loadMediaThumbnail
+import com.anongram.app.features.chats.media.MediaUploadItemState
+import com.anongram.app.features.chats.media.MediaUploadTracker
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.timeLabel
 import com.anongram.app.features.chats.viewer.savePhotoToDeviceGallery
 import com.anongram.app.features.chats.viewer.sharePhotoSystemChooser
+import com.anongram.app.features.settings.data_storage.i18n.DataStorageI18n
+import com.anongram.app.features.transfer.PendingMediaDownloadStore
+import com.anongram.app.features.transfer.PendingMediaUiState
+import com.anongram.app.features.transfer.RelayMediaTransferManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,95 +115,190 @@ internal fun ChatFileItemRow(
     onOpenPhotoAt: (Int) -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
+    val storageStrings = DataStorageI18n.current
     val bubbleText = if (isIncoming) scheme.incomingText else scheme.outgoingText
     val bubbleSubtext = bubbleText.copy(alpha = 0.70f)
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isMenuOpen by remember { mutableStateOf(false) }
+    val ext = remember(file.name) { file.name.substringAfterLast('.', "").lowercase() }
     val isImageFile = file.kind == FileKind.IMAGE ||
-        file.name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp")
+        ext in setOf("jpg", "jpeg", "png", "webp", "heic", "gif", "bmp")
+    val isVideoFile = file.kind == FileKind.VIDEO ||
+        ext in setOf("mp4", "mov", "mkv", "webm", "3gp", "avi", "m4v")
+    val isVisualFile = isImageFile || isVideoFile
 
+    val uploadState = MediaUploadTracker.rememberState(message.id, file.uri)
+    val vaultFileId = remember(file.uri) { MediaVaultManager.extractFileId(file.uri) }
+    val pendingDownload = PendingMediaDownloadStore.rememberState(vaultFileId)
+    val isDownloadDone = pendingDownload == null
     val parsedUri = remember(file.uri) { file.uri?.let { runCatching { Uri.parse(it) }.getOrNull() } }
     var thumbBitmap by remember(file.uri) { mutableStateOf<ImageBitmap?>(null) }
+    var isLocallyDeleted by remember(file.uri) { mutableStateOf(false) }
+    val microThumbBitmap = remember(pendingDownload?.descriptor?.thumbB64) {
+        val b64 = pendingDownload?.descriptor?.thumbB64.orEmpty()
+        if (b64.isBlank()) null
+        else runCatching {
+            val raw = Base64.decode(b64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
+        }.getOrNull()
+    }
 
-    LaunchedEffect(parsedUri, isImageFile) {
-        if (isImageFile && parsedUri != null) {
+    LaunchedEffect(parsedUri, isVisualFile, isDownloadDone, vaultFileId) {
+        if (!isDownloadDone) {
+            isLocallyDeleted = false
+            return@LaunchedEffect
+        }
+        if (isVisualFile && parsedUri != null && thumbBitmap == null) {
             val quick = withContext(Dispatchers.IO) { loadMediaThumbnail(context, parsedUri) }
-            thumbBitmap = quick?.asImageBitmap()
+            if (quick != null) {
+                thumbBitmap = quick.asImageBitmap()
+                isLocallyDeleted = false
+            } else if (vaultFileId != null) {
+                val exists = withContext(Dispatchers.IO) { MediaVaultManager.getIndexedMetadata(vaultFileId) != null }
+                isLocallyDeleted = !exists
+            }
+        } else if (vaultFileId != null) {
+            val exists = withContext(Dispatchers.IO) { MediaVaultManager.getIndexedMetadata(vaultFileId) != null }
+            isLocallyDeleted = !exists
         }
     }
 
     val extLabel = remember(file.name, file.kind) {
-        val ext = file.name.substringAfterLast('.', "").uppercase()
-        if (ext.isNotBlank() && ext.length <= 5) ext else file.kind.label
+        val uExt = file.name.substringAfterLast('.', "").uppercase()
+        if (uExt.isNotBlank() && uExt.length <= 5) uExt else file.kind.label
+    }
+
+    val startOrHandleTap = {
+        if (isSelectionMode) {
+            onItemClick()
+        } else if (pendingDownload != null) {
+            if (isVideoFile && RelayMediaTransferManager.canStreamUri(context, file.uri)) {
+                onOpenPhotoAt(fileIndex)
+            } else if (!pendingDownload.isDownloading && vaultFileId != null) {
+                RelayMediaTransferManager.downloadPendingByFileId(context, vaultFileId)
+            }
+        } else if (isLocallyDeleted) {
+            Unit
+        } else if (isVisualFile && !file.uri.isNullOrBlank()) {
+            onOpenPhotoAt(fileIndex)
+        } else {
+            openFileInSystemViewer(context, file)
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClick = {
-                    if (isSelectionMode) {
-                        onItemClick()
-                    } else if (isImageFile && !file.uri.isNullOrBlank()) {
-                        onOpenPhotoAt(fileIndex)
-                    } else {
-                        openFileInSystemViewer(context, file)
-                    }
-                },
+                onClick = { startOrHandleTap() },
                 onLongClick = onItemLongClick
             )
-            .padding(vertical = if (isImageFile) 0.dp else 3.dp)
+            .padding(vertical = 3.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Левая часть: квадратная миниатюра для фото без сжатия или круглая иконка для документа
+            // Левая часть: круг 48.dp с превью для фото/видео без сжатия (или иконкой файла) и реальным спиннером загрузки/отправки
             Box(contentAlignment = Alignment.Center) {
-                if (isImageFile) {
+                if (isVisualFile) {
                     Box(
                         modifier = Modifier
-                            .size(62.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(scheme.surface),
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(scheme.surface)
+                            .clickable(enabled = !isSelectionMode) { startOrHandleTap() },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (thumbBitmap != null) {
+                        val previewBmp = thumbBitmap ?: microThumbBitmap
+                        if (previewBmp != null) {
                             Image(
-                                bitmap = thumbBitmap!!,
+                                bitmap = previewBmp,
                                 contentDescription = file.name,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(
+                                        if (thumbBitmap == null || pendingDownload != null || uploadState != null) {
+                                            Modifier.blur(6.dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Outlined.InsertDriveFile,
+                                imageVector = if (isVideoFile) Icons.Outlined.Videocam else Icons.Outlined.InsertDriveFile,
                                 contentDescription = null,
                                 tint = accent,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(22.dp)
                             )
+                        }
+
+                        if (uploadState != null || pendingDownload != null) {
+                            CircleTransferOverlay(
+                                uploadState = uploadState,
+                                pendingDownload = pendingDownload,
+                                tint = Color.White,
+                                onCancelUpload = {
+                                    file.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                },
+                                onStartDownload = {
+                                    vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                }
+                            )
+                        } else if (isVideoFile && !isLocallyDeleted) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = 0.32f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(if (isIncoming) accent else bubbleText),
+                            .background(if (isIncoming) accent else bubbleText)
+                            .clickable(enabled = !isSelectionMode) { startOrHandleTap() },
                         contentAlignment = Alignment.Center
                     ) {
-                        val icon = when {
-                            file.kind == FileKind.APK || file.name.endsWith(".apk", ignoreCase = true) -> Icons.Outlined.Android
-                            file.kind == FileKind.PDF || file.kind == FileKind.DOC -> Icons.Outlined.Description
-                            else -> Icons.Outlined.InsertDriveFile
+                        if (uploadState != null || pendingDownload != null) {
+                            CircleTransferOverlay(
+                                uploadState = uploadState,
+                                pendingDownload = pendingDownload,
+                                tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
+                                fillScrim = false,
+                                onCancelUpload = {
+                                    file.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                },
+                                onStartDownload = {
+                                    vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                }
+                            )
+                        } else {
+                            val icon = when {
+                                file.kind == FileKind.APK || ext == "apk" -> Icons.Outlined.Android
+                                file.kind == FileKind.PDF || file.kind == FileKind.DOC -> Icons.Outlined.Description
+                                else -> Icons.Outlined.InsertDriveFile
+                            }
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
+                                modifier = Modifier.size(24.dp)
+                            )
                         }
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
-                            modifier = Modifier.size(24.dp)
-                        )
                     }
                 }
 
@@ -236,13 +346,48 @@ internal fun ChatFileItemRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${file.sizeLabel} $extLabel",
-                    color = bubbleSubtext,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val statusSubText = when {
+                        uploadState != null && uploadState.totalBytes > 0L -> {
+                            val pct = (uploadState.progress * 100f).toInt().coerceIn(0, 100)
+                            "${file.sizeLabel} • $pct%"
+                        }
+                        uploadState != null -> "${file.sizeLabel} $extLabel"
+                        pendingDownload != null && pendingDownload.isDownloading && pendingDownload.totalBytes > 0L -> {
+                            val pct = (pendingDownload.progress * 100f).toInt().coerceIn(0, 100)
+                            "${file.sizeLabel} • $pct%"
+                        }
+                        isLocallyDeleted -> storageStrings.mediaDeletedPlaceholder
+                        else -> "${file.sizeLabel} $extLabel"
+                    }
+                    Text(
+                        text = statusSubText,
+                        color = bubbleSubtext,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if ((isVideoFile || file.isHd) && !isLocallyDeleted) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(bubbleText.copy(alpha = 0.16f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "HD",
+                                color = bubbleText,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -407,6 +552,91 @@ internal fun ChatFileItemRow(
                         mutedTint = bubbleSubtext
                     )
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Общий круговой индикатор прогресса выгрузки/скачивания для файлов, фото/видео без сжатия и музыки.
+ */
+@Composable
+internal fun CircleTransferOverlay(
+    uploadState: MediaUploadItemState?,
+    pendingDownload: PendingMediaUiState?,
+    tint: Color,
+    fillScrim: Boolean = true,
+    onCancelUpload: () -> Unit,
+    onStartDownload: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (fillScrim) Modifier.background(Color.Black.copy(alpha = 0.48f)) else Modifier)
+            .clickable {
+                when {
+                    uploadState != null -> onCancelUpload()
+                    pendingDownload != null && !pendingDownload.isDownloading -> onStartDownload()
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            uploadState != null -> {
+                if (uploadState.progress > 0.01f && uploadState.totalBytes > 0L) {
+                    CircularProgressIndicator(
+                        progress = { uploadState.progress },
+                        color = tint,
+                        trackColor = tint.copy(alpha = 0.25f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = tint,
+                        trackColor = tint.copy(alpha = 0.25f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            pendingDownload != null && pendingDownload.isDownloading -> {
+                if (pendingDownload.progress > 0.01f && pendingDownload.totalBytes > 0L) {
+                    CircularProgressIndicator(
+                        progress = { pendingDownload.progress },
+                        color = tint,
+                        trackColor = tint.copy(alpha = 0.25f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        color = tint,
+                        trackColor = tint.copy(alpha = 0.25f),
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            pendingDownload != null -> {
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
     }

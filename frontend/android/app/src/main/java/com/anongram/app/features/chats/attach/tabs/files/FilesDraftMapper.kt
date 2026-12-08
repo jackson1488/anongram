@@ -22,7 +22,20 @@ internal fun getFileMetadataHelper(context: Context, uri: Uri): FileMeta {
             }
         }
     } catch (_: Exception) {}
-    return FileMeta(name, size)
+    val finalName = if (!name.contains('.')) {
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+        val ext = mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?: when {
+                mime?.startsWith("video/") == true -> "mp4"
+                mime?.startsWith("image/") == true -> "jpg"
+                mime?.startsWith("audio/") == true -> "mp3"
+                else -> null
+            }
+        if (!ext.isNullOrBlank()) "$name.$ext" else name
+    } else {
+        name
+    }
+    return FileMeta(finalName, size)
 }
 
 internal fun buildDraftsFromPickedUris(
@@ -40,7 +53,7 @@ internal fun buildDraftsFromPickedUris(
             ""
         }
         when {
-            mime.startsWith("video") -> AttachmentDraft.Media(uri = uri, isVideo = true)
+            mime.startsWith("video") -> AttachmentDraft.Media(uri = uri, isVideo = true, hd = true)
             mime.startsWith("image") -> AttachmentDraft.Media(uri = uri, isVideo = false)
             else -> {
                 val meta = getFileMetadataHelper(context, uri)

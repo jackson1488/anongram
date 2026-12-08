@@ -138,7 +138,8 @@ object MediaVaultManager {
                 durationMs = durationMs,
                 createdAt = now
             )
-        }.onFailure {
+        }.onFailure { err ->
+            android.util.Log.w("MediaVaultManager", "encryptAndStore failed fileId=$fileId cat=$category", err)
             runCatching { if (outFile.exists()) outFile.delete() }
         }.getOrNull()
     }
@@ -473,7 +474,24 @@ object MediaVaultManager {
         }
         val appCtx = context.applicationContext
         val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return uriString
+        val inferredFromExt = when (uriString.substringBefore("?").substringAfterLast('.', "").lowercase()) {
+            "jpg", "jpeg" -> "image/jpeg"
+            "png" -> "image/png"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "mp4", "m4v" -> "video/mp4"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "3gp" -> "video/3gpp"
+            "mp3" -> "audio/mpeg"
+            "m4a", "aac" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "pdf" -> "application/pdf"
+            else -> null
+        }
         val mime = runCatching { appCtx.contentResolver.getType(parsed) }.getOrNull()
+            ?: inferredFromExt
             ?: when (category) {
                 MediaVaultCategory.PHOTO -> "image/jpeg"
                 MediaVaultCategory.VIDEO, MediaVaultCategory.VIDEO_NOTES -> "video/mp4"
@@ -484,12 +502,14 @@ object MediaVaultManager {
         var tempCacheFile: File? = null
         var knownSourceSize = -1L
         val stream: InputStream = when (parsed.scheme) {
-            "content" -> runCatching {
-                appCtx.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { afd ->
-                    if (afd.length > 0L) knownSourceSize = afd.length
+            "content" -> {
+                runCatching {
+                    appCtx.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { afd ->
+                        if (afd.length > 0L) knownSourceSize = afd.length
+                    }
                 }
-                appCtx.contentResolver.openInputStream(parsed)
-            }.getOrNull()
+                runCatching { appCtx.contentResolver.openInputStream(parsed) }.getOrNull()
+            }
             "file", null -> parsed.path?.let { path ->
                 val f = File(path)
                 if (f.exists() && f.isFile) {

@@ -489,7 +489,7 @@ class ChatMessagesViewModel(
             chatsRepository.saveDraft(sessionId, "")
             ChatDraftsRepository.instance.clearDraft(sessionId)
             chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, attachment)
-            repository.addMessage(sessionId, message)
+            repository.addMessage(sessionId, message, deferPersist = true)
             _uiState.update { s -> s.copy(messages = s.messages + message, replyTo = null, replyToSubIndex = null) }
         }
         return message.id
@@ -497,7 +497,9 @@ class ChatMessagesViewModel(
 
     fun finishPendingAttachment(messageId: String, updatedAttachment: MessageAttachment) {
         viewModelScope.launch {
-            val current = _uiState.value.messages.firstOrNull { it.id == messageId } ?: return@launch
+            val current = _uiState.value.messages.firstOrNull { it.id == messageId }
+                ?: repository.loadMessages(sessionId).firstOrNull { it.id == messageId }
+                ?: return@launch
             val updated = current.copy(attachment = updatedAttachment)
             repository.updateMessage(sessionId, updated)
             chatsRepository.updateLastMessage(sessionId, updated.text, updated.epochMs, updatedAttachment)

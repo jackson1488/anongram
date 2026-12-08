@@ -101,7 +101,7 @@ async fn rate_limit_middleware(
         "/api/v1/relay/send" | "/api/v1/relay/pull" => {
             state.rate_limiter.check_rate("relay_ip", &ip_hash, 100, 60)
         }
-        "/api/v1/media/upload" => state.rate_limiter.check_rate("media_up_ip", &ip_hash, 10, 60),
+        "/api/v1/media/upload" => state.rate_limiter.check_rate("media_up_ip", &ip_hash, 60, 60),
         p if p.starts_with("/api/v1/dev-ai/") => {
             state.rate_limiter.check_rate("dev_ai_ip", &ip_hash, 15, 60)
         }

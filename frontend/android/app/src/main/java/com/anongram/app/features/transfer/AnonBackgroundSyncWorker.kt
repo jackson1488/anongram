@@ -178,6 +178,21 @@ class AnonBackgroundSyncWorker(
 
                 for (item in items) {
                     val bodyObj = runCatching { JSONObject(item.baseBodyJson) }.getOrNull() ?: continue
+                    if (bodyObj.optBoolean("_needsMediaUpload", false)) {
+                        val prepared = MultiDeviceChatSyncManager.preparePendingOutboxBodyForSend(appCtx, bodyObj)
+                        if (!prepared) {
+                            PendingOutboxStore.markAttempt(
+                                appCtx,
+                                item.accountScope,
+                                item.chatId,
+                                item.messageId,
+                                "media_upload_pending"
+                            )
+                            needsRetry = true
+                            continue
+                        }
+                        PendingOutboxStore.enqueue(appCtx, item.copy(baseBodyJson = bodyObj.toString()))
+                    }
                     val peerPid = item.peerPublicId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
 
                     var hasAnyDelivery = false

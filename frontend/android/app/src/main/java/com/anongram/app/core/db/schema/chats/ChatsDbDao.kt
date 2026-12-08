@@ -822,6 +822,7 @@ object ChatsDbDao {
         put("sizeLabel", f.sizeLabel)
         put("kind", f.kind.name)
         f.uri?.let { put("uri", it) }
+        if (f.isHd) put("isHd", true)
     }
 
     private fun encodeMusic(m: MessageAttachment.Music) = JSONObject().apply {
@@ -949,7 +950,8 @@ object ChatsDbDao {
         name = o.optString("name"),
         sizeLabel = o.optString("sizeLabel"),
         kind = FileKind.entries.firstOrNull { it.name == o.optString("kind") } ?: FileKind.UNKNOWN,
-        uri = o.optString("uri", "").ifEmpty { null }
+        uri = o.optString("uri", "").ifEmpty { null },
+        isHd = o.optBoolean("isHd", false)
     )
 
     private fun decodeMusic(o: JSONObject) = MessageAttachment.Music(

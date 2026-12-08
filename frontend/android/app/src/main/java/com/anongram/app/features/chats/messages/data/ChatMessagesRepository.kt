@@ -20,7 +20,7 @@ interface ChatMessagesRepository {
 
     suspend fun hasMoreOlder(sessionId: String): Boolean
 
-    suspend fun addMessage(sessionId: String, message: ChatMessage)
+    suspend fun addMessage(sessionId: String, message: ChatMessage, deferPersist: Boolean = false)
     suspend fun updateStatus(sessionId: String, messageId: String, status: MessageStatus)
     suspend fun updateMessage(sessionId: String, message: ChatMessage)
     suspend fun deleteMessage(sessionId: String, messageId: String, forEveryone: Boolean = false)

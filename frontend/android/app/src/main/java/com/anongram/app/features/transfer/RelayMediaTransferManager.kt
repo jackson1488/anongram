@@ -277,7 +277,8 @@ object RelayMediaTransferManager {
         mimeType: String,
         durationMs: Long,
         expectedAcks: Int,
-        thumbB64: String = ""
+        thumbB64: String = "",
+        onProgress: ((sentBytes: Long, totalBytes: Long) -> Unit)? = null
     ): EphemeralMediaDescriptor? {
         if (plainTotalLen <= 0L || ed25519Seed.size != 32) return null
         val keyBytes = ByteArray(32).also { secureRandom.nextBytes(it) }
@@ -290,9 +291,16 @@ object RelayMediaTransferManager {
                     destFile = tmpEnc,
                     key32 = keyBytes
                 )
-            } ?: return null
+            } ?: run {
+                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: openDecryptedStream null for fileId=$fileId")
+                return null
+            }
 
-            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload").getOrNull() ?: return null
+            val challengeRes = AuthRemoteApi.fetchChallenge(context, publicId, "media_upload")
+            val nonce = challengeRes.getOrNull() ?: run {
+                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: fetchChallenge failed fileId=$fileId err=${challengeRes.exceptionOrNull()?.message}")
+                return null
+            }
             val acks = expectedAcks.coerceIn(1, 32)
             val authMsg = KeyGenerator.buildAuthSigningMessage(
                 action = "media_upload",
@@ -301,15 +309,20 @@ object RelayMediaTransferManager {
                 extra = "${sealedLen}:$acks"
             )
             val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(ed25519Seed, authMsg))
-            val blobId = AuthRemoteApi.uploadEncryptedMediaFile(
+            val uploadRes = AuthRemoteApi.uploadEncryptedMediaFile(
                 context = context,
                 publicId = publicId,
                 deviceIdHex = deviceIdHex,
                 nonce = nonce,
                 signatureHex = sigHex,
                 expectedAcks = acks,
-                cipherFile = tmpEnc
-            ).getOrNull() ?: return null
+                cipherFile = tmpEnc,
+                onProgress = onProgress
+            )
+            val blobId = uploadRes.getOrNull() ?: run {
+                android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob: HTTP upload failed fileId=$fileId err=${uploadRes.exceptionOrNull()?.message}")
+                return null
+            }
 
             val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == categoryFolder }
                 ?: MediaVaultCategory.FILES
@@ -325,7 +338,8 @@ object RelayMediaTransferManager {
                 sizeBytes = plainTotalLen,
                 thumbB64 = thumbB64
             )
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            android.util.Log.w("AnonMediaRelay", "uploadEncryptedVaultBlob exception fileId=$fileId", t)
             null
         } finally {
             runCatching { tmpEnc.delete() }

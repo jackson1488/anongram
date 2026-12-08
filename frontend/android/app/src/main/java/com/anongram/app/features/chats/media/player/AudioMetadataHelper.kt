@@ -47,9 +47,16 @@ object AudioMetadataHelper {
             }
 
             if (uri != null && uri != Uri.EMPTY) {
+                var ds: com.anongram.app.features.chats.media.data.VaultMediaDataSource? = null
                 try {
                     val retriever = MediaMetadataRetriever()
-                    if (uri.scheme == "content" || uri.scheme == "file") {
+                    val uriStr = uri.toString()
+                    ds = com.anongram.app.features.chats.media.data.MediaVaultManager.openMediaDataSource(uriStr)
+                    if (ds != null) {
+                        retriever.setDataSource(ds)
+                    } else if (uriStr.startsWith(com.anongram.app.features.chats.media.data.MediaVaultManager.VAULT_URI_PREFIX)) {
+                        return@withContext TrackMetadata(title, artist, durationMs, sizeLabel, albumArt)
+                    } else if (uri.scheme == "content" || uri.scheme == "file") {
                         retriever.setDataSource(context, uri)
                     } else if (uri.path?.let { File(it).exists() } == true) {
                         retriever.setDataSource(uri.path)
@@ -77,7 +84,11 @@ object AudioMetadataHelper {
                     }
 
                     // Size
-                    if (uri.scheme == "file" && uri.path != null) {
+                    val vaultId = com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uri.toString())
+                    if (vaultId != null) {
+                        val bytes = com.anongram.app.features.chats.media.data.MediaVaultManager.getIndexedMetadata(vaultId)?.sizeBytes ?: 0L
+                        if (bytes > 0L) sizeLabel = formatFileSize(bytes)
+                    } else if (uri.scheme == "file" && uri.path != null) {
                         val bytes = File(uri.path!!).length()
                         if (bytes > 0) {
                             sizeLabel = formatFileSize(bytes)
@@ -89,7 +100,10 @@ object AudioMetadataHelper {
                         }
                     }
                     retriever.release()
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) {
+                } finally {
+                    runCatching { ds?.close() }
+                }
             }
 
             if (albumArt == null) {

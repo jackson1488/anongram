@@ -34,12 +34,13 @@ sealed interface MessageAttachment {
         val hasSpoiler: Boolean = false
     ) : MessageAttachment
 
-    /** Одиночный файл или фото без сжатия. */
+    /** Одиночный файл или фото/видео без сжатия. */
     data class File(
         val name: String,
         val sizeLabel: String,
         val kind: FileKind,
-        val uri: String? = null
+        val uri: String? = null,
+        val isHd: Boolean = false
     ) : MessageAttachment
 
     /** Слитная группа файлов / фото без сжатия (до 10 элементов в одном пузыре чата). */

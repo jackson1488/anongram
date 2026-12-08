@@ -25,6 +25,7 @@ internal fun AttachmentDraft.File.toMessageAttachment(): MessageAttachment.File 
     val ext = name.substringAfterLast('.', "").lowercase()
     val kind = when (ext) {
         "jpg", "jpeg", "png", "webp", "heic", "gif", "bmp" -> FileKind.IMAGE
+        "mp4", "mov", "mkv", "webm", "3gp", "avi", "m4v" -> FileKind.VIDEO
         "pdf" -> FileKind.PDF
         "apk" -> FileKind.APK
         "doc", "docx", "txt", "rtf" -> FileKind.DOC
@@ -41,7 +42,8 @@ internal fun AttachmentDraft.File.toMessageAttachment(): MessageAttachment.File 
         name = name,
         sizeLabel = sizeLabel,
         kind = kind,
-        uri = uri.toString()
+        uri = uri.toString(),
+        isHd = kind == FileKind.VIDEO
     )
 }
 
@@ -152,7 +154,11 @@ private fun launchOptimisticMediaChunk(
                     }
                     media.copy(uri = outUri)
                 } catch (_: CancellationException) {
+                    MediaUploadTracker.complete(messageId, origUriStr)
                     null
+                } catch (_: Throwable) {
+                    MediaUploadTracker.complete(messageId, origUriStr)
+                    media
                 }
             }
             MediaUploadTracker.register(

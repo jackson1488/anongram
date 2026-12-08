@@ -83,3 +83,7 @@ data class NavigationTransitionConfig(
             return (typeBase / speedMultiplier.coerceIn(0.4f, 2.5f)).toInt().coerceIn(60, 1400)
         }
 }
+
+fun resolveNavigationConfig(
+    state: com.anongram.app.features.settings.animations.data.AnimationsSettingsState
+): NavigationTransitionConfig = state.toNavigationTransitionConfig()

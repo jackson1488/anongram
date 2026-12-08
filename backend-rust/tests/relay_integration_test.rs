@@ -1968,3 +1968,104 @@ async fn test_peer_acl_sync_voice_video_calls_block_and_handle_removal() {
     .expect("timeout waiting handle removal");
     assert_eq!(handle_ev["handle"], "");
 }
+
+#[tokio::test]
+async fn test_streaming_media_upload_burst_range_seek_and_multi_ack_lifecycle() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+
+    let (_seed, dev_sk, dev_id, pid, _passport, _tok) =
+        register_identity(&client, &srv.base_url, Some("alice_media"), "11".repeat(16).as_str()).await;
+    let dev_id_hex = hex::encode(dev_id);
+
+    // 1. Multi-megabyte streaming upload (2.5 MB) with expected_acks = 3
+    let payload: Vec<u8> = (0..(2 * 1024 * 1024 + 512 * 1024))
+        .map(|i| ((i * 17 + 3) & 0xFF) as u8)
+        .collect();
+    let up_nonce = fetch_challenge(&client, &srv.base_url, &pid, "media_upload").await;
+    let msg = build_auth_message("media_upload", &pid, &up_nonce, &format!("{}:3", payload.len()));
+    let sig = dev_sk.sign(msg.as_bytes());
+    let up_resp = client
+        .post(format!("{}/api/v1/media/upload", srv.base_url))
+        .header("X-AnonGram-PublicId", &pid)
+        .header("X-AnonGram-DeviceId", &dev_id_hex)
+        .header("X-AnonGram-Nonce", &up_nonce)
+        .header("X-AnonGram-Signature", hex::encode(sig.ed25519))
+        .header("X-AnonGram-Expected-Acks", "3")
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_resp.status().as_u16(), 200);
+    let up_json: Value = up_resp.json().await.unwrap();
+    let blob_id = up_json["blobId"].as_str().unwrap().to_string();
+
+    // 2. Random tail Range seek (simulating seek from minute 5 to minute 20)
+    let tail_start = payload.len() - 65536;
+    let tail_end = payload.len() - 1;
+    let range_resp = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .header("Range", format!("bytes={tail_start}-{tail_end}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range_resp.status().as_u16(), 206);
+    assert_eq!(
+        range_resp.bytes().await.unwrap().as_ref(),
+        &payload[tail_start..=tail_end]
+    );
+
+    // 3. Full GET matches byte-for-byte
+    let full_resp = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full_resp.status().as_u16(), 200);
+    assert_eq!(full_resp.bytes().await.unwrap().as_ref(), payload.as_slice());
+
+    // 4. Ack lifecycle: duplicate actor ack -> "already_acked"; 3 distinct actors -> acked -> acked -> deleted (404)
+    let actors = [
+        ("actor_1", "acked"),
+        ("actor_1", "already_acked"),
+        ("actor_2", "acked"),
+        ("actor_3", "deleted"),
+    ];
+    for (actor, expected_status) in actors {
+        let ack = client
+            .post(format!("{}/api/v1/media/{blob_id}/ack", srv.base_url))
+            .json(&json!({ "publicId": actor }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ack.status().as_u16(), 200);
+        let j: Value = ack.json().await.unwrap();
+        assert_eq!(j["status"], expected_status);
+    }
+    let after = client
+        .get(format!("{}/api/v1/media/{blob_id}", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after.status().as_u16(), 404);
+
+    // 5. Burst of 12 uploads in a row (album > 10 items) must NOT be 429 rate-limited
+    for idx in 0..12 {
+        let mini = vec![(idx as u8) ^ 0x5A; 4096];
+        let n = fetch_challenge(&client, &srv.base_url, &pid, "media_upload").await;
+        let m = build_auth_message("media_upload", &pid, &n, &format!("{}:1", mini.len()));
+        let s = dev_sk.sign(m.as_bytes());
+        let r = client
+            .post(format!("{}/api/v1/media/upload", srv.base_url))
+            .header("X-AnonGram-PublicId", &pid)
+            .header("X-AnonGram-DeviceId", &dev_id_hex)
+            .header("X-AnonGram-Nonce", &n)
+            .header("X-AnonGram-Signature", hex::encode(s.ed25519))
+            .header("X-AnonGram-Expected-Acks", "1")
+            .body(mini)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200, "burst upload #{idx} failed");
+    }
+}

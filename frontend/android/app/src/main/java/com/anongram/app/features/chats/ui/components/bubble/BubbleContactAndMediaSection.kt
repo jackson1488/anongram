@@ -816,11 +816,14 @@ internal fun ChatVideoCircleSection(
                 val mmr = MediaMetadataRetriever()
                 var directDs: com.anongram.app.features.chats.media.data.VaultMediaDataSource? = null
                 try {
-                    directDs = com.anongram.app.features.chats.media.data.MediaVaultManager.openMediaDataSource(attachment.uri)
+                    val uriStr = attachment.uri.orEmpty()
+                    directDs = com.anongram.app.features.chats.media.data.MediaVaultManager.openMediaDataSource(uriStr)
                     if (directDs != null) {
                         mmr.setDataSource(directDs)
-                    } else {
+                    } else if (!uriStr.startsWith(com.anongram.app.features.chats.media.data.MediaVaultManager.VAULT_URI_PREFIX)) {
                         mmr.setDataSource(context, uri)
+                    } else {
+                        return@withContext
                     }
                     val bmp = mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: mmr.frameAtTime
@@ -893,12 +896,15 @@ internal fun ChatVideoCircleSection(
                                 try {
                                     android.media.MediaPlayer().apply {
                                         setSurface(mSurf)
+                                        val uriStr = attachment.uri.orEmpty()
                                         val ds = com.anongram.app.features.chats.media.data.MediaVaultManager
-                                            .openMediaDataSource(attachment.uri)
+                                            .openMediaDataSource(uriStr)
                                         if (ds != null) {
                                             setDataSource(ds)
-                                        } else {
+                                        } else if (!uriStr.startsWith(com.anongram.app.features.chats.media.data.MediaVaultManager.VAULT_URI_PREFIX)) {
                                             setDataSource(context, uri)
+                                        } else {
+                                            throw IllegalStateException("Vault video note unavailable locally")
                                         }
                                         setVolume(0f, 0f)
                                         isLooping = true

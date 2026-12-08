@@ -1865,6 +1865,15 @@ object MultiDeviceChatSyncManager {
             var anyDeferred = false
             for (item in items) {
                 val body = runCatching { JSONObject(item.baseBodyJson) }.getOrNull() ?: continue
+                if (body.optBoolean("_needsMediaUpload", false)) {
+                    val prepared = preparePendingOutboxBodyForSend(appCtx, body)
+                    if (!prepared) {
+                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "media_upload_pending")
+                        anyDeferred = true
+                        continue
+                    }
+                    PendingOutboxStore.enqueue(appCtx, item.copy(baseBodyJson = body.toString()))
+                }
                 val peerId = item.peerPublicId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
                 val preferWs = wsReady && !forceHttp && item.attemptCount == 0
                 if (siblingTargets.isNotEmpty()) {
@@ -2221,76 +2230,17 @@ object MultiDeviceChatSyncManager {
 
             val mediaBlobs = JSONArray()
             val mediaRelay = JSONArray()
-            var totalInlineBytes = 0
             val expectedAcks = (siblingTargets.size + peerTargets.size).coerceAtLeast(1)
-            val edSeedForMedia = loadMyEd25519Seed(ctx)
-            for (ref in collectMediaRefs(sanitizedMsg.attachment)) {
-                val info = MediaVaultManager.getIndexedMetadata(ref.fileId) ?: continue
-                val maxAllowedBytes = 512L * 1024L * 1024L
-                if (info.sizeBytes <= 0L || info.sizeBytes > maxAllowedBytes) continue
-                val cat = info.category
-                val catFolder = cat.folderName
-                val mime = info.mimeType.ifBlank { ref.defaultMime }
-                val dur = info.durationMs
-                val thumbB64 = if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.VIDEO) {
-                    RelayMediaTransferManager.generateMicroThumbB64(
-                        context = ctx,
-                        plainBytes = null,
-                        isVideo = cat == MediaVaultCategory.VIDEO,
-                        vaultUri = MediaVaultManager.buildVaultUri(ref.fileId)
-                    )
-                } else ""
-
-                val uploaded = if (edSeedForMedia != null) {
-                    RelayMediaTransferManager.uploadEncryptedVaultBlob(
-                        context = ctx,
-                        publicId = creds.publicId,
-                        deviceIdHex = creds.deviceId,
-                        ed25519Seed = edSeedForMedia,
-                        fileId = ref.fileId,
-                        plainTotalLen = info.sizeBytes,
-                        categoryFolder = catFolder,
-                        mimeType = mime,
-                        durationMs = dur,
-                        expectedAcks = expectedAcks,
-                        thumbB64 = thumbB64
-                    )
-                } else null
-
-                if (uploaded != null) {
-                    mediaRelay.put(
-                        JSONObject().apply {
-                            put("fileId", uploaded.fileId)
-                            put("blobId", uploaded.blobId)
-                            put("mediaKeyB64", uploaded.mediaKeyB64)
-                            put("category", uploaded.categoryFolder)
-                            put("mimeType", uploaded.mimeType)
-                            put("durationMs", uploaded.durationMs)
-                            put("sizeBytes", uploaded.sizeBytes)
-                            if (uploaded.thumbB64.isNotBlank()) put("thumbB64", uploaded.thumbB64)
-                        }
-                    )
-                } else if (info.sizeBytes <= MAX_INLINE_MEDIA_BYTES &&
-                    totalInlineBytes + info.sizeBytes <= MAX_TOTAL_MEDIA_BYTES
-                ) {
-                    val bytes = MediaVaultManager.decryptToBytes(
-                        fileId = ref.fileId,
-                        cacheInRam = false,
-                        maxBytes = MAX_INLINE_MEDIA_BYTES
-                    ) ?: continue
-                    totalInlineBytes += bytes.size
-                    mediaBlobs.put(
-                        JSONObject().apply {
-                            put("fileId", ref.fileId)
-                            put("category", catFolder)
-                            put("mimeType", mime)
-                            put("durationMs", dur)
-                            put("b64", Base64.getEncoder().encodeToString(bytes))
-                        }
-                    )
-                }
-            }
-            edSeedForMedia?.fill(0)
+            val allMediaAttached = attachMediaArraysForAttachment(
+                ctx = ctx,
+                creds = creds,
+                messageId = sanitizedMsg.id,
+                attachment = sanitizedMsg.attachment,
+                expectedAcks = expectedAcks,
+                mediaRelay = mediaRelay,
+                mediaBlobs = mediaBlobs
+            )
+            com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(sanitizedMsg.id)
 
             val senderProfile = ProfileMetaStore.profileFlow.value
             val senderIdentity = runCatching { KeystoreVault(ctx).loadIdentity() }.getOrNull()
@@ -2340,6 +2290,9 @@ object MultiDeviceChatSyncManager {
                 if (mediaBlobs.length() > 0) {
                     put("mediaBlobs", mediaBlobs)
                 }
+                if (!allMediaAttached) {
+                    put("_needsMediaUpload", true)
+                }
             }
 
             val isOutgoing = sanitizedMsg.direction == MessageDirection.OUTGOING
@@ -2359,6 +2312,12 @@ object MultiDeviceChatSyncManager {
                 )
             } else if (isOutgoing && peerPublicId == null && siblingTargets.isEmpty()) {
                 AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(accountScope, chatId, sanitizedMsg.id))
+            }
+
+            if (!allMediaAttached) {
+                recentMessageCache.remove(dedupKey)
+                if (needsOutbox) AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
+                return@launch
             }
 
             val clientAuthed = clientRef.get()?.isAuthed?.value == true
@@ -3898,6 +3857,177 @@ object MultiDeviceChatSyncManager {
         lastSiblingsRefreshMs = System.currentTimeMillis()
     }
 
+    /**
+     * Загружает все `vault://`-вложения сообщения в ретранслятор (с ретраями и трекингом прогресса)
+     * или в inline-`mediaBlobs` (<= 6 МБ). Возвращает `true`, если ни одно вложение не потеряно.
+     */
+    private suspend fun attachMediaArraysForAttachment(
+        ctx: Context,
+        creds: RelayWsSyncClient.Credentials,
+        messageId: String,
+        attachment: MessageAttachment?,
+        expectedAcks: Int,
+        mediaRelay: JSONArray,
+        mediaBlobs: JSONArray
+    ): Boolean {
+        val refs = collectMediaRefs(attachment)
+        if (refs.isEmpty()) return true
+        val edSeed = loadMyEd25519Seed(ctx)
+        var totalInlineBytes = 0
+        var allAttached = true
+        try {
+            val networkAvailable = com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(ctx)
+            for (ref in refs) {
+                val info = MediaVaultManager.getIndexedMetadata(ref.fileId)
+                if (info == null) {
+                    allAttached = false
+                    continue
+                }
+                val maxAllowedBytes = 512L * 1024L * 1024L
+                if (info.sizeBytes <= 0L || info.sizeBytes > maxAllowedBytes) {
+                    allAttached = false
+                    continue
+                }
+                val cat = info.category
+                val catFolder = cat.folderName
+                val mime = info.mimeType.ifBlank { ref.defaultMime }
+                val dur = info.durationMs
+                val vaultUri = MediaVaultManager.buildVaultUri(ref.fileId)
+                val isVisualFile = cat == MediaVaultCategory.FILES &&
+                    (mime.startsWith("image/", ignoreCase = true) || mime.startsWith("video/", ignoreCase = true))
+                val isVideoThumb = cat == MediaVaultCategory.VIDEO ||
+                    (cat == MediaVaultCategory.FILES && mime.startsWith("video/", ignoreCase = true))
+                val thumbB64 = if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.VIDEO || isVisualFile) {
+                    RelayMediaTransferManager.generateMicroThumbB64(
+                        context = ctx,
+                        plainBytes = null,
+                        isVideo = isVideoThumb,
+                        vaultUri = vaultUri
+                    )
+                } else ""
+
+                var uploaded: EphemeralMediaDescriptor? = null
+                if (edSeed != null && networkAvailable) {
+                    val attempts = if (info.sizeBytes > MAX_INLINE_MEDIA_BYTES) 3 else 2
+                    for (attempt in 1..attempts) {
+                        uploaded = RelayMediaTransferManager.uploadEncryptedVaultBlob(
+                            context = ctx,
+                            publicId = creds.publicId,
+                            deviceIdHex = creds.deviceId,
+                            ed25519Seed = edSeed,
+                            fileId = ref.fileId,
+                            plainTotalLen = info.sizeBytes,
+                            categoryFolder = catFolder,
+                            mimeType = mime,
+                            durationMs = dur,
+                            expectedAcks = expectedAcks,
+                            thumbB64 = thumbB64,
+                            onProgress = { sent, total ->
+                                val frac = if (total > 0L) sent.toFloat() / total.toFloat() else 0f
+                                com.anongram.app.features.chats.media.MediaUploadTracker.updateUploadProgress(
+                                    messageId = messageId,
+                                    uri = vaultUri,
+                                    progress = frac,
+                                    processedBytes = sent,
+                                    totalBytes = total
+                                )
+                            }
+                        )
+                        if (uploaded != null) break
+                        if (attempt < attempts) kotlinx.coroutines.delay(600L * attempt)
+                    }
+                }
+
+                if (uploaded != null) {
+                    mediaRelay.put(
+                        JSONObject().apply {
+                            put("fileId", uploaded.fileId)
+                            put("blobId", uploaded.blobId)
+                            put("mediaKeyB64", uploaded.mediaKeyB64)
+                            put("category", uploaded.categoryFolder)
+                            put("mimeType", uploaded.mimeType)
+                            put("durationMs", uploaded.durationMs)
+                            put("sizeBytes", uploaded.sizeBytes)
+                            if (uploaded.thumbB64.isNotBlank()) put("thumbB64", uploaded.thumbB64)
+                        }
+                    )
+                } else if (info.sizeBytes <= MAX_INLINE_MEDIA_BYTES &&
+                    totalInlineBytes + info.sizeBytes <= MAX_TOTAL_MEDIA_BYTES
+                ) {
+                    val bytes = MediaVaultManager.decryptToBytes(
+                        fileId = ref.fileId,
+                        cacheInRam = false,
+                        maxBytes = MAX_INLINE_MEDIA_BYTES
+                    )
+                    if (bytes != null) {
+                        totalInlineBytes += bytes.size
+                        mediaBlobs.put(
+                            JSONObject().apply {
+                                put("fileId", ref.fileId)
+                                put("category", catFolder)
+                                put("mimeType", mime)
+                                put("durationMs", dur)
+                                put("b64", Base64.getEncoder().encodeToString(bytes))
+                            }
+                        )
+                    } else {
+                        allAttached = false
+                    }
+                } else {
+                    allAttached = false
+                }
+            }
+        } finally {
+            edSeed?.fill(0)
+        }
+        return allAttached
+    }
+
+    /**
+     * Повторно прикрепляет E2EE-медиа для отложенного сообщения в `PendingOutboxStore`,
+     * у которого при первичной отправке не было сети для выгрузки на ретранслятор.
+     */
+    suspend fun preparePendingOutboxBodyForSend(context: Context, bodyObj: JSONObject): Boolean {
+        if (!bodyObj.optBoolean("_needsMediaUpload", false)) return true
+        if (!AnonGramEncryptedDb.isUnlocked()) return false
+        val appCtx = context.applicationContext
+        val creds = loadCredentials(appCtx) ?: return false
+        val mObj = bodyObj.optJSONObject("msg") ?: return false
+        val msgId = mObj.optString("id", "")
+        val chatId = bodyObj.optString("chatId", "")
+        val decoded = ChatsDbDao.decodeMessage(
+            id = msgId,
+            senderId = mObj.optString("direction", "OUTGOING"),
+            body = mObj.optString("text", ""),
+            replyToId = mObj.optString("replyToId", "").ifEmpty { null },
+            statusOrd = mObj.optInt("statusOrd", 1),
+            payloadRaw = mObj.optString("payloadRaw", "{}"),
+            createdAt = mObj.optLong("epochMs", System.currentTimeMillis()),
+            isEdited = mObj.optBoolean("isEdited", false)
+        )
+        val meta = ChatsDbDao.loadAllChatMeta()[chatId]
+        val peerPid = resolvePeerPublicId(chatId, meta, creds.publicId)
+        val sibCount = getSiblingTargets(appCtx).size
+        val peerCount = if (peerPid != null) getPeerTargets(appCtx, peerPid).size else 0
+        val mediaRelay = JSONArray()
+        val mediaBlobs = JSONArray()
+        val ok = attachMediaArraysForAttachment(
+            ctx = appCtx,
+            creds = creds,
+            messageId = msgId,
+            attachment = decoded.attachment,
+            expectedAcks = (sibCount + peerCount).coerceAtLeast(1),
+            mediaRelay = mediaRelay,
+            mediaBlobs = mediaBlobs
+        )
+        com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(msgId)
+        if (!ok) return false
+        if (mediaRelay.length() > 0) bodyObj.put("mediaRelay", mediaRelay) else bodyObj.remove("mediaRelay")
+        if (mediaBlobs.length() > 0) bodyObj.put("mediaBlobs", mediaBlobs) else bodyObj.remove("mediaBlobs")
+        bodyObj.remove("_needsMediaUpload")
+        return true
+    }
+
     private fun loadCredentials(context: Context): RelayWsSyncClient.Credentials? {
         val vault = KeystoreVault(context)
         if (!vault.hasSession()) return null
@@ -3913,17 +4043,23 @@ object MultiDeviceChatSyncManager {
     private fun loadMyEd25519Seed(context: Context): ByteArray? {
         val vault = KeystoreVault(context)
         val identity = vault.loadIdentity() ?: return null
-        return if (vault.isMasterDevice()) {
-            val phrase = vault.loadSeedPhrase() ?: return null
-            KeyGenerator.deriveMasterEd25519SigningSeed(
-                seedPhrase = phrase,
-                passphrase = "",
-                expectedMasterVkHex = identity.masterVkHex
-            )
-        } else {
-            val hex = vault.loadDeviceSeedHex() ?: return null
-            runCatching { KeyGenerator.hexToBytes(hex) }.getOrNull()?.takeIf { it.size == 32 }
+        if (vault.isMasterDevice()) {
+            vault.resolveMasterSigningSeedHex()?.let { hex ->
+                runCatching { KeyGenerator.hexToBytes(hex) }.getOrNull()?.takeIf { it.size == 32 }?.let {
+                    return it
+                }
+            }
+            val phrase = vault.loadSeedPhrase()
+            if (phrase != null) {
+                return KeyGenerator.deriveMasterEd25519SigningSeed(
+                    seedPhrase = phrase,
+                    passphrase = "",
+                    expectedMasterVkHex = identity.masterVkHex
+                )
+            }
         }
+        val hex = vault.loadDeviceSeedHex() ?: return null
+        return runCatching { KeyGenerator.hexToBytes(hex) }.getOrNull()?.takeIf { it.size == 32 }
     }
 
     private fun signWsChallenge(

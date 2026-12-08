@@ -759,8 +759,8 @@ internal fun ChatRealPhotoBox(
 
         // If user explicitly set a custom cover on the video, keep their custom cover visible in the bubble instead of overwriting it with autoplay!
         var allowVideoAutoplay by remember(uriString, coverUriString) { mutableStateOf(false) }
-        LaunchedEffect(uriString, isVideo, isUploading, parsedCoverUri, isDownloadDone) {
-            if (isVideo && !isUploading && isDownloadDone && parsedCoverUri == null) {
+        LaunchedEffect(uriString, isVideo, isUploading, parsedCoverUri, isDownloadDone, isLocallyDeleted) {
+            if (isVideo && !isUploading && isDownloadDone && !isLocallyDeleted && parsedCoverUri == null) {
                 kotlinx.coroutines.delay(240L)
                 allowVideoAutoplay = true
             } else {
@@ -1273,12 +1273,15 @@ private fun InlineMutedVideoPreview(
                         mediaPlayer = mp
                         activeSurface = winSurface
                         runCatching {
+                            val uriStr = uri.toString()
                             val ds = com.anongram.app.features.chats.media.data.MediaVaultManager
-                                .openMediaDataSource(uri.toString())
+                                .openMediaDataSource(uriStr)
                             if (ds != null) {
                                 mp.setDataSource(ds)
-                            } else {
+                            } else if (!uriStr.startsWith(com.anongram.app.features.chats.media.data.MediaVaultManager.VAULT_URI_PREFIX)) {
                                 mp.setDataSource(ctx, uri)
+                            } else {
+                                throw IllegalStateException("Vault video preview unavailable locally")
                             }
                             mp.setSurface(winSurface)
                             mp.isLooping = true

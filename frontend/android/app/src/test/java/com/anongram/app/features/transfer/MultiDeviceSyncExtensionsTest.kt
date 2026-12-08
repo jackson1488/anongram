@@ -2,6 +2,7 @@ package com.anongram.app.features.transfer
 
 import com.anongram.app.features.auth.domain.repository.LinkedDeviceBundle
 import com.anongram.app.features.chats.messages.domain.ChatMessage
+import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
@@ -223,5 +224,67 @@ class MultiDeviceSyncExtensionsTest {
         } finally {
             tmp.delete()
         }
+    }
+
+    @Test
+    fun chunkedE2eeMediaCodec_largeStreamDecryptAnyAndRejectsWrongKeyOrSwappedChunkAad() {
+        val plain = ByteArray(ChunkedE2eeMediaCodec.DEFAULT_CHUNK_SIZE * 3 + 12_345) { i ->
+            ((i * 73 + 19) and 0xFF).toByte()
+        }
+        val key = ByteArray(32) { i -> (0xA0 + i).toByte() }
+        val wrongKey = ByteArray(32) { i -> (0x50 + i).toByte() }
+        val tmp = Files.createTempFile("ag_chunk_big_", ".enc").toFile()
+        try {
+            val encLen = ChunkedE2eeMediaCodec.encryptStreamChunkedToFile(
+                source = ByteArrayInputStream(plain),
+                plainTotalLen = plain.size.toLong(),
+                destFile = tmp,
+                key32 = key
+            )
+            val sealed = tmp.readBytes()
+            assertEquals(encLen.toInt(), sealed.size)
+
+            // Full round-trip decryption
+            val fullDecrypted = ChunkedE2eeMediaCodec.decryptAny(sealed, key)
+            assertArrayEquals(plain, fullDecrypted)
+
+            // Wrong key MUST fail authentication
+            assertNull(ChunkedE2eeMediaCodec.decryptAny(sealed, wrongKey))
+
+            // Chunk-index AAD binding: chunk 0 slice MUST NOT decrypt with chunkIndex = 1
+            val hdr = ChunkedE2eeMediaCodec.parseHeader(
+                sealed.copyOfRange(0, ChunkedE2eeMediaCodec.HEADER_BYTES)
+            )!!
+            val c0 = hdr.cipherRangeForChunk(0)
+            val chunk0Slice = sealed.copyOfRange(c0.first.toInt(), c0.last.toInt() + 1)
+            assertNull(ChunkedE2eeMediaCodec.decryptSingleChunk(chunk0Slice, key, 1))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    @Test
+    fun transferArchiveSerializer_preservesVideoFileKindAndIsHdFlag() {
+        val hdVideoFile = ChatMessage(
+            id = "m_file_hd_vid",
+            direction = MessageDirection.OUTGOING,
+            text = "clip",
+            epochMs = 4000L,
+            status = MessageStatus.SENT,
+            attachment = MessageAttachment.File(
+                name = "clip.mp4",
+                sizeLabel = "18.4 MB",
+                kind = FileKind.VIDEO,
+                uri = "vault://vid_file_1",
+                isHd = true
+            )
+        )
+        val decoded = TransferArchiveSerializer.deserializeMessage(
+            TransferArchiveSerializer.serializeMessage(hdVideoFile)
+        )!!
+        val fileAtt = decoded.attachment as MessageAttachment.File
+        assertEquals(FileKind.VIDEO, fileAtt.kind)
+        assertTrue(fileAtt.isHd)
+        assertEquals("clip.mp4", fileAtt.name)
     }
 }

@@ -244,6 +244,12 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                 message
             }
             val ctx = AnonGramEncryptedDb.getAppContextOrNull()
+            if (sourceMsg.direction == MessageDirection.OUTGOING && sourceMsg.attachment != null) {
+                com.anongram.app.features.chats.media.MediaUploadTracker.markMessageUploadingInitial(
+                    sourceMsg.id,
+                    sourceMsg.attachment
+                )
+            }
             val encryptedAtt = if (ctx != null && sourceMsg.attachment != null) {
                 com.anongram.app.features.chats.media.data.MediaVaultManager.encryptAttachment(
                     ctx, sessionId, sourceMsg.attachment
@@ -260,6 +266,13 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
                             list[idx] = vaulted
                         }
                     }
+                    if (vaulted.direction == MessageDirection.OUTGOING && vaulted.attachment != null) {
+                        com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(vaulted.id)
+                        com.anongram.app.features.chats.media.MediaUploadTracker.markMessageUploadingInitial(
+                            vaulted.id,
+                            vaulted.attachment
+                        )
+                    }
                 }
             } else {
                 sourceMsg
@@ -270,9 +283,11 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         }
     }
 
-    override suspend fun addMessage(sessionId: String, message: ChatMessage) {
+    override suspend fun addMessage(sessionId: String, message: ChatMessage, deferPersist: Boolean) {
         thread(sessionId).add(message)
-        ioScope.launch { persistWithMediaEncryption(sessionId, message) }
+        if (!deferPersist) {
+            ioScope.launch { persistWithMediaEncryption(sessionId, message) }
+        }
     }
 
     override suspend fun updateStatus(sessionId: String, messageId: String, status: MessageStatus) {

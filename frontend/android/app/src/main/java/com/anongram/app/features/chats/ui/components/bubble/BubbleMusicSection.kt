@@ -74,7 +74,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import com.anongram.app.features.chats.media.MediaUploadTracker
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.media.player.AudioMetadataHelper
+import com.anongram.app.features.transfer.PendingMediaDownloadStore
+import com.anongram.app.features.transfer.RelayMediaTransferManager
 import kotlin.math.roundToInt
 
 /**
@@ -114,11 +118,15 @@ internal fun ChatMusicItemRow(
     val isPlaying = isCurrentlyActive && playerState.isPlaying
     var isMenuOpen by remember { mutableStateOf(false) }
 
+    val uploadState = MediaUploadTracker.rememberState(message.id, music.uri)
+    val vaultFileId = remember(music.uri) { MediaVaultManager.extractFileId(music.uri) }
+    val pendingDownload = PendingMediaDownloadStore.rememberState(vaultFileId)
+
     var albumArt by remember(music.uri, music.title, music.artist) {
         mutableStateOf(AudioMetadataHelper.getCachedArt(music.uri ?: "${music.artist}_${music.title}"))
     }
-    LaunchedEffect(music.uri, music.title, music.artist) {
-        if (albumArt == null) {
+    LaunchedEffect(music.uri, music.title, music.artist, pendingDownload == null) {
+        if (albumArt == null && pendingDownload == null) {
             val parsedUri = music.uri?.let { android.net.Uri.parse(it) }
             val meta = AudioMetadataHelper.extractMetadata(context, parsedUri, music.title, music.artist)
             albumArt = meta.albumArt
@@ -134,7 +142,11 @@ internal fun ChatMusicItemRow(
     }
 
     val togglePlay = {
-        if (isCurrentlyActive) {
+        if (pendingDownload != null && !RelayMediaTransferManager.canStreamUri(context, music.uri)) {
+            if (!pendingDownload.isDownloading && vaultFileId != null) {
+                RelayMediaTransferManager.downloadPendingByFileId(context, vaultFileId)
+            }
+        } else if (isCurrentlyActive) {
             audioController.togglePlayPause()
         } else {
             val durMs = AudioMetadataHelper.parseDurationLabelToMs(music.durationLabel)
@@ -196,12 +208,27 @@ internal fun ChatMusicItemRow(
                                 .background(Color.Black.copy(alpha = 0.35f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                contentDescription = if (isPlaying) "Пауза" else "Играть",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
+                            if (uploadState != null || pendingDownload != null) {
+                                CircleTransferOverlay(
+                                    uploadState = uploadState,
+                                    pendingDownload = pendingDownload,
+                                    tint = Color.White,
+                                    fillScrim = false,
+                                    onCancelUpload = {
+                                        music.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                    },
+                                    onStartDownload = {
+                                        vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                    }
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (isPlaying) "Пауза" else "Играть",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     } else {
                         Box(
@@ -210,12 +237,27 @@ internal fun ChatMusicItemRow(
                                 .background(if (isIncoming) accent else bubbleText),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
-                                contentDescription = if (isPlaying) "Пауза" else "Играть",
-                                tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
-                                modifier = Modifier.size(24.dp)
-                            )
+                            if (uploadState != null || pendingDownload != null) {
+                                CircleTransferOverlay(
+                                    uploadState = uploadState,
+                                    pendingDownload = pendingDownload,
+                                    tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
+                                    fillScrim = false,
+                                    onCancelUpload = {
+                                        music.uri?.let { MediaUploadTracker.cancelItem(message.id, it) }
+                                    },
+                                    onStartDownload = {
+                                        vaultFileId?.let { RelayMediaTransferManager.downloadPendingByFileId(context, it) }
+                                    }
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                                    contentDescription = if (isPlaying) "Пауза" else "Играть",
+                                    tint = if (isIncoming) scheme.onAccent else scheme.outgoingBubbleStart,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
                 }

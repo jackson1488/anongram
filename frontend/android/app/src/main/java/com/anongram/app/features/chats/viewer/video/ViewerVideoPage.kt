@@ -124,15 +124,35 @@ internal fun ViewerVideoPage(
     val context = LocalContext.current
     val strings = ViewerI18n.current
     val parsedUri = remember(uriString) { runCatching { Uri.parse(uriString) }.getOrNull() }
+    val vaultFileId = remember(uriString) {
+        com.anongram.app.features.chats.media.data.MediaVaultManager.extractFileId(uriString)
+    }
+    val pendingDownload = com.anongram.app.features.transfer.PendingMediaDownloadStore.rememberState(vaultFileId)
+    val isVaultIndexed = remember(vaultFileId, pendingDownload == null) {
+        vaultFileId == null ||
+            com.anongram.app.features.chats.media.data.MediaVaultManager.getIndexedMetadata(vaultFileId) != null
+    }
+    val canStreamVideo = remember(uriString, pendingDownload == null) {
+        vaultFileId != null && com.anongram.app.features.transfer.RelayMediaTransferManager.canStreamUri(context, uriString)
+    }
+    val isSourceReady = isVaultIndexed || canStreamVideo
+
+    LaunchedEffect(vaultFileId, isSourceReady, pendingDownload?.isDownloading) {
+        if (vaultFileId != null && !isSourceReady && pendingDownload != null && !pendingDownload.isDownloading) {
+            com.anongram.app.features.transfer.RelayMediaTransferManager.downloadPendingByFileId(context, vaultFileId)
+        }
+    }
 
     var videoAspect by remember(uriString) { mutableFloatStateOf(16f / 9f) }
     var videoRotation by remember(uriString) { mutableIntStateOf(0) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+    var activeSurfaceTexture by remember(uriString) { mutableStateOf<SurfaceTexture?>(null) }
     var mediaPlayer by remember(uriString) { mutableStateOf<MediaPlayer?>(null) }
+    var activeDataSource by remember(uriString) { mutableStateOf<android.media.MediaDataSource?>(null) }
     var isPrepared by remember(uriString) { mutableStateOf(false) }
     var isPlaying by remember(uriString) { mutableStateOf(false) }
-    var isBuffering by remember(uriString) { mutableStateOf(false) }
+    var isBuffering by remember(uriString) { mutableStateOf(true) }
     var previewThumb by remember(uriString) { mutableStateOf<ImageBitmap?>(null) }
 
     // Жестовые состояния Telegram
@@ -144,10 +164,12 @@ internal fun ViewerVideoPage(
     var rewindHoldSec by remember { mutableIntStateOf(0) }
 
     // Определение реальных пропорций видео (учитывая rotation) + мгновенный кадр-превью
-    LaunchedEffect(parsedUri) {
-        if (parsedUri != null) {
-            val quickThumb = withContext(Dispatchers.IO) { loadMediaThumbnail(context, parsedUri) }
-            if (quickThumb != null) previewThumb = quickThumb.asImageBitmap()
+    LaunchedEffect(parsedUri, isSourceReady) {
+        if (parsedUri != null && isSourceReady) {
+            if (previewThumb == null) {
+                val quickThumb = withContext(Dispatchers.IO) { loadMediaThumbnail(context, parsedUri) }
+                if (quickThumb != null) previewThumb = quickThumb.asImageBitmap()
+            }
             val (aspect, detectedRot) = withContext(Dispatchers.IO) {
                 val retriever = MediaMetadataRetriever()
                 val ds = com.anongram.app.features.transfer.RelayMediaTransferManager
@@ -155,8 +177,10 @@ internal fun ViewerVideoPage(
                 try {
                     if (ds != null) {
                         retriever.setDataSource(ds)
-                    } else {
+                    } else if (vaultFileId == null) {
                         retriever.setDataSource(context, parsedUri)
+                    } else {
+                        return@withContext (16f / 9f) to 0
                     }
                     val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
@@ -302,7 +326,9 @@ internal fun ViewerVideoPage(
                 mediaPlayer?.stop()
                 mediaPlayer?.release()
             }
+            runCatching { activeDataSource?.close() }
             mediaPlayer = null
+            activeDataSource = null
             isPrepared = false
             context.findViewerActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
@@ -423,76 +449,96 @@ internal fun ViewerVideoPage(
             val mirrorSign = if (crop?.mirrorHorizontal == true) -1f else 1f
             val extraRot = (crop?.baseRotation90?.toFloat() ?: 0f) + (crop?.straightenDegrees ?: 0f)
 
+            LaunchedEffect(uriString, activeSurfaceTexture, isSourceReady) {
+                val st = activeSurfaceTexture ?: return@LaunchedEffect
+                if (parsedUri == null || !isSourceReady || mediaPlayer != null) return@LaunchedEffect
+                isBuffering = true
+                val surface = Surface(st)
+                val mp = MediaPlayer()
+                var openedDs: android.media.MediaDataSource? = null
+                runCatching {
+                    openedDs = withContext(Dispatchers.IO) {
+                        com.anongram.app.features.transfer.RelayMediaTransferManager
+                            .openStreamingOrVaultDataSource(context, parsedUri.toString())
+                    }
+                    if (openedDs != null) {
+                        mp.setDataSource(openedDs)
+                    } else if (vaultFileId == null) {
+                        mp.setDataSource(context, parsedUri)
+                    } else {
+                        throw IllegalStateException("Vault video source unavailable")
+                    }
+                    activeDataSource = openedDs
+                    mp.setSurface(surface)
+                    mp.isLooping = isLooping
+                    mp.setOnPreparedListener { preparedMp ->
+                        val vw = preparedMp.videoWidth
+                        val vh = preparedMp.videoHeight
+                        if (vw > 0 && vh > 0) {
+                            val realW = if (videoRotation == 90 || videoRotation == 270) vh else vw
+                            val realH = if (videoRotation == 90 || videoRotation == 270) vw else vh
+                            videoAspect = (realW.toFloat() / realH.toFloat()).coerceIn(0.35f, 3.0f)
+                        }
+                        playbackState.durationMs = preparedMp.duration.toLong().coerceAtLeast(0L)
+                        isPrepared = true
+                        isBuffering = false
+                        mediaPlayer = preparedMp
+                        if (isActivePage) {
+                            preparedMp.start()
+                            isPlaying = true
+                            playbackState.isPlaying = true
+                        }
+                    }
+                    mp.setOnSeekCompleteListener {
+                        isBuffering = false
+                    }
+                    mp.setOnInfoListener { _, what, _ ->
+                        when (what) {
+                            MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
+                            MediaPlayer.MEDIA_INFO_BUFFERING_END,
+                            MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
+                        }
+                        false
+                    }
+                    mp.setOnErrorListener { _, _, _ ->
+                        isBuffering = false
+                        false
+                    }
+                    mp.setOnCompletionListener {
+                        if (!isLooping) {
+                            isPlaying = false
+                            playbackState.isPlaying = false
+                        }
+                    }
+                    mp.prepareAsync()
+                }.onFailure {
+                    runCatching { mp.release() }
+                    runCatching { surface.release() }
+                    runCatching { openedDs?.close() }
+                    isBuffering = false
+                }
+            }
+
             Box(modifier = croppedVideoBoxModifier) {
                 AndroidView(
                     factory = { ctx ->
                         TextureView(ctx).apply {
                             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                                 override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                                    if (parsedUri == null) return
-                                    val surface = Surface(st)
-                                    val mp = MediaPlayer()
-                                    runCatching {
-                                        val ds = com.anongram.app.features.transfer.RelayMediaTransferManager
-                                            .openStreamingOrVaultDataSource(ctx, parsedUri.toString())
-                                        if (ds != null) {
-                                            mp.setDataSource(ds)
-                                        } else {
-                                            mp.setDataSource(ctx, parsedUri)
-                                        }
-                                        mp.setSurface(surface)
-                                        mp.isLooping = isLooping
-                                        mp.setOnPreparedListener { preparedMp ->
-                                            val vw = preparedMp.videoWidth
-                                            val vh = preparedMp.videoHeight
-                                            if (vw > 0 && vh > 0) {
-                                                val realW = if (videoRotation == 90 || videoRotation == 270) vh else vw
-                                                val realH = if (videoRotation == 90 || videoRotation == 270) vw else vh
-                                                videoAspect = (realW.toFloat() / realH.toFloat()).coerceIn(0.35f, 3.0f)
-                                            }
-                                            playbackState.durationMs = preparedMp.duration.toLong().coerceAtLeast(0L)
-                                            isPrepared = true
-                                            isBuffering = false
-                                            mediaPlayer = preparedMp
-                                            if (isActivePage) {
-                                                preparedMp.start()
-                                                isPlaying = true
-                                                playbackState.isPlaying = true
-                                            }
-                                        }
-                                        mp.setOnSeekCompleteListener {
-                                            isBuffering = false
-                                        }
-                                        mp.setOnInfoListener { _, what, _ ->
-                                            when (what) {
-                                                MediaPlayer.MEDIA_INFO_BUFFERING_START -> isBuffering = true
-                                                MediaPlayer.MEDIA_INFO_BUFFERING_END,
-                                                MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> isBuffering = false
-                                            }
-                                            false
-                                        }
-                                        mp.setOnErrorListener { _, _, _ ->
-                                            isBuffering = false
-                                            false
-                                        }
-                                        mp.setOnCompletionListener {
-                                            if (!isLooping) {
-                                                isPlaying = false
-                                                playbackState.isPlaying = false
-                                            }
-                                        }
-                                        mp.prepareAsync()
-                                    }
+                                    activeSurfaceTexture = st
                                 }
 
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
 
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    activeSurfaceTexture = null
                                     runCatching {
                                         mediaPlayer?.stop()
                                         mediaPlayer?.release()
                                     }
+                                    runCatching { activeDataSource?.close() }
                                     mediaPlayer = null
+                                    activeDataSource = null
                                     isPrepared = false
                                     return true
                                 }
@@ -588,7 +634,7 @@ internal fun ViewerVideoPage(
         }
 
         // Индикатор буферизации/подгрузки при старте или перемотке потокового видео
-        if (!isPrepared || isBuffering) {
+        if ((isSourceReady || pendingDownload != null) && (!isPrepared || isBuffering)) {
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
