@@ -40,6 +40,12 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
     @Volatile
     private var hasRenderedFirstFrame: Boolean = false
 
+    @Volatile
+    private var isDestroyed: Boolean = false
+
+    @Volatile
+    private var hasPendingFrameToDraw: Boolean = false
+
     var onVideoSurfaceAvailable: ((SurfaceTexture, Surface) -> Unit)? = null
     var onVideoSurfaceDestroyed: (() -> Unit)? = null
     var onFirstFrameRendered: (() -> Unit)? = null
@@ -70,6 +76,7 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
         isOpaque = false
         surfaceTextureListener = object : SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                isDestroyed = false
                 viewW = width
                 viewH = height
                 startGl(st)
@@ -82,6 +89,7 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
             }
 
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                isDestroyed = true
                 onVideoSurfaceDestroyed?.invoke()
                 stopGl()
                 return true
@@ -100,26 +108,28 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
     }
 
     private fun startGl(displaySt: SurfaceTexture) {
-        if (glThread != null) return
+        if (glThread != null || isDestroyed) return
         val ht = HandlerThread("AnonCircleGl").apply { start() }
         glThread = ht
         val h = Handler(ht.looper)
         glHandler = h
         h.post {
-            initEgl(displaySt)
+            if (isDestroyed) return@post
+            if (!initEgl(displaySt)) return@post
             initGlObjects()
             val st = videoSt
             val surf = videoSurface
-            if (st != null && surf != null) {
+            if (st != null && surf != null && !isDestroyed) {
                 post { onVideoSurfaceAvailable?.invoke(st, surf) }
             }
         }
     }
 
-    private fun initEgl(displaySt: SurfaceTexture) {
-        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+    private fun initEgl(displaySt: SurfaceTexture): Boolean {
+        val disp = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        if (disp === EGL14.EGL_NO_DISPLAY) return false
         val ver = IntArray(2)
-        EGL14.eglInitialize(eglDisplay, ver, 0, ver, 1)
+        if (!EGL14.eglInitialize(disp, ver, 0, ver, 1)) return false
         val cfgAttrs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
@@ -130,13 +140,26 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
         )
         val cfgs = arrayOfNulls<EGLConfig>(1)
         val num = IntArray(1)
-        EGL14.eglChooseConfig(eglDisplay, cfgAttrs, 0, cfgs, 0, 1, num, 0)
+        if (!EGL14.eglChooseConfig(disp, cfgAttrs, 0, cfgs, 0, 1, num, 0) || num[0] <= 0 || cfgs[0] == null) {
+            return false
+        }
+        val cfg = cfgs[0]!!
         val ctxAttrs = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-        eglContext = EGL14.eglCreateContext(eglDisplay, cfgs[0], EGL14.EGL_NO_CONTEXT, ctxAttrs, 0)
+        val ctx = EGL14.eglCreateContext(disp, cfg, EGL14.EGL_NO_CONTEXT, ctxAttrs, 0)
+        if (ctx === EGL14.EGL_NO_CONTEXT) return false
         val winSurf = Surface(displaySt)
+        val eglSurf = EGL14.eglCreateWindowSurface(disp, cfg, winSurf, intArrayOf(EGL14.EGL_NONE), 0)
+        if (eglSurf === EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(disp, eglSurf, eglSurf, ctx)) {
+            runCatching { winSurf.release() }
+            if (eglSurf !== EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(disp, eglSurf)
+            EGL14.eglDestroyContext(disp, ctx)
+            return false
+        }
+        eglDisplay = disp
+        eglContext = ctx
         eglWindowSurface = winSurf
-        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, cfgs[0], winSurf, intArrayOf(EGL14.EGL_NONE), 0)
-        EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)
+        eglSurface = eglSurf
+        return true
     }
 
     private fun initGlObjects() {
@@ -194,6 +217,7 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
         }
 
     private fun drawFrame() {
+        if (isDestroyed) return
         val st = videoSt ?: return
         val vb = vertexBuffer ?: return
         if (eglDisplay === EGL14.EGL_NO_DISPLAY || eglSurface === EGL14.EGL_NO_SURFACE) return
@@ -204,23 +228,35 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
             runCatching {
                 st.updateTexImage()
                 st.getTransformMatrix(stMatrix)
+                hasPendingFrameToDraw = true
                 updated = true
             }
         }
-        if (updated && !hasRenderedFirstFrame) {
-            hasRenderedFirstFrame = true
-            post { onFirstFrameRendered?.invoke() }
-        }
-        if (!hasRenderedFirstFrame) {
-            GLES20.glViewport(0, 0, viewW.coerceAtLeast(1), viewH.coerceAtLeast(1))
+
+        // Запрашиваем реальные размеры EGLSurface, чтобы при анимации размера не искажался viewport
+        val surfW = IntArray(1)
+        val surfH = IntArray(1)
+        EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_WIDTH, surfW, 0)
+        EGL14.eglQuerySurface(eglDisplay, eglSurface, EGL14.EGL_HEIGHT, surfH, 0)
+        val w = (if (surfW[0] > 0) surfW[0] else viewW).coerceAtLeast(1)
+        val h = (if (surfH[0] > 0) surfH[0] else viewH).coerceAtLeast(1)
+
+        // Не рисуем первый кадр в растянутом 1:1 виде, пока не известны реальные пропорции видео
+        if (!hasPendingFrameToDraw || videoW <= 0 || videoH <= 0) {
+            GLES20.glViewport(0, 0, w, h)
             GLES20.glClearColor(0f, 0f, 0f, 0f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            if (!isDestroyed) {
+                runCatching { EGL14.eglSwapBuffers(eglDisplay, eglSurface) }
+            }
             return
         }
 
-        val w = viewW.coerceAtLeast(1)
-        val h = viewH.coerceAtLeast(1)
+        if (!hasRenderedFirstFrame && (updated || hasPendingFrameToDraw)) {
+            hasRenderedFirstFrame = true
+            post { onFirstFrameRendered?.invoke() }
+        }
+
         GLES20.glViewport(0, 0, w, h)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
@@ -234,21 +270,16 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
         // CenterCrop внутри круга 1:1 по реальным пропорциям видео (устраняет диагональное растяжение)
         val vw = videoW.toFloat()
         val vh = videoH.toFloat()
+        val videoAspect = vw / vh
+        val viewAspect = w.toFloat() / h.toFloat()
         val cropUvX: Float
         val cropUvY: Float
-        if (vw > 0f && vh > 0f) {
-            val videoAspect = vw / vh
-            val viewAspect = w.toFloat() / h.toFloat()
-            if (videoAspect > viewAspect) {
-                cropUvX = (viewAspect / videoAspect).coerceIn(0.1f, 1f)
-                cropUvY = 1f
-            } else {
-                cropUvX = 1f
-                cropUvY = (videoAspect / viewAspect).coerceIn(0.1f, 1f)
-            }
+        if (videoAspect > viewAspect) {
+            cropUvX = (viewAspect / videoAspect).coerceIn(0.1f, 1f)
+            cropUvY = 1f
         } else {
             cropUvX = 1f
-            cropUvY = 1f
+            cropUvY = (videoAspect / viewAspect).coerceIn(0.1f, 1f)
         }
         GLES20.glUniform2f(cropScaleUniform, cropUvX, cropUvY)
 
@@ -261,7 +292,9 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
         GLES20.glEnableVertexAttribArray(uvHandle)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
-        EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+        if (!isDestroyed) {
+            runCatching { EGL14.eglSwapBuffers(eglDisplay, eglSurface) }
+        }
     }
 
     private fun stopGl() {
@@ -270,8 +303,11 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
         glHandler = null
         glThread = null
         hasRenderedFirstFrame = false
+        hasPendingFrameToDraw = false
         if (h != null && ht != null) {
+            val done = java.util.concurrent.CountDownLatch(1)
             h.post {
+                runCatching { videoSt?.setOnFrameAvailableListener(null) }
                 runCatching { videoSurface?.release() }
                 videoSurface = null
                 runCatching { videoSt?.release() }
@@ -296,8 +332,10 @@ internal class CircularVideoGlTextureView(context: Context) : TextureView(contex
                 eglSurface = EGL14.EGL_NO_SURFACE
                 runCatching { eglWindowSurface?.release() }
                 eglWindowSurface = null
+                done.countDown()
                 ht.quitSafely()
             }
+            runCatching { done.await(120, java.util.concurrent.TimeUnit.MILLISECONDS) }
         }
     }
 

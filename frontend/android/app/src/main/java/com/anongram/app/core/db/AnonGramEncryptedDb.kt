@@ -68,18 +68,22 @@ object AnonGramEncryptedDb {
         return if (clean == "default") baseName else "${baseName}_$clean"
     }
 
-    @Synchronized
+    private val dbOpenLock = Any()
+
     fun setActiveAccountScope(context: Context, rawAccountId: String?, lockCurrent: Boolean = true) {
         val appCtx = context.applicationContext
         appContext = appCtx
         val target = normalizeScope(rawAccountId)
         if (target == activeAccountScope) return
-        if (lockCurrent) {
-            lock()
+        synchronized(dbOpenLock) {
+            if (target == activeAccountScope) return
+            if (lockCurrent) {
+                lock()
+            }
+            migrateLegacyDbToScopeIfNeeded(appCtx, target)
+            activeAccountScope = target
+            dispatchScopeReset(target, true)
         }
-        migrateLegacyDbToScopeIfNeeded(appCtx, target)
-        activeAccountScope = target
-        dispatchScopeReset(target, true)
     }
 
     private fun migrateLegacyDbToScopeIfNeeded(context: Context, targetScope: String) {
@@ -144,13 +148,18 @@ object AnonGramEncryptedDb {
         com.anongram.app.core.db.schema.p2p.P2pSchema
     )
 
-    @Synchronized
     fun registerModule(module: DbSchemaModule) {
-        if (schemaModules.none { it.moduleId == module.moduleId }) {
-            schemaModules.add(module)
+        var added = false
+        synchronized(schemaModules) {
+            if (schemaModules.none { it.moduleId == module.moduleId }) {
+                schemaModules.add(module)
+                added = true
+            }
+        }
+        if (added) {
             // Если база уже открыта на момент ленивой регистрации, гарантируем создание таблиц модуля.
-            activeHelper?.writableDatabase?.let { db ->
-                module.onCreate(db)
+            getDbOrNull()?.let { db ->
+                runCatching { module.onCreate(db) }
             }
         }
     }
@@ -166,37 +175,42 @@ object AnonGramEncryptedDb {
         }
     }
 
-    @Synchronized
     fun resetDbForFreshLogin(context: Context, rawAccountId: String?) {
-        val appCtx = context.applicationContext
-        appContext = appCtx
-        val target = normalizeScope(rawAccountId)
-        lock()
-        activeAccountScope = target
-        val currentDbName = dbNameForScope(target)
-        val dbFile = appCtx.getDatabasePath(currentDbName)
-        runCatching { dbFile.delete() }
-        listOf("-wal", "-shm", "-journal").forEach { suffix ->
-            runCatching { File(dbFile.parentFile, currentDbName + suffix).delete() }
+        synchronized(dbOpenLock) {
+            val appCtx = context.applicationContext
+            appContext = appCtx
+            val target = normalizeScope(rawAccountId)
+            lock()
+            activeAccountScope = target
+            val currentDbName = dbNameForScope(target)
+            val dbFile = appCtx.getDatabasePath(currentDbName)
+            runCatching { dbFile.delete() }
+            listOf("-wal", "-shm", "-journal").forEach { suffix ->
+                runCatching { File(dbFile.parentFile, currentDbName + suffix).delete() }
+            }
+            runCatching { PasscodeStore.clearPasscode(appCtx, target) }
+            dispatchScopeReset(target, true)
         }
-        runCatching { PasscodeStore.clearPasscode(appCtx, target) }
-        dispatchScopeReset(target, true)
     }
 
-    @Synchronized
     fun ensureOpenWithoutPasscode(context: Context): SupportSQLiteDatabase? {
         if (activeHelperScope == activeAccountScope) {
-            activeHelper?.let { existing ->
-                val db = runCatching { existing.writableDatabase }.getOrNull()
-                if (db != null) return db
-            }
+            activeDb?.takeIf { runCatching { it.isOpen }.getOrDefault(false) }?.let { return it }
         }
-        if (PasscodeStore.isPasscodeEnabled(context, activeAccountScope)) return null
-        val key = KeystoreDbKeyProvider.getOrCreateKeyBytes(context, activeAccountScope)
-        return try {
-            openWithKey(context, key)
-        } finally {
-            key.fill(0)
+        synchronized(dbOpenLock) {
+            if (activeHelperScope == activeAccountScope) {
+                activeHelper?.let { existing ->
+                    val db = runCatching { existing.writableDatabase }.getOrNull()
+                    if (db != null) return db
+                }
+            }
+            if (PasscodeStore.isPasscodeEnabled(context, activeAccountScope)) return null
+            val key = KeystoreDbKeyProvider.getOrCreateKeyBytes(context, activeAccountScope)
+            return try {
+                openWithKey(context, key)
+            } finally {
+                key.fill(0)
+            }
         }
     }
 
@@ -235,26 +249,26 @@ object AnonGramEncryptedDb {
         }
     }
 
-    @Synchronized
     fun openWithKey(context: Context, keyBytes: ByteArray): SupportSQLiteDatabase {
-        appContext = context.applicationContext
-        ensureNativeLoaded()
-        activeHelper?.let { existing ->
-            if (activeHelperScope == activeAccountScope) {
-                val existingDb = runCatching { existing.writableDatabase }.getOrNull()
-                if (existingDb != null) return existingDb
+        return synchronized(dbOpenLock) {
+            appContext = context.applicationContext
+            ensureNativeLoaded()
+            activeHelper?.let { existing ->
+                if (activeHelperScope == activeAccountScope) {
+                    val existingDb = runCatching { existing.writableDatabase }.getOrNull()
+                    if (existingDb != null) return@synchronized existingDb
+                }
+                activeDb = null
+                runCatching { existing.close() }
+                activeHelper = null
+                activeHelperScope = null
             }
-            activeDb = null
-            runCatching { existing.close() }
-            activeHelper = null
-            activeHelperScope = null
-        }
 
-        val keyCopy = keyBytes.copyOf()
-        activeKeyBytes = keyCopy
+            val keyCopy = keyBytes.copyOf()
+            activeKeyBytes = keyCopy
 
-        val currentDbName = dbNameForScope(activeAccountScope)
-        val modulesSnapshot = schemaModules.toList()
+            val currentDbName = dbNameForScope(activeAccountScope)
+            val modulesSnapshot = synchronized(schemaModules) { schemaModules.toList() }
         fun buildHelper(key: ByteArray): SupportSQLiteOpenHelper {
             val factory = SupportOpenHelperFactory(key)
             val config = SupportSQLiteOpenHelper.Configuration.builder(context.applicationContext)
@@ -329,51 +343,53 @@ object AnonGramEncryptedDb {
                 helper.writableDatabase
             }
         }
-        activeHelper = helper
-        activeDb = writable
-        activeHelperScope = activeAccountScope
-        // Гарантируем, что таблицы модулей, добавленных после первого создания, также существуют.
-        modulesSnapshot.forEach { it.onCreate(writable) }
-        _unlockedFlow.value = true
-        _scopeStateFlow.value = DbScopeEvent(scopeEpoch.incrementAndGet(), activeAccountScope, true)
-        return writable
+            activeHelper = helper
+            activeDb = writable
+            activeHelperScope = activeAccountScope
+            // Гарантируем, что таблицы модулей, добавленных после первого создания, также существуют.
+            modulesSnapshot.forEach { it.onCreate(writable) }
+            _unlockedFlow.value = true
+            _scopeStateFlow.value = DbScopeEvent(scopeEpoch.incrementAndGet(), activeAccountScope, true)
+            writable
+        }
     }
 
-    @Synchronized
     fun rekey(context: Context, newKeyBytes: ByteArray): Boolean {
-        ensureNativeLoaded()
-        val db = activeHelper?.writableDatabase ?: return false
-        runCatching {
-            db.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
+        return synchronized(dbOpenLock) {
+            ensureNativeLoaded()
+            val db = activeHelper?.writableDatabase ?: return@synchronized false
+            runCatching {
+                db.query("PRAGMA wal_checkpoint(TRUNCATE);").use { it.moveToFirst() }
+            }
+            val cipherDb = db as? net.zetetic.database.sqlcipher.SQLiteDatabase ?: return@synchronized false
+            val ok = runCatching {
+                cipherDb.changePassword(newKeyBytes)
+                true
+            }.getOrDefault(false)
+            if (!ok) return@synchronized false
+            activeDb = null
+            runCatching { activeHelper?.close() }
+            activeHelper = null
+            activeHelperScope = null
+            runCatching {
+                openWithKey(context, newKeyBytes)
+                true
+            }.getOrDefault(false)
         }
-        val cipherDb = db as? net.zetetic.database.sqlcipher.SQLiteDatabase ?: return false
-        val ok = runCatching {
-            cipherDb.changePassword(newKeyBytes)
-            true
-        }.getOrDefault(false)
-        if (!ok) return false
-        activeDb = null
-        runCatching { activeHelper?.close() }
-        activeHelper = null
-        activeHelperScope = null
-        return runCatching {
-            openWithKey(context, newKeyBytes)
-            true
-        }.getOrDefault(false)
     }
 
     fun isUnlocked(): Boolean = activeDb != null
 
-    @Synchronized
     fun lock() {
-        _unlockedFlow.value = false
-        activeDb = null
-        activeDb = null
-        runCatching { activeHelper?.close() }
-        activeHelper = null
-        activeHelperScope = null
-        activeKeyBytes?.fill(0)
-        activeKeyBytes = null
-        dispatchScopeReset(activeAccountScope, true)
+        synchronized(dbOpenLock) {
+            _unlockedFlow.value = false
+            activeDb = null
+            runCatching { activeHelper?.close() }
+            activeHelper = null
+            activeHelperScope = null
+            activeKeyBytes?.fill(0)
+            activeKeyBytes = null
+            dispatchScopeReset(activeAccountScope, true)
+        }
     }
 }

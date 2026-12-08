@@ -213,20 +213,12 @@ object MultiDeviceChatSyncManager {
     fun ensureStarted(context: Context, onRevoked: (String) -> Unit) {
         val appCtx = context.applicationContext
         appContext = appCtx
-        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
-        com.anongram.app.features.chats.direct.DeletedAccountsStore.load(appCtx)
-        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
-        com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(appCtx)
         onDeviceRevokedCallback = onRevoked
         AccountWipeManager.onVolatileLockHook = {
             com.anongram.app.features.push.service.AnonChatSyncService.stop(appCtx)
             stop()
         }
         registerNetworkCallbackIfNeeded(appCtx)
-        com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore
-            .refreshForActiveAccount(appCtx)
-        com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
-            .reloadForActiveAccount(appCtx)
 
         if (clientRef.get() != null) return
 
@@ -331,6 +323,20 @@ object MultiDeviceChatSyncManager {
                 }
             }
             syncScope.launch {
+                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
+                com.anongram.app.features.chats.direct.DeletedAccountsStore.load(appCtx)
+                com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
+                com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(appCtx)
+                com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore
+                    .refreshForActiveAccount(appCtx)
+                com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
+                    .reloadForActiveAccount(appCtx)
+                runCatching {
+                    val curScope = AnonGramEncryptedDb.normalizeScope(loadCredentials(appCtx)?.publicId)
+                    if (curScope != "default" && AnonGramEncryptedDb.activeAccountScope == curScope) {
+                        AnonGramEncryptedDb.ensureOpenWithoutPasscode(appCtx)
+                    }
+                }
                 // Ждём завершения сохранения OfflineDeviceCert / Bootstrap, если прямо сейчас идёт оффлайн-вход
                 var waitChecks = 0
                 while (com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator.isImportingOfflineBootstrap && waitChecks < 30) {
@@ -3231,6 +3237,9 @@ object MultiDeviceChatSyncManager {
             return@withLock null
         }
         val expectedScope = AnonGramEncryptedDb.normalizeScope(creds.publicId)
+        if (!AnonGramEncryptedDb.isUnlocked() && AnonGramEncryptedDb.activeAccountScope == expectedScope) {
+            runCatching { AnonGramEncryptedDb.ensureOpenWithoutPasscode(context.applicationContext) }
+        }
         if (!AnonGramEncryptedDb.isUnlocked() || AnonGramEncryptedDb.activeAccountScope != expectedScope) {
             return@withLock null
         }

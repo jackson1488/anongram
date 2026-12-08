@@ -62,9 +62,9 @@ class AuthRepositoryImpl(
     override val authState: StateFlow<AuthState> = _authState.asStateFlow()
 
     init {
-        Bip39DictionaryRuEn.init(appContext)
-        ServerConfigStore.ensureLoaded(appContext)
         scope.launch {
+            Bip39DictionaryRuEn.init(appContext)
+            ServerConfigStore.ensureLoaded(appContext)
             checkExistingSession()
         }
         scope.launch {

@@ -989,7 +989,9 @@ internal fun ChatVideoCircleSection(
                                     VideoCirclePreviewPool.releasePlayerAsync(preparedMp, null)
                                 }
                                 preparedMp.setOnVideoSizeChangedListener { _, vw, vh ->
-                                    glCircleViewRef?.updateVideoDimensions(vw, vh)
+                                    if (videoMeta.width <= 0 || videoMeta.height <= 0) {
+                                        glCircleViewRef?.updateVideoDimensions(vw, vh)
+                                    }
                                 }
                                 preparedMp.setOnInfoListener { _, what, _ ->
                                     if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
@@ -1363,26 +1365,6 @@ internal fun ChatVideoCircleSection(
                         .clip(CircleShape)
                         .background(Color.White)
                         .border(2.dp, scheme.accent, CircleShape)
-                )
-            }
-        }
-        if (isExpanded) {
-            Box(
-                modifier = Modifier
-                    .align(if (isIncoming) Alignment.TopEnd else Alignment.TopStart)
-                    .padding(0.dp)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(scheme.islandBg.copy(alpha = 0.92f))
-                    .border(1.dp, scheme.islandBorder, CircleShape)
-                    .clickable { audioController.stopVideoCircle() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Закрыть видеосообщение",
-                    tint = scheme.textPrimary,
-                    modifier = Modifier.size(16.dp)
                 )
             }
         }

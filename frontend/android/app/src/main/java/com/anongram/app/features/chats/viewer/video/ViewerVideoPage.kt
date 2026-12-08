@@ -19,7 +19,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -76,10 +82,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.attach.tabs.gallery.loadMediaThumbnail
 import com.anongram.app.features.chats.viewer.i18n.ViewerI18n
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 @Stable
 internal class ViewerVideoPlaybackState {
@@ -121,6 +130,8 @@ internal fun ViewerVideoPage(
     isLooping: Boolean,
     playbackState: ViewerVideoPlaybackState,
     onTap: () -> Unit,
+    resetZoomSignal: Int = 0,
+    onScaleChanged: (Float) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -147,6 +158,7 @@ internal fun ViewerVideoPage(
 
     var videoAspect by remember(uriString) { mutableFloatStateOf(16f / 9f) }
     var videoRotation by remember(uriString) { mutableIntStateOf(0) }
+    var mmrAspectResolved by remember(uriString) { mutableStateOf(false) }
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var activeSurfaceTexture by remember(uriString) { mutableStateOf<SurfaceTexture?>(null) }
@@ -156,6 +168,21 @@ internal fun ViewerVideoPage(
     var isPlaying by remember(uriString) { mutableStateOf(false) }
     var isBuffering by remember(uriString) { mutableStateOf(true) }
     var previewThumb by remember(uriString) { mutableStateOf<ImageBitmap?>(null) }
+
+    var pendingSeekTargetMs by remember(uriString) { mutableLongStateOf(-1L) }
+    var seekFreezeUntilMs by remember(uriString) { mutableLongStateOf(0L) }
+
+    // Плавный щипковый зум двумя пальцами (двойной тап остаётся только для перемотки ±5с)
+    var zoomScale by remember(uriString) { mutableFloatStateOf(1f) }
+    var zoomOffset by remember(uriString) { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(resetZoomSignal, isActivePage) {
+        if (!isActivePage || resetZoomSignal > 0) {
+            zoomScale = 1f
+            zoomOffset = Offset.Zero
+            onScaleChanged(1f)
+        }
+    }
 
     // Жестовые состояния Telegram
     var doubleTapSide by remember { mutableIntStateOf(0) } // -1 = left, +1 = right, 0 = none
@@ -170,9 +197,14 @@ internal fun ViewerVideoPage(
         if (parsedUri != null && isSourceReady) {
             if (previewThumb == null) {
                 val quickThumb = withContext(Dispatchers.IO) { loadMediaThumbnail(context, parsedUri) }
-                if (quickThumb != null) previewThumb = quickThumb.asImageBitmap()
+                if (quickThumb != null) {
+                    previewThumb = quickThumb.asImageBitmap()
+                    if (!mmrAspectResolved && quickThumb.width > 0 && quickThumb.height > 0) {
+                        videoAspect = (quickThumb.width.toFloat() / quickThumb.height.toFloat()).coerceIn(0.35f, 3.0f)
+                    }
+                }
             }
-            val (aspect, detectedRot) = withContext(Dispatchers.IO) {
+            val (aspect, detectedRot, resolved) = withContext(Dispatchers.IO) {
                 val retriever = MediaMetadataRetriever()
                 val ds = com.anongram.app.features.transfer.RelayMediaTransferManager
                     .openStreamingOrVaultDataSource(context, parsedUri.toString())
@@ -182,33 +214,37 @@ internal fun ViewerVideoPage(
                     } else if (vaultFileId == null) {
                         retriever.setDataSource(context, parsedUri)
                     } else {
-                        return@withContext (16f / 9f) to 0
+                        return@withContext Triple(16f / 9f, 0, false)
                     }
                     val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                     val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
                     val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
-                    val computedAspect = if (w > 0 && h > 0) {
+                    if (w > 0 && h > 0) {
                         val realW = if (rot == 90 || rot == 270) h else w
                         val realH = if (rot == 90 || rot == 270) w else h
-                        (realW.toFloat() / realH.toFloat()).coerceIn(0.35f, 3.0f)
-                    } else 16f / 9f
-                    computedAspect to rot
+                        Triple((realW.toFloat() / realH.toFloat()).coerceIn(0.35f, 3.0f), rot, true)
+                    } else {
+                        Triple(16f / 9f, 0, false)
+                    }
                 } catch (_: Exception) {
-                    (16f / 9f) to 0
+                    Triple(16f / 9f, 0, false)
                 } finally {
                     runCatching { ds?.close() }
                     runCatching { retriever.release() }
                 }
             }
             videoRotation = detectedRot
-            videoAspect = aspect
+            if (resolved) {
+                mmrAspectResolved = true
+                videoAspect = aspect
+            }
         }
     }
 
-    // Сброс накопленных секунд двойного тапа через 900 мс после последнего тапа
+    // Сброс накопленных секунд двойного тапа после паузы между нажатиями
     LaunchedEffect(doubleTapBumpToken) {
         if (doubleTapBumpToken > 0) {
-            delay(900)
+            delay(1150)
             doubleTapSide = 0
             doubleTapAccumSec = 0
         }
@@ -294,27 +330,36 @@ internal fun ViewerVideoPage(
             playbackState.onSeekRequest = { targetMs ->
                 val player = mediaPlayer
                 if (player != null && isPrepared) {
-                    val clamped = targetMs.toInt().coerceIn(0, playbackState.durationMs.toInt().coerceAtLeast(0))
+                    val durMs = playbackState.durationMs.coerceAtLeast(0L)
+                    val clamped = targetMs.coerceIn(0L, durMs)
+                    pendingSeekTargetMs = clamped
+                    seekFreezeUntilMs = System.currentTimeMillis() + 1200L
                     isBuffering = true
                     runCatching {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            player.seekTo(clamped.toLong(), MediaPlayer.SEEK_CLOSEST)
+                            player.seekTo(clamped, MediaPlayer.SEEK_CLOSEST)
                         } else {
-                            player.seekTo(clamped)
+                            player.seekTo(clamped.toInt())
                         }
                     }
-                    playbackState.currentPositionMs = clamped.toLong()
+                    playbackState.currentPositionMs = clamped
                 }
             }
         }
         while (isActive && isActivePage) {
             playbackState.canRotateLandscape = (videoAspect > 1.05f || isLandscape)
             val player = mediaPlayer
+            val now = System.currentTimeMillis()
             if (player != null && isPrepared) {
-                val pos = runCatching { player.currentPosition.toLong() }.getOrDefault(playbackState.currentPositionMs)
                 val dur = runCatching { player.duration.toLong() }.getOrDefault(playbackState.durationMs)
                 val playingNow = runCatching { player.isPlaying }.getOrDefault(false)
-                playbackState.currentPositionMs = pos
+                if (pendingSeekTargetMs >= 0L && now < seekFreezeUntilMs) {
+                    playbackState.currentPositionMs = pendingSeekTargetMs
+                } else {
+                    if (now >= seekFreezeUntilMs) pendingSeekTargetMs = -1L
+                    val pos = runCatching { player.currentPosition.toLong() }.getOrDefault(playbackState.currentPositionMs)
+                    playbackState.currentPositionMs = pos
+                }
                 if (dur > 0) playbackState.durationMs = dur
                 playbackState.isPlaying = playingNow
             }
@@ -332,14 +377,19 @@ internal fun ViewerVideoPage(
 
     DisposableEffect(uriString) {
         onDispose {
-            runCatching {
-                mediaPlayer?.stop()
-                mediaPlayer?.release()
-            }
-            runCatching { activeDataSource?.close() }
+            val oldMp = mediaPlayer
+            val oldDs = activeDataSource
             mediaPlayer = null
             activeDataSource = null
             isPrepared = false
+            pendingSeekTargetMs = -1L
+            if (oldMp != null || oldDs != null) {
+                CoroutineScope(Dispatchers.IO).launch {
+                    runCatching { oldMp?.stop() }
+                    runCatching { oldMp?.release() }
+                    runCatching { oldDs?.close() }
+                }
+            }
             context.findViewerActivity()?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
@@ -352,16 +402,80 @@ internal fun ViewerVideoPage(
         doubleTapSide = side
         doubleTapBumpToken += 1
 
-        val dur = runCatching { player.duration }.getOrDefault(0).coerceAtLeast(0)
-        val cur = runCatching { player.currentPosition }.getOrDefault(0)
-        val target = (cur + deltaSec * 1000).coerceIn(0, dur)
-        runCatching { player.seekTo(target) }
-        playbackState.currentPositionMs = target.toLong()
+        val now = System.currentTimeMillis()
+        val dur = runCatching { player.duration.toLong() }
+            .getOrDefault(playbackState.durationMs)
+            .coerceAtLeast(0L)
+        val cur = runCatching { player.currentPosition.toLong() }
+            .getOrDefault(playbackState.currentPositionMs)
+            .coerceAtLeast(0L)
+        val anchorMs = if (pendingSeekTargetMs >= 0L && now < seekFreezeUntilMs) pendingSeekTargetMs else cur
+        val target = (anchorMs + deltaSec * 1000L).coerceIn(0L, dur)
+        pendingSeekTargetMs = target
+        seekFreezeUntilMs = now + 1350L
+        playbackState.currentPositionMs = target
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                player.seekTo(target, MediaPlayer.SEEK_CLOSEST)
+            } else {
+                player.seekTo(target.toInt())
+            }
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .pointerInput(uriString) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var panMoved = 0f
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2 || zoomScale > 1.02f) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (pressedCount >= 2) {
+                                val nextScale = (zoomScale * zoomChange).coerceIn(1f, 4f)
+                                if (nextScale != zoomScale) {
+                                    zoomScale = nextScale
+                                    onScaleChanged(nextScale)
+                                }
+                                val maxX = (size.width * (zoomScale - 1f)) / 2f
+                                val maxY = (size.height * (zoomScale - 1f)) / 2f
+                                zoomOffset = if (zoomScale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        x = (zoomOffset.x + panChange.x).coerceIn(-maxX, maxX),
+                                        y = (zoomOffset.y + panChange.y).coerceIn(-maxY, maxY)
+                                    )
+                                }
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (zoomScale > 1.02f) {
+                                panMoved += panChange.getDistance()
+                                if (panMoved > touchSlop) {
+                                    val maxX = (size.width * (zoomScale - 1f)) / 2f
+                                    val maxY = (size.height * (zoomScale - 1f)) / 2f
+                                    zoomOffset = Offset(
+                                        x = (zoomOffset.x + panChange.x).coerceIn(-maxX, maxX),
+                                        y = (zoomOffset.y + panChange.y).coerceIn(-maxY, maxY)
+                                    )
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (zoomScale < 1.02f && zoomScale != 1f) {
+                        zoomScale = 1f
+                        zoomOffset = Offset.Zero
+                        onScaleChanged(1f)
+                    }
+                }
+            }
             .pointerInput(uriString, isPrepared) {
                 detectTapGestures(
                     onTap = { onTap() },
@@ -384,11 +498,17 @@ internal fun ViewerVideoPage(
             },
         contentAlignment = Alignment.Center
     ) {
-        // Видео-поверхность (адаптивная под пропорции видео, никогда не растягивается)
+        // Видео-поверхность (адаптивная под пропорции видео, никогда не растягивается; щипковый зум разворачивается на весь экран)
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .clipToBounds(),
+                .clipToBounds()
+                .graphicsLayer {
+                    scaleX = zoomScale
+                    scaleY = zoomScale
+                    translationX = zoomOffset.x
+                    translationY = zoomOffset.y
+                },
             contentAlignment = Alignment.Center
         ) {
             val containerAspect = if (maxHeight > 0.dp) maxWidth / maxHeight else 0.56f
@@ -484,10 +604,9 @@ internal fun ViewerVideoPage(
                     mp.setOnPreparedListener { preparedMp ->
                         val vw = preparedMp.videoWidth
                         val vh = preparedMp.videoHeight
-                        if (vw > 0 && vh > 0) {
-                            val realW = if (videoRotation == 90 || videoRotation == 270) vh else vw
-                            val realH = if (videoRotation == 90 || videoRotation == 270) vw else vh
-                            videoAspect = (realW.toFloat() / realH.toFloat()).coerceIn(0.35f, 3.0f)
+                        if (!mmrAspectResolved && vw > 0 && vh > 0) {
+                            // MediaPlayer обычно уже возвращает размеры с учётом rotation; поворачиваем только если не было замечено
+                            videoAspect = (vw.toFloat() / vh.toFloat()).coerceIn(0.35f, 3.0f)
                         }
                         playbackState.durationMs = preparedMp.duration.toLong().coerceAtLeast(0L)
                         isPrepared = true
@@ -500,6 +619,7 @@ internal fun ViewerVideoPage(
                         }
                     }
                     mp.setOnSeekCompleteListener {
+                        pendingSeekTargetMs = -1L
                         isBuffering = false
                     }
                     mp.setOnInfoListener { _, what, _ ->
@@ -546,14 +666,19 @@ internal fun ViewerVideoPage(
 
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                                     activeSurfaceTexture = null
-                                    runCatching {
-                                        mediaPlayer?.stop()
-                                        mediaPlayer?.release()
-                                    }
-                                    runCatching { activeDataSource?.close() }
+                                    val oldMp = mediaPlayer
+                                    val oldDs = activeDataSource
                                     mediaPlayer = null
                                     activeDataSource = null
                                     isPrepared = false
+                                    pendingSeekTargetMs = -1L
+                                    if (oldMp != null || oldDs != null) {
+                                        CoroutineScope(Dispatchers.IO).launch {
+                                            runCatching { oldMp?.stop() }
+                                            runCatching { oldMp?.release() }
+                                            runCatching { oldDs?.close() }
+                                        }
+                                    }
                                     return true
                                 }
 
@@ -640,7 +765,7 @@ internal fun ViewerVideoPage(
                     Image(
                         bitmap = previewThumb!!,
                         contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                        contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()
                     )
                 }

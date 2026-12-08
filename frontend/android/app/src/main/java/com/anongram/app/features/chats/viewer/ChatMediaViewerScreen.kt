@@ -409,6 +409,8 @@ internal fun ChatMediaFullscreenViewer(
                         playbackSpeed = playbackSpeed,
                         isLooping = isLooping,
                         playbackState = videoPlaybackState,
+                        resetZoomSignal = resetZoomSignal,
+                        onScaleChanged = { activePageScale = it },
                         onTap = {
                             if (isSettingsMenuOpen || isMoreMenuOpen) {
                                 isSettingsMenuOpen = false

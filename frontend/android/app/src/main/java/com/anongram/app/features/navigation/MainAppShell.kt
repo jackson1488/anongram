@@ -125,10 +125,12 @@ fun MainAppShell(
     val animState by AnimationsSettingsStore.state.collectAsState()
     val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        AnimationsSettingsStore.ensureInitialized(context)
-        com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(context)
-        MultiAccountStore.ensureInitialized(context)
-        ProfileAvatarStore.ensureLoaded(context)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            AnimationsSettingsStore.ensureInitialized(context)
+            com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(context)
+            MultiAccountStore.ensureInitialized(context)
+            ProfileAvatarStore.ensureLoaded(context)
+        }
     }
 
     // Постоянная WebSocket-синхронизация чатов и мгновенный отзыв сеанса с любого активного устройства
