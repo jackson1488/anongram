@@ -459,10 +459,47 @@ async fn handle_socket(
                     .map(normalize_hex_id)
                     .unwrap_or_default();
                 let target_id = resolve_canonical_account_id(&state, &raw_target);
-                if !target_id.is_empty() && !is_sender_blocked_by_recipient(&state, &target_id, &sess.public_id) {
-                    let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
-                    let is_typing = val.get("isTyping").and_then(Value::as_bool).unwrap_or(true);
-                    let activity = val.get("activity").and_then(Value::as_str).unwrap_or("");
+                let is_typing = val.get("isTyping").and_then(Value::as_bool).unwrap_or(true);
+                let activity = val.get("activity").and_then(Value::as_str).unwrap_or("");
+                let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
+                let group_targets: Option<Vec<String>> = if !raw_target.is_empty() {
+                    state.db.with_conn(|conn| {
+                        let is_member: Option<String> = conn
+                            .query_row(
+                                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
+                                params![raw_target, sess.public_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if is_member.is_none() {
+                            return Ok(None);
+                        }
+                        let mut stmt = conn.prepare(
+                            "SELECT public_id FROM group_members WHERE group_id = ?1 AND public_id != ?2",
+                        )?;
+                        let rows = stmt
+                            .query_map(params![raw_target, sess.public_id], |r| r.get::<_, String>(0))?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok(Some(rows))
+                    }).ok().flatten()
+                } else {
+                    None
+                };
+                if let Some(members) = group_targets {
+                    let frame = json!({
+                        "type": "typing",
+                        "groupId": raw_target,
+                        "from": sess.public_id,
+                        "fromMasterVkHex": master_vk_hex,
+                        "isTyping": is_typing,
+                        "activity": activity,
+                        "ts": now_unix()
+                    })
+                    .to_string();
+                    for mid in members {
+                        state.ws_hub.send_to_account_devices(&mid, &frame);
+                    }
+                } else if !target_id.is_empty() && !is_sender_blocked_by_recipient(&state, &target_id, &sess.public_id) {
                     let frame = json!({
                         "type": "typing",
                         "from": sess.public_id,

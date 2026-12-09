@@ -416,4 +416,22 @@ object GroupRemoteApi {
             )
         }
     }
+
+    suspend fun logRecentAction(
+        context: Context,
+        groupId: String,
+        category: String,
+        eventType: String,
+        summary: String = ""
+    ): Result<Unit> = signedPost(
+        context = context,
+        path = "/api/v1/groups/event",
+        action = "groups_event",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
+        put("category", category)
+        put("eventType", eventType)
+        put("summary", summary)
+    }.map { Unit }
 }

@@ -60,6 +60,8 @@ data class ChatMessagesUiState(
     val unreadBadge: Int = 0,
     val isPeerTyping: Boolean = false,
     val peerActivity: String? = null,
+    val typingSenderName: String? = null,
+    val typingSenderAvatar: String? = null,
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val searchMatches: List<String> = emptyList(),

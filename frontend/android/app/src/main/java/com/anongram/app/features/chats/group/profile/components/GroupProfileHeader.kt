@@ -413,7 +413,7 @@ fun GroupAvatarFullscreenViewer(
         }
     }
 
-    BackHandler { dismissSmoothly() }
+    BackHandler(onBack = onClose)
 
     Box(
         modifier = Modifier

@@ -207,18 +207,53 @@ class ChatMessagesViewModel(
         viewModelScope.launch {
             var clearTypingJob: Job? = null
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerTypingFlow.collect { (from, isTyping, activity) ->
-                if (com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(from, sessionId)) {
+                val isGroupMatch = from.equals(sessionId, ignoreCase = true) &&
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null
+                if (isGroupMatch || com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(from, sessionId)) {
                     clearTypingJob?.cancel()
+                    val groupSenderId = if (activity?.startsWith("group_from:") == true) {
+                        activity.removePrefix("group_from:").substringBefore("|").trim().lowercase()
+                    } else null
+                    val rawAct = if (activity?.startsWith("group_from:") == true) {
+                        activity.substringAfter("|", "")
+                    } else activity.orEmpty()
+                    val groupMember = if (isGroupMatch && !groupSenderId.isNullOrBlank()) {
+                        com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
+                            ?.members?.firstOrNull { it.id.trim().lowercase().removePrefix("dm_") == groupSenderId }
+                    } else null
+                    val peerState = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[
+                        (groupSenderId ?: from).lowercase()
+                    ]
+                    val senderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                        ?: peerState?.displayName?.takeIf { it.isNotBlank() }
+                    val senderAvatar = peerState?.avatarSpec?.takeIf { it.isNotBlank() }
+                        ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
+                    val label = if (!isTyping) {
+                        null
+                    } else if (isGroupMatch && !senderName.isNullOrBlank()) {
+                        "$senderName печатает…"
+                    } else {
+                        rawAct.takeIf { a -> a.isNotBlank() && a != "typing" } ?: "печатает…"
+                    }
                     _uiState.update {
                         it.copy(
                             isPeerTyping = isTyping,
-                            peerActivity = if (isTyping) (activity?.takeIf { a -> a.isNotBlank() && a != "typing" } ?: "печатает…") else null
+                            peerActivity = label,
+                            typingSenderName = if (isTyping) senderName else null,
+                            typingSenderAvatar = if (isTyping) senderAvatar else null
                         )
                     }
                     if (isTyping) {
                         clearTypingJob = viewModelScope.launch {
-                            delay(2200L)
-                            _uiState.update { it.copy(isPeerTyping = false, peerActivity = null) }
+                            delay(2400L)
+                            _uiState.update {
+                                it.copy(
+                                    isPeerTyping = false,
+                                    peerActivity = null,
+                                    typingSenderName = null,
+                                    typingSenderAvatar = null
+                                )
+                            }
                         }
                     }
                 }
@@ -526,6 +561,19 @@ class ChatMessagesViewModel(
             chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, attachment)
             repository.addMessage(sessionId, message)
             _uiState.update { s -> s.copy(messages = s.messages + message, replyTo = null, replyToSubIndex = null) }
+            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                    val payloadRaw = com.anongram.app.core.db.schema.chats.ChatsDbDao.encodeMessagePayload(message)
+                    val msgJson = org.json.JSONObject().apply {
+                        put("id", message.id)
+                        put("text", message.text)
+                        put("epochMs", message.epochMs)
+                        put("payloadRaw", payloadRaw)
+                        message.replyToId?.let { put("replyToId", it) }
+                    }
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupMessage(appCtx, sessionId, msgJson)
+                }
+            }
             runDeliveryLifecycle(message.id)
         }
     }
@@ -710,6 +758,13 @@ class ChatMessagesViewModel(
         // Для реальных чатов: если сервер не подтвердил приём (`server_ack`) за 20с — показываем FAILED с кнопкой Retry
         // (запись при этом остаётся в PendingOutboxStore и уйдёт автоматически при появлении сети).
         viewModelScope.launch {
+            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null &&
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.isWsReady()
+            ) {
+                delay(350)
+                setStatus(messageId, MessageStatus.SENT)
+                return@launch
+            }
             delay(20_000L)
             val current = _uiState.value.messages.firstOrNull { it.id == messageId }
             if (current != null && current.status == MessageStatus.SENDING) {
@@ -932,6 +987,13 @@ class ChatMessagesViewModel(
                     input = ""
                 )
             }
+            if (isChanged && com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                    com.anongram.app.features.chats.group.data.GroupRemoteApi.logRecentAction(
+                        appCtx, sessionId, "MESSAGES", "MSG_EDITED", messageId
+                    )
+                }
+            }
         }
     }
 
@@ -1022,6 +1084,15 @@ class ChatMessagesViewModel(
             )
         }
         persistAndSyncPinned(nextPinned)
+        if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+            com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                viewModelScope.launch {
+                    com.anongram.app.features.chats.group.data.GroupRemoteApi.logRecentAction(
+                        appCtx, sessionId, "MESSAGES", "MSG_PINNED", messageId
+                    )
+                }
+            }
+        }
     }
 
     fun unpinMessage(messageId: String) {
@@ -1037,6 +1108,15 @@ class ChatMessagesViewModel(
             )
         }
         persistAndSyncPinned(nextPinned)
+        if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+            com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                viewModelScope.launch {
+                    com.anongram.app.features.chats.group.data.GroupRemoteApi.logRecentAction(
+                        appCtx, sessionId, "MESSAGES", "MSG_PINNED", messageId
+                    )
+                }
+            }
+        }
     }
 
     fun unpinAllMessages() {
@@ -1573,6 +1653,13 @@ class ChatMessagesViewModel(
             remainingPinned?.let {
                 com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
             }
+            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                    com.anongram.app.features.chats.group.data.GroupRemoteApi.logRecentAction(
+                        appCtx, sessionId, "MESSAGES", "MSG_DELETED", "${fullDeleteIds.size}"
+                    )
+                }
+            }
         }
     }
 
@@ -1602,6 +1689,13 @@ class ChatMessagesViewModel(
             }
             remainingPinned?.let {
                 com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
+            }
+            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                    com.anongram.app.features.chats.group.data.GroupRemoteApi.logRecentAction(
+                        appCtx, sessionId, "MESSAGES", "MSG_DELETED", "${idSet.size}"
+                    )
+                }
             }
         }
     }

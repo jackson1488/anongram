@@ -3136,6 +3136,7 @@ object MultiDeviceChatSyncManager {
         if (msgType == "typing") {
             val from = envelope.optString("from", "").trim().lowercase()
             val vk = envelope.optString("fromMasterVkHex", "").trim().lowercase()
+            val groupId = envelope.optString("groupId", "").trim()
             if (from.isNotBlank() &&
                 !com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(from, vk)
             ) {
@@ -3145,27 +3146,29 @@ object MultiDeviceChatSyncManager {
                 com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from, masterVkHex = vk)
                 val isTyping = envelope.optBoolean("isTyping", true)
                 val activity = envelope.optString("activity", "").ifBlank { null }
-                typingClearJobs.remove(from)?.cancel()
+                val chatKey = if (groupId.isNotBlank()) groupId else from
+                typingClearJobs.remove(chatKey)?.cancel()
                 if (isTyping) {
                     val label = activity ?: "typing"
                     _typingPeers.value = _typingPeers.value.toMutableMap().apply {
-                        put(from, label)
-                        if (vk.isNotBlank()) put(vk, label)
+                        put(chatKey, label)
+                        if (groupId.isBlank() && vk.isNotBlank()) put(vk, label)
                     }
-                    typingClearJobs[from] = syncScope.launch {
-                        kotlinx.coroutines.delay(2200L)
+                    typingClearJobs[chatKey] = syncScope.launch {
+                        kotlinx.coroutines.delay(2400L)
                         _typingPeers.value = _typingPeers.value.toMutableMap().apply {
-                            remove(from)
-                            if (vk.isNotBlank()) remove(vk)
+                            remove(chatKey)
+                            if (groupId.isBlank() && vk.isNotBlank()) remove(vk)
                         }
                     }
                 } else {
                     _typingPeers.value = _typingPeers.value.toMutableMap().apply {
-                        remove(from)
-                        if (vk.isNotBlank()) remove(vk)
+                        remove(chatKey)
+                        if (groupId.isBlank() && vk.isNotBlank()) remove(vk)
                     }
                 }
-                _peerTypingFlow.tryEmit(Triple(from, isTyping, activity))
+                val emitActivity = if (groupId.isNotBlank()) "group_from:$from|${activity.orEmpty()}" else activity
+                _peerTypingFlow.tryEmit(Triple(chatKey, isTyping, emitActivity))
             }
             return
         }
@@ -3922,10 +3925,27 @@ object MultiDeviceChatSyncManager {
                     base
                 }
             } else {
+                val groupMember = if (groupId.isNotBlank()) {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
+                        ?.members
+                        ?.firstOrNull {
+                            it.id.trim().lowercase().removePrefix("dm_") == peerSenderPublicId.lowercase()
+                        }
+                } else null
+                val peerMeta = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[peerSenderPublicId.lowercase()]
+                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                    ?: peerMeta?.displayName?.takeIf { it.isNotBlank() }
+                    ?: base.senderName
+                val resolvedSenderAvatar = peerMeta?.avatarSpec?.takeIf { it.isNotBlank() }
+                    ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
+                    ?: base.senderAvatarUri
                 base.copy(
                     direction = MessageDirection.INCOMING,
                     status = MessageStatus.READ,
-                    isUnread = !isTargetChatOpen
+                    isUnread = !isTargetChatOpen,
+                    senderId = if (groupId.isNotBlank()) peerSenderPublicId else base.senderId,
+                    senderName = if (groupId.isNotBlank()) resolvedSenderName else base.senderName,
+                    senderAvatarUri = if (groupId.isNotBlank()) resolvedSenderAvatar else base.senderAvatarUri
                 )
             }
         }
@@ -4462,7 +4482,8 @@ object MultiDeviceChatSyncManager {
     }
 
     private fun fetchHybridPrekeyBytes(context: Context, publicId: String): ByteArray? {
-        val clean = publicId.trim().lowercase()
+        val clean = publicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
+        if (clean.isBlank() || clean == "self_owner") return null
         hybridPrekeyCache[clean]?.let { return it }
         return runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
@@ -4504,7 +4525,10 @@ object MultiDeviceChatSyncManager {
             }
             val plain = body.toString().toByteArray(StandardCharsets.UTF_8)
             val aad = "anongram/group-sync/v2|$groupId".toByteArray(StandardCharsets.UTF_8)
-            val memberIds = group.members.map { it.id.lowercase() }.distinct()
+            val memberIds = group.members
+                .map { it.id.trim().lowercase().removePrefix("dm_").removePrefix("p2p_") }
+                .filter { it.isNotBlank() && it != "self_owner" }
+                .distinct()
             val useSenderKeys = group.encryptionMode == "SENDER_KEYS" || memberIds.size > 20
 
             if (!useSenderKeys) {
@@ -4513,10 +4537,11 @@ object MultiDeviceChatSyncManager {
                 }
                 if (targets.isEmpty()) return@launch
                 val sealed = MultiDeviceWsCipher.sealForHybridTargets(plain, aad, targets) ?: return@launch
+                val msgId = msgJson.optString("id", "").ifBlank { java.util.UUID.randomUUID().toString() }
                 val frame = JSONObject().apply {
                     put("type", "group_envelope")
                     put("groupId", groupId)
-                    put("clientMsgId", java.util.UUID.randomUUID().toString())
+                    put("clientMsgId", msgId)
                     put("shieldLevel", "pq_v2_pairwise")
                     put("epoch", group.epoch)
                     put("ciphertextB64", sealed.ciphertextB64)

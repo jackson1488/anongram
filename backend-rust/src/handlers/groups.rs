@@ -505,6 +505,7 @@ pub async fn create_group(
              ) VALUES(?1, ?2, ?3, 'primary', 0, 0, 0, 0, 0, ?4)",
             params![primary_code, group_id, actor_id, now],
         )?;
+        let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "group_created", now);
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::internal("group_create_missing"))
     })?;
@@ -1104,6 +1105,7 @@ pub async fn revoke_invite(
             "UPDATE group_invites SET revoked = 1 WHERE group_id = ?1 AND code = ?2",
             params![group_id, code],
         )?;
+        let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "INVITE_LINKS", "invite_revoked", now_unix());
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
     })?;
@@ -1279,4 +1281,52 @@ pub async fn get_recent_actions(
         Ok(rows)
     })?;
     Ok(Json(json!({ "events": events })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogGroupEventRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    pub category: String,
+    pub event_type: String,
+    #[serde(default)]
+    pub summary: String,
+}
+
+/// `POST /api/v1/groups/event`
+pub async fn log_group_event(
+    State(state): State<AppState>,
+    Json(req): Json<LogGroupEventRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_group_id".to_string()));
+    }
+    let actor_id = verify_group_actor(&state, &req.auth, "groups_event", &group_id)?;
+    let now = now_unix();
+    state.db.with_conn(|conn| {
+        let is_member: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if is_member.is_none() {
+            return Err(AppError::Forbidden("not_group_member".to_string()));
+        }
+        record_group_event(
+            conn,
+            &group_id,
+            &actor_id,
+            req.category.trim(),
+            req.event_type.trim(),
+            req.summary.trim(),
+            now,
+        )?;
+        Ok(())
+    })?;
+    Ok(Json(json!({ "status": "logged" })))
 }

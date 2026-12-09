@@ -492,21 +492,24 @@ fun GroupProfileScreen(
             }
 
             // Полноэкранный просмотр мульти-аватаров группы (Стадия 3)
-            fullscreenIndex?.let { startIdx ->
-                Box(modifier = Modifier.fillMaxSize().zIndex(30f)) {
-                    GroupAvatarFullscreenViewer(
-                        title = group.title,
-                        avatars = avatars,
-                        initialIndex = startIdx,
-                        onSetPrimary = { idx -> GroupAvatarStore.setPrimaryAvatar(group.groupId, idx) },
-                        onDeleteAt = { idx -> GroupAvatarStore.removeAvatarAt(group.groupId, idx) },
-                        onAddAvatar = {
-                            fullscreenIndex = null
-                            showAvatarPicker = true
-                        },
-                        onClose = { fullscreenIndex = null }
-                    )
-                }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = fullscreenIndex != null && avatars.isNotEmpty(),
+                enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(200)),
+                exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(170)),
+                modifier = Modifier.fillMaxSize().zIndex(30f)
+            ) {
+                GroupAvatarFullscreenViewer(
+                    title = group.title,
+                    avatars = avatars,
+                    initialIndex = fullscreenIndex ?: 0,
+                    onSetPrimary = { idx -> GroupAvatarStore.setPrimaryAvatar(group.groupId, idx) },
+                    onDeleteAt = { idx -> GroupAvatarStore.removeAvatarAt(group.groupId, idx) },
+                    onAddAvatar = {
+                        fullscreenIndex = null
+                        showAvatarPicker = true
+                    },
+                    onClose = { fullscreenIndex = null }
+                )
             }
 
             if (showAvatarPicker) {

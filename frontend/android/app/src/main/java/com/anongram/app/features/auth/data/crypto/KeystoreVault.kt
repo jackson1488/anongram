@@ -345,8 +345,8 @@ class KeystoreVault(private val context: Context) {
         }
         val rawJson = com.anongram.app.core.crypto.NativeCryptoBridge.generateHybridKemKeypairJson() ?: return null
         val obj = runCatching { org.json.JSONObject(rawJson) }.getOrNull() ?: return null
-        val pkB64 = obj.optString("public_key_base64", "")
-        val skB64 = obj.optString("secret_key_base64", "")
+        val pkB64 = obj.optString("publicKeyBase64", "").ifBlank { obj.optString("public_key_base64", "") }
+        val skB64 = obj.optString("secretKeyBase64", "").ifBlank { obj.optString("secret_key_base64", "") }
         if (pkB64.isBlank() || skB64.isBlank()) return null
         val pk = runCatching { Base64.decode(pkB64, Base64.NO_WRAP) }.getOrNull() ?: return null
         val sk = runCatching { Base64.decode(skB64, Base64.NO_WRAP) }.getOrNull() ?: return null

@@ -1,17 +1,27 @@
 package com.anongram.app.features.chats.ui.components
 
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -86,6 +96,9 @@ internal fun MessagesList(
     peerName: String,
     listState: LazyListState,
     groupDetails: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null,
+    isPeerTyping: Boolean = false,
+    typingSenderName: String? = null,
+    typingSenderAvatar: String? = null,
     searchQuery: String = "",
     selection: Set<String> = emptySet(),
     firstUnreadId: String? = null,
@@ -308,6 +321,15 @@ internal fun MessagesList(
             ),
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = topPadding, bottom = bottomPadding)
     ) {
+        if (isPeerTyping) {
+            item(key = "typing_indicator_bubble") {
+                TypingIndicatorBubble(
+                    senderName = typingSenderName ?: peerName,
+                    avatarSpec = typingSenderAvatar,
+                    isGroup = groupDetails != null
+                )
+            }
+        }
         itemsIndexed(
             renderItems,
             key = { _, item -> item.message.id },
@@ -503,6 +525,136 @@ private fun EmptyThreadHint() {
                 color = scheme.textSecondary,
                 fontSize = 12.sp
             )
+        }
+    }
+}
+
+@Composable
+private fun TypingIndicatorBubble(
+    senderName: String,
+    avatarSpec: String?,
+    isGroup: Boolean
+) {
+    val scheme = LocalAnonGramScheme.current
+    val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "chatTypingBubble")
+    val d1 by inf.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(420),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            initialStartOffset = androidx.compose.animation.core.StartOffset(0)
+        ),
+        label = "td1"
+    )
+    val d2 by inf.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(420),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            initialStartOffset = androidx.compose.animation.core.StartOffset(140)
+        ),
+        label = "td2"
+    )
+    val d3 by inf.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            animation = androidx.compose.animation.core.tween(420),
+            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            initialStartOffset = androidx.compose.animation.core.StartOffset(280)
+        ),
+        label = "td3"
+    )
+    val resolvedAvatar = remember(avatarSpec) {
+        avatarSpec?.takeIf { it.isNotBlank() }?.let {
+            com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it)
+        }?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 64.dp, top = 6.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.Start
+    ) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(scheme.accent.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (resolvedAvatar != null) {
+                com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                    avatar = resolvedAvatar,
+                    displayName = senderName,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = senderName.take(1).uppercase().ifBlank { "?" },
+                    color = scheme.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Column(
+            modifier = Modifier
+                .clip(
+                    androidx.compose.foundation.shape.RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomEnd = 18.dp,
+                        bottomStart = 6.dp
+                    )
+                )
+                .background(scheme.card)
+                .border(
+                    0.6.dp,
+                    scheme.cardBorder,
+                    androidx.compose.foundation.shape.RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomEnd = 18.dp,
+                        bottomStart = 6.dp
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            if (isGroup && senderName.isNotBlank()) {
+                Text(
+                    text = senderName,
+                    color = scheme.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf(d1, d2, d3).forEach { alphaVal ->
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .graphicsLayer {
+                                alpha = alphaVal
+                                val s = 0.78f + alphaVal * 0.28f
+                                scaleX = s
+                                scaleY = s
+                            }
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(scheme.accent)
+                    )
+                }
+            }
         }
     }
 }

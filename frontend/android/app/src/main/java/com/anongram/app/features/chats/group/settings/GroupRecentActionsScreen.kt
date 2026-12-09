@@ -825,17 +825,25 @@ private fun FilterCheckCircle(checked: Boolean) {
 private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: Boolean): String {
     val actor = ev.actorName.ifBlank { ev.actorId.take(8) }
     return when (ev.eventType) {
-        "GROUP_INFO" -> if (ev.summary == "avatar_updated") {
-            if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
-        } else {
-            if (isRu) "$actor обновил(а) настройки группы" else "$actor updated group settings"
+        "GROUP_INFO" -> when (ev.summary) {
+            "avatar_updated" -> if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
+            "group_created" -> if (isRu) "$actor создал(а) группу" else "$actor created the group"
+            else -> if (isRu) "$actor обновил(а) настройки группы" else "$actor updated group settings"
         }
         "MEMBER_JOINED" -> if (isRu) "$actor добавил(а) участника" else "$actor added a member"
         "MEMBER_LEFT" -> if (isRu) "$actor покинул(а) группу" else "$actor left the group"
         "MEMBER_BANNED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
         "ADMIN_RIGHTS" -> if (isRu) "$actor изменил(а) права администратора" else "$actor updated admin rights"
         "MEMBER_TAG" -> if (isRu) "$actor изменил(а) тег участника" else "$actor changed a member's tag"
-        "INVITE_LINKS" -> if (isRu) "$actor обновил(а) пригласительную ссылку" else "$actor updated an invite link"
+        "INVITE_LINKS" -> if (ev.summary == "invite_revoked") {
+            if (isRu) "$actor отозвал(а) пригласительную ссылку" else "$actor revoked an invite link"
+        } else {
+            if (isRu) "$actor обновил(а) пригласительную ссылку" else "$actor updated an invite link"
+        }
+        "MSG_DELETED" -> if (isRu) "$actor удалил(а) сообщение" else "$actor deleted a message"
+        "MSG_EDITED" -> if (isRu) "$actor изменил(а) сообщение" else "$actor edited a message"
+        "MSG_PINNED" -> if (isRu) "$actor закрепил(а) сообщение" else "$actor pinned a message"
+        "VIDEO_CHATS" -> if (isRu) "$actor начал(а) видеочат" else "$actor started a video chat"
         else -> if (isRu) "$actor выполнил(а) действие" else "$actor performed an action"
     }
 }
