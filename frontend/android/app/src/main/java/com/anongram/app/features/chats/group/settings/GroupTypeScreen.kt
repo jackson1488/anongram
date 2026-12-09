@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
@@ -258,6 +259,7 @@ fun GroupTypeScreen(
                     if (!primaryUrl.isNullOrBlank()) {
                         item(key = "private_invite_card") {
                             val ctx = androidx.compose.ui.platform.LocalContext.current
+                            var showQrSheet by remember { mutableStateOf(false) }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -273,19 +275,37 @@ fun GroupTypeScreen(
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Box(
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(scheme.surface)
-                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = primaryUrl,
                                         color = scheme.textPrimary,
                                         fontSize = 14.sp,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(Modifier.width(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable { showQrSheet = true },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.QrCode2,
+                                            contentDescription = strings.getQrCode,
+                                            tint = scheme.accent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Box(
@@ -320,6 +340,29 @@ fun GroupTypeScreen(
                                     ) {
                                         Text(strings.share, color = scheme.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                                     }
+                                }
+                                if (showQrSheet) {
+                                    androidx.compose.material3.AlertDialog(
+                                        onDismissRequest = { showQrSheet = false },
+                                        containerColor = scheme.surface,
+                                        title = { Text(strings.qrCodeTitle, color = scheme.textPrimary, fontWeight = FontWeight.Bold) },
+                                        text = {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                                                com.anongram.app.features.settings.qr.ui.components.QrCodeCard(
+                                                    handleText = group.title,
+                                                    qrPayload = primaryUrl,
+                                                    qrColor = scheme.accent
+                                                )
+                                                Spacer(Modifier.height(10.dp))
+                                                Text(strings.qrCodeCaption, color = scheme.textSecondary, fontSize = 12.sp)
+                                            }
+                                        },
+                                        confirmButton = {
+                                            androidx.compose.material3.TextButton(onClick = { showQrSheet = false }) {
+                                                Text(strings.back, color = scheme.accent)
+                                            }
+                                        }
+                                    )
                                 }
                             }
                         }

@@ -101,7 +101,19 @@ fun GroupJoinPreviewSheet(
         errorText = null
         GroupRemoteApi.previewInvite(context, code)
             .onSuccess { preview = it }
-            .onFailure { errorText = if (isRu) "Ссылка недействительна или истекла" else "Invite link is invalid or expired" }
+            .onFailure { err ->
+                val rawErr = err.message.orEmpty()
+                errorText = when {
+                    rawErr.contains("invite_expired", true) ->
+                        if (isRu) "Срок действия ссылки истёк" else "This invite link has expired"
+                    rawErr.contains("invite_limit_reached", true) ->
+                        if (isRu) "Лимит переходов по ссылке исчерпан" else "Invite link usage limit reached"
+                    rawErr.contains("invite_revoked", true) ->
+                        if (isRu) "Ссылка была сброшена или отозвана" else "Invite link has been revoked"
+                    else ->
+                        if (isRu) "Ссылка недействительна или истекла" else "Invite link is invalid or expired"
+                }
+            }
         isLoading = false
     }
 
@@ -223,14 +235,20 @@ fun GroupJoinPreviewSheet(
 
                     Spacer(Modifier.height(22.dp))
 
-                    val btnLabel = if (info.requiresApproval) {
-                        if (isRu) "Подать заявку" else "Request to Join"
-                    } else {
-                        if (isRu) "Вступить" else "Join Group"
+                    val existingGroups by DbGroupRepository.groupsFlow.collectAsState()
+                    val alreadyMemberGroup = existingGroups[info.groupId]
+                    val btnLabel = when {
+                        alreadyMemberGroup != null -> if (isRu) "Открыть группу" else "Open Group"
+                        info.requiresApproval -> if (isRu) "Подать заявку" else "Request to Join"
+                        else -> if (isRu) "Вступить" else "Join Group"
                     }
 
                     Button(
                         onClick = {
+                            if (alreadyMemberGroup != null) {
+                                onJoined(alreadyMemberGroup)
+                                return@Button
+                            }
                             if (isSubmitting) return@Button
                             isSubmitting = true
                             scope.launch {
@@ -239,6 +257,11 @@ fun GroupJoinPreviewSheet(
                                         when (outcome) {
                                             is GroupRemoteApi.JoinInviteOutcome.Joined -> {
                                                 DbGroupRepository.upsertFromServerSnapshot(outcome.group)
+                                                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                                                    context = context,
+                                                    groupId = outcome.group.groupId,
+                                                    serviceAction = "MEMBER_JOINED_LINK"
+                                                )
                                                 onJoined(outcome.group)
                                             }
                                             is GroupRemoteApi.JoinInviteOutcome.PendingApproval -> {

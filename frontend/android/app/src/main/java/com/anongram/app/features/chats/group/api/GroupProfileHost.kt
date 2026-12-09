@@ -282,10 +282,10 @@ fun GroupProfileHost(
             GroupSubScreen.NEW_LINK -> {
                 GroupNewLinkScreen(
                     onCreateLink = { name, expiresAt, maxUsers, requiresApproval ->
-                        val expireSec = expiresAt?.let { ((it - System.currentTimeMillis()) / 1000L).coerceAtLeast(60L) }
+                        val expireUnixSec = expiresAt?.let { (it / 1000L).coerceAtLeast(1L) }
                         repository.createInviteLink(
                             groupId = group.groupId,
-                            expireSeconds = expireSec,
+                            expireSeconds = expireUnixSec,
                             usageLimit = maxUsers,
                             requireApproval = requiresApproval,
                             label = name

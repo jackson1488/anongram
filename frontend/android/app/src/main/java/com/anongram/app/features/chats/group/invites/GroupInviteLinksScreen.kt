@@ -122,6 +122,7 @@ fun GroupInviteLinksScreen(
 
     var primaryMenuExpanded by remember { mutableStateOf(false) }
     var qrForLink by remember { mutableStateOf<GroupInviteLinkUi?>(null) }
+    var detailsForLink by remember { mutableStateOf<GroupInviteLinkUi?>(null) }
 
     fun copyUrl(url: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -277,7 +278,7 @@ fun GroupInviteLinksScreen(
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(scheme.surface)
                                         .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(16.dp))
-                                        .clickable { copyUrl(primaryLink.url) }
+                                        .clickable { detailsForLink = primaryLink }
                                         .padding(start = 14.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -290,6 +291,20 @@ fun GroupInviteLinksScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable { qrForLink = primaryLink },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.QrCode2,
+                                            contentDescription = strings.getQrCode,
+                                            tint = scheme.accent,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(32.dp)
@@ -336,7 +351,17 @@ fun GroupInviteLinksScreen(
                                 }
                             }
 
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "${strings.inviteJoinedCount(primaryLink.usesCount)} • ${strings.invitePermanentLabel}",
+                                color = scheme.textSecondary,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { detailsForLink = primaryLink }
+                                    .padding(vertical = 2.dp)
+                            )
+                            Spacer(Modifier.height(10.dp))
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -459,25 +484,49 @@ fun GroupInviteLinksScreen(
                                 modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp)
                             )
                             additionalLinks.forEachIndexed { idx, link ->
+                                val nowSec = System.currentTimeMillis() / 1000L
+                                val isExpired = link.expireSeconds != null && link.expireSeconds > 0L && nowSec > link.expireSeconds
+                                val isLimitReached = link.usageLimit != null && link.usageLimit > 0 && link.usesCount >= link.usageLimit
+                                val statusMeta = buildString {
+                                    append(strings.inviteJoinedCount(link.usesCount))
+                                    when {
+                                        link.isRevoked -> append(" • ${strings.linkRevokedLabel}")
+                                        isExpired -> append(" • ${strings.inviteExpiredStatus}")
+                                        isLimitReached -> append(" • ${strings.inviteLimitReachedStatus}")
+                                        link.expireSeconds != null && link.expireSeconds > 0L -> {
+                                            val remSec = (link.expireSeconds - nowSec).coerceAtLeast(0L)
+                                            val remLabel = when {
+                                                remSec >= 86400L -> "${remSec / 86400L}d"
+                                                remSec >= 3600L -> "${remSec / 3600L}h"
+                                                else -> "${(remSec / 60L).coerceAtLeast(1L)}m"
+                                            }
+                                            append(" • ${strings.inviteRemainingPrefix} $remLabel")
+                                        }
+                                    }
+                                    if (link.usageLimit != null && link.usageLimit > 0 && !isLimitReached) {
+                                        val left = (link.usageLimit - link.usesCount).coerceAtLeast(0)
+                                        append(" • $left ${strings.inviteUsesLeftSuffix}")
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { if (!link.isRevoked) copyUrl(link.url) }
+                                        .clickable { detailsForLink = link }
                                         .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = link.label.ifBlank { link.url },
-                                            color = if (link.isRevoked) scheme.textMuted else scheme.textPrimary,
+                                            color = if (link.isRevoked || isExpired || isLimitReached) scheme.textMuted else scheme.textPrimary,
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = if (link.isRevoked) strings.linkRevokedLabel else link.url,
-                                            color = scheme.textSecondary,
+                                            text = statusMeta,
+                                            color = if (isExpired || isLimitReached) MaterialTheme.colorScheme.error else scheme.textSecondary,
                                             fontSize = 12.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -584,7 +633,7 @@ fun GroupInviteLinksScreen(
                         Spacer(Modifier.height(16.dp))
                         QrCodeCard(
                             handleText = group.title,
-                            qrPayload = "https://${link.url}",
+                            qrPayload = link.url,
                             qrColor = scheme.accent
                         )
                         Spacer(Modifier.height(14.dp))
@@ -602,7 +651,7 @@ fun GroupInviteLinksScreen(
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(24.dp))
                                 .background(scheme.accent)
-                                .clickable { shareUrl("https://${link.url}") },
+                                .clickable { shareUrl(link.url) },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -611,6 +660,140 @@ fun GroupInviteLinksScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
+                        }
+                    }
+                }
+            }
+
+            detailsForLink?.let { link ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(29f)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { detailsForLink = null }
+                        ),
+                    contentAlignment = Alignment.BottomCenter
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+                            .background(scheme.surface)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {}
+                            )
+                            .safeNavigationBarPadding()
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = link.label.ifBlank { strings.inviteLinkInfoTitle },
+                            color = scheme.textPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = link.url,
+                            color = scheme.accent,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { copyUrl(link.url) }
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(21.dp))
+                                    .background(scheme.accent)
+                                    .clickable { copyUrl(link.url) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(strings.copy, color = scheme.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(21.dp))
+                                    .background(scheme.card)
+                                    .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(21.dp))
+                                    .clickable {
+                                        detailsForLink = null
+                                        qrForLink = link
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(strings.getQrCode, color = scheme.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        Text(
+                            text = "${strings.inviteJoinedUsersHeader} (${link.usesCount})",
+                            color = scheme.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (link.joinedUsers.isEmpty()) {
+                            Text(
+                                text = strings.inviteNoJoinedYet,
+                                color = scheme.textSecondary,
+                                fontSize = 13.sp
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                link.joinedUsers.take(15).forEach { ju ->
+                                    val av = remember(ju.avatarSpec) {
+                                        ju.avatarSpec.takeIf { it.isNotBlank() }
+                                            ?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+                                            ?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(scheme.accent.copy(alpha = 0.22f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (av != null) {
+                                                com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                                                    avatar = av,
+                                                    displayName = ju.displayName,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = ju.displayName.take(1).uppercase().ifBlank { "?" },
+                                                    color = scheme.accent,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = ju.displayName,
+                                            color = scheme.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

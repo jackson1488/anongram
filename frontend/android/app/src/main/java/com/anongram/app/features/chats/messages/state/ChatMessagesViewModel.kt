@@ -1700,8 +1700,23 @@ class ChatMessagesViewModel(
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
         viewModelScope.launch {
+            val groupInfo = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
+            val deletedIncomingTargets = _uiState.value.messages
+                .filter { it.id in idSet && it.direction == MessageDirection.INCOMING && !it.isSystemEvent }
+                .mapNotNull { it.senderName?.takeIf { n -> n.isNotBlank() } }
+                .distinct()
             idSet.forEach { messageId ->
                 repository.deleteMessage(sessionId, messageId, forEveryone)
+            }
+            if (groupInfo != null && forEveryone && deletedIncomingTargets.isNotEmpty()) {
+                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                        context = appCtx,
+                        groupId = sessionId,
+                        serviceAction = "MSG_DELETED_ADMIN",
+                        targetName = deletedIncomingTargets.first()
+                    )
+                }
             }
             var remainingPinned: List<String>? = null
             _uiState.update { state ->

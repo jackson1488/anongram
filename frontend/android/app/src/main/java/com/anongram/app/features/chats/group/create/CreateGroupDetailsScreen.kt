@@ -80,13 +80,10 @@ import dev.chrisbanes.haze.hazeSource
 @Composable
 fun CreateGroupDetailsScreen(
     title: String,
-    groupType: GroupType,
-    publicHandle: String,
+    selectedMembers: List<com.anongram.app.features.contacts.common.Contact> = emptyList(),
     selfDestruct: SelfDestruct,
     selectedAvatar: ProfileAvatar?,
     onTitleChange: (String) -> Unit,
-    onGroupTypeChange: (GroupType) -> Unit,
-    onPublicHandleChange: (String) -> Unit,
     onSelfDestructChange: (SelfDestruct) -> Unit,
     onAvatarSelected: (ProfileAvatar) -> Unit,
     onConfirmCreate: () -> Unit,
@@ -239,134 +236,7 @@ fun CreateGroupDetailsScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Карточка 2: Тип группы (Частная / Публичная)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(scheme.card)
-                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                ) {
-                    Text(
-                        text = strings.groupType,
-                        color = scheme.accent,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onGroupTypeChange(GroupType.PRIVATE) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = groupType == GroupType.PRIVATE,
-                            onClick = { onGroupTypeChange(GroupType.PRIVATE) },
-                            colors = RadioButtonDefaults.colors(
-                                selectedColor = scheme.accent,
-                                unselectedColor = scheme.textSecondary
-                            )
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.groupTypePrivate,
-                                color = scheme.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = strings.groupTypePrivateDesc,
-                                color = scheme.textSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(
-                        color = scheme.divider,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onGroupTypeChange(GroupType.PUBLIC) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = groupType == GroupType.PUBLIC,
-                            onClick = { onGroupTypeChange(GroupType.PUBLIC) },
-                            colors = RadioButtonDefaults.colors(
-                                selectedColor = scheme.accent,
-                                unselectedColor = scheme.textSecondary
-                            )
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.groupTypePublic,
-                                color = scheme.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Text(
-                                text = strings.groupTypePublicDesc,
-                                color = scheme.textSecondary,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-
-                    if (groupType == GroupType.PUBLIC) {
-                        HorizontalDivider(
-                            color = scheme.divider,
-                            thickness = 0.5.dp,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "anongram.me/",
-                                color = scheme.textSecondary,
-                                fontSize = 15.sp
-                            )
-                            Box(modifier = Modifier.weight(1f)) {
-                                if (publicHandle.isEmpty()) {
-                                    Text(
-                                        text = strings.publicLinkPlaceholder,
-                                        color = scheme.textMuted,
-                                        fontSize = 15.sp
-                                    )
-                                }
-                                BasicTextField(
-                                    value = publicHandle,
-                                    onValueChange = { raw ->
-                                        onPublicHandleChange(raw.filter { it.isLetterOrDigit() || it == '_' }.take(32))
-                                    },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = scheme.textPrimary, fontSize = 15.sp),
-                                    cursorBrush = SolidColor(scheme.accent),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                // Карточка 3: «Автоудаление сообщений»
+                // Карточка 2: «Автоудаление сообщений»
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
@@ -448,6 +318,93 @@ fun CreateGroupDetailsScreen(
                     lineHeight = 16.sp,
                     modifier = Modifier.padding(horizontal = 8.dp)
                 )
+
+                Spacer(Modifier.height(16.dp))
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(scheme.card)
+                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                        .padding(vertical = 12.dp)
+                ) {
+                    Text(
+                        text = "${strings.invitedMembersHeader} (${selectedMembers.size})",
+                        color = scheme.accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                    if (selectedMembers.isEmpty()) {
+                        Text(
+                            text = strings.invitedMembersEmptyHint,
+                            color = scheme.textSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    } else {
+                        selectedMembers.forEachIndexed { idx, c ->
+                            val av = remember(c.avatarUri) {
+                                c.avatarUri?.takeIf { it.isNotBlank() }
+                                    ?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+                                    ?.takeIf { it !is ProfileAvatar.None }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(scheme.accent.copy(alpha = 0.22f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (av != null) {
+                                        ProfileAvatarView(
+                                            avatar = av,
+                                            displayName = c.name,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        Text(
+                                            text = c.name.take(1).uppercase().ifBlank { "?" },
+                                            color = scheme.accent,
+                                            fontSize = 15.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = c.name,
+                                        color = scheme.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    val sub = if (c.isOnline) strings.online else c.handle.orEmpty().ifBlank { strings.offlineLabel }
+                                    Text(
+                                        text = sub,
+                                        color = if (c.isOnline) scheme.accent else scheme.textSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                            if (idx < selectedMembers.lastIndex) {
+                                HorizontalDivider(
+                                    color = scheme.divider,
+                                    thickness = 0.5.dp,
+                                    modifier = Modifier.padding(start = 66.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(120.dp))
             }

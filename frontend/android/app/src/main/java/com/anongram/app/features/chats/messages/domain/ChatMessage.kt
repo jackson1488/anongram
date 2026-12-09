@@ -36,7 +36,9 @@ data class ChatMessage(
     val senderId: String? = null,
     val senderName: String? = null,
     val senderAvatarUri: String? = null,
-    val isSystemEvent: Boolean = false
+    val isSystemEvent: Boolean = false,
+    val serviceAction: String? = null,
+    val serviceTargetName: String? = null
 ) {
     val isStickerOnly: Boolean
         get() = attachment is MessageAttachment.Sticker && text.isBlank()

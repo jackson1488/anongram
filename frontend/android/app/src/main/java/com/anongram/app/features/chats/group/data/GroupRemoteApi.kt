@@ -193,18 +193,21 @@ object GroupRemoteApi {
         label: String,
         requiresApproval: Boolean,
         maxUses: Int?,
-        expiresAt: Long?
+        expiresAt: Long?,
+        isPrimary: Boolean = false
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/invite/create",
         action = "group_invite_create",
         extra = groupId
     ) {
+        val expSec = expiresAt?.let { if (it > 10_000_000_000L) it / 1000L else it } ?: 0L
         put("groupId", groupId)
         put("label", label)
+        put("isPrimary", isPrimary)
         put("requiresApproval", requiresApproval)
         put("maxUses", maxUses ?: 0)
-        put("expiresAt", expiresAt ?: 0L)
+        put("expiresAt", expSec)
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     data class GroupInvitePreviewDto(
@@ -373,16 +376,31 @@ object GroupRemoteApi {
         val invites = (0 until invitesArr.length()).mapIndexed { idx, _ ->
             val inv = invitesArr.getJSONObject(idx)
             val code = inv.optString("code")
+            val juArr = inv.optJSONArray("joinedUsers") ?: JSONArray()
+            val joinedUsers = (0 until juArr.length()).mapNotNull { jIdx ->
+                val u = juArr.optJSONObject(jIdx) ?: return@mapNotNull null
+                val pid = u.optString("publicId").trim()
+                if (pid.isEmpty()) return@mapNotNull null
+                com.anongram.app.features.chats.group.domain.GroupInviteJoinedUserUi(
+                    publicId = pid,
+                    displayName = u.optString("displayName").ifBlank { pid.take(10) },
+                    avatarSpec = u.optString("avatarSpec"),
+                    joinedAtSec = u.optLong("joinedAt", 0L)
+                )
+            }
+            val rawExp = inv.optLong("expiresAt", 0L).takeIf { it > 0L }
+                ?.let { if (it > 10_000_000_000L) it / 1000L else it }
             GroupInviteLinkUi(
                 id = code,
                 url = "https://api.anongram.kairat.engineer/+$code",
                 label = inv.optString("label"),
-                isPrimary = idx == 0,
-                expireSeconds = inv.optLong("expiresAt").takeIf { it > 0 },
+                isPrimary = if (inv.has("isPrimary")) inv.optBoolean("isPrimary") else idx == 0,
+                expireSeconds = rawExp,
                 usageLimit = inv.optInt("maxUses").takeIf { it > 0 },
-                usesCount = inv.optInt("uses", 0),
+                usesCount = maxOf(inv.optInt("uses", 0), joinedUsers.size),
                 requireApproval = inv.optBoolean("requiresApproval", false),
-                isRevoked = inv.optBoolean("revoked", false)
+                isRevoked = inv.optBoolean("revoked", false),
+                joinedUsers = joinedUsers
             )
         }
         val permsObj = runCatching { JSONObject(obj.optString("permissionsJson", "{}")) }.getOrNull() ?: JSONObject()

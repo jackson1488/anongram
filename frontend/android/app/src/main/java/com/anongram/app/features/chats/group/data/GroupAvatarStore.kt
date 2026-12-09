@@ -62,7 +62,7 @@ object GroupAvatarStore {
             val updated = listOf(avatar) + current.filterNot { it == avatar }
             map + (groupId to updated.take(12))
         }
-        persistAndSync(groupId)
+        persistAndSync(groupId, emitServiceAction = "AVATAR_UPDATED")
     }
 
     fun setPrimaryAvatar(groupId: String, index: Int) {
@@ -73,24 +73,26 @@ object GroupAvatarStore {
             val reordered = listOf(chosen) + current.filterIndexed { i, _ -> i != index }
             map + (groupId to reordered)
         }
-        persistAndSync(groupId)
+        persistAndSync(groupId, emitServiceAction = "AVATAR_UPDATED")
     }
 
     fun removeAvatarAt(groupId: String, index: Int) {
+        var remainingEmpty = false
         _avatarsByGroup.update { map ->
             val current = map[groupId].orEmpty()
             if (index !in current.indices) return@update map
             val updated = current.filterIndexed { i, _ -> i != index }
+            remainingEmpty = updated.isEmpty()
             if (updated.isEmpty()) map - groupId else map + (groupId to updated)
         }
-        persistAndSync(groupId)
+        persistAndSync(groupId, emitServiceAction = if (remainingEmpty) "AVATAR_REMOVED" else null)
     }
 
     fun clearGroup(groupId: String) {
         _avatarsByGroup.update { it - groupId }
     }
 
-    private fun persistAndSync(groupId: String) {
+    private fun persistAndSync(groupId: String, emitServiceAction: String? = null) {
         val list = _avatarsByGroup.value[groupId].orEmpty()
         val encodedJson = JSONArray().apply {
             list.map { encodeSingle(it) }.filter { it.isNotBlank() }.forEach { put(it) }
@@ -125,6 +127,14 @@ object GroupAvatarStore {
                         .ifBlank { localPrimarySpec }
                 }
                 GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = transportSpec)
+                if (!emitServiceAction.isNullOrBlank()) {
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                        context = ctx,
+                        groupId = groupId,
+                        serviceAction = emitServiceAction,
+                        photoSpec = if (emitServiceAction == "AVATAR_UPDATED") transportSpec else ""
+                    )
+                }
             }
         }
     }

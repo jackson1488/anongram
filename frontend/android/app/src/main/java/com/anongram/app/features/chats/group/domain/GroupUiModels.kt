@@ -104,6 +104,13 @@ enum class SlowModeOption(val seconds: Int, val labelRu: String, val labelEn: St
     }
 }
 
+data class GroupInviteJoinedUserUi(
+    val publicId: String,
+    val displayName: String,
+    val avatarSpec: String = "",
+    val joinedAtSec: Long = 0L
+)
+
 data class GroupInviteLinkUi(
     val id: String,
     val url: String,
@@ -113,7 +120,8 @@ data class GroupInviteLinkUi(
     val usageLimit: Int? = null,
     val usesCount: Int = 0,
     val requireApproval: Boolean = false,
-    val isRevoked: Boolean = false
+    val isRevoked: Boolean = false,
+    val joinedUsers: List<GroupInviteJoinedUserUi> = emptyList()
 )
 
 data class GroupAppearanceUi(

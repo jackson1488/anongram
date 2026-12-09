@@ -1154,7 +1154,22 @@ fun MainAppShell(
         )
 
         if (isCreateGroupOpen) {
-            BackHandler(enabled = !isCreateGroupInnerStepOpen) { closeCreateGroup() }
+            androidx.activity.compose.PredictiveBackHandler(
+                enabled = !isCreateGroupInnerStepOpen && navConfig.transitionType != TransitionType.INSTANT
+            ) { backEvents ->
+                isCreateGroupExiting = true
+                try {
+                    backEvents.collect { ev ->
+                        createGroupProgress.snapTo(ev.progress.coerceIn(0f, 1f) * 0.34f)
+                    }
+                    closeCreateGroup()
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    scope.snapBackOverlay(createGroupProgress, navConfig) { isCreateGroupExiting = false }
+                }
+            }
+            BackHandler(
+                enabled = !isCreateGroupInnerStepOpen && navConfig.transitionType == TransitionType.INSTANT
+            ) { closeCreateGroup() }
             val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
             val ownerName = activeAccount?.displayName?.ifBlank { activeAccount.handle } ?: "Anon"
             val ownerAvatarUri = when (val av = currentProfileAvatar) {
@@ -1170,6 +1185,7 @@ fun MainAppShell(
                     .zIndex(25f)
                     .swipeBackGesture(
                         enabled = navConfig.allowFullWidthSwipe && !isCreateGroupInnerStepOpen,
+                        edgeOnly = true,
                         onDragStart = { isCreateGroupExiting = true },
                         onDragProgress = { p -> scope.launch { createGroupProgress.snapTo(p) } },
                         onDragEnd = { shouldClose ->

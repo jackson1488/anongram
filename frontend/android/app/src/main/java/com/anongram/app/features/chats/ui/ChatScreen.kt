@@ -390,7 +390,15 @@ fun ChatScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        if (session is com.anongram.app.features.chats.group.GroupChatSession && state.messages.isEmpty()) {
+        val liveGroupsMap by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
+        val liveGroupMembersCount = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+            liveGroupsMap[session.id]?.members?.size ?: session.memberCount
+        } else 0
+
+        if (session is com.anongram.app.features.chats.group.GroupChatSession &&
+            state.messages.none { !it.isSystemEvent && it.serviceAction == null } &&
+            liveGroupMembersCount <= 1
+        ) {
             com.anongram.app.features.chats.group.chat.GroupChatEmptyWelcomeCard(
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -743,11 +751,6 @@ fun ChatScreen(
                 .align(Alignment.TopCenter)
         )
 
-        val liveGroupsMap by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
-        val liveGroupMembersCount = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
-            liveGroupsMap[session.id]?.members?.size ?: session.memberCount
-        } else 0
-
         if (session is com.anongram.app.features.chats.group.GroupChatSession &&
             showGroupAddBanner &&
             liveGroupMembersCount <= 1 &&
@@ -832,8 +835,66 @@ fun ChatScreen(
             val jumpScope = androidx.compose.runtime.rememberCoroutineScope()
             var isProfileInnerModalOpen by remember { mutableStateOf(false) }
             val profileSwipeOffset = remember { androidx.compose.animation.core.Animatable(0f) }
+            var profileIsExiting by remember { mutableStateOf(false) }
+            var profileSwipeEdge by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+            var profileTouchY by remember { androidx.compose.runtime.mutableFloatStateOf(0.5f) }
+            var profileSysActive by remember { mutableStateOf(false) }
+            var profileHolding by remember { mutableStateOf(false) }
+            var profileReleaseProg by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+            val profileAnimState by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+            val profileBaseConfig = remember(
+                profileAnimState,
+                profileSwipeEdge,
+                profileTouchY,
+                profileSysActive,
+                profileHolding,
+                profileReleaseProg
+            ) {
+                profileAnimState.toNavigationTransitionConfig().copy(
+                    swipeEdge = profileSwipeEdge,
+                    touchYFraction = profileTouchY,
+                    isSystemGestureActive = profileSysActive,
+                    isPredictiveHolding = profileHolding,
+                    predictiveReleaseProgress = profileReleaseProg
+                )
+            }
+            val screenHeightPx = with(density) {
+                androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.toPx()
+            }.coerceAtLeast(1f)
 
-            BackHandler(enabled = isUserProfileOpen && !isProfileInnerModalOpen) {
+            androidx.activity.compose.PredictiveBackHandler(
+                enabled = isUserProfileOpen && !isProfileInnerModalOpen && profileBaseConfig.transitionType != com.anongram.app.core.navigation.TransitionType.INSTANT
+            ) { backEvents ->
+                profileIsExiting = true
+                profileSysActive = true
+                profileHolding = true
+                profileReleaseProg = 0f
+                try {
+                    backEvents.collect { ev ->
+                        profileSwipeEdge = if (ev.swipeEdge == 1) 1 else 0
+                        profileTouchY = (ev.touchY / screenHeightPx).coerceIn(0f, 1f)
+                        profileSwipeOffset.snapTo(ev.progress.coerceIn(0f, 1f) * 0.34f)
+                    }
+                    profileReleaseProg = profileSwipeOffset.value
+                    profileHolding = false
+                    profileSwipeOffset.animateTo(1f, androidx.compose.animation.core.tween(profileBaseConfig.effectiveDurationMs))
+                    isUserProfileOpen = false
+                    profileSwipeOffset.snapTo(0f)
+                    profileIsExiting = false
+                    profileSysActive = false
+                    profileReleaseProg = 0f
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                    profileReleaseProg = profileSwipeOffset.value
+                    profileHolding = false
+                    profileSwipeOffset.animateTo(0f, androidx.compose.animation.core.spring())
+                    profileIsExiting = false
+                    profileSysActive = false
+                    profileReleaseProg = 0f
+                }
+            }
+            BackHandler(
+                enabled = isUserProfileOpen && !isProfileInnerModalOpen && profileBaseConfig.transitionType == com.anongram.app.core.navigation.TransitionType.INSTANT
+            ) {
                 isUserProfileOpen = false
             }
 
@@ -842,27 +903,29 @@ fun ChatScreen(
                 enter = androidx.compose.animation.slideInHorizontally { it } + androidx.compose.animation.fadeIn(),
                 exit = androidx.compose.animation.slideOutHorizontally { it } + androidx.compose.animation.fadeOut()
             ) {
-                val screenWidthPx = with(density) {
-                    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp.toPx()
-                }.coerceAtLeast(1f)
-
-                Box(
+                com.anongram.app.core.navigation.AnonGramTransitionScreen(
+                    progress = profileSwipeOffset.value,
+                    isExit = profileIsExiting,
+                    config = profileBaseConfig,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = profileSwipeOffset.value * screenWidthPx
-                        }
                         .swipeBackGesture(
                             enabled = !isProfileInnerModalOpen,
-                            onDragStart = {},
+                            edgeOnly = true,
+                            onDragStart = { profileIsExiting = true },
                             onDragProgress = { p -> jumpScope.launch { profileSwipeOffset.snapTo(p) } },
                             onDragEnd = { shouldClose ->
                                 if (shouldClose) {
-                                    isUserProfileOpen = false
-                                    jumpScope.launch { profileSwipeOffset.snapTo(0f) }
+                                    jumpScope.launch {
+                                        profileSwipeOffset.animateTo(1f, androidx.compose.animation.core.tween(profileBaseConfig.effectiveDurationMs))
+                                        isUserProfileOpen = false
+                                        profileSwipeOffset.snapTo(0f)
+                                        profileIsExiting = false
+                                    }
                                 } else {
                                     jumpScope.launch {
                                         profileSwipeOffset.animateTo(0f, androidx.compose.animation.core.spring())
+                                        profileIsExiting = false
                                     }
                                 }
                             }

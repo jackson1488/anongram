@@ -14,5 +14,7 @@ data class LinkPreviewData(
     val imageUrl: String = "",
     val siteName: String = "",
     val mediaType: LinkMediaType = LinkMediaType.NONE,
-    val embedUrl: String = ""
+    val embedUrl: String = "",
+    val inviteAvatarSpec: String = "",
+    val isGroupInvite: Boolean = false
 )

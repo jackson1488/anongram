@@ -222,6 +222,36 @@ interface GroupStrings {
     val applyToExistingLinksMsg: String
     val applyBtn: String
     val doNotApplyBtn: String
+
+    // Счётчики ссылок, профиль публичной группы и сервисные события
+    fun inviteJoinedCount(count: Int): String
+    val inviteNoJoinedYet: String
+    val inviteJoinedUsersHeader: String
+    val inviteLinkInfoTitle: String
+    val invitePermanentLabel: String
+    val inviteExpiredStatus: String
+    val inviteLimitReachedStatus: String
+    val inviteRemainingPrefix: String
+    val inviteUsesLeftSuffix: String
+    val openGroupBtn: String
+    val publicGroupLinkLabel: String
+    val invitedMembersHeader: String
+    val invitedMembersEmptyHint: String
+    val inviteExpiredError: String
+    val inviteLimitError: String
+    val inviteRevokedError: String
+    val inviteInvalidError: String
+    fun serviceGroupCreated(actor: String, title: String): String
+    fun serviceMemberJoined(actor: String): String
+    fun serviceMemberJoinedViaLink(actor: String): String
+    fun serviceMemberAdded(actor: String, target: String): String
+    fun serviceMemberRemoved(actor: String, target: String): String
+    fun serviceMemberLeft(actor: String): String
+    fun serviceTitleChanged(actor: String, title: String): String
+    fun serviceAvatarUpdated(actor: String): String
+    fun serviceAvatarRemoved(actor: String): String
+    fun serviceMsgDeletedByAdmin(actor: String, target: String): String
+    fun serviceMessagePinned(actor: String): String
 }
 
 object GroupI18n {

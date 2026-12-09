@@ -130,6 +130,15 @@ fun GroupEditScreen(
     val adminCount = remember(group.members) {
         group.members.count { it.role == GroupMemberRole.OWNER || it.role == GroupMemberRole.ADMIN }
     }
+    val myPublicId = remember {
+        com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+    }
+    val isViewerPrivileged = remember(group.members, myPublicId) {
+        group.members.any {
+            it.id.trim().lowercase().removePrefix("dm_") == myPublicId &&
+                (it.role == GroupMemberRole.OWNER || it.role == GroupMemberRole.ADMIN)
+        } || group.members.firstOrNull()?.id == "self_owner"
+    }
     val reactionsLabel = when (group.reactionsMode) {
         GroupReactionsMode.ALL -> strings.reactionsAll
         GroupReactionsMode.SOME -> strings.reactionsSome
@@ -393,20 +402,22 @@ fun GroupEditScreen(
                             trailingValue = group.members.size.toString(),
                             onClick = onOpenMembers
                         )
-                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
-                        GroupSettingRow(
-                            icon = Icons.Outlined.History,
-                            title = strings.recentActions,
-                            trailingValue = "",
-                            onClick = onOpenRecentActions
-                        )
-                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
-                        GroupSettingRow(
-                            icon = Icons.Outlined.PersonAdd,
-                            title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
-                            trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
-                            onClick = onOpenJoinRequests
-                        )
+                        if (isViewerPrivileged) {
+                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                            GroupSettingRow(
+                                icon = Icons.Outlined.History,
+                                title = strings.recentActions,
+                                trailingValue = "",
+                                onClick = onOpenRecentActions
+                            )
+                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                            GroupSettingRow(
+                                icon = Icons.Outlined.PersonAdd,
+                                title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
+                                trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
+                                onClick = onOpenJoinRequests
+                            )
+                        }
                     }
                 }
 

@@ -245,6 +245,7 @@ impl Db {
                 group_id TEXT NOT NULL,
                 created_by TEXT NOT NULL,
                 label TEXT NOT NULL DEFAULT '',
+                is_primary INTEGER NOT NULL DEFAULT 0,
                 requires_approval INTEGER NOT NULL DEFAULT 0,
                 max_uses INTEGER NOT NULL DEFAULT 0,
                 uses INTEGER NOT NULL DEFAULT 0,
@@ -253,6 +254,14 @@ impl Db {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_group_invites_group ON group_invites(group_id);
+
+            CREATE TABLE IF NOT EXISTS group_invite_uses (
+                code TEXT NOT NULL,
+                public_id TEXT NOT NULL,
+                joined_at INTEGER NOT NULL,
+                PRIMARY KEY(code, public_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_group_invite_uses_code ON group_invite_uses(code, joined_at DESC);
 
             CREATE TABLE IF NOT EXISTS group_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -270,6 +279,7 @@ impl Db {
                 group_id TEXT NOT NULL,
                 public_id TEXT NOT NULL,
                 display_name TEXT NOT NULL DEFAULT '',
+                invite_code TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL,
                 PRIMARY KEY(group_id, public_id)
             );
@@ -317,6 +327,8 @@ impl Db {
             "ALTER TABLE devices ADD COLUMN policy_json TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE devices ADD COLUMN session_expires_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE pending_read_receipts ADD COLUMN read_ids_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE group_invites ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE group_join_requests ADD COLUMN invite_code TEXT NOT NULL DEFAULT ''",
         ];
         for sql in migrations {
             let _ = conn.execute_batch(sql);
@@ -326,7 +338,8 @@ impl Db {
         let _ = conn.execute_batch(
             "UPDATE devices SET can_manage_devices = 0 WHERE LOWER(role) != 'master' AND can_manage_explicit = 0;
              UPDATE devices SET added_at = last_seen_at WHERE added_at = 0 AND last_seen_at > 0;
-             UPDATE devices SET revoked_at = last_seen_at WHERE revoked = 1 AND revoked_at = 0 AND last_seen_at > 0;",
+             UPDATE devices SET revoked_at = last_seen_at WHERE revoked = 1 AND revoked_at = 0 AND last_seen_at > 0;
+             UPDATE group_invites SET is_primary = 1 WHERE label = 'primary' AND revoked = 0;",
         );
 
         Ok(Self {

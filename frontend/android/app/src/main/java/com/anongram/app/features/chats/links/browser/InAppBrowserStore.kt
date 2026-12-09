@@ -445,8 +445,18 @@ object InAppBrowserStore {
         if (host != "api.anongram.kairat.engineer" && host != "anongram.kairat.engineer" && host != "anongram.me") {
             return null
         }
-        val path = uri.path.orEmpty()
-        if (!path.startsWith("/+")) return null
-        return path.removePrefix("/+").trim().takeIf { it.isNotBlank() }
+        val path = uri.path.orEmpty().trim()
+        if (path.startsWith("/+")) {
+            return path.removePrefix("/+").trim().takeIf { it.isNotBlank() }
+        }
+        val singleSeg = path.removePrefix("/").trim()
+        if (singleSeg.isNotBlank() &&
+            !singleSeg.contains('/') &&
+            singleSeg !in setOf("q", "api", "ws", "health", "assets", "static") &&
+            singleSeg.length >= 5
+        ) {
+            return "@$singleSeg"
+        }
+        return null
     }
 }

@@ -3,6 +3,9 @@ package com.anongram.app.features.chats.ui.components
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
@@ -352,6 +355,15 @@ internal fun MessagesList(
                     UnreadDivider()
                 }
 
+                if (item.message.isSystemEvent || item.message.serviceAction != null) {
+                    GroupServiceEventRow(
+                        msg = item.message,
+                        groupDetails = groupDetails,
+                        onOpenPhoto = { uri -> onOpenUncompressedPhoto(item.message, uri) }
+                    )
+                    return@Column
+                }
+
                 val att = item.message.attachment
                 val selectedSubIndices = if (isSelectionMode && (att is MessageAttachment.MediaAlbum || att is MessageAttachment.FileGroup || att is MessageAttachment.MusicGroup)) {
                     val (count, prefix) = when (att) {
@@ -529,6 +541,87 @@ private fun buildRenderItems(messages: List<ChatMessage>, firstUnreadId: String?
             spacingAboveDp = if (groupedWithPrev) 2 else 8
         )
     }.asReversed()
+
+@Composable
+private fun GroupServiceEventRow(
+    msg: ChatMessage,
+    groupDetails: com.anongram.app.features.chats.group.domain.GroupDetailsUi?,
+    onOpenPhoto: (String) -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+    val actorIdNorm = msg.senderId?.trim()?.lowercase()?.removePrefix("dm_").orEmpty()
+    val actor = groupDetails?.members?.firstOrNull {
+        it.id.trim().lowercase().removePrefix("dm_") == actorIdNorm
+    }?.name?.takeIf { it.isNotBlank() }
+        ?: msg.senderName?.takeIf { it.isNotBlank() }
+        ?: "Anon"
+    val target = msg.serviceTargetName.orEmpty()
+    val label = when (msg.serviceAction) {
+        "GROUP_CREATED" -> groupStrings.serviceGroupCreated(actor, target.ifBlank { groupDetails?.title.orEmpty() })
+        "MEMBER_JOINED" -> groupStrings.serviceMemberJoined(actor)
+        "MEMBER_JOINED_LINK" -> groupStrings.serviceMemberJoinedViaLink(actor)
+        "MEMBER_ADDED" -> groupStrings.serviceMemberAdded(actor, target)
+        "MEMBER_REMOVED" -> groupStrings.serviceMemberRemoved(actor, target)
+        "MEMBER_LEFT" -> groupStrings.serviceMemberLeft(actor)
+        "TITLE_CHANGED" -> groupStrings.serviceTitleChanged(actor, target)
+        "AVATAR_UPDATED" -> groupStrings.serviceAvatarUpdated(actor)
+        "AVATAR_REMOVED" -> groupStrings.serviceAvatarRemoved(actor)
+        "MSG_DELETED_ADMIN" -> groupStrings.serviceMsgDeletedByAdmin(actor, target)
+        "MSG_PINNED" -> groupStrings.serviceMessagePinned(actor)
+        else -> msg.text.ifBlank { actor }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp, horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(scheme.card.copy(alpha = 0.86f))
+                .border(0.5.dp, scheme.cardBorder, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 5.dp)
+        ) {
+            Text(
+                text = label,
+                color = scheme.textPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+        }
+        val avSpec = msg.senderAvatarUri?.takeIf { it.isNotBlank() }
+        if (msg.serviceAction == "AVATAR_UPDATED" && avSpec != null) {
+            val av = remember(avSpec) {
+                com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(avSpec)
+                    .takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+            }
+            if (av != null) {
+                Box(
+                    modifier = Modifier
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, scheme.cardBorder, CircleShape)
+                        .clickable {
+                            val rawUri = (av as? com.anongram.app.features.profile.avatar.ProfileAvatar.Photo)?.uriString
+                                ?: (av as? com.anongram.app.features.profile.avatar.ProfileAvatar.Video)?.uriString
+                            if (!rawUri.isNullOrBlank()) onOpenPhoto(rawUri)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                        avatar = av,
+                        displayName = groupDetails?.title.orEmpty(),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun EmptyThreadHint() {

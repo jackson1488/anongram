@@ -145,6 +145,10 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         }
     }
 
+    val isPureSwipeOrParallax = (navConfig.transitionType == TransitionType.SPRING_SWIPE ||
+        navConfig.transitionType == TransitionType.CUPERTINO_PARALLAX) &&
+        !navConfig.enableMiniCardCombo &&
+        !navConfig.enablePredictiveBackCombo
     if (animationsEnabled) {
         PredictiveBackHandler(enabled = canGoBack) { backEvents ->
             try {
@@ -155,13 +159,14 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                 isSystemGestureActive = true
                 isPredictiveHolding = true
                 predictiveReleaseProgress = 0f
+                val progressScale = if (isPureSwipeOrParallax) 0.42f else 0.34f
                 backEvents.collect { event ->
-                    predictiveSwipeEdge = event.swipeEdge
-                    predictiveTouchYFraction = (event.touchY / screenHeightPx).coerceIn(0.08f, 0.92f)
-                    progress.snapTo(event.progress.coerceIn(0f, 1f))
+                    predictiveSwipeEdge = if (event.swipeEdge == 1) 1 else 0
+                    predictiveTouchYFraction = (event.touchY / screenHeightPx).coerceIn(0f, 1f)
+                    progress.snapTo(event.progress.coerceIn(0f, 1f) * progressScale)
                 }
+                predictiveReleaseProgress = progress.value
                 isPredictiveHolding = false
-                predictiveReleaseProgress = 1f
                 val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
                     PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
                 } else {
@@ -170,17 +175,22 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                 progress.animateTo(1f, spec)
                 isSystemGestureActive = false
                 predictiveReleaseProgress = 0f
+                predictiveSwipeEdge = 0
+                predictiveTouchYFraction = 0.5f
                 onBack()
             } catch (_: CancellationException) {
+                predictiveReleaseProgress = progress.value
                 isPredictiveHolding = false
-                isSystemGestureActive = false
-                predictiveReleaseProgress = 0f
                 val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
                     PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
                 } else {
                     tween<Float>(navConfig.effectiveDurationMs)
                 }
                 progress.animateTo(0f, spec)
+                isSystemGestureActive = false
+                predictiveReleaseProgress = 0f
+                predictiveSwipeEdge = 0
+                predictiveTouchYFraction = 0.5f
                 isExitAnim = false
             }
         }
@@ -196,6 +206,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
             .fillMaxSize()
             .swipeBackGesture(
                 enabled = swipeEnabled,
+                edgeOnly = true,
                 onDragStart = {
                     if (previousState != null) {
                         underlayState = previousState

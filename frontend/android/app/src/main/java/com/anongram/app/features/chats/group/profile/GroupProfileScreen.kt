@@ -293,6 +293,42 @@ fun GroupProfileScreen(
                     }
                 }
 
+                if (group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
+                    group.publicHandle.isNotBlank()
+                ) {
+                    item(key = "public_link_profile_card") {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val publicUrl = "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable {
+                                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", publicUrl))
+                                    android.widget.Toast.makeText(ctx, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = strings.publicGroupLinkLabel,
+                                color = scheme.textSecondary,
+                                fontSize = 12.sp
+                            )
+                            Text(
+                                text = publicUrl,
+                                color = scheme.accent,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+
                 if (group.description.isNotBlank()) {
                     item(key = "description") {
                         Column(
@@ -407,10 +443,20 @@ fun GroupProfileScreen(
                                                 .background(scheme.card)
                                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                         ) {
+                                            val viewerId = remember {
+                                                val ctx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                                                if (ctx != null) com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty() else ""
+                                            }
+                                            val canManageMembers = remember(group.members, viewerId) {
+                                                group.members.any {
+                                                    it.id.trim().lowercase().removePrefix("dm_") == viewerId &&
+                                                        (it.role == GroupMemberRole.OWNER || it.role == GroupMemberRole.ADMIN)
+                                                } || group.members.firstOrNull()?.id == "self_owner"
+                                            }
                                             group.members.forEachIndexed { idx, member ->
                                                 GroupMemberRow(
                                                     member = member,
-                                                    canManage = true,
+                                                    canManage = canManageMembers,
                                                     onSetRole = { role -> onSetMemberRole(member.id, role) },
                                                     onRemove = { onRemoveMember(member.id) }
                                                 )

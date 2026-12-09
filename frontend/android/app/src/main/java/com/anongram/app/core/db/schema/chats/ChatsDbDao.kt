@@ -748,6 +748,9 @@ object ChatsDbDao {
         msg.senderId?.takeIf { it.isNotBlank() }?.let { put("senderId", it) }
         msg.senderName?.takeIf { it.isNotBlank() }?.let { put("senderName", it) }
         msg.senderAvatarUri?.takeIf { it.isNotBlank() }?.let { put("senderAvatarUri", it) }
+        if (msg.isSystemEvent) put("isSystemEvent", true)
+        msg.serviceAction?.takeIf { it.isNotBlank() }?.let { put("serviceAction", it) }
+        msg.serviceTargetName?.takeIf { it.isNotBlank() }?.let { put("serviceTargetName", it) }
         msg.myReaction?.let { put("myReaction", it) }
         if (msg.reactions.isNotEmpty()) {
             val r = JSONObject()
@@ -896,6 +899,9 @@ object ChatsDbDao {
             senderId = obj?.optString("senderId", "")?.ifEmpty { null },
             senderName = obj?.optString("senderName", "")?.ifEmpty { null },
             senderAvatarUri = obj?.optString("senderAvatarUri", "")?.ifEmpty { null },
+            isSystemEvent = obj?.optBoolean("isSystemEvent", false) ?: false,
+            serviceAction = obj?.optString("serviceAction", "")?.ifEmpty { null },
+            serviceTargetName = obj?.optString("serviceTargetName", "")?.ifEmpty { null },
             attachment = att,
             linkPreview = lp,
             reactions = reactions,

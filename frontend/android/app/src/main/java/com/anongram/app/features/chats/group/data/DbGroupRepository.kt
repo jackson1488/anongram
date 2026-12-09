@@ -334,6 +334,13 @@ object DbGroupRepository : IGroupRepository {
                     appearanceJson = GroupRemoteApi.encodeAppearance(details.appearance)
                 ).onSuccess { serverSnap ->
                     upsertFromServerSnapshot(serverSnap)
+                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                        context = ctx,
+                        groupId = id,
+                        serviceAction = "GROUP_CREATED",
+                        targetName = cleanTitle,
+                        actorNameOverride = ownerName
+                    )
                 }
             }
         }
@@ -357,11 +364,23 @@ object DbGroupRepository : IGroupRepository {
     }
 
     override fun updateGroupInfo(groupId: String, title: String, description: String) {
-        update(groupId) { it.copy(title = title.trim().ifBlank { it.title }, description = description.trim()) }
+        val prevTitle = _groupsFlow.value[groupId]?.title.orEmpty()
+        val nextTitle = title.trim().ifBlank { prevTitle }
+        update(groupId) { it.copy(title = nextTitle, description = description.trim()) }
         appContext?.let { ctx ->
             scope.launch {
                 GroupRemoteApi.updateGroup(ctx, groupId, title = title, description = description)
-                    .onSuccess { upsertFromServerSnapshot(it) }
+                    .onSuccess {
+                        upsertFromServerSnapshot(it)
+                        if (nextTitle.isNotBlank() && nextTitle != prevTitle) {
+                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                                context = ctx,
+                                groupId = groupId,
+                                serviceAction = "TITLE_CHANGED",
+                                targetName = nextTitle
+                            )
+                        }
+                    }
             }
         }
     }
@@ -453,13 +472,22 @@ object DbGroupRepository : IGroupRepository {
             scope.launch {
                 normalized.forEach { m ->
                     GroupRemoteApi.manageMember(ctx, groupId, "add", m.id)
-                        .onSuccess { upsertFromServerSnapshot(it) }
+                        .onSuccess {
+                            upsertFromServerSnapshot(it)
+                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                                context = ctx,
+                                groupId = groupId,
+                                serviceAction = "MEMBER_ADDED",
+                                targetName = m.name
+                            )
+                        }
                 }
             }
         }
     }
 
     override fun removeMember(groupId: String, memberId: String) {
+        val removedName = _groupsFlow.value[groupId]?.members?.firstOrNull { it.id == memberId }?.name.orEmpty()
         update(groupId) { current ->
             current.copy(
                 members = current.members.filterNot { it.id == memberId && it.role != GroupMemberRole.OWNER },
@@ -469,7 +497,15 @@ object DbGroupRepository : IGroupRepository {
         appContext?.let { ctx ->
             scope.launch {
                 GroupRemoteApi.manageMember(ctx, groupId, "remove", memberId)
-                    .onSuccess { upsertFromServerSnapshot(it) }
+                    .onSuccess {
+                        upsertFromServerSnapshot(it)
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                            context = ctx,
+                            groupId = groupId,
+                            serviceAction = "MEMBER_REMOVED",
+                            targetName = removedName.ifBlank { memberId.take(8) }
+                        )
+                    }
             }
         }
     }
@@ -563,6 +599,7 @@ object DbGroupRepository : IGroupRepository {
         val newPrimary = GroupInviteLinkUi(
             id = "primary_${UUID.randomUUID().toString().take(6)}",
             url = generateInviteUrl(),
+            label = "primary",
             isPrimary = true
         )
         update(groupId) { current ->
@@ -571,7 +608,7 @@ object DbGroupRepository : IGroupRepository {
         }
         appContext?.let { ctx ->
             scope.launch {
-                GroupRemoteApi.createInvite(ctx, groupId, "primary", false, null, null)
+                GroupRemoteApi.createInvite(ctx, groupId, "primary", false, null, null, isPrimary = true)
                     .onSuccess { upsertFromServerSnapshot(it) }
             }
         }

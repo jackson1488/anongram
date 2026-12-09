@@ -92,7 +92,9 @@ object LinkPreviewFetcher {
         return withContext(Dispatchers.IO) {
             networkSemaphore.withPermit {
                 ramCache.get(url)?.let { return@withPermit it }
-                val fetched = runCatching { fetchMetaFromHead(url) }.getOrNull()
+                val fetched = runCatching {
+                    fetchGroupInvitePreview(context, url) ?: fetchMetaFromHead(url)
+                }.getOrNull()
                 if (fetched != null && (fetched.title.isNotBlank() || fetched.description.isNotBlank() || fetched.mediaType != LinkMediaType.NONE)) {
                     ramCache.put(url, fetched)
                     saveToDiskCache(context, fetched)
@@ -102,6 +104,60 @@ object LinkPreviewFetcher {
                     null
                 }
             }
+        }
+    }
+
+    private fun extractGroupLookupKey(url: String): String? {
+        val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "api.anongram.kairat.engineer" && host != "anongram.kairat.engineer" && host != "anongram.me") {
+            return null
+        }
+        val path = uri.path.orEmpty().trim()
+        if (path.startsWith("/+")) {
+            return path.removePrefix("/+").trim().takeIf { it.isNotBlank() }
+        }
+        val seg = path.removePrefix("/").trim()
+        if (seg.length >= 5 && !seg.contains('/') && seg !in setOf("q", "api", "ws", "health", "assets", "static")) {
+            return "@$seg"
+        }
+        return null
+    }
+
+    private fun fetchGroupInvitePreview(context: Context, url: String): LinkPreviewData? {
+        val key = extractGroupLookupKey(url) ?: return null
+        val baseUrl = com.anongram.app.features.auth.data.remote.ServerConfigStore
+            .getApiBaseUrl(context)
+            .trimEnd('/')
+        val encoded = android.net.Uri.encode(key)
+        val conn = (URL("$baseUrl/api/v1/groups/invite/$encoded").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 4500
+            readTimeout = 4500
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            val raw = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+            val o = JSONObject(raw)
+            val title = o.optString("title", "").trim()
+            if (title.isBlank()) return null
+            val memberCount = o.optInt("memberCount", 0)
+            val desc = o.optString("description", "").trim()
+            val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value != com.anongram.app.core.i18n.AppLanguage.EN
+            val membersStr = if (isRu) "$memberCount участн." else if (memberCount == 1) "1 member" else "$memberCount members"
+            val summary = if (desc.isNotBlank()) "$membersStr • $desc" else membersStr
+            val host = runCatching { Uri.parse(url).host?.removePrefix("www.").orEmpty() }.getOrDefault("api.anongram.kairat.engineer")
+            LinkPreviewData(
+                url = url,
+                domain = host,
+                title = title,
+                description = summary,
+                siteName = "AnonGram",
+                inviteAvatarSpec = o.optString("avatarSpec", "").trim(),
+                isGroupInvite = true
+            )
+        } finally {
+            conn.disconnect()
         }
     }
 
@@ -326,7 +382,9 @@ object LinkPreviewFetcher {
                             mediaType = runCatching {
                                 LinkMediaType.valueOf(o.optString("mediaType", LinkMediaType.NONE.name))
                             }.getOrDefault(LinkMediaType.NONE),
-                            embedUrl = o.optString("embedUrl")
+                            embedUrl = o.optString("embedUrl"),
+                            inviteAvatarSpec = o.optString("inviteAvatarSpec"),
+                            isGroupInvite = o.optBoolean("isGroupInvite", false)
                         )
                     }
                 }
@@ -359,6 +417,8 @@ object LinkPreviewFetcher {
                             put("siteName", v.siteName)
                             put("mediaType", v.mediaType.name)
                             put("embedUrl", v.embedUrl)
+                            if (v.inviteAvatarSpec.isNotBlank()) put("inviteAvatarSpec", v.inviteAvatarSpec)
+                            if (v.isGroupInvite) put("isGroupInvite", true)
                         }
                     )
                 }

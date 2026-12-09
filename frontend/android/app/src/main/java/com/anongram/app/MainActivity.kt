@@ -522,13 +522,21 @@ class MainActivity : FragmentActivity() {
             (data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||
                 data.host.equals("anongram.kairat.engineer", ignoreCase = true)) &&
             data.path.orEmpty().startsWith("/q/", ignoreCase = true)
-        val isGroupInviteLink = (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) &&
-            (data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||
-                data.host.equals("anongram.kairat.engineer", ignoreCase = true) ||
-                data.host.equals("anongram.me", ignoreCase = true)) &&
-            data.path.orEmpty().startsWith("/+", ignoreCase = true)
+        val rawPath = data.path.orEmpty().trim()
+        val isAnonHost = data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||
+            data.host.equals("anongram.kairat.engineer", ignoreCase = true) ||
+            data.host.equals("anongram.me", ignoreCase = true)
+        val isHttp = data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)
+        val publicGroupSeg = rawPath.removePrefix("/").trim()
+        val isPublicGroupPath = isHttp && isAnonHost &&
+            !rawPath.startsWith("/+") &&
+            !rawPath.startsWith("/q/", ignoreCase = true) &&
+            publicGroupSeg.length >= 5 &&
+            !publicGroupSeg.contains('/') &&
+            publicGroupSeg !in setOf("api", "ws", "health", "assets", "static")
+        val isGroupInviteLink = isHttp && isAnonHost && (rawPath.startsWith("/+") || isPublicGroupPath)
         if (isGroupInviteLink) {
-            val code = data.path.orEmpty().removePrefix("/+").trim()
+            val code = if (rawPath.startsWith("/+")) rawPath.removePrefix("/+").trim() else "@$publicGroupSeg"
             if (code.isNotBlank()) {
                 com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show(code)
             }

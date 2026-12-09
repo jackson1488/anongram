@@ -143,6 +143,8 @@ pub struct CreateInviteRequest {
     #[serde(default)]
     pub label: String,
     #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
     pub requires_approval: bool,
     #[serde(default)]
     pub max_uses: i64,
@@ -330,24 +332,62 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut i_stmt = conn.prepare(
-        "SELECT code, label, created_by, requires_approval, max_uses, uses, expires_at, revoked, created_at
-         FROM group_invites WHERE group_id = ?1 AND revoked = 0 ORDER BY created_at DESC",
+        "SELECT code, label, created_by, is_primary, requires_approval, max_uses, uses, expires_at, revoked, created_at
+         FROM group_invites WHERE group_id = ?1 AND revoked = 0 ORDER BY is_primary DESC, created_at DESC",
     )?;
-    let invites: Vec<Value> = i_stmt
+    let invite_rows: Vec<(String, String, String, bool, bool, i64, i64, i64, bool, i64)> = i_stmt
         .query_map(params![group_id], |r| {
-            Ok(json!({
-                "code": r.get::<_, String>(0)?,
-                "label": r.get::<_, String>(1)?,
-                "createdBy": r.get::<_, String>(2)?,
-                "requiresApproval": r.get::<_, i64>(3)? != 0,
-                "maxUses": r.get::<_, i64>(4)?,
-                "uses": r.get::<_, i64>(5)?,
-                "expiresAt": r.get::<_, i64>(6)?,
-                "revoked": r.get::<_, i64>(7)? != 0,
-                "createdAt": r.get::<_, i64>(8)?,
-            }))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)? != 0,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)? != 0,
+                r.get::<_, i64>(9)?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut invites: Vec<Value> = Vec::with_capacity(invite_rows.len());
+    for (code, label, created_by, is_primary, requires_approval, max_uses, uses, expires_at, revoked, created_at) in invite_rows {
+        let mut u_stmt = conn.prepare(
+            "SELECT u.public_id, COALESCE(NULLIF(a.display_name, ''), ''),
+                    CASE WHEN COALESCE(a.hide_avatar, 0) = 0 THEN COALESCE(a.avatar_spec, '') ELSE '' END,
+                    u.joined_at
+             FROM group_invite_uses u
+             LEFT JOIN accounts a ON a.public_id = u.public_id
+             WHERE u.code = ?1
+             ORDER BY u.joined_at DESC
+             LIMIT 100",
+        )?;
+        let joined_users: Vec<Value> = u_stmt
+            .query_map(params![code], |ur| {
+                Ok(json!({
+                    "publicId": ur.get::<_, String>(0)?,
+                    "displayName": ur.get::<_, String>(1)?,
+                    "avatarSpec": ur.get::<_, String>(2)?,
+                    "joinedAt": ur.get::<_, i64>(3)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let effective_uses = uses.max(joined_users.len() as i64);
+        invites.push(json!({
+            "code": code,
+            "label": label,
+            "createdBy": created_by,
+            "isPrimary": is_primary,
+            "requiresApproval": requires_approval,
+            "maxUses": max_uses,
+            "uses": effective_uses,
+            "expiresAt": expires_at,
+            "revoked": revoked,
+            "createdAt": created_at,
+            "joinedUsers": joined_users,
+        }));
+    }
 
     let mut jr_stmt = conn.prepare(
         "SELECT jr.public_id, COALESCE(NULLIF(a.display_name, ''), jr.display_name),
@@ -531,8 +571,8 @@ pub async fn create_group(
         let primary_code = random_hex(12);
         conn.execute(
             "INSERT OR IGNORE INTO group_invites(
-                code, group_id, created_by, label, requires_approval, max_uses, uses, expires_at, revoked, created_at
-             ) VALUES(?1, ?2, ?3, 'primary', 0, 0, 0, 0, 0, ?4)",
+                code, group_id, created_by, label, is_primary, requires_approval, max_uses, uses, expires_at, revoked, created_at
+             ) VALUES(?1, ?2, ?3, 'primary', 1, 0, 0, 0, 0, 0, ?4)",
             params![primary_code, group_id, actor_id, now],
         )?;
         let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "group_created", now);
@@ -998,18 +1038,37 @@ pub async fn create_invite(
         if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
+        let is_primary = req.is_primary;
+        if is_primary {
+            conn.execute(
+                "UPDATE group_invites SET revoked = 1 WHERE group_id = ?1 AND (is_primary = 1 OR label = 'primary')",
+                params![group_id],
+            )?;
+        }
+        let normalized_expires = if is_primary || req.expires_at <= 0 {
+            0
+        } else if req.expires_at <= 31_536_000 {
+            now.saturating_add(req.expires_at)
+        } else if req.expires_at > 10_000_000_000 {
+            req.expires_at / 1000
+        } else {
+            req.expires_at
+        };
+        let normalized_max_uses = if is_primary { 0 } else { req.max_uses.max(0) };
+        let normalized_req_app = if is_primary { false } else { req.requires_approval };
         conn.execute(
             "INSERT INTO group_invites(
-                code, group_id, created_by, label, requires_approval, max_uses, uses, expires_at, revoked, created_at
-             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, 0, ?8)",
+                code, group_id, created_by, label, is_primary, requires_approval, max_uses, uses, expires_at, revoked, created_at
+             ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, 0, ?9)",
             params![
                 code,
                 group_id,
                 actor_id,
-                req.label.trim(),
-                if req.requires_approval { 1 } else { 0 },
-                req.max_uses.max(0),
-                req.expires_at.max(0),
+                if is_primary { "primary" } else { req.label.trim() },
+                if is_primary { 1 } else { 0 },
+                if normalized_req_app { 1 } else { 0 },
+                normalized_max_uses,
+                normalized_expires,
                 now
             ],
         )?;
@@ -1037,27 +1096,60 @@ pub async fn preview_invite(
     }
     let now = now_unix();
     let preview = state.db.with_conn(|conn| {
-        let row: Option<(String, i64, i64, i64, i64)> = conn
-            .query_row(
-                "SELECT group_id, requires_approval, max_uses, uses, expires_at
-                 FROM group_invites WHERE code = ?1 AND revoked = 0",
+        let username_lookup = code.trim_start_matches('@').to_ascii_lowercase();
+        let row: Option<(String, i64, i64, i64, i64, i64)> = if !code.starts_with('@') {
+            conn.query_row(
+                "SELECT group_id, requires_approval, max_uses, uses, expires_at, revoked
+                 FROM group_invites WHERE code = ?1",
                 params![code],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        if let Some((group_id, requires_approval, max_uses, uses, expires_at, revoked)) = row {
+            if revoked != 0 {
+                return Err(AppError::Gone("invite_revoked".to_string()));
+            }
+            let norm_exp = if expires_at > 10_000_000_000 { expires_at / 1000 } else { expires_at };
+            if norm_exp > 0 && now > norm_exp {
+                return Err(AppError::Gone("invite_expired".to_string()));
+            }
+            if max_uses > 0 && uses >= max_uses {
+                return Err(AppError::Gone("invite_limit_reached".to_string()));
+            }
+            let (title, description, avatar_spec, group_type, join_approval_required, member_count): (String, String, String, String, i64, i64) = conn.query_row(
+                "SELECT g.title, g.description, g.avatar_spec, g.group_type, g.join_approval_required,
+                        (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
+                 FROM groups g WHERE g.group_id = ?1",
+                params![group_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+            )?;
+            return Ok(json!({
+                "code": code,
+                "groupId": group_id,
+                "title": title,
+                "description": description,
+                "avatarSpec": avatar_spec,
+                "groupType": group_type,
+                "memberCount": member_count,
+                "requiresApproval": (requires_approval != 0) || (join_approval_required != 0)
+            }));
+        }
+
+        let public_row: Option<(String, String, String, String, String, i64, i64)> = conn
+            .query_row(
+                "SELECT g.group_id, g.title, g.description, g.avatar_spec, g.group_type, g.join_approval_required,
+                        (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
+                 FROM groups g WHERE LOWER(g.public_username) = ?1 AND g.group_type = 'PUBLIC' LIMIT 1",
+                params![username_lookup],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
             )
             .optional()?;
-        let Some((group_id, requires_approval, max_uses, uses, expires_at)) = row else {
+        let Some((group_id, title, description, avatar_spec, group_type, join_approval_required, member_count)) = public_row else {
             return Err(AppError::NotFound("invite_not_found".to_string()));
         };
-        if (expires_at > 0 && now > expires_at) || (max_uses > 0 && uses >= max_uses) {
-            return Err(AppError::Gone("invite_expired".to_string()));
-        }
-        let (title, description, avatar_spec, group_type, join_approval_required, member_count): (String, String, String, String, i64, i64) = conn.query_row(
-            "SELECT g.title, g.description, g.avatar_spec, g.group_type, g.join_approval_required,
-                    (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
-             FROM groups g WHERE g.group_id = ?1",
-            params![group_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-        )?;
         Ok(json!({
             "code": code,
             "groupId": group_id,
@@ -1066,7 +1158,7 @@ pub async fn preview_invite(
             "avatarSpec": avatar_spec,
             "groupType": group_type,
             "memberCount": member_count,
-            "requiresApproval": (requires_approval != 0) || (join_approval_required != 0)
+            "requiresApproval": join_approval_required != 0
         }))
     })?;
     Ok(Json(preview))
@@ -1085,20 +1177,43 @@ pub async fn join_by_invite(
     let now = now_unix();
 
     let (group_id, pending, snapshot) = state.db.with_conn(|conn| {
-        let row: Option<(String, i64, i64, i64, i64)> = conn
-            .query_row(
-                "SELECT group_id, requires_approval, max_uses, uses, expires_at
-                 FROM group_invites WHERE code = ?1 AND revoked = 0",
+        let username_lookup = code.trim_start_matches('@').to_ascii_lowercase();
+        let row: Option<(String, i64, i64, i64, i64, i64)> = if !code.starts_with('@') {
+            conn.query_row(
+                "SELECT group_id, requires_approval, max_uses, uses, expires_at, revoked
+                 FROM group_invites WHERE code = ?1",
                 params![code],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
-            .optional()?;
-        let Some((group_id, inv_req_app, max_uses, uses, expires_at)) = row else {
-            return Err(AppError::NotFound("invite_not_found".to_string()));
+            .optional()?
+        } else {
+            None
         };
-        if (expires_at > 0 && now > expires_at) || (max_uses > 0 && uses >= max_uses) {
-            return Err(AppError::Gone("invite_expired".to_string()));
-        }
+        let (group_id, inv_req_app, matched_invite_code): (String, i64, String) = if let Some((gid, req_app, max_uses, uses, expires_at, revoked)) = row {
+            if revoked != 0 {
+                return Err(AppError::Gone("invite_revoked".to_string()));
+            }
+            let norm_exp = if expires_at > 10_000_000_000 { expires_at / 1000 } else { expires_at };
+            if norm_exp > 0 && now > norm_exp {
+                return Err(AppError::Gone("invite_expired".to_string()));
+            }
+            if max_uses > 0 && uses >= max_uses {
+                return Err(AppError::Gone("invite_limit_reached".to_string()));
+            }
+            (gid, req_app, code.clone())
+        } else {
+            let public_gid: Option<String> = conn
+                .query_row(
+                    "SELECT group_id FROM groups WHERE LOWER(public_username) = ?1 AND group_type = 'PUBLIC' LIMIT 1",
+                    params![username_lookup],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(gid) = public_gid else {
+                return Err(AppError::NotFound("invite_not_found".to_string()));
+            };
+            (gid, 0, String::new())
+        };
 
         let already_member: Option<String> = conn
             .query_row(
@@ -1107,6 +1222,12 @@ pub async fn join_by_invite(
                 |r| r.get(0),
             )
             .optional()?;
+        if already_member.is_some() {
+            let snap = fetch_group_snapshot_conn(conn, &group_id)?
+                .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+            return Ok((group_id, false, snap));
+        }
+
         let group_req_app: i64 = conn
             .query_row(
                 "SELECT join_approval_required FROM groups WHERE group_id = ?1",
@@ -1115,7 +1236,7 @@ pub async fn join_by_invite(
             )
             .unwrap_or(0);
 
-        let needs_approval = already_member.is_none() && (inv_req_app != 0 || group_req_app != 0);
+        let needs_approval = inv_req_app != 0 || group_req_app != 0;
         if needs_approval {
             let disp: String = conn
                 .query_row(
@@ -1125,24 +1246,30 @@ pub async fn join_by_invite(
                 )
                 .unwrap_or_default();
             conn.execute(
-                "INSERT OR REPLACE INTO group_join_requests(group_id, public_id, display_name, created_at)
-                 VALUES(?1, ?2, ?3, ?4)",
-                params![group_id, actor_id, disp, now],
+                "INSERT OR REPLACE INTO group_join_requests(group_id, public_id, display_name, invite_code, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![group_id, actor_id, disp, matched_invite_code, now],
             )?;
             let snap = fetch_group_snapshot_conn(conn, &group_id)?
                 .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
             return Ok((group_id, true, snap));
         }
 
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
              VALUES(?1, ?2, 'MEMBER', ?3)",
             params![group_id, actor_id, now],
         )?;
-        conn.execute(
-            "UPDATE group_invites SET uses = uses + 1 WHERE code = ?1",
-            params![code],
-        )?;
+        if inserted > 0 && !matched_invite_code.is_empty() {
+            conn.execute(
+                "INSERT OR IGNORE INTO group_invite_uses(code, public_id, joined_at) VALUES(?1, ?2, ?3)",
+                params![matched_invite_code, actor_id, now],
+            )?;
+            conn.execute(
+                "UPDATE group_invites SET uses = uses + 1 WHERE code = ?1",
+                params![matched_invite_code],
+            )?;
+        }
         let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &actor_id, now);
         maybe_upgrade_encryption_mode(conn, &group_id, now)?;
         let snap = fetch_group_snapshot_conn(conn, &group_id)?
@@ -1447,16 +1574,33 @@ pub async fn decide_join_request(
         if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
+        let req_invite_code: String = conn
+            .query_row(
+                "SELECT COALESCE(invite_code, '') FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
+                params![group_id, target_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_default();
         conn.execute(
             "DELETE FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2",
             params![group_id, target_id],
         )?;
         if req.approve {
-            conn.execute(
+            let inserted = conn.execute(
                 "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
                  VALUES(?1, ?2, 'MEMBER', ?3)",
                 params![group_id, target_id, now],
             )?;
+            if inserted > 0 && !req_invite_code.is_empty() {
+                conn.execute(
+                    "INSERT OR IGNORE INTO group_invite_uses(code, public_id, joined_at) VALUES(?1, ?2, ?3)",
+                    params![req_invite_code, target_id, now],
+                )?;
+                conn.execute(
+                    "UPDATE group_invites SET uses = uses + 1 WHERE code = ?1",
+                    params![req_invite_code],
+                )?;
+            }
             let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now);
             maybe_upgrade_encryption_mode(conn, &group_id, now)?;
         }

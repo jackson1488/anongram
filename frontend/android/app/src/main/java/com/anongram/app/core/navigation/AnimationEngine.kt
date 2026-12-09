@@ -95,14 +95,17 @@ fun Modifier.swipeBackGesture(
     enabled: Boolean,
     onDragStart: () -> Unit,
     onDragProgress: (Float) -> Unit,
-    onDragEnd: (shouldClose: Boolean) -> Unit
+    onDragEnd: (shouldClose: Boolean) -> Unit,
+    edgeOnly: Boolean = false
 ): Modifier {
     if (!enabled) return this
-    return pointerInput(enabled) {
+    return pointerInput(enabled, edgeOnly) {
         val touchSlop = viewConfiguration.touchSlop
+        val edgeLimitPx = 42.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (SwipeBackGestureLock.isLocked) return@awaitEachGesture
+            if (edgeOnly && down.position.x > edgeLimitPx) return@awaitEachGesture
             var totalDx = 0f
             var totalDy = 0f
             var tracking = false

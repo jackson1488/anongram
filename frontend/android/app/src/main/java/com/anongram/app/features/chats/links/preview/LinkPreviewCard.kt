@@ -388,5 +388,35 @@ fun LinkPreviewCard(
                 )
             }
         }
+        if (preview.isGroupInvite) {
+            Spacer(modifier = Modifier.width(8.dp))
+            val av = remember(preview.inviteAvatarSpec) {
+                preview.inviteAvatarSpec.takeIf { it.isNotBlank() }
+                    ?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+                    ?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+            }
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(scheme.accent.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (av != null) {
+                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                        avatar = av,
+                        displayName = preview.title,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Text(
+                        text = preview.title.take(1).uppercase().ifBlank { "G" },
+                        color = scheme.accent,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
     }
 }

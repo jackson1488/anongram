@@ -103,13 +103,10 @@ fun CreateGroupFlowHost(
             CreateGroupStep.DETAILS -> {
                 CreateGroupDetailsScreen(
                     title = groupTitle,
-                    groupType = groupType,
-                    publicHandle = publicHandle,
+                    selectedMembers = selectedContactsMap.values.toList(),
                     selfDestruct = selfDestruct,
                     selectedAvatar = selectedAvatar,
                     onTitleChange = { groupTitle = it },
-                    onGroupTypeChange = { groupType = it },
-                    onPublicHandleChange = { publicHandle = it },
                     onSelfDestructChange = { selfDestruct = it },
                     onAvatarSelected = { selectedAvatar = it },
                     onConfirmCreate = {
