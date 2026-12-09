@@ -256,7 +256,7 @@ fun GroupJoinPreviewSheet(
                                     .onSuccess { outcome ->
                                         when (outcome) {
                                             is GroupRemoteApi.JoinInviteOutcome.Joined -> {
-                                                DbGroupRepository.upsertFromServerSnapshot(outcome.group)
+                                                DbGroupRepository.upsertJoinedGroupFromServerSnapshot(outcome.group)
                                                 com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
                                                     context = context,
                                                     groupId = outcome.group.groupId,

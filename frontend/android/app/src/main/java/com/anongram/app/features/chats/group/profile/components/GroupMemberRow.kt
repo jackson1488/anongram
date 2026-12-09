@@ -180,6 +180,15 @@ fun GroupMemberRow(
                 containerColor = scheme.card,
                 shape = RoundedCornerShape(16.dp)
             ) {
+                onClick?.let { openPerms ->
+                    DropdownMenuItem(
+                        text = { Text(strings.permissions, color = scheme.textPrimary) },
+                        onClick = {
+                            menuExpanded = false
+                            openPerms()
+                        }
+                    )
+                }
                 onSetRole?.let { setRole ->
                     if (member.role == GroupMemberRole.ADMIN) {
                         DropdownMenuItem(

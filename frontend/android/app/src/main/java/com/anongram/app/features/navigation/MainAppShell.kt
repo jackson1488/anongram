@@ -803,6 +803,36 @@ fun MainAppShell(
             }
         }
 
+        fun openResolvedGroupTarget(res: com.anongram.app.features.qr.domain.ResolvedQrTarget.GroupTarget) {
+            val grp = res.group ?: res.groupId.takeIf { it.isNotBlank() }?.let {
+                com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[it]
+            }
+            if (grp != null) {
+                val primarySpec = com.anongram.app.features.chats.group.data.GroupAvatarStore.primarySpecFor(grp.groupId).ifBlank { null }
+                val session = com.anongram.app.features.chats.group.GroupChatSession(
+                    id = grp.groupId,
+                    title = grp.title,
+                    fingerprint = "GRP-" + grp.groupId.takeLast(8).uppercase(),
+                    lastMessagePreview = "",
+                    lastMessageEpochMs = System.currentTimeMillis(),
+                    tier = com.anongram.app.features.chats.common.ChatSecurityTier.POST_QUANTUM,
+                    avatarUri = primarySpec,
+                    memberCount = grp.members.size,
+                    description = grp.description,
+                    isPublic = grp.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,
+                    slowModeSec = grp.slowModeSeconds
+                )
+                chatsViewModel.upsertGroupSession(session)
+                directScanTarget = null
+                isDirectScannerOpen = false
+                openSession(session)
+            } else if (res.inviteCode.isNotBlank()) {
+                directScanTarget = null
+                isDirectScannerOpen = false
+                com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show(res.inviteCode)
+            }
+        }
+
         androidx.compose.animation.AnimatedVisibility(
             visible = isDirectScannerOpen,
             enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
@@ -825,6 +855,9 @@ fun MainAppShell(
                             when (res) {
                                 is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
                                     com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
+                                }
+                                is com.anongram.app.features.qr.domain.ResolvedQrTarget.GroupTarget -> {
+                                    openResolvedGroupTarget(res)
                                 }
                                 else -> directScanTarget = res
                             }
@@ -889,6 +922,10 @@ fun MainAppShell(
                     when (res) {
                         is com.anongram.app.features.qr.domain.ResolvedQrTarget.Error -> {
                             com.anongram.app.core.ui.AnonToastController.show(res.message, isLong = true)
+                        }
+                        is com.anongram.app.features.qr.domain.ResolvedQrTarget.GroupTarget -> {
+                            deepLinkTarget = null
+                            openResolvedGroupTarget(res)
                         }
                         else -> deepLinkTarget = res
                     }

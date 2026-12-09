@@ -217,6 +217,13 @@ interface GroupStrings {
     val recentActionsCatMembers: String
     val recentActionsCatSettings: String
     val recentActionsCatMessages: String
+    val recentActionsVisibilityHeader: String
+    val recentActionsForAllLabel: String
+    val recentActionsForAllFooter: String
+    val leaveGroupOnly: String
+    val resetCustomPermissions: String
+    val groupMessagingRestrictedBanner: String
+    val groupTextRestrictedPlaceholder: String
     val joinRequestsToggle: String
     val applyToExistingLinksTitle: String
     val applyToExistingLinksMsg: String

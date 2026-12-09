@@ -133,12 +133,13 @@ fun GroupEditScreen(
     val myPublicId = remember {
         com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
     }
-    val isViewerPrivileged = remember(group.members, myPublicId) {
-        group.members.any {
-            it.id.trim().lowercase().removePrefix("dm_") == myPublicId &&
-                (it.role == GroupMemberRole.OWNER || it.role == GroupMemberRole.ADMIN)
-        } || group.members.firstOrNull()?.id == "self_owner"
+    val myRole = remember(group.members, myPublicId) {
+        group.members.firstOrNull {
+            it.id.trim().lowercase().removePrefix("dm_") == myPublicId
+        }?.role ?: if (group.members.firstOrNull()?.id == "self_owner") GroupMemberRole.OWNER else GroupMemberRole.MEMBER
     }
+    val isViewerOwner = myRole == GroupMemberRole.OWNER
+    val isViewerPrivileged = isViewerOwner || myRole == GroupMemberRole.ADMIN
     val reactionsLabel = when (group.reactionsMode) {
         GroupReactionsMode.ALL -> strings.reactionsAll
         GroupReactionsMode.SOME -> strings.reactionsSome
@@ -278,8 +279,9 @@ fun GroupEditScreen(
                     }
                 }
 
-                // Карточка 2: Тип группы, История чата, Темы
-                item(key = "card_type_history") {
+                if (isViewerPrivileged) {
+                    // Карточка 2: Тип группы, История чата, Темы
+                    item(key = "card_type_history") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(
                             modifier = Modifier
@@ -402,22 +404,20 @@ fun GroupEditScreen(
                             trailingValue = group.members.size.toString(),
                             onClick = onOpenMembers
                         )
-                        if (isViewerPrivileged) {
-                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
-                            GroupSettingRow(
-                                icon = Icons.Outlined.History,
-                                title = strings.recentActions,
-                                trailingValue = "",
-                                onClick = onOpenRecentActions
-                            )
-                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
-                            GroupSettingRow(
-                                icon = Icons.Outlined.PersonAdd,
-                                title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
-                                trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
-                                onClick = onOpenJoinRequests
-                            )
-                        }
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                        GroupSettingRow(
+                            icon = Icons.Outlined.History,
+                            title = strings.recentActions,
+                            trailingValue = "",
+                            onClick = onOpenRecentActions
+                        )
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                        GroupSettingRow(
+                            icon = Icons.Outlined.PersonAdd,
+                            title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
+                            trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
+                            onClick = onOpenJoinRequests
+                        )
                     }
                 }
 
@@ -460,7 +460,7 @@ fun GroupEditScreen(
                     }
                 }
 
-                // Карточка 5: Удалить и покинуть группу
+                // Карточка 5: Владелец — «Удалить и покинуть», Админ — только «Покинуть группу»
                 item(key = "card_leave") {
                     Box(
                         modifier = Modifier
@@ -472,11 +472,29 @@ fun GroupEditScreen(
                             .padding(horizontal = 16.dp, vertical = 15.dp)
                     ) {
                         Text(
-                            text = strings.deleteAndLeaveGroup,
+                            text = if (isViewerOwner) strings.deleteAndLeaveGroup else strings.leaveGroupOnly,
                             color = MaterialTheme.colorScheme.error,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium
                         )
+                    }
+                }
+                } else if (group.recentActionsPublic) {
+                    item(key = "card_public_recent") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                        ) {
+                            GroupSettingRow(
+                                icon = Icons.Outlined.History,
+                                title = strings.recentActions,
+                                trailingValue = "",
+                                onClick = onOpenRecentActions
+                            )
+                        }
                     }
                 }
             }

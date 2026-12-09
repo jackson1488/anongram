@@ -102,9 +102,43 @@ fun AttachSheetContent(
     val attachPermCoordinator = com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator()
     val keyboardController = LocalSoftwareKeyboardController.current
 
+    val liveGroups by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+    val myPublicId = remember(context) {
+        com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId.orEmpty()
+    }
+    val effectivePerms = remember(liveGroups, chatId, myPublicId) {
+        liveGroups[chatId]?.let { grp ->
+            com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(grp, myPublicId)
+        }
+    }
+    val allowPhotos = effectivePerms?.sendPhotos ?: true
+    val allowVideos = effectivePerms?.sendVideos ?: true
+    val allowedTabs = remember(effectivePerms) {
+        if (effectivePerms == null) AttachTab.entries
+        else AttachTab.entries.filter { tab ->
+            when (tab) {
+                AttachTab.GALLERY -> effectivePerms.sendPhotos || effectivePerms.sendVideos
+                AttachTab.FILE -> effectivePerms.sendFiles
+                AttachTab.LOCATION, AttachTab.CONTACT -> effectivePerms.sendContactsAndGeo
+                AttachTab.MUSIC -> effectivePerms.sendMusic
+            }
+        }
+    }
+    if (allowedTabs.isEmpty()) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+
     BoxWithConstraints(modifier.fillMaxSize()) {
         val H = constraints.maxHeight.toFloat()
-        val sheetState = rememberAttachSheetState(initialTab)
+        val sheetState = rememberAttachSheetState(
+            if (initialTab in allowedTabs) initialTab else allowedTabs.first()
+        )
+        LaunchedEffect(allowedTabs) {
+            if (sheetState.selectedTab !in allowedTabs) {
+                sheetState.selectedTab = allowedTabs.first()
+            }
+        }
         val dragState = rememberAttachSheetDragState(
             totalHeightPx = H,
             context = context,
@@ -396,6 +430,8 @@ fun AttachSheetContent(
                                         sheetState.galleryTileBounds[id] = rect
                                     },
                                     onAlbumsLoaded = { sheetState.availableAlbums = it },
+                                    allowPhotos = allowPhotos,
+                                    allowVideos = allowVideos,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
@@ -622,6 +658,7 @@ fun AttachSheetContent(
                             }
                         },
                         visible = !isSingleReplaceMode,
+                        visibleTabs = allowedTabs,
                         modifier = Modifier.graphicsLayer {
                             val isCardOrSelectionOpen = sheetState.totalSelectedCount > 0 || sheetState.isQuickContactOpen
                             val topNavP = if (sheetState.selectedTab == AttachTab.LOCATION) 0f else ((H * 0.08f - dragState.offsetPx) / (H * 0.08f)).coerceIn(0f, 1f)

@@ -2184,15 +2184,15 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
     let base_url = format!("http://{addr}");
     let client = Client::new();
 
-    // Register owner + member1 via HTTP, and seed 19 additional active accounts in DB (avoids IP register rate limit)
+    // Register owner, member1, member2 via HTTP, and seed 18 additional active accounts in DB
     let mut accounts = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let (seed, _dev_sk, _dev_id, pub_id, _p, _p_b64) =
             register_identity(&client, &base_url, None, "0123456789abcdef0123456789abcdef").await;
         let sk = seed.master_signing_key();
         accounts.push((pub_id, Some(sk)));
     }
-    for i in 2..21usize {
+    for i in 3..21usize {
         let fake_id = format!("{:064x}", i + 1000);
         db.with_conn(|conn| {
             conn.execute(
@@ -2302,4 +2302,93 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
     assert_eq!(tr_resp.status().as_u16(), 200);
     let transferred: Value = tr_resp.json().await.unwrap();
     assert_eq!(transferred["group"]["ownerId"].as_str().unwrap(), member1_id);
+
+    // Recent Actions visibility toggle: normal member forbidden initially, then allowed when recentActionsPublic = true
+    let member2_id = &accounts[2].0;
+    let member2_sk = accounts[2].1.as_ref().unwrap();
+    let member1_sk = accounts[1].1.as_ref().unwrap();
+
+    let nonce = fetch_challenge(&client, &base_url, member2_id, "groups_recent_actions").await;
+    let sig = sign_auth(member2_sk, "groups_recent_actions", member2_id, &nonce, &group_id);
+    let ra_denied = client
+        .post(format!("{base_url}/api/v1/groups/recent-actions"))
+        .json(&json!({
+            "publicId": member2_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ra_denied.status().as_u16(), 403);
+
+    let nonce = fetch_challenge(&client, &base_url, member1_id, "group_update").await;
+    let sig = sign_auth(member1_sk, "group_update", member1_id, &nonce, &group_id);
+    let upd_resp = client
+        .post(format!("{base_url}/api/v1/groups/update"))
+        .json(&json!({
+            "publicId": member1_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id,
+            "recentActionsPublic": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upd_resp.status().as_u16(), 200);
+    let upd_val: Value = upd_resp.json().await.unwrap();
+    assert_eq!(upd_val["group"]["recentActionsPublic"].as_bool().unwrap(), true);
+
+    let nonce = fetch_challenge(&client, &base_url, member2_id, "groups_recent_actions").await;
+    let sig = sign_auth(member2_sk, "groups_recent_actions", member2_id, &nonce, &group_id);
+    let ra_ok = client
+        .post(format!("{base_url}/api/v1/groups/recent-actions"))
+        .json(&json!({
+            "publicId": member2_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ra_ok.status().as_u16(), 200);
+    let ra_body: Value = ra_ok.json().await.unwrap();
+    assert!(!ra_body["events"].as_array().unwrap().is_empty());
+
+    // Physical delete by OWNER -> removes group completely from DB & /groups/my
+    let nonce = fetch_challenge(&client, &base_url, member1_id, "group_delete").await;
+    let sig = sign_auth(member1_sk, "group_delete", member1_id, &nonce, &group_id);
+    let del_resp = client
+        .post(format!("{base_url}/api/v1/groups/delete"))
+        .json(&json!({
+            "publicId": member1_id,
+            "nonce": nonce,
+            "signature": sig,
+            "groupId": group_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status().as_u16(), 200);
+    let del_val: Value = del_resp.json().await.unwrap();
+    assert_eq!(del_val["status"].as_str().unwrap(), "deleted");
+
+    let nonce = fetch_challenge(&client, &base_url, owner_id, "group_list").await;
+    let sig = sign_auth(owner_sk, "group_list", owner_id, &nonce, "");
+    let my_resp = client
+        .post(format!("{base_url}/api/v1/groups/my"))
+        .json(&json!({
+            "publicId": owner_id,
+            "nonce": nonce,
+            "signature": sig
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(my_resp.status().as_u16(), 200);
+    let my_val: Value = my_resp.json().await.unwrap();
+    assert!(my_val["groups"].as_array().unwrap().is_empty());
 }

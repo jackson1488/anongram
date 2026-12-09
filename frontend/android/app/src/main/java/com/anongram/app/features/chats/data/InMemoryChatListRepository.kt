@@ -417,12 +417,26 @@ class InMemoryChatListRepository(
         alsoForPeer: Boolean
     ): List<IChatSession> {
         val now = System.currentTimeMillis()
+        val groupIdsToLeave = mutableListOf<String>()
+        synchronized(sessions) {
+            sessions.forEach { s ->
+                if (s.id in sessionIds && s is GroupChatSession) {
+                    groupIdsToLeave.add(s.id)
+                }
+            }
+        }
         sessionIds.filter { it != "0" }.forEach { cid ->
+            if (cid !in groupIdsToLeave && com.anongram.app.features.chats.group.data.DbGroupRepository.isGroup(cid)) {
+                groupIdsToLeave.add(cid)
+            }
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatDelete(
                 cid,
                 now,
                 alsoForPeer
             )
+        }
+        groupIdsToLeave.forEach { gid ->
+            com.anongram.app.features.chats.group.data.DbGroupRepository.deleteOrLeaveGroup(gid)
         }
         synchronized(sessions) {
             sessions.removeAll { it.id in sessionIds && it.id != "0" }
@@ -435,6 +449,14 @@ class InMemoryChatListRepository(
         }
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
+    }
+
+    fun removeSessionImmediately(sessionId: String) {
+        if (sessionId == "0") return
+        val removed = synchronized(sessions) {
+            sessions.removeAll { it.id == sessionId }
+        }
+        if (removed) notifyChanged()
     }
 
     override suspend fun findOrCreateDirectChat(name: String, fingerprint: String): IChatSession {

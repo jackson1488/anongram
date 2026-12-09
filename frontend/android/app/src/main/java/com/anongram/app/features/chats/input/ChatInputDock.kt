@@ -207,8 +207,12 @@ internal fun BoxScope.ChatInputDock(
     onPendingForwardClick: () -> Unit = {},
     onCancelPendingForward: () -> Unit = {},
     onSendPendingForward: () -> Unit = {},
+    allowText: Boolean = true,
+    allowStickers: Boolean = true,
+    allowAttach: Boolean = true,
     allowVoice: Boolean = true,
     allowVideo: Boolean = true,
+    textRestrictedPlaceholder: String = "",
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -298,8 +302,13 @@ internal fun BoxScope.ChatInputDock(
                                 isEditingVideo -> true
                                 else -> state.isCameraMode
                             },
+                            allowText = allowText,
+                            allowEmoji = allowText,
+                            allowStickers = allowStickers,
+                            allowAttach = allowAttach,
                             allowVoice = allowVoice,
                             allowVideo = allowVideo,
+                            textRestrictedPlaceholder = textRestrictedPlaceholder,
                             isEmojiOpen = state.isEmojiOpen,
                             isHiddenByTrim = hasTrimOverlay,
                             pendingForward = pendingForward,
@@ -487,6 +496,8 @@ internal fun BoxScope.ChatInputDock(
                             onStickerClick = { symbol, colorSeed ->
                                 viewModel.sendSticker(symbol, colorSeed)
                             },
+                            allowEmoji = allowText,
+                            allowStickers = allowStickers,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(stickerHeight)

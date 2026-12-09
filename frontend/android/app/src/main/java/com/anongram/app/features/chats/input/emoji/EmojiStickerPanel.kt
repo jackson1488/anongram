@@ -82,9 +82,28 @@ private val STICKER_SYMBOLS = listOf("🛡️", "⚡️", "🧅", "🔑", "💻"
 fun EmojiStickerPanel(
     onEmojiClick: (String) -> Unit,
     onStickerClick: (symbol: String, colorSeed: Int) -> Unit,
+    allowEmoji: Boolean = true,
+    allowStickers: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var activeSection by remember { mutableStateOf(EmojiSection.EMOJI) }
+    val allowedSections = remember(allowEmoji, allowStickers) {
+        buildList {
+            if (allowEmoji) add(EmojiSection.EMOJI)
+            if (allowStickers) {
+                add(EmojiSection.GIF)
+                add(EmojiSection.STICKERS)
+            }
+        }
+    }
+    if (allowedSections.isEmpty()) return
+    var activeSection by remember {
+        mutableStateOf(if (!allowEmoji && allowStickers) EmojiSection.STICKERS else EmojiSection.EMOJI)
+    }
+    androidx.compose.runtime.LaunchedEffect(allowedSections) {
+        if (activeSection !in allowedSections) {
+            activeSection = allowedSections.first()
+        }
+    }
     val scheme = LocalAnonGramScheme.current
     val strings = LocalInputStrings.current
 
@@ -191,7 +210,7 @@ fun EmojiStickerPanel(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            EmojiSection.values().forEach { section ->
+            allowedSections.forEach { section ->
                 val isSelected = section == activeSection
                 Box(
                     modifier = Modifier

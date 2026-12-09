@@ -239,6 +239,7 @@ pub fn build_router(state: AppState) -> Router {
         // Zero-Knowledge Groups & Invite Links
         .route("/api/v1/groups/create", post(groups::create_group))
         .route("/api/v1/groups/update", post(groups::update_group))
+        .route("/api/v1/groups/delete", post(groups::delete_group))
         .route("/api/v1/groups/snapshot", post(groups::get_group_snapshot))
         .route("/api/v1/groups/my", post(groups::list_my_groups))
         .route("/api/v1/groups/member", post(groups::manage_group_member))

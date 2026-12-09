@@ -130,7 +130,8 @@ object GroupRemoteApi {
         autoDeleteSeconds: Int? = null,
         reactionsMode: GroupReactionsMode? = null,
         joinApprovalRequired: Boolean? = null,
-        applyToExistingLinks: Boolean? = null
+        applyToExistingLinks: Boolean? = null,
+        recentActionsPublic: Boolean? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/update",
@@ -151,6 +152,31 @@ object GroupRemoteApi {
         reactionsMode?.let { put("reactionsMode", it.name) }
         joinApprovalRequired?.let { put("joinApprovalRequired", it) }
         applyToExistingLinks?.let { put("applyToExistingLinks", it) }
+        recentActionsPublic?.let { put("recentActionsPublic", it) }
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    suspend fun deleteGroup(
+        context: Context,
+        groupId: String
+    ): Result<String> = signedPost(
+        context = context,
+        path = "/api/v1/groups/delete",
+        action = "group_delete",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
+    }.mapCatching { it.optString("status", "deleted") }
+
+    suspend fun fetchGroupSnapshot(
+        context: Context,
+        groupId: String
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/snapshot",
+        action = "group_snapshot",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     suspend fun manageMember(
@@ -159,7 +185,8 @@ object GroupRemoteApi {
         action: String,
         targetPublicId: String,
         role: GroupMemberRole? = null,
-        customTitle: String? = null
+        customTitle: String? = null,
+        restrictedRightsJson: String? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/member",
@@ -171,6 +198,7 @@ object GroupRemoteApi {
         put("targetPublicId", targetPublicId)
         role?.let { put("role", it.name) }
         customTitle?.let { put("customTitle", it) }
+        restrictedRightsJson?.let { put("restrictedRightsJson", it) }
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     suspend fun transferOwnership(
@@ -369,7 +397,8 @@ object GroupRemoteApi {
                 name = m.optString("displayName").ifBlank { m.optString("publicId").take(10) },
                 role = role,
                 customTag = m.optString("customTitle").takeIf { it.isNotBlank() },
-                avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) }
+                avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) },
+                customPermissions = parsePermissionsOrNull(m.optString("restrictedRightsJson"))
             )
         }
         val invitesArr = obj.optJSONArray("invites") ?: JSONArray()
@@ -404,23 +433,7 @@ object GroupRemoteApi {
             )
         }
         val permsObj = runCatching { JSONObject(obj.optString("permissionsJson", "{}")) }.getOrNull() ?: JSONObject()
-        val permissions = GroupPermissionsUi(
-            sendText = permsObj.optBoolean("sendText", true),
-            sendPhotos = permsObj.optBoolean("sendPhotos", true),
-            sendVideos = permsObj.optBoolean("sendVideos", true),
-            sendStickersAndGifs = permsObj.optBoolean("sendStickersAndGifs", true),
-            sendMusic = permsObj.optBoolean("sendMusic", true),
-            sendFiles = permsObj.optBoolean("sendFiles", true),
-            sendVoiceMessages = permsObj.optBoolean("sendVoiceMessages", true),
-            sendVideoMessages = permsObj.optBoolean("sendVideoMessages", true),
-            embedLinks = permsObj.optBoolean("embedLinks", true),
-            sendPolls = permsObj.optBoolean("sendPolls", true),
-            sendContactsAndGeo = permsObj.optBoolean("sendContactsAndGeo", true),
-            addMembers = permsObj.optBoolean("addMembers", true),
-            pinMessages = permsObj.optBoolean("pinMessages", true),
-            changeOwnTag = permsObj.optBoolean("changeOwnTag", false),
-            changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true)
-        )
+        val permissions = parsePermissionsObject(permsObj)
         val appObj = runCatching { JSONObject(obj.optString("appearanceJson", "{}")) }.getOrNull() ?: JSONObject()
         val appearance = GroupAppearanceUi(
             profileColorIndex = appObj.optInt("profileColorIndex", -1),
@@ -472,8 +485,35 @@ object GroupRemoteApi {
             encryptionMode = obj.optString("encryptionMode", "PAIRWISE"),
             epoch = obj.optInt("epoch", 1),
             joinApprovalRequired = obj.optBoolean("joinApprovalRequired", false),
+            recentActionsPublic = obj.optBoolean("recentActionsPublic", false),
             pendingJoinRequests = joinRequests
         )
+    }
+
+    fun parsePermissionsObject(permsObj: JSONObject): GroupPermissionsUi = GroupPermissionsUi(
+        sendText = permsObj.optBoolean("sendText", true),
+        sendPhotos = permsObj.optBoolean("sendPhotos", true),
+        sendVideos = permsObj.optBoolean("sendVideos", true),
+        sendStickersAndGifs = permsObj.optBoolean("sendStickersAndGifs", true),
+        sendMusic = permsObj.optBoolean("sendMusic", true),
+        sendFiles = permsObj.optBoolean("sendFiles", true),
+        sendVoiceMessages = permsObj.optBoolean("sendVoiceMessages", true),
+        sendVideoMessages = permsObj.optBoolean("sendVideoMessages", true),
+        embedLinks = permsObj.optBoolean("embedLinks", true),
+        sendPolls = permsObj.optBoolean("sendPolls", true),
+        sendContactsAndGeo = permsObj.optBoolean("sendContactsAndGeo", true),
+        addMembers = permsObj.optBoolean("addMembers", true),
+        pinMessages = permsObj.optBoolean("pinMessages", true),
+        changeOwnTag = permsObj.optBoolean("changeOwnTag", false),
+        changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true)
+    )
+
+    fun parsePermissionsOrNull(raw: String?): GroupPermissionsUi? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isBlank() || clean == "{}" || clean == "null") return null
+        val obj = runCatching { JSONObject(clean) }.getOrNull() ?: return null
+        if (obj.length() == 0) return null
+        return parsePermissionsObject(obj)
     }
 
     fun encodePermissions(p: GroupPermissionsUi): String = JSONObject().apply {

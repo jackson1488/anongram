@@ -110,12 +110,13 @@ private val ALL_EVENT_TYPES = setOf(
 )
 
 /**
- * Экран «Недавние действия» группы (события за последние 48 часов + фильтр по типам и админам).
+ * Экран «Недавние действия» группы (полный журнал событий без 48-часового лимита + фильтр и настройка доступа).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GroupRecentActionsScreen(
     group: GroupDetailsUi,
+    onTogglePublicAccess: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -478,10 +479,19 @@ fun GroupRecentActionsScreen(
     }
 
     if (showFilterSheet) {
+        val myId = remember {
+            com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+        }
+        val canConfigureVisibility = remember(admins, myId) {
+            admins.any { it.id.trim().lowercase().removePrefix("dm_") == myId } || group.members.firstOrNull()?.id == "self_owner"
+        }
         RecentActionsFilterSheet(
             admins = admins,
             initialTypes = selectedEventTypes,
             initialAdminIds = selectedAdminIds,
+            canConfigureVisibility = canConfigureVisibility,
+            recentActionsPublic = group.recentActionsPublic,
+            onTogglePublicAccess = onTogglePublicAccess,
             isRu = isRu,
             onApply = { types, adminIds ->
                 selectedEventTypes = types
@@ -499,6 +509,9 @@ private fun RecentActionsFilterSheet(
     admins: List<com.anongram.app.features.chats.group.domain.GroupMemberUi>,
     initialTypes: Set<String>,
     initialAdminIds: Set<String>,
+    canConfigureVisibility: Boolean,
+    recentActionsPublic: Boolean,
+    onTogglePublicAccess: (Boolean) -> Unit,
     isRu: Boolean,
     onApply: (Set<String>, Set<String>) -> Unit,
     onDismiss: () -> Unit
@@ -559,6 +572,64 @@ private fun RecentActionsFilterSheet(
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
+
+            if (canConfigureVisibility) {
+                var draftPublic by remember(recentActionsPublic) { mutableStateOf(recentActionsPublic) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(scheme.surface)
+                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
+                        .clickable {
+                            val next = !draftPublic
+                            draftPublic = next
+                            onTogglePublicAccess(next)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = strings.recentActionsVisibilityHeader,
+                        color = scheme.accent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.recentActionsForAllLabel,
+                                color = scheme.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = strings.recentActionsForAllFooter,
+                                color = scheme.textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        androidx.compose.material3.Switch(
+                            checked = draftPublic,
+                            onCheckedChange = { next ->
+                                draftPublic = next
+                                onTogglePublicAccess(next)
+                            },
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedThumbColor = scheme.onAccent,
+                                checkedTrackColor = scheme.accent,
+                                uncheckedThumbColor = scheme.textSecondary,
+                                uncheckedTrackColor = scheme.card
+                            )
+                        )
+                    }
+                }
+            }
 
             // Блок «Выбрать виды действий»
             Column(

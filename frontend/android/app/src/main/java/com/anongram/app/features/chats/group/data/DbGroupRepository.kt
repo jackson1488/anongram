@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.core.db.AnonGramGroupsDb
+import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.chats.group.GroupChatSession
 import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
@@ -40,6 +42,7 @@ object DbGroupRepository : IGroupRepository {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _groupsFlow = MutableStateFlow<Map<String, GroupDetailsUi>>(emptyMap())
     override val groupsFlow: StateFlow<Map<String, GroupDetailsUi>> = _groupsFlow.asStateFlow()
+    private val pendingCreateIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var appContext: Context? = null
@@ -59,11 +62,61 @@ object DbGroupRepository : IGroupRepository {
         reloadFromDb()
     }
 
+    fun isGroup(chatId: String): Boolean =
+        _groupsFlow.value.containsKey(chatId) || AnonGramGroupsDb.hasGroupChat(chatId)
+
+    /**
+     * Вычисляет реальные права участника в группе:
+     * Владелец и Админы НИКОГДА не ограничиваются правами группы;
+     * для обычных участников действуют индивидуальные исключения ([GroupMemberUi.customPermissions]),
+     * либо общие права группы ([GroupDetailsUi.permissions]).
+     */
+    fun effectivePermissionsFor(group: GroupDetailsUi, publicId: String): GroupPermissionsUi {
+        val cleanPid = publicId.trim().lowercase().removePrefix("dm_")
+        val member = if (cleanPid.isNotBlank()) {
+            group.members.firstOrNull {
+                it.id.trim().lowercase().removePrefix("dm_") == cleanPid
+            }
+        } else null
+        if (member?.role == GroupMemberRole.OWNER || member?.role == GroupMemberRole.ADMIN) {
+            return GroupPermissionsUi()
+        }
+        return member?.customPermissions ?: group.permissions
+    }
+
+    fun effectivePermissionsForSelf(context: Context, chatId: String): GroupPermissionsUi? {
+        val group = _groupsFlow.value[chatId] ?: return null
+        val myId = KeystoreVault(context).loadIdentity()?.publicId.orEmpty()
+        return effectivePermissionsFor(group, myId)
+    }
+
     fun syncFromServer(context: Context) {
         appContext = context.applicationContext
         scope.launch {
+            val myId = KeystoreVault(context).loadIdentity()?.publicId.orEmpty()
+            // 1. Повторно отправляем отложенные физические удаления/выходы на сервер перед синхронизацией
+            AnonGramGroupsDb.listDeletedTombstones().forEach { (gid, role) ->
+                if (role == "OWNER") {
+                    GroupRemoteApi.deleteGroup(context, gid)
+                } else if (myId.isNotBlank()) {
+                    GroupRemoteApi.manageMember(context, gid, "leave", myId)
+                }
+            }
+
+            // 2. Загружаем актуальный список с сервера и физически удаляем устаревшие/распущенные локальные группы
             GroupRemoteApi.fetchMyGroups(context).onSuccess { list ->
-                list.forEach { upsertFromServerSnapshot(it) }
+                val serverIds = list.mapTo(hashSetOf()) { it.groupId }
+                val localIds = _groupsFlow.value.keys.toList()
+                for (gid in localIds) {
+                    if (gid !in serverIds && gid !in pendingCreateIds) {
+                        removeGroupLocallyPhysically(gid)
+                    }
+                }
+                list.forEach { snap ->
+                    if (!AnonGramGroupsDb.isGroupDeletedTombstone(snap.groupId)) {
+                        upsertFromServerSnapshot(snap)
+                    }
+                }
             }
         }
     }
@@ -92,13 +145,13 @@ object DbGroupRepository : IGroupRepository {
     }
 
     fun reloadFromDb() {
-        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        val db = AnonGramGroupsDb.getDbOrNull() ?: return
         ensureMemberAvatarColumn(db)
         val loaded = mutableMapOf<String, GroupDetailsUi>()
         runCatching {
             val membersByGroup = mutableMapOf<String, MutableList<GroupMemberUi>>()
             db.query(
-                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref FROM group_members ORDER BY joined_at ASC",
+                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}') FROM group_members ORDER BY joined_at ASC",
                 emptyArray()
             ).use { mc ->
                 while (mc.moveToNext()) {
@@ -110,7 +163,8 @@ object DbGroupRepository : IGroupRepository {
                             name = mc.getString(2).ifBlank { mc.getString(1).take(10) },
                             role = role,
                             customTag = mc.getString(4).takeIf { it.isNotBlank() },
-                            avatarUri = mc.getString(5).takeIf { it.isNotBlank() }
+                            avatarUri = mc.getString(5).takeIf { it.isNotBlank() },
+                            customPermissions = GroupRemoteApi.parsePermissionsOrNull(mc.getString(6))
                         )
                     )
                 }
@@ -118,19 +172,20 @@ object DbGroupRepository : IGroupRepository {
 
             val invitesByGroup = mutableMapOf<String, MutableList<GroupInviteLinkUi>>()
             db.query(
-                "SELECT code, group_id, label, requires_approval, max_uses, uses, expires_at, revoked FROM group_invites ORDER BY created_at DESC",
+                "SELECT code, group_id, label, requires_approval, max_uses, uses, expires_at, revoked, is_primary FROM group_invites ORDER BY is_primary DESC, created_at DESC",
                 emptyArray()
             ).use { ic ->
                 while (ic.moveToNext()) {
                     val code = ic.getString(0)
                     val gid = ic.getString(1)
                     val list = invitesByGroup.getOrPut(gid) { mutableListOf() }
+                    val isPrim = ic.getInt(8) != 0 || list.isEmpty()
                     list.add(
                         GroupInviteLinkUi(
                             id = code,
                             url = "https://api.anongram.kairat.engineer/+$code",
                             label = ic.getString(2),
-                            isPrimary = list.isEmpty(),
+                            isPrimary = isPrim,
                             requireApproval = ic.getInt(3) != 0,
                             usageLimit = ic.getInt(4).takeIf { it > 0 },
                             usesCount = ic.getInt(5),
@@ -142,11 +197,12 @@ object DbGroupRepository : IGroupRepository {
             }
 
             db.query(
-                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref FROM groups ORDER BY updated_at DESC",
+                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0) FROM groups ORDER BY updated_at DESC",
                 emptyArray()
             ).use { gc ->
                 while (gc.moveToNext()) {
                     val gid = gc.getString(0)
+                    if (AnonGramGroupsDb.isGroupDeletedTombstone(gid)) continue
                     val avatarRef = gc.getString(13)
                     GroupAvatarStore.loadFromDbSpec(gid, avatarRef)
                     val permsObj = runCatching { JSONObject(gc.getString(7)) }.getOrNull() ?: JSONObject()
@@ -191,7 +247,9 @@ object DbGroupRepository : IGroupRepository {
                             wallpaperId = appObj.optString("wallpaperId", "")
                         ),
                         encryptionMode = gc.getString(11).ifBlank { "PAIRWISE" },
-                        epoch = gc.getInt(12).coerceAtLeast(1)
+                        epoch = gc.getInt(12).coerceAtLeast(1),
+                        joinApprovalRequired = gc.getInt(14) != 0,
+                        recentActionsPublic = gc.getInt(15) != 0
                     )
                     loaded[gid] = details
                 }
@@ -201,7 +259,8 @@ object DbGroupRepository : IGroupRepository {
     }
 
     private fun persistGroupToDb(details: GroupDetailsUi) {
-        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        if (AnonGramGroupsDb.isGroupDeletedTombstone(details.groupId)) return
+        val db = AnonGramGroupsDb.getDbOrNull() ?: return
         ensureMemberAvatarColumn(db)
         val now = System.currentTimeMillis()
         runCatching {
@@ -221,6 +280,8 @@ object DbGroupRepository : IGroupRepository {
                 put("encryption_mode", details.encryptionMode)
                 put("epoch", details.epoch)
                 put("owner_id", ownerId)
+                put("join_approval_required", if (details.joinApprovalRequired) 1 else 0)
+                put("recent_actions_public", if (details.recentActionsPublic) 1 else 0)
                 put("updated_at", now)
             }
             db.insert("groups", SQLiteDatabase.CONFLICT_REPLACE, gCv)
@@ -234,17 +295,20 @@ object DbGroupRepository : IGroupRepository {
                     put("role", m.role.name)
                     put("custom_title", m.customTag.orEmpty())
                     put("avatar_ref", m.avatarUri.orEmpty())
+                    put("restricted_rights_json", m.customPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
                     put("joined_at", now)
                 }
                 db.insert("group_members", SQLiteDatabase.CONFLICT_REPLACE, mCv)
             }
 
+            db.delete("group_invites", "group_id = ?", arrayOf(details.groupId))
             details.inviteLinks.forEach { inv ->
                 val code = inv.url.substringAfterLast("/+").ifBlank { inv.id }
                 val iCv = ContentValues().apply {
                     put("code", code)
                     put("group_id", details.groupId)
                     put("label", inv.label)
+                    put("is_primary", if (inv.isPrimary) 1 else 0)
                     put("requires_approval", if (inv.requireApproval) 1 else 0)
                     put("max_uses", inv.usageLimit ?: 0)
                     put("uses", inv.usesCount)
@@ -257,7 +321,13 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
+    fun upsertJoinedGroupFromServerSnapshot(group: GroupDetailsUi) {
+        AnonGramGroupsDb.clearGroupDeletedTombstone(group.groupId)
+        upsertFromServerSnapshot(group)
+    }
+
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
+        if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
         _groupsFlow.update { it + (group.groupId to group) }
         persistGroupToDb(group)
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
@@ -319,31 +389,36 @@ object DbGroupRepository : IGroupRepository {
             encryptionMode = encryptionMode,
             epoch = 1
         )
-        upsertFromServerSnapshot(details)
+        pendingCreateIds.add(id)
+        upsertJoinedGroupFromServerSnapshot(details)
         draft.initialAvatar?.let { GroupAvatarStore.addAvatar(id, it) }
 
         appContext?.let { ctx ->
             scope.launch {
-                GroupRemoteApi.createGroup(
-                    context = ctx,
-                    groupId = id,
-                    title = cleanTitle,
-                    description = "",
-                    memberIds = members.filter { it.id != myId }.map { it.id },
-                    permissionsJson = GroupRemoteApi.encodePermissions(details.permissions),
-                    appearanceJson = GroupRemoteApi.encodeAppearance(details.appearance)
-                ).onSuccess { serverSnap ->
-                    upsertFromServerSnapshot(serverSnap)
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                try {
+                    GroupRemoteApi.createGroup(
                         context = ctx,
                         groupId = id,
-                        serviceAction = "GROUP_CREATED",
-                        targetName = cleanTitle,
-                        actorNameOverride = ownerName
-                    )
+                        title = cleanTitle,
+                        description = "",
+                        memberIds = members.filter { it.id != myId }.map { it.id },
+                        permissionsJson = GroupRemoteApi.encodePermissions(details.permissions),
+                        appearanceJson = GroupRemoteApi.encodeAppearance(details.appearance)
+                    ).onSuccess { serverSnap ->
+                        upsertFromServerSnapshot(serverSnap)
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                            context = ctx,
+                            groupId = id,
+                            serviceAction = "GROUP_CREATED",
+                            targetName = cleanTitle,
+                            actorNameOverride = ownerName
+                        )
+                    }
+                } finally {
+                    pendingCreateIds.remove(id)
                 }
             }
-        }
+        } ?: pendingCreateIds.remove(id)
 
         val avatarUri = (draft.initialAvatar as? ProfileAvatar.Photo)?.uriString
             ?: (draft.initialAvatar as? ProfileAvatar.Video)?.uriString
@@ -393,7 +468,10 @@ object DbGroupRepository : IGroupRepository {
         topicsEnabled: Boolean,
         reactionsMode: GroupReactionsMode,
         greetingEnabled: Boolean,
-        protectContent: Boolean
+        protectContent: Boolean,
+        joinApprovalRequired: Boolean?,
+        applyToExistingLinks: Boolean,
+        recentActionsPublic: Boolean?
     ) {
         update(groupId) {
             it.copy(
@@ -403,18 +481,23 @@ object DbGroupRepository : IGroupRepository {
                 topicsEnabled = topicsEnabled,
                 reactionsMode = reactionsMode,
                 greetingEnabled = greetingEnabled,
-                protectContent = protectContent
+                protectContent = protectContent,
+                joinApprovalRequired = joinApprovalRequired ?: it.joinApprovalRequired,
+                recentActionsPublic = recentActionsPublic ?: it.recentActionsPublic
             )
         }
         appContext?.let { ctx ->
             scope.launch {
                 GroupRemoteApi.updateGroup(
-                    ctx,
-                    groupId,
+                    context = ctx,
+                    groupId = groupId,
                     groupType = groupType,
                     publicHandle = publicHandle,
                     historyVisibility = historyVisibility,
-                    reactionsMode = reactionsMode
+                    reactionsMode = reactionsMode,
+                    joinApprovalRequired = joinApprovalRequired,
+                    applyToExistingLinks = if (joinApprovalRequired != null) applyToExistingLinks else null,
+                    recentActionsPublic = recentActionsPublic
                 ).onSuccess { upsertFromServerSnapshot(it) }
             }
         }
@@ -569,6 +652,37 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
+    override fun updateMemberPermissionsAndTag(
+        groupId: String,
+        memberId: String,
+        permissions: GroupPermissionsUi?,
+        customTag: String?
+    ) {
+        val cleanTag = customTag?.trim()?.take(16)?.takeIf { it.isNotEmpty() }
+        update(groupId) { current ->
+            current.copy(
+                members = current.members.map { m ->
+                    if (m.id == memberId) {
+                        m.copy(customTag = cleanTag, customPermissions = permissions)
+                    } else m
+                }
+            )
+        }
+        appContext?.let { ctx ->
+            scope.launch {
+                val rightsJson = permissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}"
+                GroupRemoteApi.manageMember(
+                    context = ctx,
+                    groupId = groupId,
+                    action = "restrict",
+                    targetPublicId = memberId,
+                    customTitle = cleanTag.orEmpty(),
+                    restrictedRightsJson = rightsJson
+                ).onSuccess { upsertFromServerSnapshot(it) }
+            }
+        }
+    }
+
     override fun createInviteLink(
         groupId: String,
         expireSeconds: Long?,
@@ -651,19 +765,38 @@ object DbGroupRepository : IGroupRepository {
         GroupAvatarStore.removeAvatarAt(groupId, index)
     }
 
-    override fun deleteOrLeaveGroup(groupId: String) {
+    private fun removeGroupLocallyPhysically(groupId: String) {
         _groupsFlow.update { it - groupId }
         GroupAvatarStore.clearGroup(groupId)
-        val db = AnonGramEncryptedDb.getDbOrNull()
-        runCatching {
-            db?.delete("groups", "group_id = ?", arrayOf(groupId))
-            db?.delete("group_members", "group_id = ?", arrayOf(groupId))
-            db?.delete("group_invites", "group_id = ?", arrayOf(groupId))
-        }
-        appContext?.let { ctx ->
+        com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.removeSessionImmediately(groupId)
+        AnonGramGroupsDb.deleteGroupPhysically(groupId)
+        ChatsDbDao.deleteChatCompletely(groupId)
+    }
+
+    fun handleRemoteGroupDeleted(groupId: String) {
+        AnonGramGroupsDb.markGroupDeletedTombstone(groupId, "REMOTE_DELETED")
+        removeGroupLocallyPhysically(groupId)
+    }
+
+    override fun deleteOrLeaveGroup(groupId: String) {
+        val current = _groupsFlow.value[groupId]
+        val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull()
+        val myId = ctx?.let { KeystoreVault(it).loadIdentity()?.publicId }?.trim()?.lowercase().orEmpty()
+        val myRole = current?.members?.firstOrNull {
+            it.id.trim().lowercase().removePrefix("dm_") == myId
+        }?.role
+        val isOwner = myRole == GroupMemberRole.OWNER
+        AnonGramGroupsDb.markGroupDeletedTombstone(groupId, if (isOwner) "OWNER" else "MEMBER")
+        removeGroupLocallyPhysically(groupId)
+        ctx?.let { context ->
             scope.launch {
-                val myId = KeystoreVault(ctx).loadIdentity()?.publicId ?: return@launch
-                GroupRemoteApi.manageMember(ctx, groupId, "leave", myId)
+                if (isOwner) {
+                    GroupRemoteApi.deleteGroup(context, groupId)
+                } else if (myId.isNotBlank()) {
+                    GroupRemoteApi.manageMember(context, groupId, "leave", myId)
+                } else {
+                    GroupRemoteApi.deleteGroup(context, groupId)
+                }
             }
         }
     }

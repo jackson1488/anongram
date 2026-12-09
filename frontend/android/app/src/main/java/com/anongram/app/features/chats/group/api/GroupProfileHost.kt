@@ -129,6 +129,11 @@ fun GroupProfileHost(
                     onOpenEdit = { navigateTo(GroupSubScreen.EDIT) },
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
+                    onOpenMemberPermissions = { m ->
+                        selectedMemberForPermsId = m.id
+                        navigateTo(GroupSubScreen.MEMBER_PERMISSIONS)
+                    },
                     onToggleMute = { repository.setMuted(group.groupId, !group.isMuted) },
                     onMuteForever = { repository.setMuted(group.groupId, true) },
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
@@ -233,7 +238,7 @@ fun GroupProfileHost(
             GroupSubScreen.TYPE -> {
                 GroupTypeScreen(
                     group = group,
-                    onSave = { type, handle, protect ->
+                    onSave = { type, handle, protect, joinApp, applyLinks ->
                         repository.updateGroupSettings(
                             groupId = group.groupId,
                             groupType = type,
@@ -242,7 +247,9 @@ fun GroupProfileHost(
                             topicsEnabled = group.topicsEnabled,
                             reactionsMode = group.reactionsMode,
                             greetingEnabled = group.greetingEnabled,
-                            protectContent = protect
+                            protectContent = protect,
+                            joinApprovalRequired = joinApp,
+                            applyToExistingLinks = applyLinks
                         )
                     },
                     onBack = ::popBack
@@ -305,6 +312,19 @@ fun GroupProfileHost(
             GroupSubScreen.RECENT_ACTIONS -> {
                 com.anongram.app.features.chats.group.settings.GroupRecentActionsScreen(
                     group = group,
+                    onTogglePublicAccess = { allowAll ->
+                        repository.updateGroupSettings(
+                            groupId = group.groupId,
+                            groupType = group.groupType,
+                            publicHandle = group.publicHandle,
+                            historyVisibility = group.historyVisibility,
+                            topicsEnabled = group.topicsEnabled,
+                            reactionsMode = group.reactionsMode,
+                            greetingEnabled = group.greetingEnabled,
+                            protectContent = group.protectContent,
+                            recentActionsPublic = allowAll
+                        )
+                    },
                     onBack = ::popBack
                 )
             }
@@ -352,8 +372,7 @@ fun GroupProfileHost(
                         member = targetMember,
                         isViewerOwner = isViewerOwner,
                         onSave = { perms, newTag ->
-                            repository.updatePermissions(group.groupId, perms, group.slowModeSeconds)
-                            repository.updateMemberTag(group.groupId, targetMember.id, newTag)
+                            repository.updateMemberPermissionsAndTag(group.groupId, targetMember.id, perms, newTag)
                         },
                         onTransferOwnership = {
                             repository.transferOwnership(group.groupId, targetMember.id)

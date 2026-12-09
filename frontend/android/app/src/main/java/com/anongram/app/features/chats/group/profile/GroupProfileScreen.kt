@@ -114,6 +114,8 @@ fun GroupProfileScreen(
     onOpenEdit: () -> Unit,
     onOpenAddMembers: () -> Unit,
     onOpenInviteLinks: () -> Unit,
+    onOpenRecentActions: () -> Unit = {},
+    onOpenMemberPermissions: ((com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit)? = null,
     onToggleMute: () -> Unit,
     onMuteForever: () -> Unit,
     onSetMemberRole: (memberId: String, role: GroupMemberRole) -> Unit,
@@ -133,6 +135,23 @@ fun GroupProfileScreen(
     val avatars = remember(allGroupAvatarsMap, group.groupId) {
         GroupAvatarStore.avatarsFor(group.groupId)
     }
+    val viewerCtx = androidx.compose.ui.platform.LocalContext.current
+    val myViewerId = remember {
+        com.anongram.app.features.auth.data.crypto.KeystoreVault(viewerCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+    }
+    val myViewerRole = remember(group.members, myViewerId) {
+        group.members.firstOrNull {
+            it.id.trim().lowercase().removePrefix("dm_") == myViewerId
+        }?.role ?: if (group.members.firstOrNull()?.id == "self_owner") GroupMemberRole.OWNER else GroupMemberRole.MEMBER
+    }
+    val isViewerOwner = myViewerRole == GroupMemberRole.OWNER
+    val isViewerPrivileged = isViewerOwner || myViewerRole == GroupMemberRole.ADMIN
+    val effectiveViewerPerms = remember(group, myViewerId) {
+        com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, myViewerId)
+    }
+    val canEditGroupInfo = isViewerPrivileged || effectiveViewerPerms.changeGroupInfo
+    val canAddGroupMembers = isViewerPrivileged || effectiveViewerPerms.addMembers
+    val canViewRecentActions = isViewerPrivileged || group.recentActionsPublic
 
     var isHeroExpanded by remember { mutableStateOf(false) }
     var fullscreenIndex by remember { mutableStateOf<Int?>(null) }
@@ -223,6 +242,10 @@ fun GroupProfileScreen(
                             avatars = avatars,
                             isHeroExpanded = isHeroExpanded,
                             expandProgress = pullProgress.value,
+                            canEditGroupInfo = canEditGroupInfo,
+                            canInviteLinks = canAddGroupMembers,
+                            canViewRecentActions = canViewRecentActions,
+                            isOwner = isViewerOwner,
                             hazeState = hazeState,
                             onToggleHero = { isHeroExpanded = !isHeroExpanded },
                             onOpenFullscreen = { idx -> fullscreenIndex = idx },
@@ -230,6 +253,7 @@ fun GroupProfileScreen(
                             onEditClick = onOpenEdit,
                             onAddAvatarClick = { showAvatarPicker = true },
                             onOpenInviteLinks = onOpenInviteLinks,
+                            onOpenRecentActions = onOpenRecentActions,
                             onLeaveClick = { showLeaveDialog = true }
                         )
                         if (heroVisible) {
@@ -265,31 +289,33 @@ fun GroupProfileScreen(
                     }
                 }
 
-                item(key = "add_members_card") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(scheme.card)
-                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                            .clickable(onClick = onOpenAddMembers)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PersonAdd,
-                            contentDescription = strings.addMembers,
-                            tint = scheme.accent,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = strings.addMembers,
-                            color = scheme.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                if (canAddGroupMembers) {
+                    item(key = "add_members_card") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable(onClick = onOpenAddMembers)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonAdd,
+                                contentDescription = strings.addMembers,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = strings.addMembers,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
 
@@ -458,7 +484,10 @@ fun GroupProfileScreen(
                                                     member = member,
                                                     canManage = canManageMembers,
                                                     onSetRole = { role -> onSetMemberRole(member.id, role) },
-                                                    onRemove = { onRemoveMember(member.id) }
+                                                    onRemove = { onRemoveMember(member.id) },
+                                                    onClick = if (canManageMembers && member.role != GroupMemberRole.OWNER && onOpenMemberPermissions != null) {
+                                                        { onOpenMemberPermissions(member) }
+                                                    } else null
                                                 )
                                                 if (idx < group.members.lastIndex) {
                                                     HorizontalDivider(
@@ -594,7 +623,7 @@ fun GroupProfileScreen(
                     shape = RoundedCornerShape(22.dp),
                     title = {
                         Text(
-                            text = strings.leaveGroupConfirmTitle,
+                            text = if (isViewerOwner) strings.deleteAndLeaveGroup else strings.leaveGroupConfirmTitle,
                             color = scheme.textPrimary,
                             fontWeight = FontWeight.Bold
                         )
@@ -614,7 +643,7 @@ fun GroupProfileScreen(
                             }
                         ) {
                             Text(
-                                text = strings.leaveConfirmBtn,
+                                text = if (isViewerOwner) strings.deleteAndLeaveGroup else strings.leaveConfirmBtn,
                                 color = MaterialTheme.colorScheme.error,
                                 fontWeight = FontWeight.SemiBold
                             )

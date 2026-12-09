@@ -97,6 +97,10 @@ fun GroupProfileHeader(
     avatars: List<ProfileAvatar>,
     isHeroExpanded: Boolean,
     expandProgress: Float = 0f,
+    canEditGroupInfo: Boolean = true,
+    canInviteLinks: Boolean = true,
+    canViewRecentActions: Boolean = false,
+    isOwner: Boolean = false,
     hazeState: HazeState,
     onToggleHero: () -> Unit,
     onOpenFullscreen: (Int) -> Unit,
@@ -104,6 +108,7 @@ fun GroupProfileHeader(
     onEditClick: () -> Unit,
     onAddAvatarClick: () -> Unit,
     onOpenInviteLinks: () -> Unit,
+    onOpenRecentActions: () -> Unit = {},
     onLeaveClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -218,8 +223,8 @@ fun GroupProfileHeader(
                         .size(avatarSize)
                         .clip(CircleShape)
                         .background(scheme.accent)
-                        .clickable {
-                            if (hasPhotos) onToggleHero() else onAddAvatarClick()
+                        .clickable(enabled = hasPhotos || canEditGroupInfo) {
+                            if (hasPhotos) onToggleHero() else if (canEditGroupInfo) onAddAvatarClick()
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -294,19 +299,21 @@ fun GroupProfileHeader(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onEditClick),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = strings.editTitle,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(19.dp)
-                        )
+                    if (canEditGroupInfo) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onEditClick),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = strings.editTitle,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
@@ -330,30 +337,48 @@ fun GroupProfileHeader(
                     containerColor = scheme.card,
                     shape = RoundedCornerShape(16.dp)
                 ) {
+                    if (canEditGroupInfo) {
+                        DropdownMenuItem(
+                            text = { Text(strings.selectPhoto, color = scheme.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddAPhoto,
+                                    contentDescription = null,
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onAddAvatarClick()
+                            }
+                        )
+                    }
+                    if (canInviteLinks) {
+                        DropdownMenuItem(
+                            text = { Text(strings.inviteLinks, color = scheme.textPrimary) },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenInviteLinks()
+                            }
+                        )
+                    }
+                    if (canViewRecentActions) {
+                        DropdownMenuItem(
+                            text = { Text(strings.recentActions, color = scheme.textPrimary) },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenRecentActions()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
-                        text = { Text(strings.selectPhoto, color = scheme.textPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.AddAPhoto,
-                                contentDescription = null,
-                                tint = scheme.textPrimary,
-                                modifier = Modifier.size(19.dp)
+                        text = {
+                            Text(
+                                text = if (isOwner) strings.deleteAndLeaveGroup else strings.leaveGroupOnly,
+                                color = MaterialTheme.colorScheme.error
                             )
                         },
-                        onClick = {
-                            overflowExpanded = false
-                            onAddAvatarClick()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(strings.inviteLinks, color = scheme.textPrimary) },
-                        onClick = {
-                            overflowExpanded = false
-                            onOpenInviteLinks()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(strings.deleteAndLeaveGroup, color = MaterialTheme.colorScheme.error) },
                         onClick = {
                             overflowExpanded = false
                             onLeaveClick()

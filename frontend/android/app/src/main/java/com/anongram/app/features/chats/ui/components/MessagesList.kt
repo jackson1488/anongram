@@ -450,12 +450,16 @@ internal fun MessagesList(
                         ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
                         ?: item.message.senderAvatarUri?.takeIf { it.isNotBlank() }
                 }
-                val groupRoleLabel = remember(groupMember) {
+                val isRuLocale = com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value !=
+                    com.anongram.app.core.i18n.AppLanguage.EN
+                val groupRoleLabel = remember(groupMember, isRuLocale) {
                     when {
                         groupMember == null -> null
                         !groupMember.customTag.isNullOrBlank() -> groupMember.customTag
-                        groupMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER -> "владелец"
-                        groupMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN -> "админ"
+                        groupMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ->
+                            if (isRuLocale) "владелец" else "owner"
+                        groupMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN ->
+                            if (isRuLocale) "админ" else "admin"
                         else -> null
                     }
                 }

@@ -24,7 +24,10 @@ interface IGroupRepository {
         topicsEnabled: Boolean,
         reactionsMode: GroupReactionsMode,
         greetingEnabled: Boolean,
-        protectContent: Boolean
+        protectContent: Boolean,
+        joinApprovalRequired: Boolean? = null,
+        applyToExistingLinks: Boolean = false,
+        recentActionsPublic: Boolean? = null
     )
     fun updateSelfDestruct(groupId: String, selfDestruct: SelfDestruct)
     fun updatePermissions(groupId: String, permissions: GroupPermissionsUi, slowModeSeconds: Int)
@@ -35,6 +38,12 @@ interface IGroupRepository {
     fun updateAppearance(groupId: String, appearance: GroupAppearanceUi)
     fun upsertFromServerSnapshot(group: GroupDetailsUi)
     fun updateMemberTag(groupId: String, memberId: String, customTag: String?)
+    fun updateMemberPermissionsAndTag(
+        groupId: String,
+        memberId: String,
+        permissions: GroupPermissionsUi?,
+        customTag: String?
+    )
     fun createInviteLink(
         groupId: String,
         expireSeconds: Long?,

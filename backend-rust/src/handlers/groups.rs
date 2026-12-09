@@ -87,6 +87,8 @@ pub struct UpdateGroupRequest {
     pub join_approval_required: Option<bool>,
     #[serde(default)]
     pub apply_to_existing_links: Option<bool>,
+    #[serde(default)]
+    pub recent_actions_public: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -250,12 +252,14 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         i64,
         i64,
         i64,
+        i64,
     )> = conn
         .query_row(
             "SELECT title, description, avatar_spec, appearance_json, group_type,
                     public_username, history_visibility, permissions_json,
                     slow_mode_seconds, auto_delete_seconds, reactions_mode,
-                    encryption_mode, epoch, owner_id, created_at, updated_at, join_approval_required
+                    encryption_mode, epoch, owner_id, created_at, updated_at, join_approval_required,
+                    COALESCE(recent_actions_public, 0)
              FROM groups WHERE group_id = ?1",
             params![group_id],
             |r| {
@@ -277,6 +281,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
                     r.get(14)?,
                     r.get(15)?,
                     r.get(16)?,
+                    r.get(17)?,
                 ))
             },
         )
@@ -300,6 +305,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         created_at,
         updated_at,
         join_approval_required,
+        recent_actions_public,
     )) = row
     else {
         return Ok(None);
@@ -425,6 +431,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "epoch": epoch,
         "ownerId": owner_id,
         "joinApprovalRequired": join_approval_required != 0,
+        "recentActionsPublic": recent_actions_public != 0,
         "pendingJoinRequests": join_requests,
         "memberCount": members.len(),
         "members": members,
@@ -702,11 +709,17 @@ pub async fn update_group(
                 )?;
             }
         }
+        if let Some(rap) = req.recent_actions_public {
+            conn.execute(
+                "UPDATE groups SET recent_actions_public = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, if rap { 1 } else { 0 }, now],
+            )?;
+        }
 
         if req.avatar_spec.is_some() {
             let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
         }
-        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() {
+        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() {
             let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
         }
 
@@ -716,6 +729,113 @@ pub async fn update_group(
 
     broadcast_group_update(&state, &group_id, &snapshot);
     Ok(Json(json!({ "status": "updated", "group": snapshot })))
+}
+
+fn physical_delete_group_conn(conn: &Connection, group_id: &str) -> Result<(), AppError> {
+    conn.execute(
+        "DELETE FROM group_invite_uses WHERE code IN (SELECT code FROM group_invites WHERE group_id = ?1)",
+        params![group_id],
+    )?;
+    conn.execute("DELETE FROM group_invites WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM group_events WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM pending_group_read_receipts WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM groups WHERE group_id = ?1", params![group_id])?;
+    Ok(())
+}
+
+/// `POST /api/v1/groups/delete`
+/// Physically dissolves & deletes a group if called by its `OWNER`, or removes a non-owner member
+/// (dissolving automatically if no members remain).
+pub async fn delete_group(
+    State(state): State<AppState>,
+    Json(req): Json<GroupSnapshotRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() {
+        return Err(AppError::BadRequest("invalid_group_id".to_string()));
+    }
+    let actor_id = verify_group_actor(&state, &req.auth, "group_delete", &group_id)?;
+    let now = now_unix();
+
+    enum DeleteOutcome {
+        Dissolved(Vec<String>),
+        Left(Value),
+    }
+
+    let outcome = state.db.with_conn(|conn| {
+        let role: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(role) = role else {
+            // Already deleted / not a member -> idempotent success so client stops retrying
+            return Ok(DeleteOutcome::Dissolved(vec![actor_id.clone()]));
+        };
+
+        if role == "OWNER" {
+            let mut stmt = conn.prepare("SELECT public_id FROM group_members WHERE group_id = ?1")?;
+            let member_ids: Vec<String> = stmt
+                .query_map(params![group_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            physical_delete_group_conn(conn, &group_id)?;
+            Ok(DeleteOutcome::Dissolved(member_ids))
+        } else {
+            conn.execute(
+                "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+            )?;
+            let remaining: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
+                params![group_id],
+                |r| r.get(0),
+            )?;
+            if remaining <= 0 {
+                physical_delete_group_conn(conn, &group_id)?;
+                Ok(DeleteOutcome::Dissolved(vec![actor_id.clone()]))
+            } else {
+                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_LEFT", &actor_id, now);
+                conn.execute(
+                    "UPDATE groups SET epoch = epoch + 1, updated_at = ?2 WHERE group_id = ?1",
+                    params![group_id, now],
+                )?;
+                maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+                let snap = fetch_group_snapshot_conn(conn, &group_id)?
+                    .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+                Ok(DeleteOutcome::Left(snap))
+            }
+        }
+    })?;
+
+    match outcome {
+        DeleteOutcome::Dissolved(member_ids) => {
+            let notice = json!({
+                "type": "group_deleted",
+                "groupId": group_id
+            })
+            .to_string();
+            for mid in member_ids {
+                state.ws_hub.send_to_account_devices(&mid, &notice);
+            }
+            Ok(Json(json!({ "status": "deleted", "groupId": group_id })))
+        }
+        DeleteOutcome::Left(snapshot) => {
+            broadcast_group_update(&state, &group_id, &snapshot);
+            let notice = json!({
+                "type": "group_removed",
+                "groupId": group_id,
+                "publicId": actor_id
+            })
+            .to_string();
+            state.ws_hub.send_to_account_devices(&actor_id, &notice);
+            Ok(Json(json!({ "status": "left", "groupId": group_id })))
+        }
+    }
 }
 
 /// `POST /api/v1/groups/snapshot`
@@ -1451,30 +1571,32 @@ pub async fn get_recent_actions(
         "groups_recent_actions",
         &group_id,
     )?;
-    let cutoff = now_unix().saturating_sub(48 * 3600);
     let events = state.db.with_conn(|conn| {
-        let role: Option<String> = conn
+        let info: Option<(String, i64)> = conn
             .query_row(
-                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
+                "SELECT gm.role, COALESCE(g.recent_actions_public, 0)
+                 FROM group_members gm
+                 JOIN groups g ON g.group_id = gm.group_id
+                 WHERE gm.group_id = ?1 AND gm.public_id = ?2 LIMIT 1",
                 params![group_id, actor_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let Some(r) = role else {
+        let Some((r, is_public)) = info else {
             return Err(AppError::Forbidden("not_group_member".to_string()));
         };
-        if r != "OWNER" && r != "ADMIN" {
+        if r != "OWNER" && r != "ADMIN" && is_public == 0 {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
         let mut stmt = conn.prepare(
             "SELECT id, actor_id, actor_name, category, event_type, summary, created_at
              FROM group_events
-             WHERE group_id = ?1 AND created_at >= ?2
+             WHERE group_id = ?1
              ORDER BY created_at DESC, id DESC
-             LIMIT 200",
+             LIMIT 500",
         )?;
         let rows = stmt
-            .query_map(params![group_id, cutoff], |r| {
+            .query_map(params![group_id], |r| {
                 Ok(json!({
                     "id": r.get::<_, i64>(0)?,
                     "actorId": r.get::<_, String>(1)?,

@@ -122,6 +122,19 @@ fun UniversalQrResultHost(
             }
         }
 
+        val groupTarget = resolvedTarget as? ResolvedQrTarget.GroupTarget
+        androidx.compose.runtime.LaunchedEffect(groupTarget) {
+            if (groupTarget != null) {
+                if (groupTarget.group != null || groupTarget.groupId.isNotBlank()) {
+                    val gid = groupTarget.group?.groupId ?: groupTarget.groupId
+                    com.anongram.app.core.navigation.PendingDeepLinkBus.emit("anongram://group/$gid")
+                } else if (groupTarget.inviteCode.isNotBlank()) {
+                    com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show(groupTarget.inviteCode)
+                }
+                onDismissTarget()
+            }
+        }
+
         val contactTarget = resolvedTarget as? ResolvedQrTarget.ContactProfile
         val myIdentity = remember(context) {
             com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()

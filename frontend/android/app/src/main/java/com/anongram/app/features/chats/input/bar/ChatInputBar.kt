@@ -82,8 +82,13 @@ fun ChatInputBar(
     editing: ChatMessage?,
     recording: RecordingState,
     isCameraMode: Boolean,
+    allowText: Boolean = true,
+    allowEmoji: Boolean = true,
+    allowStickers: Boolean = true,
+    allowAttach: Boolean = true,
     allowVoice: Boolean = true,
     allowVideo: Boolean = true,
+    textRestrictedPlaceholder: String = "",
     isEmojiOpen: Boolean,
     isHiddenByTrim: Boolean = false,
     onInputChange: (String) -> Unit,
@@ -225,22 +230,30 @@ fun ChatInputBar(
                                 .fillMaxWidth()
                                 .alpha(if (isRecording) 0f else 1f)
                         ) {
-                            IconButton(
-                                onClick = { if (!isRecording) onToggleEmoji() },
-                                enabled = !isRecording,
-                                modifier = Modifier
-                                    .padding(bottom = 2.dp)
-                                    .size(38.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isEmojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfiedAlt,
-                                    contentDescription = strings.emoji,
-                                    tint = if (isEmojiOpen) scheme.accent else scheme.textMuted,
-                                    modifier = Modifier.size(23.dp)
-                                )
+                            if (allowEmoji || allowStickers) {
+                                IconButton(
+                                    onClick = { if (!isRecording) onToggleEmoji() },
+                                    enabled = !isRecording,
+                                    modifier = Modifier
+                                        .padding(bottom = 2.dp)
+                                        .size(38.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isEmojiOpen) Icons.Outlined.Keyboard else Icons.Outlined.SentimentSatisfiedAlt,
+                                        contentDescription = strings.emoji,
+                                        tint = if (isEmojiOpen) scheme.accent else scheme.textMuted,
+                                        modifier = Modifier.size(23.dp)
+                                    )
+                                }
+                            } else {
+                                Spacer(Modifier.width(12.dp))
                             }
 
-                            val placeholderText = if (editing?.attachment != null) strings.captionPlaceholder else strings.messagePlaceholder
+                            val placeholderText = when {
+                                !allowText && textRestrictedPlaceholder.isNotBlank() -> textRestrictedPlaceholder
+                                editing?.attachment != null -> strings.captionPlaceholder
+                                else -> strings.messagePlaceholder
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -254,43 +267,45 @@ fun ChatInputBar(
                                         .padding(end = if (isMultiline) 28.dp else 0.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
-                                    if (input.isEmpty()) {
+                                    if (input.isEmpty() || !allowText) {
                                         Text(
                                             text = placeholderText,
                                             color = scheme.textMuted,
                                             fontSize = 15.sp
                                         )
                                     }
-                                    ChatInputTextField(
-                                        value = textFieldValue,
-                                        spans = inputSpans,
-                                        revealedSpoilerIndices = revealedSpoilerIndices,
-                                        isRecording = isRecording,
-                                        richVisualTransformation = richVisualTransformation,
-                                        selectionController = selectionController,
-                                        focusRequester = focusRequester,
-                                        onFocusInput = onFocusInput,
-                                        onRevealSpoiler = { idx -> revealedSpoilerIndices = revealedSpoilerIndices + idx },
-                                        onValueChange = { newValue ->
-                                            val oldText = textFieldValue.text
-                                            val newText = newValue.text
-                                            val updatedSpans = if (oldText != newText) {
-                                                adjustSpansForTextEdit(inputSpans, oldText, newText)
-                                            } else {
-                                                inputSpans
+                                    if (allowText) {
+                                        ChatInputTextField(
+                                            value = textFieldValue,
+                                            spans = inputSpans,
+                                            revealedSpoilerIndices = revealedSpoilerIndices,
+                                            isRecording = isRecording,
+                                            richVisualTransformation = richVisualTransformation,
+                                            selectionController = selectionController,
+                                            focusRequester = focusRequester,
+                                            onFocusInput = onFocusInput,
+                                            onRevealSpoiler = { idx -> revealedSpoilerIndices = revealedSpoilerIndices + idx },
+                                            onValueChange = { newValue ->
+                                                val oldText = textFieldValue.text
+                                                val newText = newValue.text
+                                                val updatedSpans = if (oldText != newText) {
+                                                    adjustSpansForTextEdit(inputSpans, oldText, newText)
+                                                } else {
+                                                    inputSpans
+                                                }
+                                                inputSpans = updatedSpans
+                                                textFieldValue = newValue
+                                                val serialized = serializeRichInput(newText, updatedSpans)
+                                                if (serialized != input) {
+                                                    onInputChange(serialized)
+                                                }
                                             }
-                                            inputSpans = updatedSpans
-                                            textFieldValue = newValue
-                                            val serialized = serializeRichInput(newText, updatedSpans)
-                                            if (serialized != input) {
-                                                onInputChange(serialized)
-                                            }
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
                             }
 
-                            if (editing == null && !canSend) {
+                            if (editing == null && !canSend && allowAttach) {
                                 IconButton(
                                     onClick = { if (!isRecording) onOpenAttach() },
                                     enabled = !isRecording,

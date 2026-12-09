@@ -46,7 +46,7 @@ object GroupSenderKeyCipher {
     }
 
     fun loadChain(groupId: String, senderId: String, epoch: Int): SenderChainState? {
-        val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
+        val db = com.anongram.app.core.db.AnonGramGroupsDb.getDbOrNull() ?: return null
         return runCatching {
             db.query(
                 "SELECT chain_key_b64, counter FROM group_sender_keys WHERE group_id = ? AND sender_id = ? AND epoch = ? LIMIT 1",
@@ -61,7 +61,7 @@ object GroupSenderKeyCipher {
     }
 
     fun saveChain(state: SenderChainState) {
-        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        val db = com.anongram.app.core.db.AnonGramGroupsDb.getDbOrNull() ?: return
         val cv = ContentValues().apply {
             put("group_id", state.groupId)
             put("sender_id", state.senderId)

@@ -80,6 +80,8 @@ object AnonGramEncryptedDb {
             if (target == activeAccountScope) return
             if (lockCurrent) {
                 lock()
+            } else {
+                AnonGramGroupsDb.lock()
             }
             migrateLegacyDbToScopeIfNeeded(appCtx, target)
             activeAccountScope = target
@@ -183,6 +185,7 @@ object AnonGramEncryptedDb {
             appContext = appCtx
             val target = normalizeScope(rawAccountId)
             lock()
+            AnonGramGroupsDb.resetDbForFreshLogin(appCtx, target)
             activeAccountScope = target
             val currentDbName = dbNameForScope(target)
             val dbFile = appCtx.getDatabasePath(currentDbName)
@@ -350,6 +353,9 @@ object AnonGramEncryptedDb {
             activeHelperScope = activeAccountScope
             // Гарантируем, что таблицы модулей, добавленных после первого создания, также существуют.
             modulesSnapshot.forEach { it.onCreate(writable) }
+            runCatching {
+                AnonGramGroupsDb.openWithKey(context, keyCopy, activeAccountScope, writable)
+            }
             _unlockedFlow.value = true
             _scopeStateFlow.value = DbScopeEvent(scopeEpoch.incrementAndGet(), activeAccountScope, true)
             writable
@@ -369,6 +375,7 @@ object AnonGramEncryptedDb {
                 true
             }.getOrDefault(false)
             if (!ok) return@synchronized false
+            runCatching { AnonGramGroupsDb.rekey(context, newKeyBytes) }
             activeDb = null
             runCatching { activeHelper?.close() }
             activeHelper = null
@@ -385,6 +392,7 @@ object AnonGramEncryptedDb {
     fun lock() {
         synchronized(dbOpenLock) {
             _unlockedFlow.value = false
+            AnonGramGroupsDb.lock()
             activeDb = null
             runCatching { activeHelper?.close() }
             activeHelper = null

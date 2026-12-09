@@ -2810,12 +2810,19 @@ object MultiDeviceChatSyncManager {
             }
             return
         }
+        if (msgType == "group_deleted") {
+            val gid = envelope.optString("groupId", "").trim()
+            if (gid.isNotBlank()) {
+                com.anongram.app.features.chats.group.data.DbGroupRepository.handleRemoteGroupDeleted(gid)
+            }
+            return
+        }
         if (msgType == "group_removed") {
             val gid = envelope.optString("groupId", "").trim()
             val pid = envelope.optString("publicId", "").trim().lowercase()
             val myPid = loadCredentials(context)?.publicId?.lowercase().orEmpty()
             if (gid.isNotBlank() && pid == myPid) {
-                com.anongram.app.features.chats.group.data.DbGroupRepository.deleteOrLeaveGroup(gid)
+                com.anongram.app.features.chats.group.data.DbGroupRepository.handleRemoteGroupDeleted(gid)
             }
             return
         }

@@ -64,7 +64,13 @@ import dev.chrisbanes.haze.hazeSource
 @Composable
 fun GroupTypeScreen(
     group: GroupDetailsUi,
-    onSave: (type: GroupType, publicHandle: String, protectContent: Boolean) -> Unit,
+    onSave: (
+        type: GroupType,
+        publicHandle: String,
+        protectContent: Boolean,
+        joinApprovalRequired: Boolean,
+        applyToExistingLinks: Boolean
+    ) -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -493,17 +499,7 @@ fun GroupTypeScreen(
                         .clip(RoundedCornerShape(22.dp))
                         .background(scheme.accent)
                         .clickable {
-                            onSave(type, publicHandle.trim(), protectContent)
-                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                com.anongram.app.features.chats.group.data.GroupRemoteApi.updateGroup(
-                                    context = ctx,
-                                    groupId = group.groupId,
-                                    joinApprovalRequired = joinApproval,
-                                    applyToExistingLinks = applyToExistingLinks
-                                ).onSuccess {
-                                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(it)
-                                }
-                            }
+                            onSave(type, publicHandle.trim(), protectContent, joinApproval, applyToExistingLinks)
                             onBack()
                         }
                         .padding(horizontal = 18.dp, vertical = 9.dp),

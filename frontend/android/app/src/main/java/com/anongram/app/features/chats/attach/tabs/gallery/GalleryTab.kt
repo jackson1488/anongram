@@ -177,6 +177,8 @@ fun GalleryTab(
     onAlbumsLoaded: ((List<GalleryAlbum>) -> Unit)? = null,
     onTileBoundsChanged: ((String, androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     showSelectionCircles: Boolean = true,
+    allowPhotos: Boolean = true,
+    allowVideos: Boolean = true,
     leadingExtraTile: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -224,8 +226,10 @@ fun GalleryTab(
         isLoading = false
     }
 
-    val allCombinedMedia = remember(capturedMediaItems, allMedia) {
-        capturedMediaItems + allMedia
+    val allCombinedMedia = remember(capturedMediaItems, allMedia, allowPhotos, allowVideos) {
+        (capturedMediaItems + allMedia).filter { item ->
+            (allowPhotos && !item.isVideo) || (allowVideos && item.isVideo)
+        }
     }
 
     val albumsList = remember(allCombinedMedia) {

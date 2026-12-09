@@ -488,7 +488,8 @@ class ChatMessagesViewModel(
             val myRole = groupMeta.members.firstOrNull { it.id == myId }?.role
             val isPrivileged = myRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
                 myRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
-            if (!isPrivileged && !groupMeta.permissions.sendText) {
+            val effectivePerms = com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(groupMeta, myId)
+            if (!isPrivileged && !effectivePerms.sendText) {
                 appCtx?.let { android.widget.Toast.makeText(it, "Отправка сообщений ограничена", android.widget.Toast.LENGTH_SHORT).show() }
                 return
             }
@@ -568,6 +569,29 @@ class ChatMessagesViewModel(
     }
 
     fun sendAttachment(attachment: MessageAttachment, caption: String = "") {
+        val groupMeta = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
+        if (groupMeta != null) {
+            val appCtx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+            val effective = appCtx?.let {
+                com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsForSelf(it, sessionId)
+            }
+            if (effective != null) {
+                val allowed = when (attachment) {
+                    is MessageAttachment.Voice -> effective.sendVoiceMessages
+                    is MessageAttachment.VideoCircle -> effective.sendVideoMessages
+                    is MessageAttachment.Sticker -> effective.sendStickersAndGifs
+                    is MessageAttachment.Photo -> if (attachment.isVideo) effective.sendVideos else effective.sendPhotos
+                    is MessageAttachment.MediaAlbum -> attachment.items.all { if (it.isVideo) effective.sendVideos else effective.sendPhotos }
+                    is MessageAttachment.Music, is MessageAttachment.MusicGroup -> effective.sendMusic
+                    is MessageAttachment.File, is MessageAttachment.FileGroup -> effective.sendFiles
+                    is MessageAttachment.Geo, is MessageAttachment.Contact -> effective.sendContactsAndGeo
+                }
+                if (!allowed) {
+                    appCtx.let { android.widget.Toast.makeText(it, "Отправка этого типа сообщений ограничена", android.widget.Toast.LENGTH_SHORT).show() }
+                    return
+                }
+            }
+        }
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
@@ -1760,6 +1784,9 @@ class ChatMessagesViewModel(
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             if (sessionId != "0") {
+                if (com.anongram.app.features.chats.group.data.DbGroupRepository.isGroup(sessionId)) {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.deleteOrLeaveGroup(sessionId)
+                }
                 com.anongram.app.core.db.schema.chats.ChatsDbDao.markChatClearedBefore(sessionId, now)
                 com.anongram.app.core.db.schema.chats.ChatsDbDao.deleteChatCompletely(sessionId)
                 com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatDelete(

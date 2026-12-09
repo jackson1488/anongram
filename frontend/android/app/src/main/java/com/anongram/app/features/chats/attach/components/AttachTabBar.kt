@@ -46,6 +46,7 @@ fun AttachTabBar(
     selectedTab: AttachTab,
     onSelectTab: (AttachTab) -> Unit,
     visible: Boolean,
+    visibleTabs: List<AttachTab> = AttachTab.entries,
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
@@ -81,7 +82,7 @@ fun AttachTabBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                AttachTab.entries.forEach { tab ->
+                visibleTabs.forEach { tab ->
                     val isSelected = tab == selectedTab
                     Row(
                         modifier = Modifier

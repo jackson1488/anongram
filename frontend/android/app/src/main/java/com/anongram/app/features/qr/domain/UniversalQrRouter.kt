@@ -57,6 +57,11 @@ sealed interface QrScanPayload {
         val token: String = ""
     ) : QrScanPayload
 
+    data class GroupTarget(
+        val groupId: String = "",
+        val inviteCode: String = ""
+    ) : QrScanPayload
+
     data class NearbyBtOffer(
         val beaconCode: String,
         val btMac: String = "",
@@ -121,6 +126,11 @@ sealed interface ResolvedQrTarget {
         val peerAvatarUri: String? = null,
         val safetyNumber60: String,
         val isMatched: Boolean
+    ) : ResolvedQrTarget
+    data class GroupTarget(
+        val groupId: String = "",
+        val inviteCode: String = "",
+        val group: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null
     ) : ResolvedQrTarget
     data class Error(val message: String) : ResolvedQrTarget
 }
@@ -243,6 +253,36 @@ object UniversalQrRouter {
             if (host == "user" || host == "contact" || host == "u" || host == "id") {
                 return parseContactUserFromParams(parseQueryParams(uri.rawQuery))
             }
+            if (host == "group" || host == "g" || host == "join") {
+                val params = parseQueryParams(uri.rawQuery)
+                val seg = uri.path.orEmpty().trim('/')
+                val gid = (params["id"] ?: params["groupId"]).orEmpty().ifBlank {
+                    if (!seg.startsWith("+")) seg else ""
+                }.trim()
+                val code = (params["code"] ?: params["invite"]).orEmpty().ifBlank {
+                    if (seg.startsWith("+")) seg.removePrefix("+") else ""
+                }.trim()
+                if (gid.isNotBlank() || code.isNotBlank()) {
+                    return QrScanPayload.GroupTarget(groupId = gid, inviteCode = code)
+                }
+            }
+        }
+        if (uri != null && (uri.scheme.equals("https", true) || uri.scheme.equals("http", true))) {
+            val host = uri.host.orEmpty().lowercase()
+            if (host == "api.anongram.kairat.engineer" || host == "anongram.kairat.engineer" || host == "anongram.me") {
+                val rawPath = uri.path.orEmpty().trim()
+                if (rawPath.startsWith("/+")) {
+                    val code = rawPath.removePrefix("/+").trim()
+                    if (code.isNotBlank()) return QrScanPayload.GroupTarget(inviteCode = code)
+                } else {
+                    val seg = rawPath.removePrefix("/").trim('/')
+                    if (seg.length >= 5 && !seg.contains('/') &&
+                        seg.lowercase() !in setOf("q", "api", "ws", "health", "assets", "static", "media")
+                    ) {
+                        return QrScanPayload.GroupTarget(inviteCode = "@$seg")
+                    }
+                }
+            }
         }
 
         // 3. Plain @handle or hex PublicID / MasterKey
@@ -295,6 +335,7 @@ object UniversalQrRouter {
                 is QrScanPayload.ContactUser -> resolveContactUser(context, parsed)
                 is QrScanPayload.NearbyBtOffer -> resolveContactUser(context, parsed.contactUser)
                 is QrScanPayload.EncryptionVerify -> resolveEncryptionVerify(context, parsed)
+                is QrScanPayload.GroupTarget -> resolveGroupTarget(context, parsed)
                 is QrScanPayload.DirectP2pOffer -> ResolvedQrTarget.Error(
                     "QR подключения Direct P2P (${parsed.host}:${parsed.port}) — откройте Direct P2P в чате."
                 )
@@ -303,6 +344,32 @@ object UniversalQrRouter {
                 )
             }
         }
+
+    private suspend fun resolveGroupTarget(
+        context: Context,
+        payload: QrScanPayload.GroupTarget
+    ): ResolvedQrTarget {
+        if (payload.groupId.isNotBlank()) {
+            val local = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[payload.groupId]
+            if (local != null) {
+                return ResolvedQrTarget.GroupTarget(groupId = local.groupId, group = local)
+            }
+            val remote = com.anongram.app.features.chats.group.data.GroupRemoteApi
+                .fetchGroupSnapshot(context, payload.groupId)
+                .getOrNull()
+            if (remote != null) {
+                com.anongram.app.features.chats.group.data.DbGroupRepository.upsertJoinedGroupFromServerSnapshot(remote)
+                return ResolvedQrTarget.GroupTarget(groupId = remote.groupId, group = remote)
+            }
+        }
+        if (payload.inviteCode.isNotBlank()) {
+            return ResolvedQrTarget.GroupTarget(inviteCode = payload.inviteCode)
+        }
+        val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.value != com.anongram.app.core.i18n.AppLanguage.EN
+        return ResolvedQrTarget.Error(
+            if (isRu) "Группа не найдена или недоступна" else "Group not found or unavailable"
+        )
+    }
 
     private suspend fun resolveEncryptionVerify(
         context: Context,

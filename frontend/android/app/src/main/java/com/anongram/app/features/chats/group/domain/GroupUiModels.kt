@@ -34,7 +34,8 @@ data class GroupMemberUi(
     val role: GroupMemberRole = GroupMemberRole.MEMBER,
     val customTag: String? = null,
     val avatarUri: String? = null,
-    val avatarResId: Int? = null
+    val avatarResId: Int? = null,
+    val customPermissions: GroupPermissionsUi? = null
 )
 
 /**
@@ -161,6 +162,7 @@ data class GroupDetailsUi(
     val encryptionMode: String = "PAIRWISE",
     val epoch: Int = 1,
     val joinApprovalRequired: Boolean = false,
+    val recentActionsPublic: Boolean = false,
     val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList()
 ) {
     val primaryInviteLink: GroupInviteLinkUi?

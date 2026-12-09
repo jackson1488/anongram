@@ -596,89 +596,145 @@ fun ChatScreen(
                     ?.let { com.anongram.app.features.auth.data.crypto.KeystoreVault(it).loadIdentity()?.publicId }
                     .orEmpty()
             }
-            val isGroupPriv = groupDetailForInput?.members?.any {
-                it.id == myPidForInput &&
-                    (it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
-                        it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
-            } == true
+            val effectiveGroupPerms = remember(groupDetailForInput, myPidForInput) {
+                groupDetailForInput?.let {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(it, myPidForInput)
+                }
+            }
+            val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+            val allowGroupText = effectiveGroupPerms?.sendText ?: true
+            val allowGroupStickers = effectiveGroupPerms?.sendStickersAndGifs ?: true
+            val allowGroupAttach = if (effectiveGroupPerms != null) {
+                effectiveGroupPerms.sendPhotos ||
+                    effectiveGroupPerms.sendVideos ||
+                    effectiveGroupPerms.sendMusic ||
+                    effectiveGroupPerms.sendFiles ||
+                    effectiveGroupPerms.sendContactsAndGeo
+            } else true
+            val allowGroupVoice = if (effectiveGroupPerms != null) effectiveGroupPerms.sendVoiceMessages else remotePeer.allowVoice
+            val allowGroupVideo = if (effectiveGroupPerms != null) effectiveGroupPerms.sendVideoMessages else remotePeer.allowVideo
+            val canSendAnythingInGroup = allowGroupText || allowGroupStickers || allowGroupAttach || allowGroupVoice || allowGroupVideo
 
-            ChatInputDock(
-                state = state,
-                peerName = session.title,
-                viewModel = viewModel,
-                listState = listState,
-                imeMetrics = imeMetrics,
-                inputFocusRequester = inputFocusRequester,
-                isSearchListMode = isSearchListMode,
-                onToggleSearchListMode = { isSearchListMode = !isSearchListMode },
-                isVideoReviewPlaying = isVideoReviewPlaying,
-                videoReviewProgress = videoReviewProgress,
-                videoReviewDurationMs = videoReviewDurationMs,
-                videoReviewTrimStart = videoReviewTrimStart,
-                videoReviewTrimEnd = videoReviewTrimEnd,
-                onToggleVideoReviewPlay = { isVideoReviewPlaying = !isVideoReviewPlaying },
-                onSeekVideoReview = { frac ->
-                    videoReviewProgress = frac
-                    videoReviewSeekCount += 1
-                    videoReviewSeekTrigger = videoReviewSeekCount to frac
-                },
-                onVideoTrimStartChange = { start -> videoReviewTrimStart = start },
-                onVideoTrimEndChange = { end -> videoReviewTrimEnd = end },
-                onFinishVideoReviewSend = {
-                    viewModel.sendVideoReview(context, videoReviewTrimStart, videoReviewTrimEnd)
-                },
-                onOpenFullEditor = { isFullEditorOpen = true },
-                onOpenReplyPreview = { isReplyPreviewOpen = true },
-                onOpenReplaceAttach = { tab ->
-                    when (tab) {
-                        AttachTab.GALLERY, AttachTab.FILE -> {
-                            attachPermissionCoordinator.requestSingle(
-                                com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.GALLERY
-                            ) {
+            LaunchedEffect(allowGroupAttach, allowGroupText, allowGroupStickers) {
+                if (!allowGroupAttach && state.isAttachOpen) {
+                    viewModel.closeAttach()
+                }
+                if (!allowGroupText && !allowGroupStickers && state.isEmojiOpen) {
+                    viewModel.closeEmojiPanel()
+                }
+            }
+
+            if (!canSendAnythingInGroup) {
+                Box(
+                    modifier = Modifier
+                        .zIndex(3f)
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .safeNavigationBarPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .clip(RoundedCornerShape(26.dp))
+                            .background(scheme.card.copy(alpha = 0.88f))
+                            .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = groupStrings.groupMessagingRestrictedBanner,
+                            color = scheme.textSecondary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                ChatInputDock(
+                    state = state,
+                    peerName = session.title,
+                    viewModel = viewModel,
+                    listState = listState,
+                    imeMetrics = imeMetrics,
+                    inputFocusRequester = inputFocusRequester,
+                    isSearchListMode = isSearchListMode,
+                    onToggleSearchListMode = { isSearchListMode = !isSearchListMode },
+                    isVideoReviewPlaying = isVideoReviewPlaying,
+                    videoReviewProgress = videoReviewProgress,
+                    videoReviewDurationMs = videoReviewDurationMs,
+                    videoReviewTrimStart = videoReviewTrimStart,
+                    videoReviewTrimEnd = videoReviewTrimEnd,
+                    onToggleVideoReviewPlay = { isVideoReviewPlaying = !isVideoReviewPlaying },
+                    onSeekVideoReview = { frac ->
+                        videoReviewProgress = frac
+                        videoReviewSeekCount += 1
+                        videoReviewSeekTrigger = videoReviewSeekCount to frac
+                    },
+                    onVideoTrimStartChange = { start -> videoReviewTrimStart = start },
+                    onVideoTrimEndChange = { end -> videoReviewTrimEnd = end },
+                    onFinishVideoReviewSend = {
+                        viewModel.sendVideoReview(context, videoReviewTrimStart, videoReviewTrimEnd)
+                    },
+                    onOpenFullEditor = { isFullEditorOpen = true },
+                    onOpenReplyPreview = { isReplyPreviewOpen = true },
+                    onOpenReplaceAttach = { tab ->
+                        when (tab) {
+                            AttachTab.GALLERY, AttachTab.FILE -> {
+                                attachPermissionCoordinator.requestSingle(
+                                    com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.GALLERY
+                                ) {
+                                    replaceInitialTab = tab
+                                    isReplaceAttachSheetOpen = true
+                                }
+                            }
+                            AttachTab.MUSIC -> {
+                                attachPermissionCoordinator.requestSingle(
+                                    com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.MUSIC
+                                ) {
+                                    replaceInitialTab = tab
+                                    isReplaceAttachSheetOpen = true
+                                }
+                            }
+                            else -> {
                                 replaceInitialTab = tab
                                 isReplaceAttachSheetOpen = true
                             }
                         }
-                        AttachTab.MUSIC -> {
-                            attachPermissionCoordinator.requestSingle(
-                                com.anongram.app.features.chats.attach.permissions.AttachPermissionStep.MUSIC
-                            ) {
-                                replaceInitialTab = tab
-                                isReplaceAttachSheetOpen = true
-                            }
+                    },
+                    onEditMediaAttachment = {
+                        isEditMediaEditorOpen = true
+                    },
+                    onRequestRecordPermissions = { mode, perms ->
+                        pendingRecordMode = mode
+                        recordPermissionLauncher.launch(perms)
+                    },
+                    pendingForward = activePending,
+                    onPendingForwardClick = { isPendingForwardPreviewOpen = true },
+                    onCancelPendingForward = {
+                        com.anongram.app.features.chats.tools.forward.PendingForwardStore.clear()
+                    },
+                    onSendPendingForward = {
+                        val currentPending = activePending ?: return@ChatInputDock
+                        val msgs = currentPending.activeItems.map { it.resolvedMessage }
+                        com.anongram.app.features.chats.tools.forward.PendingForwardStore.clear()
+                        if (msgs.isNotEmpty()) {
+                            viewModel.sendForwardedMessages(msgs)
                         }
-                        else -> {
-                            replaceInitialTab = tab
-                            isReplaceAttachSheetOpen = true
-                        }
-                    }
-                },
-                onEditMediaAttachment = {
-                    isEditMediaEditorOpen = true
-                },
-                onRequestRecordPermissions = { mode, perms ->
-                    pendingRecordMode = mode
-                    recordPermissionLauncher.launch(perms)
-                },
-                pendingForward = activePending,
-                onPendingForwardClick = { isPendingForwardPreviewOpen = true },
-                onCancelPendingForward = {
-                    com.anongram.app.features.chats.tools.forward.PendingForwardStore.clear()
-                },
-                onSendPendingForward = {
-                    val currentPending = activePending ?: return@ChatInputDock
-                    val msgs = currentPending.activeItems.map { it.resolvedMessage }
-                    com.anongram.app.features.chats.tools.forward.PendingForwardStore.clear()
-                    if (msgs.isNotEmpty()) {
-                        viewModel.sendForwardedMessages(msgs)
-                    }
-                },
-                allowVoice = if (groupDetailForInput != null) (isGroupPriv || groupDetailForInput.permissions.sendVoiceMessages) else remotePeer.allowVoice,
-                allowVideo = if (groupDetailForInput != null) (isGroupPriv || groupDetailForInput.permissions.sendVideoMessages) else remotePeer.allowVideo,
-                modifier = Modifier
-                    .zIndex(3f)
-                    .align(Alignment.BottomCenter)
-            )
+                    },
+                    allowText = allowGroupText,
+                    allowStickers = allowGroupStickers,
+                    allowAttach = allowGroupAttach,
+                    allowVoice = allowGroupVoice,
+                    allowVideo = allowGroupVideo,
+                    textRestrictedPlaceholder = groupStrings.groupTextRestrictedPlaceholder,
+                    modifier = Modifier
+                        .zIndex(3f)
+                        .align(Alignment.BottomCenter)
+                )
+            }
 
             if (isPendingForwardPreviewOpen && activePending != null) {
                 Box(modifier = Modifier.fillMaxSize().zIndex(12f)) {

@@ -254,6 +254,7 @@ object ChatsDbDao {
             AnonGramEncryptedDb.getAppContextOrNull()?.let { ctx ->
                 com.anongram.app.features.chats.media.data.MediaVaultManager.clearChatMedia(ctx, chatId)
             }
+            com.anongram.app.core.db.AnonGramGroupsDb.deleteGroupPhysically(chatId)
             AnonGramEncryptedDb.runCheckpointTruncate()
             _chatDeletedFlow.tryEmit(chatId)
             _chatMetaUpdatesFlow.tryEmit(Unit)
@@ -411,7 +412,16 @@ object ChatsDbDao {
                 put("last_msg_ts", if (found) ts else 0L)
                 put("unread_count", unreadTotal)
             }
-            db.update("chats", SQLiteDatabase.CONFLICT_REPLACE, cv, "chat_id = ?", arrayOf(chatId))
+            if (com.anongram.app.core.db.AnonGramGroupsDb.hasGroupChat(chatId)) {
+                com.anongram.app.core.db.AnonGramGroupsDb.updateGroupChatSummary(
+                    chatId = chatId,
+                    preview = if (found) preview else "",
+                    ts = if (found) ts else 0L,
+                    unreadCount = unreadTotal
+                )
+            } else {
+                db.update("chats", SQLiteDatabase.CONFLICT_REPLACE, cv, "chat_id = ?", arrayOf(chatId))
+            }
         }
     }
 
@@ -430,6 +440,9 @@ object ChatsDbDao {
                 upsertMessagesBatch(chatId, msgs.map { it.copy(isUnread = false) })
             }
             db.execSQL("UPDATE chats SET unread_count = 0 WHERE chat_id = ?", arrayOf(chatId))
+            if (com.anongram.app.core.db.AnonGramGroupsDb.hasGroupChat(chatId)) {
+                com.anongram.app.core.db.AnonGramGroupsDb.updateGroupChatUnread(chatId, 0)
+            }
             _chatMetaUpdatesFlow.tryEmit(Unit)
         }
     }
@@ -452,6 +465,7 @@ object ChatsDbDao {
                     )
                 }
             }
+            com.anongram.app.core.db.AnonGramGroupsDb.setGroupChatsArchived(chatIds, archived)
             _chatMetaUpdatesFlow.tryEmit(Unit)
         }
     }
@@ -474,6 +488,9 @@ object ChatsDbDao {
                 "UPDATE chats SET unread_count = ? WHERE chat_id = ?",
                 arrayOf(remainingUnread, clean)
             )
+            if (com.anongram.app.core.db.AnonGramGroupsDb.hasGroupChat(clean)) {
+                com.anongram.app.core.db.AnonGramGroupsDb.updateGroupChatUnread(clean, remainingUnread)
+            }
             _chatUpdatesFlow.tryEmit(clean)
             _chatMetaUpdatesFlow.tryEmit(Unit)
         }
@@ -529,6 +546,13 @@ object ChatsDbDao {
     }
 
     fun upsertChatMeta(meta: PersistedChatMeta) {
+        if (meta.chatType.startsWith("group", ignoreCase = true)) {
+            if (com.anongram.app.core.db.AnonGramGroupsDb.isUnlocked()) {
+                com.anongram.app.core.db.AnonGramGroupsDb.upsertGroupChatMeta(meta)
+                _chatMetaUpdatesFlow.tryEmit(Unit)
+            }
+            return
+        }
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             val payload = JSONObject().apply {
@@ -685,12 +709,14 @@ object ChatsDbDao {
                 emptyArray()
             ).use { c ->
                 while (c.moveToNext()) {
+                    val ctype = c.getString(2)
+                    if (ctype.startsWith("group", ignoreCase = true)) continue
                     val payload = runCatching { JSONObject(c.getString(10)) }.getOrNull()
                     val avatarRef = if (c.isNull(11)) null else c.getString(11)?.takeIf { it.isNotBlank() }
                     val meta = PersistedChatMeta(
                         chatId = c.getString(0),
                         title = c.getString(1),
-                        chatType = c.getString(2),
+                        chatType = ctype,
                         fingerprint = c.getString(3),
                         lastPreview = c.getString(4),
                         lastTs = c.getLong(5),
@@ -702,6 +728,11 @@ object ChatsDbDao {
                         avatarUri = avatarRef
                     )
                     map[meta.chatId] = meta
+                }
+            }
+            com.anongram.app.core.db.AnonGramGroupsDb.loadAllGroupChatMeta().forEach { (gid, gMeta) ->
+                if (!com.anongram.app.core.db.AnonGramGroupsDb.isGroupDeletedTombstone(gid)) {
+                    map[gid] = gMeta
                 }
             }
             map

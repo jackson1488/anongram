@@ -100,15 +100,11 @@ object GroupAvatarStore {
         val primaryAvatar = list.firstOrNull()
         val localPrimarySpec = primaryAvatar?.let { encodeSingle(it) }.orEmpty()
 
-        val db = AnonGramEncryptedDb.getDbOrNull()
-        if (db != null) {
-            runCatching {
-                val cv = ContentValues().apply { put("avatar_ref", encodedJson) }
-                db.update("groups", 0, cv, "group_id = ?", arrayOf(groupId))
-                val chatCv = ContentValues().apply { put("avatar_ref", localPrimarySpec.ifBlank { null }) }
-                db.update("chats", 0, chatCv, "chat_id = ?", arrayOf(groupId))
-            }
-        }
+        com.anongram.app.core.db.AnonGramGroupsDb.updateGroupAvatarSpec(
+            groupId = groupId,
+            encodedListJson = encodedJson,
+            primarySpec = localPrimarySpec.ifBlank { null }
+        )
 
         DbGroupRepository.groupsFlow.value[groupId]?.let { details ->
             com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(
