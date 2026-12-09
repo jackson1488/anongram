@@ -164,6 +164,7 @@ fun GroupEditScreen(
                 contentPadding = PaddingValues(top = statusBarTop + 82.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (canEditInfo) {
                 // Карточка 1: Аватар + Название + Выбрать фото + Описание
                 item(key = "card_identity") {
                     Column(
@@ -289,6 +290,7 @@ fun GroupEditScreen(
                         }
                     }
                 }
+                }
 
                 if (isViewerPrivileged) {
                     // Карточка 2: Тип группы, История чата, Темы
@@ -384,7 +386,7 @@ fun GroupEditScreen(
                         GroupSettingRow(
                             icon = Icons.Outlined.Key,
                             title = strings.permissions,
-                            trailingValue = "${group.permissions.totalEnabledCount}/15",
+                            trailingValue = "${group.permissions.totalEnabledCount}/${group.permissions.totalRulesCount}",
                             onClick = onOpenPermissions
                         )
                         HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
@@ -422,13 +424,15 @@ fun GroupEditScreen(
                             trailingValue = "",
                             onClick = onOpenRecentActions
                         )
-                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
-                        GroupSettingRow(
-                            icon = Icons.Outlined.PersonAdd,
-                            title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
-                            trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
-                            onClick = onOpenJoinRequests
-                        )
+                        if (group.joinApprovalRequired || group.pendingJoinRequests.isNotEmpty()) {
+                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                            GroupSettingRow(
+                                icon = Icons.Outlined.PersonAdd,
+                                title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
+                                trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
+                                onClick = onOpenJoinRequests
+                            )
+                        }
                     }
                 }
 

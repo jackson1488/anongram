@@ -334,19 +334,27 @@ fun ChatScreen(
     }
     val isGroupPrivilegedForScreen = myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
         myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
+    val effectivePermsForScreen = remember(activeGroupForScreen, myPublicIdForScreen) {
+        activeGroupForScreen?.let {
+            com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(it, myPublicIdForScreen)
+        }
+    }
     val isProtectContentRestricted = isGroupSession &&
-        activeGroupForScreen?.protectContent == true &&
-        !isGroupPrivilegedForScreen
+        !isGroupPrivilegedForScreen &&
+        (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.restrictCopyForward == true)
+    val isScreenshotBlockedForScreen = isGroupSession &&
+        !isGroupPrivilegedForScreen &&
+        (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.blockScreenshots == true)
 
-    androidx.compose.runtime.DisposableEffect(isProtectContentRestricted, context) {
+    androidx.compose.runtime.DisposableEffect(isScreenshotBlockedForScreen, context) {
         val window = (context as? android.app.Activity)?.window
         val hadSecureBefore = window != null &&
             (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
-        if (isProtectContentRestricted && window != null) {
+        if (isScreenshotBlockedForScreen && window != null) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
         onDispose {
-            if (isProtectContentRestricted && !hadSecureBefore && window != null) {
+            if (isScreenshotBlockedForScreen && !hadSecureBefore && window != null) {
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
             }
         }
@@ -1025,6 +1033,8 @@ fun ChatScreen(
                             session = session,
                             messages = state.messages,
                             contacts = allContacts,
+                            activeSessions = activeSessions,
+                            onOpenTargetSession = onOpenTargetSession,
                             initialScreen = groupProfileInitialScreen,
                             onInnerScreenActiveChange = { isProfileInnerModalOpen = it },
                             onLeaveGroup = {

@@ -1189,8 +1189,19 @@ pub async fn create_invite(
         } else {
             req.expires_at
         };
+        let group_req_app: i64 = conn
+            .query_row(
+                "SELECT join_approval_required FROM groups WHERE group_id = ?1",
+                params![group_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         let normalized_max_uses = if is_primary { 0 } else { req.max_uses.max(0) };
-        let normalized_req_app = if is_primary { false } else { req.requires_approval };
+        let normalized_req_app = if is_primary {
+            group_req_app != 0
+        } else {
+            req.requires_approval || (group_req_app != 0)
+        };
         conn.execute(
             "INSERT INTO group_invites(
                 code, group_id, created_by, label, is_primary, requires_approval, max_uses, uses, expires_at, revoked, created_at
@@ -1254,7 +1265,7 @@ pub async fn preview_invite(
             if max_uses > 0 && uses >= max_uses {
                 return Err(AppError::Gone("invite_limit_reached".to_string()));
             }
-            let (title, description, avatar_spec, group_type, join_approval_required, member_count): (String, String, String, String, i64, i64) = conn.query_row(
+            let (title, description, avatar_spec, group_type, _join_approval_required, member_count): (String, String, String, String, i64, i64) = conn.query_row(
                 "SELECT g.title, g.description, g.avatar_spec, g.group_type, g.join_approval_required,
                         (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
                  FROM groups g WHERE g.group_id = ?1",
@@ -1269,7 +1280,7 @@ pub async fn preview_invite(
                 "avatarSpec": avatar_spec,
                 "groupType": group_type,
                 "memberCount": member_count,
-                "requiresApproval": (requires_approval != 0) || (join_approval_required != 0)
+                "requiresApproval": requires_approval != 0
             }));
         }
 
@@ -1371,7 +1382,11 @@ pub async fn join_by_invite(
             )
             .unwrap_or(0);
 
-        let needs_approval = inv_req_app != 0 || group_req_app != 0;
+        let needs_approval = if !matched_invite_code.is_empty() {
+            inv_req_app != 0
+        } else {
+            group_req_app != 0
+        };
         if needs_approval {
             let disp: String = conn
                 .query_row(

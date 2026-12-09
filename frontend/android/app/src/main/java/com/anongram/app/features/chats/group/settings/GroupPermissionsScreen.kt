@@ -192,6 +192,10 @@ fun GroupPermissionsScreen(
                         PermissionSwitchRow(strings.permChangeOwnTag, perms.changeOwnTag) { perms = perms.copy(changeOwnTag = it) }
                         HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
                         PermissionSwitchRow(strings.permChangeGroupInfo, perms.changeGroupInfo) { perms = perms.copy(changeGroupInfo = it) }
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        PermissionSwitchRow(strings.permRestrictCopyForward, perms.restrictCopyForward) { perms = perms.copy(restrictCopyForward = it) }
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                        PermissionSwitchRow(strings.permBlockScreenshots, perms.blockScreenshots) { perms = perms.copy(blockScreenshots = it) }
                     }
                 }
 

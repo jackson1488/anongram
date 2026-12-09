@@ -140,6 +140,8 @@ interface GroupStrings {
     val permPinMessages: String
     val permChangeOwnTag: String
     val permChangeGroupInfo: String
+    val permRestrictCopyForward: String
+    val permBlockScreenshots: String
     val slowModeTitle: String
     val slowModeFooter: String
 

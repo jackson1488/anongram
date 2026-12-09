@@ -26,9 +26,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -53,6 +55,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -109,11 +112,15 @@ private enum class GroupProfileTab {
 fun GroupProfileScreen(
     group: GroupDetailsUi,
     messages: List<ChatMessage>,
+    sourceSession: com.anongram.app.features.chats.common.IChatSession? = null,
+    activeSessions: List<com.anongram.app.features.chats.common.IChatSession> = emptyList(),
+    onOpenTargetSession: (com.anongram.app.features.chats.common.IChatSession) -> Unit = {},
     onBack: () -> Unit,
     onOpenChat: () -> Unit,
     onOpenEdit: () -> Unit,
     onOpenAddMembers: () -> Unit,
     onOpenInviteLinks: () -> Unit,
+    onOpenJoinRequests: () -> Unit = {},
     onOpenRecentActions: () -> Unit = {},
     onOpenMemberPermissions: ((com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit)? = null,
     onToggleMute: () -> Unit,
@@ -158,6 +165,7 @@ fun GroupProfileScreen(
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showVideoChat by remember { mutableStateOf(false) }
     var showAvatarPicker by remember { mutableStateOf(false) }
+    var showQrModal by remember { mutableStateOf(false) }
     var pendingMedia by remember { mutableStateOf<Triple<Uri, Boolean, Long>?>(null) }
 
     val listState = rememberLazyListState()
@@ -246,6 +254,7 @@ fun GroupProfileScreen(
                             canInviteLinks = canAddGroupMembers,
                             canViewRecentActions = canViewRecentActions,
                             isOwner = isViewerOwner,
+                            profileColorIndex = group.appearance.profileColorIndex,
                             hazeState = hazeState,
                             onToggleHero = { isHeroExpanded = !isHeroExpanded },
                             onOpenFullscreen = { idx -> fullscreenIndex = idx },
@@ -254,6 +263,7 @@ fun GroupProfileScreen(
                             onAddAvatarClick = { showAvatarPicker = true },
                             onOpenInviteLinks = onOpenInviteLinks,
                             onOpenRecentActions = onOpenRecentActions,
+                            onOpenQrCode = { showQrModal = true },
                             onLeaveClick = { showLeaveDialog = true }
                         )
                         if (heroVisible) {
@@ -319,13 +329,18 @@ fun GroupProfileScreen(
                     }
                 }
 
-                if (group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
-                    group.publicHandle.isNotBlank()
-                ) {
+                val displayGroupUrl = when {
+                    group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
+                        group.publicHandle.isNotBlank() ->
+                        "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
+                    !group.primaryInviteLink?.url.isNullOrBlank() ->
+                        group.primaryInviteLink!!.url
+                    else -> ""
+                }
+                if (displayGroupUrl.isNotBlank()) {
                     item(key = "public_link_profile_card") {
                         val ctx = androidx.compose.ui.platform.LocalContext.current
-                        val publicUrl = "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp)
@@ -334,23 +349,94 @@ fun GroupProfileScreen(
                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                 .clickable {
                                     val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", publicUrl))
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", displayGroupUrl))
                                     android.widget.Toast.makeText(ctx, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
                                 }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = strings.publicGroupLinkLabel,
-                                color = scheme.textSecondary,
-                                fontSize = 12.sp
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC) {
+                                        strings.publicGroupLinkLabel
+                                    } else {
+                                        strings.inviteLinkCardTitle
+                                    },
+                                    color = scheme.textSecondary,
+                                    fontSize = 12.sp
+                                )
+                                Text(
+                                    text = displayGroupUrl,
+                                    color = scheme.accent,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.accent.copy(alpha = 0.14f))
+                                    .clickable { showQrModal = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCode2,
+                                    contentDescription = strings.qrCodeTitle,
+                                    tint = scheme.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isViewerPrivileged && group.joinApprovalRequired && group.pendingJoinRequests.isNotEmpty()) {
+                    item(key = "pending_join_requests_card") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.accent.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                                .clickable(onClick = onOpenJoinRequests)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonAdd,
+                                contentDescription = null,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(20.dp)
                             )
+                            Spacer(Modifier.width(12.dp))
                             Text(
-                                text = publicUrl,
-                                color = scheme.accent,
+                                text = if (appLang != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
+                                color = scheme.textPrimary,
                                 fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
                             )
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(scheme.accent)
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = group.pendingJoinRequests.size.toString(),
+                                    color = scheme.onAccent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -654,6 +740,16 @@ fun GroupProfileScreen(
                             Text(text = strings.cancel, color = scheme.textSecondary)
                         }
                     }
+                )
+            }
+
+            if (showQrModal) {
+                com.anongram.app.features.chats.group.invites.GroupQrModal(
+                    group = group,
+                    sourceSession = sourceSession,
+                    activeSessions = activeSessions,
+                    onOpenTargetSession = onOpenTargetSession,
+                    onDismiss = { showQrModal = false }
                 )
             }
         }

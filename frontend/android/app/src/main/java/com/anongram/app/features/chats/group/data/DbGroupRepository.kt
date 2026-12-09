@@ -246,7 +246,9 @@ object DbGroupRepository : IGroupRepository {
                             addMembers = permsObj.optBoolean("addMembers", true),
                             pinMessages = permsObj.optBoolean("pinMessages", true),
                             changeOwnTag = permsObj.optBoolean("changeOwnTag", false),
-                            changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true)
+                            changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true),
+                            restrictCopyForward = permsObj.optBoolean("restrictCopyForward", false),
+                            blockScreenshots = permsObj.optBoolean("blockScreenshots", false)
                         ),
                         slowModeSeconds = gc.getInt(8),
                         members = membersByGroup[gid].orEmpty(),

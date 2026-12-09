@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -101,6 +102,7 @@ fun GroupProfileHeader(
     canInviteLinks: Boolean = true,
     canViewRecentActions: Boolean = false,
     isOwner: Boolean = false,
+    profileColorIndex: Int = -1,
     hazeState: HazeState,
     onToggleHero: () -> Unit,
     onOpenFullscreen: (Int) -> Unit,
@@ -109,6 +111,7 @@ fun GroupProfileHeader(
     onAddAvatarClick: () -> Unit,
     onOpenInviteLinks: () -> Unit,
     onOpenRecentActions: () -> Unit = {},
+    onOpenQrCode: () -> Unit = {},
     onLeaveClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -128,10 +131,35 @@ fun GroupProfileHeader(
     )
     val headerHeight = baseHeight + pullExtraDp
 
+    val paletteTint = remember(profileColorIndex, scheme.accent) {
+        val swatches = listOf(
+            Color(0xFF4285F4), Color(0xFF43A047), Color(0xFFD97724), Color(0xFFC65345),
+            Color(0xFF8E54E9), Color(0xFF2FA4B8), Color(0xFFB44374), Color(0xFF748494)
+        )
+        if (profileColorIndex in swatches.indices) swatches[profileColorIndex]
+        else if (profileColorIndex >= 8 && (profileColorIndex - 8) in swatches.indices) swatches[profileColorIndex - 8]
+        else scheme.accent
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(headerHeight)
+            .then(
+                if (!heroActive) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                paletteTint.copy(alpha = 0.28f),
+                                scheme.surface.copy(alpha = 0.92f),
+                                scheme.background
+                            )
+                        )
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         if (heroActive) {
             val pagerState = rememberPagerState(pageCount = { avatars.size })
@@ -299,7 +327,7 @@ fun GroupProfileHeader(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (canEditGroupInfo) {
+                    if (canEditGroupInfo || canViewRecentActions) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
@@ -363,15 +391,21 @@ fun GroupProfileHeader(
                             }
                         )
                     }
-                    if (canViewRecentActions) {
-                        DropdownMenuItem(
-                            text = { Text(strings.recentActions, color = scheme.textPrimary) },
-                            onClick = {
-                                overflowExpanded = false
-                                onOpenRecentActions()
-                            }
-                        )
-                    }
+                    DropdownMenuItem(
+                        text = { Text(strings.qrCodeTitle, color = scheme.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.QrCode2,
+                                contentDescription = null,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        },
+                        onClick = {
+                            overflowExpanded = false
+                            onOpenQrCode()
+                        }
+                    )
                     DropdownMenuItem(
                         text = {
                             Text(

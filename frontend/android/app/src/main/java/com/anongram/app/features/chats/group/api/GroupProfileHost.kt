@@ -44,6 +44,8 @@ enum class GroupSubScreen(val depth: Int) {
     RECENT_ACTIONS(2),
     ADMINS(2),
     MEMBERS(2),
+    ADD_ADMIN(3),
+    ADD_ADMIN_RIGHTS(4),
     MEMBER_PERMISSIONS(3)
 }
 
@@ -56,6 +58,8 @@ fun GroupProfileHost(
     session: GroupChatSession,
     messages: List<ChatMessage>,
     contacts: List<Contact>,
+    activeSessions: List<com.anongram.app.features.chats.common.IChatSession> = emptyList(),
+    onOpenTargetSession: (com.anongram.app.features.chats.common.IChatSession) -> Unit = {},
     ownerName: String = "Anon",
     initialScreen: GroupSubScreen = GroupSubScreen.PROFILE,
     repository: IGroupRepository = InMemoryGroupRepository,
@@ -124,11 +128,15 @@ fun GroupProfileHost(
                 GroupProfileScreen(
                     group = group,
                     messages = messages,
+                    sourceSession = session,
+                    activeSessions = activeSessions,
+                    onOpenTargetSession = onOpenTargetSession,
                     onBack = onClose,
                     onOpenChat = onClose,
                     onOpenEdit = { navigateTo(GroupSubScreen.EDIT) },
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onOpenJoinRequests = { navigateTo(GroupSubScreen.JOIN_REQUESTS) },
                     onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
                     onOpenMemberPermissions = { m ->
                         selectedMemberForPermsId = m.id
@@ -238,6 +246,9 @@ fun GroupProfileHost(
             GroupSubScreen.TYPE -> {
                 GroupTypeScreen(
                     group = group,
+                    sourceSession = session,
+                    activeSessions = activeSessions,
+                    onOpenTargetSession = onOpenTargetSession,
                     onSave = { type, handle, protect, joinApp, applyLinks ->
                         repository.updateGroupSettings(
                             groupId = group.groupId,
@@ -334,6 +345,7 @@ fun GroupProfileHost(
                     group = group,
                     adminsOnly = true,
                     onOpenAddMembers = { navigateTo(GroupSubScreen.MEMBERS) },
+                    onOpenAddAdmin = { navigateTo(GroupSubScreen.ADD_ADMIN) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
                     onOpenMemberPermissions = { m ->
                         selectedMemberForPermsId = m.id
@@ -343,6 +355,42 @@ fun GroupProfileHost(
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     onBack = ::popBack
                 )
+            }
+
+            GroupSubScreen.ADD_ADMIN -> {
+                com.anongram.app.features.chats.group.members.GroupAddAdminScreen(
+                    group = group,
+                    onSelectMemberForAdmin = { m ->
+                        selectedMemberForPermsId = m.id
+                        navigateTo(GroupSubScreen.ADD_ADMIN_RIGHTS)
+                    },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.ADD_ADMIN_RIGHTS -> {
+                val candidate = group.members.firstOrNull { it.id == selectedMemberForPermsId }
+                if (candidate != null) {
+                    val myId = com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId ?: "self_owner"
+                    val isViewerOwner = group.members.any { it.id == myId && it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER }
+                    GroupMemberPermissionsScreen(
+                        group = group,
+                        member = candidate,
+                        isViewerOwner = isViewerOwner,
+                        promoteToAdminMode = true,
+                        onSave = { perms, newTag ->
+                            repository.updateMemberRole(group.groupId, candidate.id, com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
+                            repository.updateMemberPermissionsAndTag(group.groupId, candidate.id, perms, newTag)
+                            backStack = backStack.filterNot { it == GroupSubScreen.ADD_ADMIN || it == GroupSubScreen.ADD_ADMIN_RIGHTS }
+                            currentScreen = backStack.lastOrNull() ?: GroupSubScreen.ADMINS
+                        },
+                        onTransferOwnership = {
+                            repository.transferOwnership(group.groupId, candidate.id)
+                        },
+                        onRemoveFromGroup = { repository.removeMember(group.groupId, candidate.id) },
+                        onBack = ::popBack
+                    )
+                }
             }
 
             GroupSubScreen.MEMBERS -> {

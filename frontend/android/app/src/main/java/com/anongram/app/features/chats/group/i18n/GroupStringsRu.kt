@@ -139,6 +139,8 @@ object GroupStringsRu : GroupStrings {
     override val permPinMessages = "Закрепление сообщений"
     override val permChangeOwnTag = "Изменение своего тега"
     override val permChangeGroupInfo = "Изменение профиля группы"
+    override val permRestrictCopyForward = "Запретить копирование и пересылку"
+    override val permBlockScreenshots = "Запретить скриншоты"
     override val slowModeTitle = "Медленный режим"
     override val slowModeFooter = "Выберите, как часто каждый участник сможет писать в группу."
 

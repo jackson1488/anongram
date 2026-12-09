@@ -2800,7 +2800,15 @@ object MultiDeviceChatSyncManager {
         if (msgType == "group_updated") {
             envelope.optJSONObject("group")?.let { groupJson ->
                 val snap = com.anongram.app.features.chats.group.data.GroupRemoteApi.parseGroupSnapshot(groupJson)
-                com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(snap)
+                val myPid = loadCredentials(context)?.publicId?.trim()?.lowercase().orEmpty()
+                val amIMember = myPid.isNotBlank() && snap.members.any {
+                    it.id.trim().lowercase().removePrefix("dm_") == myPid
+                }
+                if (amIMember) {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertJoinedGroupFromServerSnapshot(snap)
+                } else {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(snap)
+                }
             }
             return
         }

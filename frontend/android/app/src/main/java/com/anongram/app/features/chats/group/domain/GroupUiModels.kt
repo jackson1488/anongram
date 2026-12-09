@@ -56,7 +56,9 @@ data class GroupPermissionsUi(
     val addMembers: Boolean = true,
     val pinMessages: Boolean = true,
     val changeOwnTag: Boolean = false,
-    val changeGroupInfo: Boolean = true
+    val changeGroupInfo: Boolean = true,
+    val restrictCopyForward: Boolean = false,
+    val blockScreenshots: Boolean = false
 ) {
     val mediaEnabledCount: Int
         get() = listOf(
@@ -70,10 +72,11 @@ data class GroupPermissionsUi(
         get() = listOf(
             sendText, sendPhotos, sendVideos, sendStickersAndGifs, sendMusic, sendFiles,
             sendVoiceMessages, sendVideoMessages, embedLinks, sendPolls, sendContactsAndGeo,
-            addMembers, pinMessages, changeOwnTag, changeGroupInfo
+            addMembers, pinMessages, changeOwnTag, changeGroupInfo,
+            !restrictCopyForward, !blockScreenshots
         ).count { it }
 
-    val totalRulesCount: Int get() = 15
+    val totalRulesCount: Int get() = 17
 
     fun withAllMedia(enabled: Boolean): GroupPermissionsUi = copy(
         sendPhotos = enabled,

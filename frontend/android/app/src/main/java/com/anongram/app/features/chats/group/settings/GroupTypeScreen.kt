@@ -64,6 +64,9 @@ import dev.chrisbanes.haze.hazeSource
 @Composable
 fun GroupTypeScreen(
     group: GroupDetailsUi,
+    sourceSession: com.anongram.app.features.chats.common.IChatSession? = null,
+    activeSessions: List<com.anongram.app.features.chats.common.IChatSession> = emptyList(),
+    onOpenTargetSession: (com.anongram.app.features.chats.common.IChatSession) -> Unit = {},
     onSave: (
         type: GroupType,
         publicHandle: String,
@@ -242,6 +245,27 @@ fun GroupTypeScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
+                                if (publicHandle.length >= 5) {
+                                    var showPublicQr by remember { mutableStateOf(false) }
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.Outlined.QrCode2,
+                                        contentDescription = strings.qrCodeTitle,
+                                        tint = scheme.accent,
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clickable { showPublicQr = true }
+                                    )
+                                    if (showPublicQr) {
+                                        com.anongram.app.features.chats.group.invites.GroupQrModal(
+                                            group = group.copy(groupType = GroupType.PUBLIC, publicHandle = publicHandle),
+                                            sourceSession = sourceSession,
+                                            activeSessions = activeSessions,
+                                            onOpenTargetSession = onOpenTargetSession,
+                                            onDismiss = { showPublicQr = false }
+                                        )
+                                    }
+                                }
                             }
                             if (publicHandle.isNotEmpty()) {
                                 Spacer(Modifier.height(6.dp))
@@ -348,26 +372,12 @@ fun GroupTypeScreen(
                                     }
                                 }
                                 if (showQrSheet) {
-                                    androidx.compose.material3.AlertDialog(
-                                        onDismissRequest = { showQrSheet = false },
-                                        containerColor = scheme.surface,
-                                        title = { Text(strings.qrCodeTitle, color = scheme.textPrimary, fontWeight = FontWeight.Bold) },
-                                        text = {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                                                com.anongram.app.features.settings.qr.ui.components.QrCodeCard(
-                                                    handleText = group.title,
-                                                    qrPayload = primaryUrl,
-                                                    qrColor = scheme.accent
-                                                )
-                                                Spacer(Modifier.height(10.dp))
-                                                Text(strings.qrCodeCaption, color = scheme.textSecondary, fontSize = 12.sp)
-                                            }
-                                        },
-                                        confirmButton = {
-                                            androidx.compose.material3.TextButton(onClick = { showQrSheet = false }) {
-                                                Text(strings.back, color = scheme.accent)
-                                            }
-                                        }
+                                    com.anongram.app.features.chats.group.invites.GroupQrModal(
+                                        group = group,
+                                        sourceSession = sourceSession,
+                                        activeSessions = activeSessions,
+                                        onOpenTargetSession = onOpenTargetSession,
+                                        onDismiss = { showQrSheet = false }
                                     )
                                 }
                             }

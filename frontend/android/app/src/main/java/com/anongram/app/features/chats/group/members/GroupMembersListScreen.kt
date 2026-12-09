@@ -72,6 +72,7 @@ fun GroupMembersListScreen(
     group: GroupDetailsUi,
     adminsOnly: Boolean,
     onOpenAddMembers: () -> Unit,
+    onOpenAddAdmin: () -> Unit = {},
     onOpenInviteLinks: () -> Unit = {},
     onOpenMemberPermissions: (GroupMemberUi) -> Unit = {},
     onSetMemberRole: (memberId: String, role: GroupMemberRole) -> Unit,
@@ -91,7 +92,6 @@ fun GroupMembersListScreen(
         }
     }
 
-    var showPickAdminDialog by remember { mutableStateOf(false) }
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -129,7 +129,7 @@ fun GroupMembersListScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
-                                        if (nonAdmins.isNotEmpty()) showPickAdminDialog = true
+                                        if (nonAdmins.isNotEmpty()) onOpenAddAdmin()
                                         else onOpenAddMembers()
                                     }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -331,51 +331,6 @@ fun GroupMembersListScreen(
                         }
                     }
                 }
-            }
-
-            if (showPickAdminDialog) {
-                AlertDialog(
-                    onDismissRequest = { showPickAdminDialog = false },
-                    containerColor = scheme.card,
-                    shape = RoundedCornerShape(22.dp),
-                    title = {
-                        Text(
-                            text = strings.addAdminTitle,
-                            color = scheme.textPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    text = {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            nonAdmins.forEach { m ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            showPickAdminDialog = false
-                                            onSetMemberRole(m.id, GroupMemberRole.ADMIN)
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = m.name,
-                                        color = scheme.textPrimary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    },
-                    confirmButton = {},
-                    dismissButton = {
-                        TextButton(onClick = { showPickAdminDialog = false }) {
-                            Text(text = strings.cancel, color = scheme.textSecondary)
-                        }
-                    }
-                )
             }
         }
     }

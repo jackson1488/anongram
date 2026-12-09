@@ -251,6 +251,52 @@ object GroupRemoteApi {
         val requiresApproval: Boolean
     )
 
+    data class PublicGroupSearchDto(
+        val groupId: String,
+        val title: String,
+        val description: String,
+        val avatarSpec: String,
+        val publicUsername: String,
+        val memberCount: Int
+    )
+
+    suspend fun searchPublicGroups(
+        context: Context,
+        query: String
+    ): Result<List<PublicGroupSearchDto>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = query.trim()
+            if (clean.isBlank()) return@runCatching emptyList()
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val encoded = java.net.URLEncoder.encode(clean, "UTF-8")
+            val conn = (URL("$baseUrl/api/v1/groups/search?q=$encoded").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            val codeResp = conn.responseCode
+            val raw = (if (codeResp in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+            conn.disconnect()
+            if (codeResp !in 200..299) error("http_${codeResp}:$raw")
+            val arr = JSONObject(raw).optJSONArray("groups") ?: JSONArray()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val gid = o.optString("groupId", "").trim()
+                val handle = o.optString("publicUsername", "").trim()
+                if (gid.isBlank() || handle.isBlank()) return@mapNotNull null
+                PublicGroupSearchDto(
+                    groupId = gid,
+                    title = o.optString("title", ""),
+                    description = o.optString("description", ""),
+                    avatarSpec = o.optString("avatarSpec", ""),
+                    publicUsername = handle,
+                    memberCount = o.optInt("memberCount", 0)
+                )
+            }
+        }
+    }
+
     sealed class JoinInviteOutcome {
         data class Joined(val group: GroupDetailsUi) : JoinInviteOutcome()
         data class PendingApproval(val groupId: String) : JoinInviteOutcome()
@@ -508,7 +554,9 @@ object GroupRemoteApi {
         addMembers = permsObj.optBoolean("addMembers", true),
         pinMessages = permsObj.optBoolean("pinMessages", true),
         changeOwnTag = permsObj.optBoolean("changeOwnTag", false),
-        changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true)
+        changeGroupInfo = permsObj.optBoolean("changeGroupInfo", true),
+        restrictCopyForward = permsObj.optBoolean("restrictCopyForward", false),
+        blockScreenshots = permsObj.optBoolean("blockScreenshots", false)
     )
 
     fun parsePermissionsOrNull(raw: String?): GroupPermissionsUi? {
@@ -535,6 +583,8 @@ object GroupRemoteApi {
         put("pinMessages", p.pinMessages)
         put("changeOwnTag", p.changeOwnTag)
         put("changeGroupInfo", p.changeGroupInfo)
+        put("restrictCopyForward", p.restrictCopyForward)
+        put("blockScreenshots", p.blockScreenshots)
     }.toString()
 
     fun encodeAppearance(a: GroupAppearanceUi): String = JSONObject().apply {

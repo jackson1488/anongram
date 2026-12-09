@@ -130,6 +130,8 @@ object GroupStringsEn : GroupStrings {
     override val permPinMessages = "Pin Messages"
     override val permChangeOwnTag = "Edit Own Tag"
     override val permChangeGroupInfo = "Change Group Info"
+    override val permRestrictCopyForward = "Restrict Copy & Forward"
+    override val permBlockScreenshots = "Block Screenshots"
     override val slowModeTitle = "Slow Mode"
     override val slowModeFooter = "Choose how often each member can send messages in this group."
 

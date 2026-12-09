@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -173,58 +175,55 @@ fun GroupJoinRequestsScreen(
                                         fontSize = 12.sp
                                     )
                                 }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        if (busyId != null) return@OutlinedButton
-                                        busyId = req.publicId
-                                        scope.launch {
-                                            GroupRemoteApi.decideJoinRequest(context, group.groupId, req.publicId, approve = false)
-                                                .onSuccess { DbGroupRepository.upsertFromServerSnapshot(it) }
-                                                .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
-                                            busyId = null
-                                        }
-                                    },
-                                    enabled = busyId != req.publicId,
-                                    shape = RoundedCornerShape(20.dp),
-                                    modifier = Modifier.weight(1f).height(40.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(scheme.surface)
+                                        .border(0.6.dp, scheme.cardBorder, CircleShape)
+                                        .clickable(enabled = busyId != req.publicId) {
+                                            if (busyId != null) return@clickable
+                                            busyId = req.publicId
+                                            scope.launch {
+                                                GroupRemoteApi.decideJoinRequest(context, group.groupId, req.publicId, approve = false)
+                                                    .onSuccess { DbGroupRepository.upsertFromServerSnapshot(it) }
+                                                    .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
+                                                busyId = null
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (isRu) "Отклонить" else "Decline",
-                                        color = scheme.textSecondary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = if (isRu) "Отклонить" else "Decline",
+                                        tint = scheme.textSecondary,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
-
-                                Button(
-                                    onClick = {
-                                        if (busyId != null) return@Button
-                                        busyId = req.publicId
-                                        scope.launch {
-                                            GroupRemoteApi.decideJoinRequest(context, group.groupId, req.publicId, approve = true)
-                                                .onSuccess { DbGroupRepository.upsertFromServerSnapshot(it) }
-                                                .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
-                                            busyId = null
-                                        }
-                                    },
-                                    enabled = busyId != req.publicId,
-                                    shape = RoundedCornerShape(20.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = scheme.accent,
-                                        contentColor = scheme.onAccent
-                                    ),
-                                    modifier = Modifier.weight(1f).height(40.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(CircleShape)
+                                        .background(scheme.accent)
+                                        .clickable(enabled = busyId != req.publicId) {
+                                            if (busyId != null) return@clickable
+                                            busyId = req.publicId
+                                            scope.launch {
+                                                GroupRemoteApi.decideJoinRequest(context, group.groupId, req.publicId, approve = true)
+                                                    .onSuccess { DbGroupRepository.upsertFromServerSnapshot(it) }
+                                                    .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
+                                                busyId = null
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = if (isRu) "Принять" else "Approve",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = if (isRu) "Принять" else "Approve",
+                                        tint = scheme.onAccent,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
                             }

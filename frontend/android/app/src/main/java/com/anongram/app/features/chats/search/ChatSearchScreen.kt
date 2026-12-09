@@ -85,15 +85,35 @@ fun ChatSearchScreen(
     val scheme = LocalAnonGramScheme.current
     val animState by AnimationsSettingsStore.state.collectAsState()
     val hazeState = remember { HazeState() }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
+    val isRu = lang != com.anongram.app.core.i18n.AppLanguage.EN
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val publicGroupHitsState = remember {
+        androidx.compose.runtime.mutableStateOf<List<com.anongram.app.features.chats.group.data.GroupRemoteApi.PublicGroupSearchDto>>(emptyList())
+    }
+    val publicGroupHits = publicGroupHitsState.value
 
     LaunchedEffect(Unit) {
         try {
             focusRequester.requestFocus()
             keyboardController?.show()
         } catch (_: Exception) { }
+    }
+
+    LaunchedEffect(query) {
+        val clean = query.trim()
+        if (clean.removePrefix("@").length < 2) {
+            publicGroupHitsState.value = emptyList()
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(220L)
+        com.anongram.app.features.chats.group.data.GroupRemoteApi
+            .searchPublicGroups(context, clean)
+            .onSuccess { publicGroupHitsState.value = it }
+            .onFailure { publicGroupHitsState.value = emptyList() }
     }
 
     Box(
@@ -108,10 +128,14 @@ fun ChatSearchScreen(
                 .hazeSource(state = hazeState)
                 .background(scheme.background)
         ) {
+            val localChatIds = remember(results.chats) { results.chats.mapTo(hashSetOf()) { it.id } }
+            val filteredPublicHits = remember(publicGroupHits, localChatIds) {
+                publicGroupHits.filter { it.groupId !in localChatIds }
+            }
             when {
-                !results.hasQuery -> SearchHint(text = "Введите запрос: имя, отпечаток ключа или текст")
-                results.chats.isEmpty() && results.people.isEmpty() && results.messages.isEmpty() ->
-                    SearchHint(text = "Ничего не найдено")
+                !results.hasQuery -> SearchHint(text = if (isRu) "Введите запрос: имя, @username, отпечаток или текст" else "Enter name, @username, key or text")
+                results.chats.isEmpty() && results.people.isEmpty() && results.messages.isEmpty() && filteredPublicHits.isEmpty() ->
+                    SearchHint(text = if (isRu) "Ничего не найдено" else "Nothing found")
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
@@ -120,10 +144,32 @@ fun ChatSearchScreen(
                     )
                 ) {
                     if (results.chats.isNotEmpty()) {
-                        item(key = "chats_header") { SearchSectionHeader(label = "ЧАТЫ") }
+                        item(key = "chats_header") { SearchSectionHeader(label = if (isRu) "ЧАТЫ" else "CHATS") }
                         items(results.chats.size, key = { "chat_${results.chats[it].id}" }) { index ->
                             val session = results.chats[index]
                             SearchSessionRow(session = session, onClick = { onSessionOpen(session) })
+                        }
+                    }
+                    if (filteredPublicHits.isNotEmpty()) {
+                        item(key = "global_groups_header") {
+                            SearchSectionHeader(label = if (isRu) "ГЛОБАЛЬНЫЙ ПОИСК" else "GLOBAL SEARCH")
+                        }
+                        items(filteredPublicHits.size, key = { "pub_grp_${filteredPublicHits[it].groupId}" }) { index ->
+                            val grp = filteredPublicHits[index]
+                            SearchPublicGroupRow(
+                                group = grp,
+                                onClick = {
+                                    keyboardController?.hide()
+                                    val existing = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[grp.groupId]
+                                    if (existing != null) {
+                                        onBack()
+                                        com.anongram.app.core.navigation.PendingDeepLinkBus.emit("anongram://group/${grp.groupId}")
+                                    } else {
+                                        onBack()
+                                        com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show("@${grp.publicUsername}")
+                                    }
+                                }
+                            )
                         }
                     }
                     if (results.people.isNotEmpty()) {
@@ -316,6 +362,67 @@ private fun SearchSessionRow(session: IChatSession, onClick: () -> Unit) {
             tint = accent.copy(alpha = 0.7f),
             modifier = Modifier.size(15.dp)
         )
+    }
+}
+
+@Composable
+private fun SearchPublicGroupRow(
+    group: com.anongram.app.features.chats.group.data.GroupRemoteApi.PublicGroupSearchDto,
+    onClick: () -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    val avatar = remember(group.avatarSpec) {
+        group.avatarSpec.takeIf { it.isNotBlank() }
+            ?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+            ?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(CircleShape)
+                .background(scheme.accent.copy(alpha = 0.18f)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (avatar != null) {
+                com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                    avatar = avatar,
+                    displayName = group.title,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Text(
+                    text = group.title.take(1).uppercase().ifBlank { "G" },
+                    color = scheme.accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = group.title,
+                color = scheme.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "@${group.publicUsername} • ${group.memberCount}",
+                color = scheme.accent,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

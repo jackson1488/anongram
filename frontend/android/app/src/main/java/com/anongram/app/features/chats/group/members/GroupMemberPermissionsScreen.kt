@@ -79,6 +79,7 @@ fun GroupMemberPermissionsScreen(
     group: GroupDetailsUi,
     member: GroupMemberUi,
     isViewerOwner: Boolean = false,
+    promoteToAdminMode: Boolean = false,
     onSave: (permissions: GroupPermissionsUi?, customTag: String?) -> Unit,
     onTransferOwnership: () -> Unit = {},
     onRemoveFromGroup: () -> Unit,
@@ -100,12 +101,15 @@ fun GroupMemberPermissionsScreen(
     var perms by remember(member.id) { mutableStateOf(member.customPermissions ?: group.permissions) }
     var hasCustomPerms by remember(member.id) { mutableStateOf(member.customPermissions != null) }
     var mediaExpanded by remember { mutableStateOf(true) }
-    var tag by remember(member.id) { mutableStateOf(member.customTag.orEmpty()) }
+    var tag by remember(member.id, promoteToAdminMode) {
+        mutableStateOf(member.customTag ?: if (promoteToAdminMode) strings.roleAdmin else "")
+    }
     var showTransferConfirm by remember { mutableStateOf(false) }
-    val defaultRoleTag = when (member.role) {
-        GroupMemberRole.OWNER -> strings.roleOwner.lowercase()
-        GroupMemberRole.ADMIN -> strings.roleAdmin.lowercase()
-        GroupMemberRole.MEMBER -> ""
+    val defaultRoleTag = when {
+        promoteToAdminMode -> strings.roleAdmin.lowercase()
+        member.role == GroupMemberRole.OWNER -> strings.roleOwner.lowercase()
+        member.role == GroupMemberRole.ADMIN -> strings.roleAdmin.lowercase()
+        else -> ""
     }
     val previewTag = tag.trim().ifBlank { defaultRoleTag }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -385,6 +389,8 @@ fun GroupMemberPermissionsScreen(
                         MemberPermSwitch(strings.permPinMessages, perms.pinMessages) { hasCustomPerms = true; perms = perms.copy(pinMessages = it) }
                         MemberPermSwitch(strings.permChangeOwnTag, perms.changeOwnTag) { hasCustomPerms = true; perms = perms.copy(changeOwnTag = it) }
                         MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) { hasCustomPerms = true; perms = perms.copy(changeGroupInfo = it) }
+                        MemberPermSwitch(strings.permRestrictCopyForward, perms.restrictCopyForward) { hasCustomPerms = true; perms = perms.copy(restrictCopyForward = it) }
+                        MemberPermSwitch(strings.permBlockScreenshots, perms.blockScreenshots) { hasCustomPerms = true; perms = perms.copy(blockScreenshots = it) }
                         if (hasCustomPerms) {
                             HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
                             Box(
@@ -481,7 +487,7 @@ fun GroupMemberPermissionsScreen(
                         )
                     }
                     Text(
-                        text = strings.permissionsTitle,
+                        text = if (promoteToAdminMode) strings.addAdminTitle else strings.permissionsTitle,
                         color = scheme.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -494,8 +500,9 @@ fun GroupMemberPermissionsScreen(
                             .clip(RoundedCornerShape(22.dp))
                             .background(scheme.accent)
                             .clickable {
-                                onSave(if (hasCustomPerms) perms else null, tag.trim().ifBlank { null })
-                                onBack()
+                                val resolvedTag = tag.trim().ifBlank { if (promoteToAdminMode) strings.roleAdmin else null }
+                                onSave(if (hasCustomPerms) perms else null, resolvedTag)
+                                if (!promoteToAdminMode) onBack()
                             }
                             .padding(horizontal = 18.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center
