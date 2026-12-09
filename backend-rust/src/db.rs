@@ -194,6 +194,17 @@ impl Db {
                 PRIMARY KEY(target_id, from_id)
             );
 
+            CREATE TABLE IF NOT EXISTS pending_group_read_receipts (
+                target_id TEXT NOT NULL,
+                group_id TEXT NOT NULL,
+                from_id TEXT NOT NULL,
+                from_master_vk_hex TEXT NOT NULL DEFAULT '',
+                last_read_id TEXT NOT NULL DEFAULT '',
+                read_at INTEGER NOT NULL DEFAULT 0,
+                read_ids_json TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY(target_id, group_id, from_id)
+            );
+
             CREATE TABLE IF NOT EXISTS groups (
                 group_id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,

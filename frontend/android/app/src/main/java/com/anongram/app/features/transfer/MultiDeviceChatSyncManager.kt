@@ -420,7 +420,8 @@ object MultiDeviceChatSyncManager {
     data class PeerReadReceiptEvent(
         val from: String,
         val readIds: List<String>,
-        val lastReadId: String
+        val lastReadId: String,
+        val groupId: String = ""
     )
 
     private val _peerReadFlow = kotlinx.coroutines.flow.MutableSharedFlow<PeerReadReceiptEvent>(extraBufferCapacity = 32)
@@ -457,11 +458,29 @@ object MultiDeviceChatSyncManager {
         lastReadId: String,
         readIds: List<String> = emptyList()
     ) {
-        if (!com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
+        val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
+        if (!policy.readReceiptsEnabled) {
             return
         }
         val cleanId = targetPublicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
         if (cleanId.isBlank() || cleanId == "0") return
+        val isGroup = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value.containsKey(cleanId) ||
+            ChatsDbDao.loadAllChatMeta()[cleanId]?.chatType?.startsWith("group", ignoreCase = true) == true
+        if (policy.hideReadTime) {
+            if (isGroup) {
+                if (policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
+                    com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+                ) return
+            } else {
+                val isContact = InMemoryContactRepository.findByKeyOrId(cleanId) != null
+                if (!com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+                        com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN,
+                        cleanId,
+                        isContact
+                    )
+                ) return
+            }
+        }
         val client = clientRef.get() ?: return
         val effectiveIds = buildList {
             readIds.forEach { id ->
@@ -477,6 +496,7 @@ object MultiDeviceChatSyncManager {
             JSONObject().apply {
                 put("type", "read_receipt")
                 put("to", cleanId)
+                if (isGroup) put("groupId", cleanId)
                 put("lastReadId", effectiveIds.last())
                 put("readIds", idsArr)
                 put("readAt", System.currentTimeMillis() / 1000L)
@@ -2297,27 +2317,15 @@ object MultiDeviceChatSyncManager {
             }
             val payloadJson = ChatsDbDao.encodeMessagePayload(sanitizedMsg)
 
-            val senderProfile = ProfileMetaStore.profileFlow.value
-            val senderIdentity = runCatching { KeystoreVault(ctx).loadIdentity() }.getOrNull()
-            val senderName = senderProfile?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                ?: senderIdentity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                ?: senderIdentity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
-                ?: "Anon ${creds.publicId.take(6).uppercase()}"
-            val senderHandle = senderIdentity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                ?: senderProfile?.username?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-            val senderAvatarSpec = (ProfileAvatarStore.avatar.value as? com.anongram.app.features.profile.avatar.ProfileAvatar.Emoji)?.let {
-                "emoji|${it.emoji}|${it.bgStartArgb}|${it.bgEndArgb}"
-            }
-
             val baseBody = JSONObject().apply {
                 put("kind", "chat_msg_upsert")
                 put("chatId", chatId)
-                put("senderMeta", JSONObject().apply {
-                    put("publicId", creds.publicId)
-                    put("name", senderName)
-                    if (!senderHandle.isNullOrBlank()) put("handle", senderHandle)
-                    if (!senderAvatarSpec.isNullOrBlank()) put("avatarSpec", senderAvatarSpec)
-                })
+                if (meta?.chatType?.startsWith("group", ignoreCase = true) == true ||
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value.containsKey(chatId)
+                ) {
+                    put("groupId", chatId)
+                }
+                put("senderMeta", buildSenderMetaJson(ctx, creds))
                 if (meta != null) {
                     put("chatMeta", JSONObject().apply {
                         put("title", meta.title)
@@ -2612,9 +2620,17 @@ object MultiDeviceChatSyncManager {
         val creds = loadCredentials(ctx) ?: return
         val accountScope = AnonGramEncryptedDb.normalizeScope(creds.publicId)
         val siblingTargets = getSiblingTargets(ctx)
+        val isGroup = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value.containsKey(chatId)
+        if (isGroup && !body.has("groupId")) {
+            body.put("groupId", chatId)
+        }
         val meta = if (AnonGramEncryptedDb.isUnlocked()) ChatsDbDao.loadAllChatMeta()[chatId] else null
         val peerPublicId = if (forEveryone) resolvePeerPublicId(chatId, meta, creds.publicId) else null
         val peerTargets = if (peerPublicId != null) getPeerTargets(ctx, peerPublicId) else emptyList()
+
+        if (isGroup && forEveryone) {
+            sendGroupJsonBody(ctx, chatId, body)
+        }
 
         val needsOutbox = peerPublicId != null || siblingTargets.isNotEmpty()
         if (!needsOutbox) return
@@ -2724,6 +2740,11 @@ object MultiDeviceChatSyncManager {
         myPublicId: String
     ): String? {
         if (chatId == "0" || chatId.startsWith("dev_") || chatId.startsWith("otp_")) return null
+        if (meta?.chatType?.startsWith("group", ignoreCase = true) == true ||
+            com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value.containsKey(chatId)
+        ) {
+            return null
+        }
         val fromId = if (chatId.startsWith("dm_")) chatId.removePrefix("dm_").trim().lowercase() else ""
         val candidate = fromId.ifBlank {
             meta?.fingerprint?.removePrefix("0x")?.removePrefix("0X")?.trim()?.lowercase().orEmpty()
@@ -3175,7 +3196,10 @@ object MultiDeviceChatSyncManager {
         if (msgType == "read_receipt") {
             val from = envelope.optString("from", "").trim().lowercase()
             val vk = envelope.optString("fromMasterVkHex", "").trim().lowercase()
+            val groupId = envelope.optString("groupId", "").trim().lowercase()
+            val myId = appContext?.let { runCatching { loadCredentials(it)?.publicId?.trim()?.lowercase() }.getOrNull() }.orEmpty()
             if (from.isNotBlank() &&
+                from != myId &&
                 !com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(from, vk)
             ) {
                 if (vk.isNotBlank()) {
@@ -3197,10 +3221,10 @@ object MultiDeviceChatSyncManager {
                         }
                     }
                     if (readIds.isNotEmpty()) {
-                        _peerReadFlow.tryEmit(PeerReadReceiptEvent(from, readIds, lastReadId))
+                        _peerReadFlow.tryEmit(PeerReadReceiptEvent(from, readIds, lastReadId, groupId))
                         syncScope.launch {
                             if (AnonGramEncryptedDb.isUnlocked()) {
-                                ChatsDbDao.markOutgoingMessagesReadByPeer(from, vk, readIds, lastReadId)
+                                ChatsDbDao.markOutgoingMessagesReadByPeer(from, vk, readIds, lastReadId, groupId)
                             }
                         }
                     }
@@ -3483,25 +3507,27 @@ object MultiDeviceChatSyncManager {
                     ChatsDbDao.notifyChatUpdated(chatId)
                 }
             }
-            "chat_msg_delete_everyone" -> {
-                val targetChatId = resolveAuthorizedChatId(
-                    rawChatId = body.optString("chatId", ""),
-                    isSelfSync = isSelfSync,
-                    senderId = senderId
-                )
-                val messageId = body.optString("messageId", "").trim()
-                if (targetChatId != null && messageId.isNotBlank()) {
-                    ChatsDbDao.markMessageDeleted(messageId)
-                    ChatsDbDao.markMessageDeletedTombstone(targetChatId, messageId)
-                    ChatsDbDao.notifyChatUpdated(targetChatId)
+                "chat_msg_delete_everyone" -> {
+                    val targetChatId = resolveAuthorizedChatId(
+                        rawChatId = body.optString("chatId", ""),
+                        isSelfSync = isSelfSync,
+                        senderId = senderId,
+                        explicitGroupId = body.optString("groupId", "")
+                    )
+                    val messageId = body.optString("messageId", "").trim()
+                    if (targetChatId != null && messageId.isNotBlank()) {
+                        ChatsDbDao.markMessageDeleted(messageId)
+                        ChatsDbDao.markMessageDeletedTombstone(targetChatId, messageId)
+                        ChatsDbDao.notifyChatUpdated(targetChatId)
+                    }
                 }
-            }
-            "chat_clear", "chat_clear_everyone" -> {
-                val targetChatId = resolveAuthorizedChatId(
-                    rawChatId = body.optString("chatId", ""),
-                    isSelfSync = isSelfSync,
-                    senderId = senderId
-                )
+                "chat_clear", "chat_clear_everyone" -> {
+                    val targetChatId = resolveAuthorizedChatId(
+                        rawChatId = body.optString("chatId", ""),
+                        isSelfSync = isSelfSync,
+                        senderId = senderId,
+                        explicitGroupId = body.optString("groupId", "")
+                    )
                 if (targetChatId != null) {
                     val hasBefore = body.has("beforeEpochMs")
                     val beforeEpochMs = body.optLong("beforeEpochMs", 0L)
@@ -3792,18 +3818,30 @@ object MultiDeviceChatSyncManager {
     private fun resolveAuthorizedChatId(
         rawChatId: String,
         isSelfSync: Boolean,
-        senderId: String
+        senderId: String,
+        explicitGroupId: String = ""
     ): String? {
         val cleanRaw = rawChatId.trim()
+        val cleanGroup = explicitGroupId.trim().ifBlank { cleanRaw }
         if (isSelfSync) {
             return cleanRaw.takeIf { it.isNotBlank() && !it.startsWith("otp_") }
         }
         val cleanSender = senderId.trim().lowercase()
         if (cleanSender.isBlank()) return null
         val existingChats = ChatsDbDao.loadAllChatMeta()
+        val groupObj = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[cleanGroup]
+        val isKnownGroup = groupObj != null || existingChats[cleanGroup]?.chatType?.startsWith("group", ignoreCase = true) == true
+        if (isKnownGroup && cleanGroup.isNotBlank()) {
+            val isMember = groupObj?.members?.any {
+                it.id.trim().lowercase().removePrefix("dm_") == cleanSender
+            } ?: true
+            return if (isMember && !cleanGroup.startsWith("otp_")) cleanGroup else null
+        }
         val matched = existingChats.values.firstOrNull {
-            it.chatId == "dm_$cleanSender" ||
-                it.fingerprint.removePrefix("0x").removePrefix("0X").equals(cleanSender, ignoreCase = true)
+            !it.chatType.startsWith("group", ignoreCase = true) && (
+                it.chatId == "dm_$cleanSender" ||
+                    it.fingerprint.removePrefix("0x").removePrefix("0X").equals(cleanSender, ignoreCase = true)
+                )
         }?.chatId
         val resolved = matched ?: "dm_$cleanSender"
         return resolved.takeIf { !it.startsWith("otp_") }
@@ -3909,9 +3947,17 @@ object MultiDeviceChatSyncManager {
             createdAt = msgEpochMs,
             isEdited = mObj.optBoolean("isEdited", false)
         )
+        val metaObj = body.optJSONObject("chatMeta")
+        val senderMeta = body.optJSONObject("senderMeta")
+        val incomingSenderName = senderMeta?.optString("name", "")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: senderMeta?.optString("handle", "")?.trim()?.removePrefix("@")
+                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val incomingSenderAvatarSpec = senderMeta?.optString("avatarSpec", "")?.trim()
+            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         val isTargetChatOpen = !isSelfSync && activeOpenChatId?.let {
-            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, chatId) ||
-                it.equals(chatId, ignoreCase = true)
+            it.equals(chatId, ignoreCase = true) ||
+                (groupId.isBlank() && com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, chatId))
         } == true
         val cleanMsg = decoded.let { m ->
             val base = if (m.forwardedFrom != null) m.copy(forwardedFrom = null) else m
@@ -3934,11 +3980,24 @@ object MultiDeviceChatSyncManager {
                 } else null
                 val peerMeta = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[peerSenderPublicId.lowercase()]
                 val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                    ?: incomingSenderName
                     ?: peerMeta?.displayName?.takeIf { it.isNotBlank() }
                     ?: base.senderName
-                val resolvedSenderAvatar = peerMeta?.avatarSpec?.takeIf { it.isNotBlank() }
-                    ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
-                    ?: base.senderAvatarUri
+                val resolvedSenderAvatar = if (peerMeta?.peerHidesAvatar == true) {
+                    null
+                } else {
+                    incomingSenderAvatarSpec
+                        ?: peerMeta?.avatarSpec?.takeIf { it.isNotBlank() }
+                        ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
+                        ?: base.senderAvatarUri
+                }
+                if (groupId.isNotBlank() && (!resolvedSenderName.isNullOrBlank() || !resolvedSenderAvatar.isNullOrBlank())) {
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
+                        publicId = peerSenderPublicId,
+                        displayName = resolvedSenderName,
+                        avatarSpec = resolvedSenderAvatar
+                    )
+                }
                 base.copy(
                     direction = MessageDirection.INCOMING,
                     status = MessageStatus.READ,
@@ -3973,8 +4032,6 @@ object MultiDeviceChatSyncManager {
         val dedupKey = "${chatId}|${cleanMsg.id}|${cleanMsg.isEdited}|${cleanMsg.text.hashCode()}|${cleanMsg.attachment?.hashCode() ?: 0}"
         recentMessageCache.put(dedupKey, true)
 
-        val metaObj = body.optJSONObject("chatMeta")
-        val senderMeta = body.optJSONObject("senderMeta")
         val existing = existingChats[chatId]
         if (!isSelfSync && groupId.isNotBlank()) {
             val groupObj = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
@@ -4529,19 +4586,56 @@ object MultiDeviceChatSyncManager {
         }.getOrNull()
     }
 
+    private fun buildSenderMetaJson(ctx: Context, creds: RelayWsSyncClient.Credentials): JSONObject {
+        val senderProfile = ProfileMetaStore.profileFlow.value
+        val senderIdentity = runCatching { KeystoreVault(ctx).loadIdentity() }.getOrNull()
+        val senderName = senderProfile?.displayName?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: senderIdentity?.nickname?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: senderIdentity?.handle?.removePrefix("@")?.takeIf { it.isNotBlank() }
+            ?: "Anon ${creds.publicId.take(6).uppercase()}"
+        val senderHandle = senderIdentity?.handle?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+            ?: senderProfile?.username?.takeIf { it.isNotBlank() && !it.equals("null", true) }
+        val hideMyAvatar = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.shouldStripFromServerPassport(
+            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS
+        )
+        val senderAvatarSpec = if (!hideMyAvatar) {
+            ProfileAvatarStore.encodeContactAvatarSpec(ProfileAvatarStore.avatar.value, ctx)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        return JSONObject().apply {
+            put("publicId", creds.publicId)
+            put("name", senderName)
+            if (!senderHandle.isNullOrBlank()) put("handle", senderHandle)
+            if (!senderAvatarSpec.isNullOrBlank()) put("avatarSpec", senderAvatarSpec)
+        }
+    }
+
     fun sendGroupMessage(context: Context, groupId: String, msgJson: JSONObject) {
+        val appCtx = context.applicationContext
+        val creds = loadCredentials(appCtx) ?: return
+        val body = JSONObject().apply {
+            put("kind", "chat_msg_upsert")
+            put("chatId", groupId)
+            put("groupId", groupId)
+            put("senderMeta", buildSenderMetaJson(appCtx, creds))
+            put("msg", msgJson)
+        }
+        sendGroupJsonBody(appCtx, groupId, body, clientMsgIdHint = msgJson.optString("id", ""))
+    }
+
+    private fun sendGroupJsonBody(
+        context: Context,
+        groupId: String,
+        body: JSONObject,
+        clientMsgIdHint: String = ""
+    ) {
         val appCtx = context.applicationContext
         val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
         val creds = loadCredentials(appCtx) ?: return
         val client = clientRef.get() ?: return
 
         syncScope.launch(Dispatchers.IO) {
-            val body = JSONObject().apply {
-                put("kind", "chat_msg_upsert")
-                put("chatId", groupId)
-                put("groupId", groupId)
-                put("msg", msgJson)
-            }
             val plain = body.toString().toByteArray(StandardCharsets.UTF_8)
             val aad = "anongram/group-sync/v2|$groupId".toByteArray(StandardCharsets.UTF_8)
             val memberIds = group.members
@@ -4556,7 +4650,7 @@ object MultiDeviceChatSyncManager {
                 }
                 if (targets.isEmpty()) return@launch
                 val sealed = MultiDeviceWsCipher.sealForHybridTargets(plain, aad, targets) ?: return@launch
-                val msgId = msgJson.optString("id", "").ifBlank { java.util.UUID.randomUUID().toString() }
+                val msgId = clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() }
                 val frame = JSONObject().apply {
                     put("type", "group_envelope")
                     put("groupId", groupId)
@@ -4610,7 +4704,7 @@ object MultiDeviceChatSyncManager {
                 client.enqueueJson(JSONObject().apply {
                     put("type", "group_envelope")
                     put("groupId", groupId)
-                    put("clientMsgId", java.util.UUID.randomUUID().toString())
+                    put("clientMsgId", clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() })
                     put("shieldLevel", "pq_v2_sender_key")
                     put("epoch", sealedSk.epoch)
                     put("ciphertextB64", sealedSk.ciphertextB64)

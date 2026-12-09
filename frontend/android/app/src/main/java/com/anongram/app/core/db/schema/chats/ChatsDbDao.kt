@@ -401,10 +401,15 @@ object ChatsDbDao {
                     }
                 }
             }
+            val unreadTotal = if (found) {
+                loadMessages(chatId, 500).count { it.isUnread }
+            } else {
+                0
+            }
             val cv = ContentValues().apply {
                 put("last_msg_preview", if (found) preview else "")
                 put("last_msg_ts", if (found) ts else 0L)
-                if (!found) put("unread_count", 0)
+                put("unread_count", unreadTotal)
             }
             db.update("chats", SQLiteDatabase.CONFLICT_REPLACE, cv, "chat_id = ?", arrayOf(chatId))
         }
@@ -478,11 +483,13 @@ object ChatsDbDao {
         publicId: String,
         masterVkHex: String = "",
         readIds: List<String> = emptyList(),
-        lastReadId: String = ""
+        lastReadId: String = "",
+        groupId: String = ""
     ) {
+        val cleanGroup = groupId.trim().lowercase()
         val cleanPid = publicId.trim().removePrefix("dm_").removePrefix("0x").lowercase()
         val cleanVk = masterVkHex.trim().removePrefix("dm_").removePrefix("0x").lowercase()
-        if (cleanPid.isBlank() && cleanVk.isBlank()) return
+        if (cleanGroup.isBlank() && cleanPid.isBlank() && cleanVk.isBlank()) return
         val allowedIds = buildSet {
             readIds.forEach { id -> id.trim().takeIf { it.isNotEmpty() }?.let(::add) }
             lastReadId.trim().takeIf { it.isNotEmpty() }?.let(::add)
@@ -491,11 +498,21 @@ object ChatsDbDao {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             val allMeta = loadAllChatMeta()
-            val targets = allMeta.values.filter { m ->
-                val cid = m.chatId.removePrefix("dm_").removePrefix("0x").lowercase()
-                val fp = m.fingerprint.removePrefix("0x").lowercase()
-                (cleanPid.isNotBlank() && (cid == cleanPid || fp == cleanPid)) ||
-                    (cleanVk.isNotBlank() && (cid == cleanVk || fp == cleanVk))
+            val targets = if (cleanGroup.isNotBlank()) {
+                allMeta.values.filter { m -> m.chatId.trim().lowercase() == cleanGroup }
+            } else {
+                allMeta.values.filter { m ->
+                    !m.chatType.startsWith("group", ignoreCase = true) && (
+                        (cleanPid.isNotBlank() && (
+                            m.chatId.removePrefix("dm_").removePrefix("0x").lowercase() == cleanPid ||
+                                m.fingerprint.removePrefix("0x").lowercase() == cleanPid
+                            )) ||
+                            (cleanVk.isNotBlank() && (
+                                m.chatId.removePrefix("dm_").removePrefix("0x").lowercase() == cleanVk ||
+                                    m.fingerprint.removePrefix("0x").lowercase() == cleanVk
+                                ))
+                        )
+                }
             }
             for (meta in targets) {
                 val toMark = loadMessages(meta.chatId, 500).filter {
@@ -728,6 +745,9 @@ object ChatsDbDao {
         msg.replyToSubIndex?.let { put("replyToSubIndex", it) }
         if (msg.isUnread) put("isUnread", true)
         msg.forwardedFrom?.let { put("forwardedFrom", it) }
+        msg.senderId?.takeIf { it.isNotBlank() }?.let { put("senderId", it) }
+        msg.senderName?.takeIf { it.isNotBlank() }?.let { put("senderName", it) }
+        msg.senderAvatarUri?.takeIf { it.isNotBlank() }?.let { put("senderAvatarUri", it) }
         msg.myReaction?.let { put("myReaction", it) }
         if (msg.reactions.isNotEmpty()) {
             val r = JSONObject()
@@ -873,6 +893,9 @@ object ChatsDbDao {
             isEdited = isEdited,
             isUnread = obj?.optBoolean("isUnread", false) ?: false,
             forwardedFrom = obj?.optString("forwardedFrom", "")?.ifEmpty { null },
+            senderId = obj?.optString("senderId", "")?.ifEmpty { null },
+            senderName = obj?.optString("senderName", "")?.ifEmpty { null },
+            senderAvatarUri = obj?.optString("senderAvatarUri", "")?.ifEmpty { null },
             attachment = att,
             linkPreview = lp,
             reactions = reactions,

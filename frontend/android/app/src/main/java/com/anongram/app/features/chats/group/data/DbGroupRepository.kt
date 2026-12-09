@@ -68,13 +68,37 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
+    @Volatile
+    private var memberAvatarColumnCheckedDb: Any? = null
+
+    private fun ensureMemberAvatarColumn(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        if (memberAvatarColumnCheckedDb === db) return
+        runCatching {
+            var hasCol = false
+            db.query("PRAGMA table_info(group_members)").use { c ->
+                val nameIdx = c.getColumnIndex("name")
+                while (c.moveToNext()) {
+                    if (nameIdx >= 0 && c.getString(nameIdx) == "avatar_ref") {
+                        hasCol = true
+                        break
+                    }
+                }
+            }
+            if (!hasCol) {
+                db.execSQL("ALTER TABLE group_members ADD COLUMN avatar_ref TEXT NOT NULL DEFAULT ''")
+            }
+            memberAvatarColumnCheckedDb = db
+        }
+    }
+
     fun reloadFromDb() {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        ensureMemberAvatarColumn(db)
         val loaded = mutableMapOf<String, GroupDetailsUi>()
         runCatching {
             val membersByGroup = mutableMapOf<String, MutableList<GroupMemberUi>>()
             db.query(
-                "SELECT group_id, public_id, display_name, role, custom_title FROM group_members ORDER BY joined_at ASC",
+                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref FROM group_members ORDER BY joined_at ASC",
                 emptyArray()
             ).use { mc ->
                 while (mc.moveToNext()) {
@@ -85,7 +109,8 @@ object DbGroupRepository : IGroupRepository {
                             id = mc.getString(1),
                             name = mc.getString(2).ifBlank { mc.getString(1).take(10) },
                             role = role,
-                            customTag = mc.getString(4).takeIf { it.isNotBlank() }
+                            customTag = mc.getString(4).takeIf { it.isNotBlank() },
+                            avatarUri = mc.getString(5).takeIf { it.isNotBlank() }
                         )
                     )
                 }
@@ -177,6 +202,7 @@ object DbGroupRepository : IGroupRepository {
 
     private fun persistGroupToDb(details: GroupDetailsUi) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
+        ensureMemberAvatarColumn(db)
         val now = System.currentTimeMillis()
         runCatching {
             val ownerId = details.members.firstOrNull { it.role == GroupMemberRole.OWNER }?.id.orEmpty()
@@ -207,6 +233,7 @@ object DbGroupRepository : IGroupRepository {
                     put("display_name", m.name)
                     put("role", m.role.name)
                     put("custom_title", m.customTag.orEmpty())
+                    put("avatar_ref", m.avatarUri.orEmpty())
                     put("joined_at", now)
                 }
                 db.insert("group_members", SQLiteDatabase.CONFLICT_REPLACE, mCv)

@@ -175,6 +175,8 @@ internal fun MessagesList(
     val context = LocalContext.current
     val animSettings by AnimationsSettingsStore.state.collectAsState()
     val moduleSettings by ModulesSettingsStore.state.collectAsState()
+    val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+    val contacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
     LaunchedEffect(Unit) {
         AnimationsSettingsStore.ensureInitialized(context)
         ModulesSettingsStore.ensureInitialized(context)
@@ -399,11 +401,42 @@ internal fun MessagesList(
                     }
                 }
 
-                val groupMember = remember(groupDetails, item.message.id) {
-                    groupDetails?.members?.firstOrNull { m ->
-                        val tag = item.message.forwardedFrom
-                        !tag.isNullOrBlank() && (m.id.equals(tag, true) || m.name.equals(tag, true))
-                    } ?: groupDetails?.members?.firstOrNull { it.role != com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER }
+                val senderPid = remember(item.message.senderId) {
+                    item.message.senderId?.trim()?.lowercase()?.removePrefix("dm_")?.removePrefix("p2p_")
+                }
+                val groupMember = remember(groupDetails, senderPid, item.message.senderName) {
+                    val members = groupDetails?.members.orEmpty()
+                    when {
+                        !senderPid.isNullOrBlank() -> members.firstOrNull { m ->
+                            m.id.trim().lowercase().removePrefix("dm_").removePrefix("p2p_") == senderPid
+                        }
+                        !item.message.senderName.isNullOrBlank() -> members.firstOrNull { m ->
+                            m.name.equals(item.message.senderName, ignoreCase = true)
+                        }
+                        else -> null
+                    }
+                }
+                val senderPeerState = senderPid?.let { peerStates[it] }
+                val senderContact = remember(contacts, senderPid) {
+                    senderPid?.let { pid ->
+                        contacts.firstOrNull {
+                            it.publicIdHex.equals(pid, ignoreCase = true) ||
+                                it.id.removePrefix("dm_").equals(pid, ignoreCase = true)
+                        }
+                    }
+                }
+                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                    ?: senderContact?.name?.takeIf { it.isNotBlank() }
+                    ?: senderPeerState?.displayName?.takeIf { it.isNotBlank() }
+                    ?: item.message.senderName?.takeIf { it.isNotBlank() }
+                    ?: senderPid?.take(10)
+                val resolvedSenderAvatar = if (senderPeerState?.peerHidesAvatar == true) {
+                    null
+                } else {
+                    senderPeerState?.avatarSpec?.takeIf { it.isNotBlank() }
+                        ?: senderContact?.avatarUri?.takeIf { it.isNotBlank() }
+                        ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
+                        ?: item.message.senderAvatarUri?.takeIf { it.isNotBlank() }
                 }
                 val groupRoleLabel = remember(groupMember) {
                     when {
@@ -419,8 +452,8 @@ internal fun MessagesList(
                     replyTo = replyMsg,
                     peerName = peerName,
                     isGroupChat = groupDetails != null,
-                    groupSenderName = groupMember?.name,
-                    groupSenderAvatarSpec = groupMember?.avatarUri,
+                    groupSenderName = resolvedSenderName,
+                    groupSenderAvatarSpec = resolvedSenderAvatar,
                     groupSenderRoleTag = groupRoleLabel,
                     searchQuery = searchQuery,
                     isSelectionMode = isSelectionMode,

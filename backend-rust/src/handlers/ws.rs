@@ -519,31 +519,57 @@ async fn handle_socket(
                     continue;
                 };
                 let raw_target = val
-                    .get("to")
+                    .get("groupId")
+                    .or_else(|| val.get("to"))
                     .or_else(|| val.get("targetPublicId"))
                     .and_then(Value::as_str)
                     .map(normalize_hex_id)
                     .unwrap_or_default();
-                let target_id = resolve_canonical_account_id(&state, &raw_target);
-                if !target_id.is_empty() && !is_sender_blocked_by_recipient(&state, &target_id, &sess.public_id) {
-                    let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
-                    let last_read_id = val.get("lastReadId").and_then(Value::as_str).unwrap_or("");
-                    let read_ids: Vec<String> = val
-                        .get("readIds")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .take(200)
-                                .map(ToString::to_string)
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let read_at = val.get("readAt").and_then(Value::as_i64).unwrap_or_else(now_unix);
+                let (master_vk_hex, _) = get_account_master_vk_and_hide_ls(&state, &sess.public_id);
+                let last_read_id = val.get("lastReadId").and_then(Value::as_str).unwrap_or("");
+                let read_ids: Vec<String> = val
+                    .get("readIds")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .take(200)
+                            .map(ToString::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let read_at = val.get("readAt").and_then(Value::as_i64).unwrap_or_else(now_unix);
+
+                let group_targets: Option<Vec<String>> = if !raw_target.is_empty() {
+                    state.db.with_conn(|conn| {
+                        let is_member: Option<String> = conn
+                            .query_row(
+                                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
+                                params![raw_target, sess.public_id],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if is_member.is_none() {
+                            return Ok(None);
+                        }
+                        let mut stmt = conn.prepare(
+                            "SELECT public_id FROM group_members WHERE group_id = ?1 AND public_id != ?2",
+                        )?;
+                        let rows = stmt
+                            .query_map(params![raw_target, sess.public_id], |r| r.get::<_, String>(0))?
+                            .collect::<Result<Vec<_>, _>>()?;
+                        Ok(Some(rows))
+                    }).ok().flatten()
+                } else {
+                    None
+                };
+
+                if let Some(members) = group_targets {
                     let frame = json!({
                         "type": "read_receipt",
+                        "groupId": raw_target,
                         "from": sess.public_id,
                         "fromMasterVkHex": master_vk_hex,
                         "lastReadId": last_read_id,
@@ -551,41 +577,95 @@ async fn handle_socket(
                         "readAt": read_at
                     })
                     .to_string();
-                    let delivered = state.ws_hub.send_to_account_devices(&target_id, &frame);
-                    if delivered.is_empty() {
-                        let _ = state.db.with_conn(|conn| {
-                            let existing_json: Option<String> = conn
-                                .query_row(
-                                    "SELECT read_ids_json FROM pending_read_receipts WHERE target_id = ?1 AND from_id = ?2",
-                                    params![target_id, sess.public_id],
-                                    |r| r.get(0),
-                                )
-                                .optional()?;
-                            let mut merged: Vec<String> = existing_json
-                                .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
-                                .unwrap_or_default();
-                            for id in &read_ids {
-                                if !merged.contains(id) {
-                                    merged.push(id.clone());
+                    for member_id in members {
+                        if is_sender_blocked_by_recipient(&state, &member_id, &sess.public_id) {
+                            continue;
+                        }
+                        let delivered = state.ws_hub.send_to_account_devices(&member_id, &frame);
+                        if delivered.is_empty() {
+                            let _ = state.db.with_conn(|conn| {
+                                let existing_json: Option<String> = conn
+                                    .query_row(
+                                        "SELECT read_ids_json FROM pending_group_read_receipts WHERE target_id = ?1 AND group_id = ?2 AND from_id = ?3",
+                                        params![member_id, raw_target, sess.public_id],
+                                        |r| r.get(0),
+                                    )
+                                    .optional()?;
+                                let mut merged: Vec<String> = existing_json
+                                    .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                                    .unwrap_or_default();
+                                for id in &read_ids {
+                                    if !merged.contains(id) {
+                                        merged.push(id.clone());
+                                    }
                                 }
-                            }
-                            if merged.len() > 250 {
-                                let drain_n = merged.len() - 250;
-                                merged.drain(0..drain_n);
-                            }
-                            let merged_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_string());
-                            conn.execute(
-                                "INSERT INTO pending_read_receipts(target_id, from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json)
-                                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)
-                                 ON CONFLICT(target_id, from_id) DO UPDATE SET
-                                    from_master_vk_hex = excluded.from_master_vk_hex,
-                                    last_read_id = excluded.last_read_id,
-                                    read_at = excluded.read_at,
-                                    read_ids_json = excluded.read_ids_json",
-                                params![target_id, sess.public_id, master_vk_hex, last_read_id, read_at, merged_json],
-                            )?;
-                            Ok(())
-                        });
+                                if merged.len() > 250 {
+                                    let drain_n = merged.len() - 250;
+                                    merged.drain(0..drain_n);
+                                }
+                                let merged_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_string());
+                                conn.execute(
+                                    "INSERT INTO pending_group_read_receipts(target_id, group_id, from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json)
+                                     VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                                     ON CONFLICT(target_id, group_id, from_id) DO UPDATE SET
+                                        from_master_vk_hex = excluded.from_master_vk_hex,
+                                        last_read_id = excluded.last_read_id,
+                                        read_at = excluded.read_at,
+                                        read_ids_json = excluded.read_ids_json",
+                                    params![member_id, raw_target, sess.public_id, master_vk_hex, last_read_id, read_at, merged_json],
+                                )?;
+                                Ok(())
+                            });
+                        }
+                    }
+                } else {
+                    let target_id = resolve_canonical_account_id(&state, &raw_target);
+                    if !target_id.is_empty() && !is_sender_blocked_by_recipient(&state, &target_id, &sess.public_id) {
+                        let frame = json!({
+                            "type": "read_receipt",
+                            "from": sess.public_id,
+                            "fromMasterVkHex": master_vk_hex,
+                            "lastReadId": last_read_id,
+                            "readIds": read_ids,
+                            "readAt": read_at
+                        })
+                        .to_string();
+                        let delivered = state.ws_hub.send_to_account_devices(&target_id, &frame);
+                        if delivered.is_empty() {
+                            let _ = state.db.with_conn(|conn| {
+                                let existing_json: Option<String> = conn
+                                    .query_row(
+                                        "SELECT read_ids_json FROM pending_read_receipts WHERE target_id = ?1 AND from_id = ?2",
+                                        params![target_id, sess.public_id],
+                                        |r| r.get(0),
+                                    )
+                                    .optional()?;
+                                let mut merged: Vec<String> = existing_json
+                                    .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+                                    .unwrap_or_default();
+                                for id in &read_ids {
+                                    if !merged.contains(id) {
+                                        merged.push(id.clone());
+                                    }
+                                }
+                                if merged.len() > 250 {
+                                    let drain_n = merged.len() - 250;
+                                    merged.drain(0..drain_n);
+                                }
+                                let merged_json = serde_json::to_string(&merged).unwrap_or_else(|_| "[]".to_string());
+                                conn.execute(
+                                    "INSERT INTO pending_read_receipts(target_id, from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json)
+                                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+                                     ON CONFLICT(target_id, from_id) DO UPDATE SET
+                                        from_master_vk_hex = excluded.from_master_vk_hex,
+                                        last_read_id = excluded.last_read_id,
+                                        read_at = excluded.read_at,
+                                        read_ids_json = excluded.read_ids_json",
+                                    params![target_id, sess.public_id, master_vk_hex, last_read_id, read_at, merged_json],
+                                )?;
+                                Ok(())
+                            });
+                        }
                     }
                 }
             }
@@ -2300,17 +2380,19 @@ fn flush_pending_read_receipts(
     public_id: &str,
     tx: &mpsc::UnboundedSender<String>,
 ) {
-    let rows: Vec<(String, String, String, i64, String)> = state
+    let rows: Vec<(String, String, String, String, i64, String)> = state
         .db
         .with_conn(|conn| {
+            let mut out: Vec<(String, String, String, String, i64, String)> = Vec::new();
             let mut stmt = conn.prepare(
                 "SELECT from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json
                  FROM pending_read_receipts
                  WHERE target_id = ?1",
             )?;
-            let mapped = stmt
+            for r in stmt
                 .query_map(params![public_id], |r| {
                     Ok((
+                        String::new(),
                         r.get(0)?,
                         r.get(1)?,
                         r.get(2)?,
@@ -2319,27 +2401,55 @@ fn flush_pending_read_receipts(
                     ))
                 })?
                 .filter_map(Result::ok)
-                .collect();
+            {
+                out.push(r);
+            }
+            let mut g_stmt = conn.prepare(
+                "SELECT group_id, from_id, from_master_vk_hex, last_read_id, read_at, read_ids_json
+                 FROM pending_group_read_receipts
+                 WHERE target_id = ?1",
+            )?;
+            for r in g_stmt
+                .query_map(params![public_id], |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get::<_, Option<String>>(5)?.unwrap_or_else(|| "[]".to_string()),
+                    ))
+                })?
+                .filter_map(Result::ok)
+            {
+                out.push(r);
+            }
             let _ = conn.execute(
                 "DELETE FROM pending_read_receipts WHERE target_id = ?1",
                 params![public_id],
             );
-            Ok(mapped)
+            let _ = conn.execute(
+                "DELETE FROM pending_group_read_receipts WHERE target_id = ?1",
+                params![public_id],
+            );
+            Ok(out)
         })
         .unwrap_or_default();
 
-    for (from_id, vk, last_read_id, read_at, read_ids_json) in rows {
+    for (group_id, from_id, vk, last_read_id, read_at, read_ids_json) in rows {
         let read_ids: Vec<String> = serde_json::from_str(&read_ids_json).unwrap_or_default();
-        let frame = json!({
+        let mut frame = json!({
             "type": "read_receipt",
             "from": from_id,
             "fromMasterVkHex": vk,
             "lastReadId": last_read_id,
             "readIds": read_ids,
             "readAt": read_at
-        })
-        .to_string();
-        let _ = tx.send(frame);
+        });
+        if !group_id.is_empty() {
+            frame["groupId"] = Value::String(group_id);
+        }
+        let _ = tx.send(frame.to_string());
     }
 }
 

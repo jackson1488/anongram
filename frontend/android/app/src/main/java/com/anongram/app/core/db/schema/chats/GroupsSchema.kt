@@ -41,6 +41,7 @@ object GroupsSchema : DbSchemaModule {
                 display_name TEXT NOT NULL DEFAULT '',
                 role TEXT NOT NULL DEFAULT 'MEMBER',
                 custom_title TEXT NOT NULL DEFAULT '',
+                avatar_ref TEXT NOT NULL DEFAULT '',
                 is_anonymous INTEGER NOT NULL DEFAULT 0,
                 admin_rights_json TEXT NOT NULL DEFAULT '{}',
                 restricted_rights_json TEXT NOT NULL DEFAULT '{}',
@@ -49,6 +50,9 @@ object GroupsSchema : DbSchemaModule {
             )
             """.trimIndent()
         )
+        runCatching {
+            db.execSQL("ALTER TABLE group_members ADD COLUMN avatar_ref TEXT NOT NULL DEFAULT ''")
+        }
         db.execSQL(
             "CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members (group_id)"
         )

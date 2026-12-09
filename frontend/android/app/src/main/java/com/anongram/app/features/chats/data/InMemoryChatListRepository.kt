@@ -351,9 +351,19 @@ class InMemoryChatListRepository(
     }
 
     override suspend fun markAsRead(sessionIds: Collection<String>): List<IChatSession> {
+        val cleanIds = sessionIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val matchedIds = mutableSetOf<String>()
         val newlyReadIds = mutableListOf<String>()
         synchronized(sessions) {
-            mutateAll(sessionIds) {
+            sessions.forEach { s ->
+                val isGroup = s is GroupChatSession
+                val match = s.id in cleanIds || (!isGroup && cleanIds.any { cid ->
+                    com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(s.id, cid) ||
+                        com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(s.fingerprint, cid)
+                })
+                if (match) matchedIds += s.id
+            }
+            mutateAll(matchedIds) {
                 if (it.unreadCount > 0 && it.id != "0" && !it.id.startsWith("otp_")) {
                     newlyReadIds += it.id
                 }

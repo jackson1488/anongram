@@ -649,10 +649,8 @@ internal fun MessageBubble(
                                     if (isGroupChat && isIncoming) {
                                         val senderTitle = groupSenderName?.takeIf { it.isNotBlank() } ?: peerName
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(bottom = 2.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            modifier = Modifier.padding(bottom = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
@@ -665,7 +663,6 @@ internal fun MessageBubble(
                                                 modifier = Modifier.weight(1f, fill = false)
                                             )
                                             if (!groupSenderRoleTag.isNullOrBlank()) {
-                                                Spacer(Modifier.width(8.dp))
                                                 Text(
                                                     text = groupSenderRoleTag,
                                                     color = scheme.textSecondary,

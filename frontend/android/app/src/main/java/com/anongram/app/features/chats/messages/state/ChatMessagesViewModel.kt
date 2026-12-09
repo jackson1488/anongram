@@ -107,9 +107,10 @@ class ChatMessagesViewModel(
                         incomingIds
                     )
                 }
+                repository.markAllRead(sessionId)
+                chatsRepository.markAsRead(listOf(sessionId))
+                _uiState.update { it.copy(unreadBadge = 0) }
                 if (initialFirstUnreadId != null) {
-                    repository.markAllRead(sessionId)
-                    chatsRepository.markAsRead(listOf(sessionId))
                     clearUnreadBannerJob?.cancel()
                     clearUnreadBannerJob = viewModelScope.launch {
                         kotlinx.coroutines.delay(3000L)
@@ -284,7 +285,13 @@ class ChatMessagesViewModel(
         // Живой статус прочтения (2 галочки СТРОГО по подтверждённым readIds, никогда не ставим READ недошедшим/SENDING)
         viewModelScope.launch {
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerReadFlow.collect { ev ->
-                if (com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(ev.from, sessionId) &&
+                val isGroupSession = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null
+                val matchesTarget = if (ev.groupId.isNotBlank()) {
+                    ev.groupId.equals(sessionId, ignoreCase = true)
+                } else {
+                    !isGroupSession && com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(ev.from, sessionId)
+                }
+                if (matchesTarget &&
                     com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
                 ) {
                     val allowedIds = buildSet {
@@ -341,6 +348,7 @@ class ChatMessagesViewModel(
             }
             repository.markAllRead(sessionId)
             chatsRepository.markAsRead(listOf(sessionId))
+            _uiState.update { it.copy(unreadBadge = 0) }
             if (firstUnread != null) {
                 clearUnreadBannerJob?.cancel()
                 clearUnreadBannerJob = viewModelScope.launch {

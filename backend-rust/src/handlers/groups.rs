@@ -306,7 +306,8 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
     let mut m_stmt = conn.prepare(
         "SELECT gm.public_id, COALESCE(NULLIF(a.display_name, ''), gm.display_name),
                 gm.role, gm.custom_title, gm.is_anonymous,
-                gm.admin_rights_json, gm.restricted_rights_json, gm.joined_at
+                gm.admin_rights_json, gm.restricted_rights_json, gm.joined_at,
+                CASE WHEN COALESCE(a.hide_avatar, 0) = 0 THEN COALESCE(a.avatar_spec, '') ELSE '' END
          FROM group_members gm
          LEFT JOIN accounts a ON a.public_id = gm.public_id
          WHERE gm.group_id = ?1
@@ -323,6 +324,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
                 "adminRightsJson": r.get::<_, String>(5)?,
                 "restrictedRightsJson": r.get::<_, String>(6)?,
                 "joinedAt": r.get::<_, i64>(7)?,
+                "avatarSpec": r.get::<_, String>(8)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;

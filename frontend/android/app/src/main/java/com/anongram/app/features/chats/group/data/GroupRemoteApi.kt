@@ -365,7 +365,8 @@ object GroupRemoteApi {
                 id = m.optString("publicId"),
                 name = m.optString("displayName").ifBlank { m.optString("publicId").take(10) },
                 role = role,
-                customTag = m.optString("customTitle").takeIf { it.isNotBlank() }
+                customTag = m.optString("customTitle").takeIf { it.isNotBlank() },
+                avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) }
             )
         }
         val invitesArr = obj.optJSONArray("invites") ?: JSONArray()
