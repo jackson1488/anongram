@@ -3976,7 +3976,26 @@ object MultiDeviceChatSyncManager {
         val metaObj = body.optJSONObject("chatMeta")
         val senderMeta = body.optJSONObject("senderMeta")
         val existing = existingChats[chatId]
-        if (!isSelfSync) {
+        if (!isSelfSync && groupId.isNotBlank()) {
+            val groupObj = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
+            val groupAvatar = com.anongram.app.features.chats.group.data.GroupAvatarStore.primarySpecFor(groupId)
+                .takeIf { it.isNotBlank() } ?: existing?.avatarUri
+            val resolvedMeta = PersistedChatMeta(
+                chatId = chatId,
+                title = groupObj?.title?.takeIf { it.isNotBlank() } ?: existing?.title ?: "Group",
+                chatType = "group",
+                fingerprint = existing?.fingerprint ?: groupId,
+                lastPreview = cleanMsg.text.ifBlank { "Медиа" },
+                lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
+                unreadCount = if (isTargetChatOpen) 0 else (existing?.unreadCount ?: 0) + 1,
+                isPinned = existing?.isPinned ?: false,
+                isArchived = existing?.isArchived ?: false,
+                mutedUntilMs = existing?.mutedUntilMs,
+                isDeleted = false,
+                avatarUri = groupAvatar
+            )
+            ChatsDbDao.upsertChatMeta(resolvedMeta)
+        } else if (!isSelfSync) {
             val senderAvatarSpec = senderMeta?.optString("avatarSpec", "")?.trim()
                 ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
             if (senderAvatarSpec != null) {
