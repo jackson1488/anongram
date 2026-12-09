@@ -292,7 +292,7 @@ class ChatMessagesViewModel(
                     !isGroupSession && com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(ev.from, sessionId)
                 }
                 if (matchesTarget &&
-                    com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled
+                    (ev.groupId.isNotBlank() || com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled)
                 ) {
                     val allowedIds = buildSet {
                         ev.readIds.forEach { id -> id.trim().takeIf { it.isNotEmpty() }?.let(::add) }
@@ -302,7 +302,7 @@ class ChatMessagesViewModel(
                     val toReadIds = _uiState.value.messages
                         .filter {
                             it.direction == MessageDirection.OUTGOING &&
-                                it.status == MessageStatus.SENT &&
+                                (it.status == MessageStatus.SENT || it.status == MessageStatus.SENDING) &&
                                 it.id in allowedIds
                         }
                         .map { it.id }
@@ -314,6 +314,24 @@ class ChatMessagesViewModel(
                         toReadIds.forEach { msgId ->
                             repository.updateStatus(sessionId, msgId, MessageStatus.READ)
                         }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.wsHealthyFlow.collect { healthy ->
+                if (healthy && isScreenActive) {
+                    val incomingIds = _uiState.value.messages
+                        .filter { it.direction == MessageDirection.INCOMING }
+                        .takeLast(150)
+                        .map { it.id }
+                    incomingIds.lastOrNull()?.let { lastId ->
+                        lastAckedIncomingId = lastId
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerReadReceipt(
+                            sessionId,
+                            lastId,
+                            incomingIds
+                        )
                     }
                 }
             }

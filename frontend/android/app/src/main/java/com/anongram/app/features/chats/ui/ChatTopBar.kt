@@ -399,34 +399,40 @@ internal fun ChatTopBar(
                     )
                 }
                 if (isGroupTopBar) {
-                    val allGroupsForMenu by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
+                    val contextForRole = androidx.compose.ui.platform.LocalContext.current
+                    val allGroupsForMenu by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
                     val currentGroup = allGroupsForMenu[session.id]
-                    val canClearHistory = currentGroup?.members?.firstOrNull()?.role in setOf(
-                        com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER,
-                        com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
-                    )
-                    var groupMenuExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        CompactIconButton(
-                            icon = Icons.Outlined.MoreVert,
-                            description = "Меню",
-                            tint = scheme.textSecondary,
-                            onClick = { groupMenuExpanded = true }
-                        )
-                        com.anongram.app.features.chats.group.chat.GroupChatOverflowMenu(
-                            expanded = groupMenuExpanded,
-                            canClearHistory = canClearHistory,
-                            onDismiss = { groupMenuExpanded = false },
-                            onNotifications = onOpenNotifications,
-                            onSearch = onOpenSearch,
-                            onClearHistory = { forEveryone -> onClearHistory(forEveryone) },
-                            onDeleteAndLeave = { onDeleteChat(false) }
-                        )
+                    val myIdForMenu = remember(contextForRole) {
+                        com.anongram.app.features.auth.data.crypto.KeystoreVault(contextForRole).loadIdentity()
+                            ?.publicId?.trim()?.lowercase().orEmpty()
                     }
+                    val myRoleForMenu = remember(currentGroup, myIdForMenu) {
+                        currentGroup?.members?.firstOrNull {
+                            it.id.trim().lowercase().removePrefix("dm_") == myIdForMenu
+                        }?.role ?: if (currentGroup?.members?.firstOrNull()?.id == "self_owner") {
+                            com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+                        } else {
+                            com.anongram.app.features.chats.group.domain.GroupMemberRole.MEMBER
+                        }
+                    }
+                    ChatMenu(
+                        session = session,
+                        accent = scheme.accent,
+                        isGroup = true,
+                        groupRole = myRoleForMenu,
+                        onOpenSearch = onOpenSearch,
+                        onCycleWallpaper = onCycleWallpaper,
+                        onOpenChatTheme = onOpenChatTheme,
+                        onOpenNotifications = onOpenNotifications,
+                        onClearHistory = onClearHistory,
+                        onDeleteChat = onDeleteChat
+                    )
                 } else {
                     ChatMenu(
                         session = session,
                         accent = scheme.accent,
+                        isGroup = false,
+                        groupRole = null,
                         onOpenSearch = onOpenSearch,
                         onCycleWallpaper = onCycleWallpaper,
                         onOpenChatTheme = onOpenChatTheme,
@@ -456,6 +462,8 @@ private fun statusLine(isPeerTyping: Boolean, peerActivity: String?, session: IC
 private fun ChatMenu(
     session: IChatSession,
     accent: Color,
+    isGroup: Boolean = false,
+    groupRole: com.anongram.app.features.chats.group.domain.GroupMemberRole? = null,
     onOpenSearch: () -> Unit,
     onCycleWallpaper: () -> Unit,
     onOpenChatTheme: () -> Unit,
@@ -464,7 +472,10 @@ private fun ChatMenu(
     onDeleteChat: (forEveryone: Boolean) -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
+    val toolsStrings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
     val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+    val isGroupOwner = isGroup && groupRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+    val isGroupPrivileged = isGroup && (isGroupOwner || groupRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
     var menuOpen by remember { mutableStateOf(false) }
     var isNotificationsSubmenu by remember { mutableStateOf(false) }
     var showMuteDurationSheet by remember { mutableStateOf(false) }
@@ -498,17 +509,17 @@ private fun ChatMenu(
                 // 1. Уведомления > (Колокольчик)
                 MenuAction(
                     icon = Icons.Outlined.Notifications,
-                    label = "Уведомления",
+                    label = if (toolsStrings.isRussian) "Уведомления" else "Notifications",
                     trailing = Icons.AutoMirrored.Outlined.KeyboardArrowRight
                 ) {
                     isNotificationsSubmenu = true
                 }
 
-                // 2. Видеозвонок
-                if (devicePerms.acceptCalls) {
+                // 2. Видеозвонок (1-на-1)
+                if (!isGroup && devicePerms.acceptCalls) {
                     MenuAction(
                         painter = painterResource(id = R.drawable.ic_video),
-                        label = "Видеозвонок"
+                        label = if (toolsStrings.isRussian) "Видеозвонок" else "Video call"
                     ) {
                         menuOpen = false
                     }
@@ -517,44 +528,53 @@ private fun ChatMenu(
                 // 3. Поиск
                 MenuAction(
                     painter = painterResource(id = R.drawable.ic_search),
-                    label = "Поиск"
+                    label = toolsStrings.searchPlaceholder
                 ) {
                     menuOpen = false
                     onOpenSearch()
                 }
 
-                // 4. Тема чата (только для этого чата)
-                MenuAction(
-                    icon = androidx.compose.material.icons.Icons.Outlined.Palette,
-                    label = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current.chatThemeTitle
-                ) {
-                    menuOpen = false
-                    onOpenChatTheme()
+                if (!isGroup || isGroupPrivileged) {
+                    // 4. Тема чата
+                    MenuAction(
+                        icon = androidx.compose.material.icons.Icons.Outlined.Palette,
+                        label = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current.chatThemeTitle
+                    ) {
+                        menuOpen = false
+                        onOpenChatTheme()
+                    }
+
+                    // 5. Изменить обои
+                    MenuAction(
+                        painter = painterResource(id = R.drawable.ic_gallery_horizontal_end),
+                        label = if (toolsStrings.isRussian) "Изменить обои" else "Change wallpaper"
+                    ) {
+                        menuOpen = false
+                        onCycleWallpaper()
+                    }
                 }
 
-                // 5. Изменить обои
-                MenuAction(
-                    painter = painterResource(id = R.drawable.ic_gallery_horizontal_end),
-                    label = "Изменить обои"
-                ) {
-                    menuOpen = false
-                    onCycleWallpaper()
-                }
-
-                if (devicePerms.canClearHistory) {
-                    // 5. Очистить историю
+                if (devicePerms.canClearHistory || isGroup) {
+                    // 6. Очистить историю (у обычного участника группы — только локально)
                     MenuAction(
                         painter = painterResource(id = R.drawable.ic_broom),
-                        label = "Очистить историю"
+                        label = toolsStrings.clearHistoryTitle
                     ) {
                         menuOpen = false
                         showClearHistoryDialog = true
                     }
+                }
 
-                    // 6. Удалить чат
+                if (isGroup || devicePerms.canClearHistory) {
+                    // 7. Удалить чат (1-на-1) / Удалить и покинуть (Owner) / Покинуть группу (Admin & Member)
+                    val destructiveLabel = when {
+                        !isGroup -> toolsStrings.deleteChatTitle
+                        isGroupOwner -> toolsStrings.deleteGroupTitle
+                        else -> toolsStrings.leaveGroupTitle
+                    }
                     MenuAction(
                         painter = painterResource(id = R.drawable.ic_trash),
-                        label = "Удалить чат",
+                        label = destructiveLabel,
                         tint = Color(0xFFFF5252)
                     ) {
                         menuOpen = false
@@ -627,24 +647,28 @@ private fun ChatMenu(
     if (showClearHistoryDialog) {
         ClearHistoryDialog(
             peerName = session.title,
+            isGroup = isGroup,
+            canClearForEveryone = !isGroup || isGroupPrivileged,
             onConfirm = { alsoForPeer ->
                 showClearHistoryDialog = false
-                onClearHistory(alsoForPeer)
+                onClearHistory(if (!isGroup || isGroupPrivileged) alsoForPeer else false)
             },
             onDismiss = { showClearHistoryDialog = false }
         )
     }
 
-    // Диалог подтверждения удаления чата с реальной аватаркой сверху
+    // Диалог подтверждения удаления чата / выхода из группы
     if (showDeleteChatDialog) {
         DeleteChatDialog(
             peerName = session.title,
             accent = accent,
             avatarResId = session.avatarResId,
             avatarUri = session.avatarUri,
+            isGroup = isGroup,
+            isGroupOwner = isGroupOwner,
             onConfirm = { alsoForPeer ->
                 showDeleteChatDialog = false
-                onDeleteChat(alsoForPeer)
+                onDeleteChat(if (isGroup) isGroupOwner else alsoForPeer)
             },
             onDismiss = { showDeleteChatDialog = false }
         )
@@ -652,11 +676,13 @@ private fun ChatMenu(
 }
 
 /**
- * Диалог подтверждения очистки истории (без аватарки, только заголовок и имя).
+ * Диалог подтверждения очистки истории (для обычных участников группы — строго локально без галочки).
  */
 @Composable
 private fun ClearHistoryDialog(
     peerName: String,
+    isGroup: Boolean = false,
+    canClearForEveryone: Boolean = true,
     onConfirm: (alsoDeleteForPeer: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -679,39 +705,41 @@ private fun ClearHistoryDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = strings.clearHistoryPrompt(peerName),
+                    text = if (isGroup) strings.clearGroupHistoryPrompt(peerName) else strings.clearHistoryPrompt(peerName),
                     color = scheme.textSecondary,
                     fontSize = 14.sp
                 )
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { alsoDeleteForPeer = !alsoDeleteForPeer }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Checkbox(
-                        checked = alsoDeleteForPeer,
-                        onCheckedChange = { alsoDeleteForPeer = it },
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = scheme.accent,
-                            checkmarkColor = scheme.onAccent,
-                            uncheckedColor = scheme.textSecondary
+                if (canClearForEveryone) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { alsoDeleteForPeer = !alsoDeleteForPeer }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(
+                            checked = alsoDeleteForPeer,
+                            onCheckedChange = { alsoDeleteForPeer = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = scheme.accent,
+                                checkmarkColor = scheme.onAccent,
+                                uncheckedColor = scheme.textSecondary
+                            )
                         )
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = strings.alsoClearForPeer(peerName),
-                        color = scheme.textPrimary,
-                        fontSize = 13.sp
-                    )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isGroup) strings.alsoClearForAllMembers else strings.alsoClearForPeer(peerName),
+                            color = scheme.textPrimary,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(alsoDeleteForPeer) }) {
+            TextButton(onClick = { onConfirm(if (canClearForEveryone) alsoDeleteForPeer else false) }) {
                 Text(
                     text = strings.clear,
                     color = androidx.compose.material3.MaterialTheme.colorScheme.error,
@@ -728,7 +756,7 @@ private fun ClearHistoryDialog(
 }
 
 /**
- * Диалог удаления чата (сверху аватарка, затем имя, подтверждение и чекбокс).
+ * Диалог удаления чата / выхода из группы (сверху аватарка, затем имя и подтверждение).
  */
 @Composable
 private fun DeleteChatDialog(
@@ -736,12 +764,29 @@ private fun DeleteChatDialog(
     accent: Color,
     avatarResId: Int? = null,
     avatarUri: String? = null,
+    isGroup: Boolean = false,
+    isGroupOwner: Boolean = false,
     onConfirm: (alsoDeleteForPeer: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
     var alsoDeleteForPeer by remember { mutableStateOf(false) }
+
+    val dialogTitle = when {
+        !isGroup -> strings.deleteChatTitle
+        isGroupOwner -> strings.deleteGroupTitle
+        else -> strings.leaveGroupTitle
+    }
+    val dialogPrompt = when {
+        !isGroup -> strings.deleteChatPrompt(peerName)
+        isGroupOwner -> strings.deleteGroupPrompt(peerName)
+        else -> strings.leaveGroupPrompt(peerName)
+    }
+    val confirmLabel = when {
+        !isGroup || isGroupOwner -> strings.delete
+        else -> strings.leaveGroupConfirm
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -761,7 +806,7 @@ private fun DeleteChatDialog(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = strings.deleteChatTitle,
+                    text = dialogTitle,
                     color = scheme.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
@@ -772,43 +817,45 @@ private fun DeleteChatDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = strings.deleteChatPrompt(peerName),
+                    text = dialogPrompt,
                     color = scheme.textSecondary,
                     fontSize = 14.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(modifier = Modifier.height(14.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { alsoDeleteForPeer = !alsoDeleteForPeer }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Checkbox(
-                        checked = alsoDeleteForPeer,
-                        onCheckedChange = { alsoDeleteForPeer = it },
-                        colors = CheckboxDefaults.colors(
-                            checkedColor = scheme.accent,
-                            checkmarkColor = scheme.onAccent,
-                            uncheckedColor = scheme.textSecondary
+                if (!isGroup) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { alsoDeleteForPeer = !alsoDeleteForPeer }
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Checkbox(
+                            checked = alsoDeleteForPeer,
+                            onCheckedChange = { alsoDeleteForPeer = it },
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = scheme.accent,
+                                checkmarkColor = scheme.onAccent,
+                                uncheckedColor = scheme.textSecondary
+                            )
                         )
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = strings.alsoDeleteForPeer(peerName),
-                        color = scheme.textPrimary,
-                        fontSize = 13.sp
-                    )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = strings.alsoDeleteForPeer(peerName),
+                            color = scheme.textPrimary,
+                            fontSize = 13.sp
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(alsoDeleteForPeer) }) {
+            TextButton(onClick = { onConfirm(if (isGroup) isGroupOwner else alsoDeleteForPeer) }) {
                 Text(
-                    text = strings.delete,
+                    text = confirmLabel,
                     color = androidx.compose.material3.MaterialTheme.colorScheme.error,
                     fontWeight = FontWeight.SemiBold
                 )

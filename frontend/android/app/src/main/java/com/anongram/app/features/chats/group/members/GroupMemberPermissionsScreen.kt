@@ -194,10 +194,11 @@ fun GroupMemberPermissionsScreen(
                                     modifier = Modifier
                                         .align(Alignment.CenterStart)
                                         .padding(horizontal = 14.dp),
-                                    verticalAlignment = Alignment.Bottom
+                                    verticalAlignment = Alignment.Top
                                 ) {
                                     Box(
                                         modifier = Modifier
+                                            .padding(top = 2.dp)
                                             .size(34.dp)
                                             .clip(CircleShape)
                                             .background(scheme.accent.copy(alpha = 0.26f)),

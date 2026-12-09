@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -140,13 +143,17 @@ fun GroupEditScreen(
     }
     val isViewerOwner = myRole == GroupMemberRole.OWNER
     val isViewerPrivileged = isViewerOwner || myRole == GroupMemberRole.ADMIN
+    val canEditInfo = isViewerPrivileged || group.permissions.changeGroupInfo
     val reactionsLabel = when (group.reactionsMode) {
         GroupReactionsMode.ALL -> strings.reactionsAll
         GroupReactionsMode.SOME -> strings.reactionsSome
         GroupReactionsMode.OFF -> strings.reactionsOff
     }
 
-    val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTop = androidx.compose.foundation.layout.WindowInsets.safeDrawing
+        .only(androidx.compose.foundation.layout.WindowInsetsSides.Top)
+        .asPaddingValues()
+        .calculateTopPadding()
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
@@ -154,7 +161,7 @@ fun GroupEditScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .hazeSource(hazeState),
-                contentPadding = PaddingValues(top = statusBarTop + 88.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
+                contentPadding = PaddingValues(top = statusBarTop + 82.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Карточка 1: Аватар + Название + Выбрать фото + Описание
@@ -177,7 +184,7 @@ fun GroupEditScreen(
                                     .size(56.dp)
                                     .clip(CircleShape)
                                     .background(scheme.accent)
-                                    .clickable { showAvatarPicker = true },
+                                    .then(if (canEditInfo) Modifier.clickable { showAvatarPicker = true } else Modifier),
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (primaryAvatar !is ProfileAvatar.None) {
@@ -208,7 +215,8 @@ fun GroupEditScreen(
                                         }
                                         BasicTextField(
                                             value = title,
-                                            onValueChange = { title = it.take(128) },
+                                            onValueChange = { if (canEditInfo) title = it.take(128) },
+                                            readOnly = !canEditInfo,
                                             singleLine = true,
                                             textStyle = TextStyle(
                                                 color = scheme.textPrimary,
@@ -232,29 +240,31 @@ fun GroupEditScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showAvatarPicker = true }
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AddAPhoto,
-                                contentDescription = strings.selectPhoto,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                text = strings.selectPhoto,
-                                color = scheme.accent,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                        if (canEditInfo) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { showAvatarPicker = true }
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddAPhoto,
+                                    contentDescription = strings.selectPhoto,
+                                    tint = scheme.accent,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Spacer(Modifier.width(14.dp))
+                                Text(
+                                    text = strings.selectPhoto,
+                                    color = scheme.accent,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
 
-                        HorizontalDivider(color = scheme.divider, thickness = 0.6.dp)
+                            HorizontalDivider(color = scheme.divider, thickness = 0.6.dp)
+                        }
 
                         Box(
                             modifier = Modifier
@@ -270,7 +280,8 @@ fun GroupEditScreen(
                             }
                             BasicTextField(
                                 value = description,
-                                onValueChange = { description = it.take(255) },
+                                onValueChange = { if (canEditInfo) description = it.take(255) },
+                                readOnly = !canEditInfo,
                                 textStyle = TextStyle(color = scheme.textPrimary, fontSize = 15.sp),
                                 cursorBrush = SolidColor(scheme.accent),
                                 modifier = Modifier.fillMaxWidth()
@@ -459,26 +470,6 @@ fun GroupEditScreen(
                         )
                     }
                 }
-
-                // Карточка 5: Владелец — «Удалить и покинуть», Админ — только «Покинуть группу»
-                item(key = "card_leave") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(scheme.card)
-                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                            .clickable(onClick = onDeleteAndLeave)
-                            .padding(horizontal = 16.dp, vertical = 15.dp)
-                    ) {
-                        Text(
-                            text = if (isViewerOwner) strings.deleteAndLeaveGroup else strings.leaveGroupOnly,
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
                 } else if (group.recentActionsPublic) {
                     item(key = "card_public_recent") {
                         Column(
@@ -495,6 +486,26 @@ fun GroupEditScreen(
                                 onClick = onOpenRecentActions
                             )
                         }
+                    }
+                }
+
+                // Карточка выхода / расформирования: Владелец — «Удалить и покинуть», Админ/Участник — только «Покинуть группу»
+                item(key = "card_leave") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.card)
+                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                            .clickable(onClick = onDeleteAndLeave)
+                            .padding(horizontal = 16.dp, vertical = 15.dp)
+                    ) {
+                        Text(
+                            text = if (isViewerOwner) strings.deleteAndLeaveGroup else strings.leaveGroupOnly,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
                 }
             }
@@ -536,23 +547,25 @@ fun GroupEditScreen(
                             .weight(1f)
                             .padding(horizontal = 12.dp)
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(scheme.accent)
-                            .clickable {
-                                onSaveInfo(title.trim().ifBlank { group.title }, description.trim())
-                                onBack()
-                            }
-                            .padding(horizontal = 18.dp, vertical = 9.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = strings.save,
-                            color = scheme.onAccent,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    if (canEditInfo) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(scheme.accent)
+                                .clickable {
+                                    onSaveInfo(title.trim().ifBlank { group.title }, description.trim())
+                                    onBack()
+                                }
+                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = strings.save,
+                                color = scheme.onAccent,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

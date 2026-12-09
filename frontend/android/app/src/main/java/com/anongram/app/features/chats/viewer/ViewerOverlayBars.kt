@@ -125,6 +125,7 @@ internal fun ViewerTopBar(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ViewerI18n.current
+    val protectContent = com.anongram.app.features.chats.ui.components.LocalChatProtectContent.current
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -194,7 +195,7 @@ internal fun ViewerTopBar(
                 }
 
                 // Кнопка «Кисточка» (редактирование фото, перед кнопкой «Переслать»)
-                if (!isVideo && onEditPhotoClick != null) {
+                if (!protectContent && !isVideo && onEditPhotoClick != null) {
                     IconButton(onClick = onEditPhotoClick) {
                         Icon(
                             imageVector = Icons.Outlined.Brush,
@@ -206,15 +207,17 @@ internal fun ViewerTopBar(
                 }
 
                 // Кнопка «Переслать»
-                IconButton(onClick = onForwardClick) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Reply,
-                        contentDescription = strings.forward,
-                        tint = scheme.textPrimary,
-                        modifier = Modifier
-                            .size(23.dp)
-                            .graphicsLayer { scaleX = -1f }
-                    )
+                if (!protectContent) {
+                    IconButton(onClick = onForwardClick) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Reply,
+                            contentDescription = strings.forward,
+                            tint = scheme.textPrimary,
+                            modifier = Modifier
+                                .size(23.dp)
+                                .graphicsLayer { scaleX = -1f }
+                        )
+                    }
                 }
 
                 // Кнопка «⚙» (настройки скорости и зацикливания — только для видео)
@@ -338,20 +341,22 @@ internal fun ViewerTopBar(
                         border = BorderStroke(1.dp, scheme.islandBorder),
                         modifier = Modifier.width(235.dp)
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(strings.saveToGallery, color = scheme.textPrimary, fontSize = 15.sp) },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Download, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                onMoreMenuOpenChange(false)
-                                onSaveToGallery()
-                            }
-                        )
-                        HorizontalDivider(
-                            color = scheme.divider,
-                            modifier = Modifier.padding(vertical = 2.dp)
-                        )
+                        if (!protectContent) {
+                            DropdownMenuItem(
+                                text = { Text(strings.saveToGallery, color = scheme.textPrimary, fontSize = 15.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Download, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    onMoreMenuOpenChange(false)
+                                    onSaveToGallery()
+                                }
+                            )
+                            HorizontalDivider(
+                                color = scheme.divider,
+                                modifier = Modifier.padding(vertical = 2.dp)
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(strings.showInChat, color = scheme.textPrimary, fontSize = 15.sp) },
                             leadingIcon = {
@@ -377,26 +382,28 @@ internal fun ViewerTopBar(
                                 onReply()
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text(strings.share, color = scheme.textPrimary, fontSize = 15.sp) },
-                            leadingIcon = {
-                                Icon(Icons.Outlined.Share, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                onMoreMenuOpenChange(false)
-                                onShare()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(strings.openIn, color = scheme.textPrimary, fontSize = 15.sp) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
-                            },
-                            onClick = {
-                                onMoreMenuOpenChange(false)
-                                onOpenInSystem()
-                            }
-                        )
+                        if (!protectContent) {
+                            DropdownMenuItem(
+                                text = { Text(strings.share, color = scheme.textPrimary, fontSize = 15.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.Share, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    onMoreMenuOpenChange(false)
+                                    onShare()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(strings.openIn, color = scheme.textPrimary, fontSize = 15.sp) },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
+                                },
+                                onClick = {
+                                    onMoreMenuOpenChange(false)
+                                    onOpenInSystem()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text(strings.delete, color = Color(0xFFFF5252), fontSize = 15.sp) },
                             leadingIcon = {
@@ -449,6 +456,7 @@ internal fun ViewerBottomBar(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ViewerI18n.current
+    val protectContent = com.anongram.app.features.chats.ui.components.LocalChatProtectContent.current
     val captionScroll = rememberScrollState()
 
     Column(
@@ -800,6 +808,7 @@ internal fun ViewerForwardChoiceDialog(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ViewerI18n.current
+    val protectContent = com.anongram.app.features.chats.ui.components.LocalChatProtectContent.current
 
     AlertDialog(
         onDismissRequest = onDismiss,

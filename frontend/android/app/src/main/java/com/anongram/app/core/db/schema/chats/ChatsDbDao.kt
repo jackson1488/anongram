@@ -531,15 +531,22 @@ object ChatsDbDao {
                         )
                 }
             }
-            for (meta in targets) {
-                val toMark = loadMessages(meta.chatId, 500).filter {
+            val targetChatIds = if (targets.isNotEmpty()) {
+                targets.map { it.chatId }
+            } else if (cleanGroup.isNotBlank()) {
+                listOf(cleanGroup)
+            } else {
+                emptyList()
+            }
+            for (chatId in targetChatIds) {
+                val toMark = loadMessages(chatId, 500).filter {
                     it.direction == MessageDirection.OUTGOING &&
-                        it.status == MessageStatus.SENT &&
+                        (it.status == MessageStatus.SENT || it.status == MessageStatus.SENDING) &&
                         it.id in allowedIds
                 }
                 if (toMark.isNotEmpty()) {
-                    upsertMessagesBatch(meta.chatId, toMark.map { it.copy(status = MessageStatus.READ) })
-                    _chatUpdatesFlow.tryEmit(meta.chatId)
+                    upsertMessagesBatch(chatId, toMark.map { it.copy(status = MessageStatus.READ) })
+                    _chatUpdatesFlow.tryEmit(chatId)
                 }
             }
         }

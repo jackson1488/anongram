@@ -89,6 +89,8 @@ pub struct UpdateGroupRequest {
     pub apply_to_existing_links: Option<bool>,
     #[serde(default)]
     pub recent_actions_public: Option<bool>,
+    #[serde(default)]
+    pub protect_content: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -253,13 +255,14 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         i64,
         i64,
         i64,
+        i64,
     )> = conn
         .query_row(
             "SELECT title, description, avatar_spec, appearance_json, group_type,
                     public_username, history_visibility, permissions_json,
                     slow_mode_seconds, auto_delete_seconds, reactions_mode,
                     encryption_mode, epoch, owner_id, created_at, updated_at, join_approval_required,
-                    COALESCE(recent_actions_public, 0)
+                    COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0)
              FROM groups WHERE group_id = ?1",
             params![group_id],
             |r| {
@@ -282,6 +285,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
                     r.get(15)?,
                     r.get(16)?,
                     r.get(17)?,
+                    r.get(18)?,
                 ))
             },
         )
@@ -306,6 +310,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         updated_at,
         join_approval_required,
         recent_actions_public,
+        protect_content,
     )) = row
     else {
         return Ok(None);
@@ -432,6 +437,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "ownerId": owner_id,
         "joinApprovalRequired": join_approval_required != 0,
         "recentActionsPublic": recent_actions_public != 0,
+        "protectContent": protect_content != 0,
         "pendingJoinRequests": join_requests,
         "memberCount": members.len(),
         "members": members,
@@ -715,11 +721,17 @@ pub async fn update_group(
                 params![group_id, if rap { 1 } else { 0 }, now],
             )?;
         }
+        if let Some(pc) = req.protect_content {
+            conn.execute(
+                "UPDATE groups SET protect_content = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, if pc { 1 } else { 0 }, now],
+            )?;
+        }
 
         if req.avatar_spec.is_some() {
             let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
         }
-        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() {
+        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() {
             let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
         }
 
@@ -1030,15 +1042,18 @@ pub async fn manage_group_member(
             _ => return Err(AppError::BadRequest("unsupported_member_action".to_string())),
         }
 
-        match req.action.trim() {
+        match action.as_str() {
             "add" => {
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now);
+            }
+            "leave" => {
+                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_LEFT", &actor_id, now);
             }
             "remove" => {
                 let et = if actor_id == target_id { "MEMBER_LEFT" } else { "MEMBER_BANNED" };
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
             }
-            "set_role" => {
+            "promote" | "demote" | "restrict" | "set_role" | "update" => {
                 let et = if req.custom_title.is_some() { "MEMBER_TAG" } else { "ADMIN_RIGHTS" };
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
             }

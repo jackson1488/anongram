@@ -17,11 +17,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -148,6 +151,39 @@ fun GroupRecentActionsScreen(
     var selectedAdminIds by remember(admins) {
         mutableStateOf(admins.map { it.id.trim().lowercase().removePrefix("dm_") }.toSet())
     }
+    val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+    val liveGroup = liveGroupsMap[group.groupId] ?: group
+    val myPublicId = remember(context) {
+        com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
+    }
+    val isViewerPrivileged = remember(liveGroup.members, myPublicId) {
+        val role = liveGroup.members.firstOrNull {
+            it.id.trim().lowercase().removePrefix("dm_") == myPublicId
+        }?.role
+        role == GroupMemberRole.OWNER || role == GroupMemberRole.ADMIN || liveGroup.members.firstOrNull()?.id == "self_owner"
+    }
+
+    LaunchedEffect(liveGroup.recentActionsPublic, isViewerPrivileged) {
+        if (!liveGroup.recentActionsPublic && !isViewerPrivileged) {
+            android.widget.Toast.makeText(
+                context,
+                if (isRu) "Доступ к недавним действиям ограничен" else "Recent actions access restricted",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            onBack()
+        }
+    }
+
+    val groupWallpaperOverride = remember(liveGroup.appearance.wallpaperId) {
+        val wid = liveGroup.appearance.wallpaperId
+        if (wid.isNotBlank() && wid != "custom_editor") {
+            com.anongram.app.features.wallpapers.model.ResolvedWallpaper(
+                source = com.anongram.app.features.wallpapers.model.WallpaperSource.Theme(
+                    com.anongram.app.features.wallpapers.model.ThemePreset.find(wid).id
+                )
+            )
+        } else null
+    }
 
     LaunchedEffect(group.groupId) {
         isLoading = true
@@ -180,7 +216,17 @@ fun GroupRecentActionsScreen(
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
-            val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            com.anongram.app.features.wallpapers.ui.WallpaperBackground(
+                chatId = group.groupId,
+                previewWallpaper = groupWallpaperOverride,
+                modifier = Modifier
+                    .matchParentSize()
+                    .hazeSource(hazeState)
+            )
+            val statusBarTop = androidx.compose.foundation.layout.WindowInsets.safeDrawing
+                .only(androidx.compose.foundation.layout.WindowInsetsSides.Top)
+                .asPaddingValues()
+                .calculateTopPadding()
             if (isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = scheme.accent)

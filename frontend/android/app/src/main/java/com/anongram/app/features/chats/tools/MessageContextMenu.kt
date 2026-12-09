@@ -93,10 +93,11 @@ internal fun MessageContextMenu(
     val isMyMessage = message.direction == MessageDirection.OUTGOING
     val att = message.attachment
     val isEditable = isMyMessage && att !is MessageAttachment.Sticker
+    val protectContent = com.anongram.app.features.chats.ui.components.LocalChatProtectContent.current
     val showTranslate = moduleSettings.showTranslateButton && message.text.isNotBlank()
     val translationEntry = translations[message.id]
 
-    val saveLabel: String? = when (att) {
+    val saveLabel: String? = if (protectContent) null else when (att) {
         is MessageAttachment.VideoCircle -> strings.saveToGallery
         is MessageAttachment.Photo -> strings.saveToGallery
         is MessageAttachment.MediaAlbum -> strings.saveToGalleryCount(att.items.size)
@@ -108,7 +109,7 @@ internal fun MessageContextMenu(
         else -> null
     }
 
-    val showShare: Boolean = when (att) {
+    val showShare: Boolean = !protectContent && when (att) {
         is MessageAttachment.VideoCircle,
         is MessageAttachment.Voice,
         is MessageAttachment.Photo,
@@ -117,7 +118,7 @@ internal fun MessageContextMenu(
         else -> false
     }
 
-    val showCopy: Boolean = when (att) {
+    val showCopy: Boolean = !protectContent && when (att) {
         is MessageAttachment.Voice,
         is MessageAttachment.VideoCircle -> false
         is MessageAttachment.Photo,
@@ -131,11 +132,13 @@ internal fun MessageContextMenu(
             att is MessageAttachment.Geo
     }
 
-    val itemCount = 4 +
+    val itemCount = 2 +
+        (if (!protectContent) 1 else 0) +
         (if (saveLabel != null) 1 else 0) +
         (if (showCopy) 1 else 0) +
         (if (isEditable) 1 else 0) +
-        (if (showShare) 1 else 0)
+        (if (showShare) 1 else 0) +
+        1
     // Компактная высота: полоска реакций (~40dp) + отступ (6dp) + пункты (~36dp каждый)
     val estimatedMenuDp = (54 + itemCount * 36).dp
 
@@ -292,7 +295,7 @@ internal fun MessageContextMenu(
                         )
                     }
                     val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
-                    if (devicePerms.canForwardMessages) {
+                    if (!protectContent && devicePerms.canForwardMessages) {
                         ContextMenuRow(
                             icon = Icons.Outlined.Reply,
                             label = strings.forward,

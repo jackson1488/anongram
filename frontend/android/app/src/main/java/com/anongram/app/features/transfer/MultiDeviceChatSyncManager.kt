@@ -466,20 +466,14 @@ object MultiDeviceChatSyncManager {
         if (cleanId.isBlank() || cleanId == "0") return
         val isGroup = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value.containsKey(cleanId) ||
             ChatsDbDao.loadAllChatMeta()[cleanId]?.chatType?.startsWith("group", ignoreCase = true) == true
-        if (policy.hideReadTime) {
-            if (isGroup) {
-                if (policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
-                    com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-                ) return
-            } else {
-                val isContact = InMemoryContactRepository.findByKeyOrId(cleanId) != null
-                if (!com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-                        com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN,
-                        cleanId,
-                        isContact
-                    )
-                ) return
-            }
+        if (policy.hideReadTime && !isGroup) {
+            val isContact = InMemoryContactRepository.findByKeyOrId(cleanId) != null
+            if (!com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
+                    com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN,
+                    cleanId,
+                    isContact
+                )
+            ) return
         }
         val client = clientRef.get() ?: return
         val effectiveIds = buildList {
@@ -3213,7 +3207,7 @@ object MultiDeviceChatSyncManager {
                     com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(from, vk)
                 }
                 com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(from, masterVkHex = vk)
-                if (com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
+                if (groupId.isNotBlank() || com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value.readReceiptsEnabled) {
                     val lastReadId = envelope.optString("lastReadId", "").trim()
                     val idsArr = envelope.optJSONArray("readIds")
                     val readIds = buildList {
@@ -4641,7 +4635,9 @@ object MultiDeviceChatSyncManager {
         serviceAction: String,
         targetName: String = "",
         photoSpec: String = "",
-        actorNameOverride: String = ""
+        actorNameOverride: String = "",
+        groupOverride: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null,
+        skipLocalInsert: Boolean = false
     ) {
         val appCtx = context.applicationContext
         val creds = loadCredentials(appCtx) ?: return
@@ -4664,7 +4660,7 @@ object MultiDeviceChatSyncManager {
             serviceTargetName = targetName.ifBlank { null }
         )
         syncScope.launch(Dispatchers.IO) {
-            if (AnonGramEncryptedDb.isUnlocked()) {
+            if (!skipLocalInsert && AnonGramEncryptedDb.isUnlocked()) {
                 ChatsDbDao.upsertMessage(groupId, serviceMsg)
                 ChatsDbDao.notifyChatUpdated(groupId)
             }
@@ -4684,7 +4680,7 @@ object MultiDeviceChatSyncManager {
                 put("senderMeta", senderMeta)
                 put("msg", msgJson)
             }
-            sendGroupJsonBody(appCtx, groupId, body, clientMsgIdHint = msgId)
+            sendGroupJsonBody(appCtx, groupId, body, clientMsgIdHint = msgId, groupOverride = groupOverride)
         }
     }
 
@@ -4692,10 +4688,11 @@ object MultiDeviceChatSyncManager {
         context: Context,
         groupId: String,
         body: JSONObject,
-        clientMsgIdHint: String = ""
+        clientMsgIdHint: String = "",
+        groupOverride: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null
     ) {
         val appCtx = context.applicationContext
-        val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
+        val group = groupOverride ?: com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
         val creds = loadCredentials(appCtx) ?: return
         val client = clientRef.get() ?: return
 

@@ -223,6 +223,7 @@ impl Db {
                 owner_id TEXT NOT NULL,
                 join_approval_required INTEGER NOT NULL DEFAULT 0,
                 recent_actions_public INTEGER NOT NULL DEFAULT 0,
+                protect_content INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
@@ -332,6 +333,7 @@ impl Db {
             "ALTER TABLE group_invites ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE group_join_requests ADD COLUMN invite_code TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN recent_actions_public INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE groups ADD COLUMN protect_content INTEGER NOT NULL DEFAULT 0",
         ];
         for sql in migrations {
             let _ = conn.execute_batch(sql);

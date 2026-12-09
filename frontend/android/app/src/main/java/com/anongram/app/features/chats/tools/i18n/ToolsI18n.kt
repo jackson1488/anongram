@@ -93,9 +93,16 @@ data class ToolsI18nStrings(
     // ClearHistoryDialog & DeleteChatDialog (внутри чата)
     val clearHistoryTitle: String,
     val clearHistoryPrompt: (String) -> String,
+    val clearGroupHistoryPrompt: (String) -> String,
     val alsoClearForPeer: (String) -> String,
+    val alsoClearForAllMembers: String,
     val deleteChatTitle: String,
     val deleteChatPrompt: (String) -> String,
+    val leaveGroupTitle: String,
+    val leaveGroupPrompt: (String) -> String,
+    val leaveGroupConfirm: String,
+    val deleteGroupTitle: String,
+    val deleteGroupPrompt: (String) -> String,
     // ReactionChips / UnreadDivider
     val unreadMessages: String
 )
@@ -192,9 +199,16 @@ private val RuToolsStrings = ToolsI18nStrings(
     alsoDeleteForEveryone = "Также удалить для всех",
     clearHistoryTitle = "Очистить историю",
     clearHistoryPrompt = { peer -> "Вы точно хотите очистить историю сообщений с $peer?" },
+    clearGroupHistoryPrompt = { group -> "Очистить историю сообщений в группе «$group»?" },
     alsoClearForPeer = { peer -> "Также очистить для $peer" },
+    alsoClearForAllMembers = "Очистить для всех участников",
     deleteChatTitle = "Удалить чат",
     deleteChatPrompt = { peer -> "Вы точно хотите удалить чат с $peer?" },
+    leaveGroupTitle = "Покинуть группу",
+    leaveGroupPrompt = { group -> "Вы точно хотите покинуть группу «$group»? История переписки останется у участников." },
+    leaveGroupConfirm = "Покинуть",
+    deleteGroupTitle = "Удалить и покинуть",
+    deleteGroupPrompt = { group -> "Группа «$group» будет физически удалена у всех участников." },
     unreadMessages = "Непрочитанные сообщения"
 )
 
@@ -278,9 +292,16 @@ private val EnToolsStrings = ToolsI18nStrings(
     alsoDeleteForEveryone = "Also delete for everyone",
     clearHistoryTitle = "Clear history",
     clearHistoryPrompt = { peer -> "Are you sure you want to clear message history with $peer?" },
+    clearGroupHistoryPrompt = { group -> "Clear message history in \"$group\"?" },
     alsoClearForPeer = { peer -> "Also clear for $peer" },
+    alsoClearForAllMembers = "Also clear for all members",
     deleteChatTitle = "Delete chat",
     deleteChatPrompt = { peer -> "Are you sure you want to delete the chat with $peer?" },
+    leaveGroupTitle = "Leave group",
+    leaveGroupPrompt = { group -> "Are you sure you want to leave \"$group\"? Chat history will remain for members." },
+    leaveGroupConfirm = "Leave",
+    deleteGroupTitle = "Delete & leave group",
+    deleteGroupPrompt = { group -> "Group \"$group\" will be permanently deleted for all members." },
     unreadMessages = "Unread messages"
 )
 

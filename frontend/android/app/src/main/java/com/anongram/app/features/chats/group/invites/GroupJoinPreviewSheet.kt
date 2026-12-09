@@ -97,10 +97,21 @@ fun GroupJoinPreviewSheet(
     var errorText by remember(code) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(code) {
+        DbGroupRepository.findByInviteOrHandle(code)?.let { localMatch ->
+            onJoined(localMatch)
+            return@LaunchedEffect
+        }
         isLoading = true
         errorText = null
         GroupRemoteApi.previewInvite(context, code)
-            .onSuccess { preview = it }
+            .onSuccess { dto ->
+                val alreadyIn = DbGroupRepository.groupsFlow.value[dto.groupId]
+                if (alreadyIn != null) {
+                    onJoined(alreadyIn)
+                } else {
+                    preview = dto
+                }
+            }
             .onFailure { err ->
                 val rawErr = err.message.orEmpty()
                 errorText = when {

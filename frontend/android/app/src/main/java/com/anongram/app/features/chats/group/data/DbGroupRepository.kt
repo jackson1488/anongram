@@ -65,6 +65,18 @@ object DbGroupRepository : IGroupRepository {
     fun isGroup(chatId: String): Boolean =
         _groupsFlow.value.containsKey(chatId) || AnonGramGroupsDb.hasGroupChat(chatId)
 
+    fun findByInviteOrHandle(rawCode: String): GroupDetailsUi? {
+        val clean = rawCode.trim().removePrefix("+").removePrefix("@").lowercase()
+        if (clean.isBlank()) return null
+        return _groupsFlow.value.values.firstOrNull { g ->
+            (g.publicHandle.isNotBlank() && g.publicHandle.trim().removePrefix("@").equals(clean, ignoreCase = true)) ||
+                g.inviteLinks.any { inv ->
+                    val invCode = inv.url.substringAfterLast("/+").removePrefix("+").trim()
+                    !inv.isRevoked && (invCode.equals(clean, ignoreCase = true) || inv.id.equals(clean, ignoreCase = true))
+                }
+        }
+    }
+
     /**
      * Вычисляет реальные права участника в группе:
      * Владелец и Админы НИКОГДА не ограничиваются правами группы;
@@ -197,7 +209,7 @@ object DbGroupRepository : IGroupRepository {
             }
 
             db.query(
-                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0) FROM groups ORDER BY updated_at DESC",
+                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0) FROM groups ORDER BY updated_at DESC",
                 emptyArray()
             ).use { gc ->
                 while (gc.moveToNext()) {
@@ -249,7 +261,8 @@ object DbGroupRepository : IGroupRepository {
                         encryptionMode = gc.getString(11).ifBlank { "PAIRWISE" },
                         epoch = gc.getInt(12).coerceAtLeast(1),
                         joinApprovalRequired = gc.getInt(14) != 0,
-                        recentActionsPublic = gc.getInt(15) != 0
+                        recentActionsPublic = gc.getInt(15) != 0,
+                        protectContent = gc.getInt(16) != 0
                     )
                     loaded[gid] = details
                 }
@@ -282,6 +295,7 @@ object DbGroupRepository : IGroupRepository {
                 put("owner_id", ownerId)
                 put("join_approval_required", if (details.joinApprovalRequired) 1 else 0)
                 put("recent_actions_public", if (details.recentActionsPublic) 1 else 0)
+                put("protect_content", if (details.protectContent) 1 else 0)
                 put("updated_at", now)
             }
             db.insert("groups", SQLiteDatabase.CONFLICT_REPLACE, gCv)
@@ -497,7 +511,8 @@ object DbGroupRepository : IGroupRepository {
                     reactionsMode = reactionsMode,
                     joinApprovalRequired = joinApprovalRequired,
                     applyToExistingLinks = if (joinApprovalRequired != null) applyToExistingLinks else null,
-                    recentActionsPublic = recentActionsPublic
+                    recentActionsPublic = recentActionsPublic,
+                    protectContent = protectContent
                 ).onSuccess { upsertFromServerSnapshot(it) }
             }
         }
@@ -786,6 +801,15 @@ object DbGroupRepository : IGroupRepository {
             it.id.trim().lowercase().removePrefix("dm_") == myId
         }?.role
         val isOwner = myRole == GroupMemberRole.OWNER
+        if (!isOwner && ctx != null && current != null && myId.isNotBlank()) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                context = ctx,
+                groupId = groupId,
+                serviceAction = "MEMBER_LEFT",
+                groupOverride = current,
+                skipLocalInsert = true
+            )
+        }
         AnonGramGroupsDb.markGroupDeletedTombstone(groupId, if (isOwner) "OWNER" else "MEMBER")
         removeGroupLocallyPhysically(groupId)
         ctx?.let { context ->
@@ -793,6 +817,7 @@ object DbGroupRepository : IGroupRepository {
                 if (isOwner) {
                     GroupRemoteApi.deleteGroup(context, groupId)
                 } else if (myId.isNotBlank()) {
+                    kotlinx.coroutines.delay(250L)
                     GroupRemoteApi.manageMember(context, groupId, "leave", myId)
                 } else {
                     GroupRemoteApi.deleteGroup(context, groupId)

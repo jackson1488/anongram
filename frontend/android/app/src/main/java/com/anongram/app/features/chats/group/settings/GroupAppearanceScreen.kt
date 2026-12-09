@@ -422,9 +422,10 @@ fun GroupAppearanceScreen(
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.Bottom) {
+                                    Row(verticalAlignment = Alignment.Top) {
                                         Box(
                                             modifier = Modifier
+                                                .padding(top = 2.dp)
                                                 .size(28.dp)
                                                 .clip(CircleShape)
                                                 .background(selectedSwatchColor),

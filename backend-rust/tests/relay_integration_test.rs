@@ -2332,7 +2332,8 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
             "nonce": nonce,
             "signature": sig,
             "groupId": group_id,
-            "recentActionsPublic": true
+            "recentActionsPublic": true,
+            "protectContent": true
         }))
         .send()
         .await
@@ -2340,6 +2341,7 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
     assert_eq!(upd_resp.status().as_u16(), 200);
     let upd_val: Value = upd_resp.json().await.unwrap();
     assert_eq!(upd_val["group"]["recentActionsPublic"].as_bool().unwrap(), true);
+    assert_eq!(upd_val["group"]["protectContent"].as_bool().unwrap(), true);
 
     let nonce = fetch_challenge(&client, &base_url, member2_id, "groups_recent_actions").await;
     let sig = sign_auth(member2_sk, "groups_recent_actions", member2_id, &nonce, &group_id);

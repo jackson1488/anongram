@@ -551,7 +551,7 @@ internal fun MessageBubble(
                         val shapeScale = if (message.attachment == null) textScale else 1f
                         val currentBubbleShape = bubbleShape(item, isIncoming, shapeScale)
 
-                        Row(verticalAlignment = Alignment.Bottom) {
+                        Row(verticalAlignment = Alignment.Top) {
                             if (isGroupChat && isIncoming) {
                                 val senderTitle = groupSenderName?.takeIf { it.isNotBlank() } ?: peerName
                                 val senderAvatar: com.anongram.app.features.profile.avatar.ProfileAvatar? = remember(groupSenderAvatarSpec) {
@@ -561,7 +561,7 @@ internal fun MessageBubble(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .padding(end = 6.dp, bottom = 2.dp)
+                                        .padding(end = 6.dp, top = 2.dp)
                                         .size(28.dp)
                                         .clip(CircleShape)
                                         .background(scheme.accent.copy(alpha = 0.85f)),

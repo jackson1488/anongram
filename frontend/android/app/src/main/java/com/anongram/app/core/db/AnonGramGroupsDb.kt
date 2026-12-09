@@ -202,12 +202,14 @@ object AnonGramGroupsDb {
                 owner_id TEXT NOT NULL DEFAULT '',
                 join_approval_required INTEGER NOT NULL DEFAULT 0,
                 recent_actions_public INTEGER NOT NULL DEFAULT 0,
+                protect_content INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN join_approval_required INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN recent_actions_public INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN protect_content INTEGER NOT NULL DEFAULT 0") }
 
         db.execSQL(
             """

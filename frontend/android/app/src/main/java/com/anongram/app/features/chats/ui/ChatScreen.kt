@@ -320,20 +320,52 @@ fun ChatScreen(
 
     val effectiveScheme = com.anongram.app.core.theme.rememberLiveRainbowScheme(scheme)
     val revealedSpoilersMap = remember(session.id) { androidx.compose.runtime.mutableStateMapOf<String, Set<Int>>() }
+    val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+    val isGroupSession = session is com.anongram.app.features.chats.group.GroupChatSession
+    val activeGroupForScreen = if (isGroupSession) liveGroupsMap[session.id] else null
+    val myPublicIdForScreen = remember(context) {
+        com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
+            ?.publicId?.trim()?.lowercase().orEmpty()
+    }
+    val myRoleInGroup = remember(activeGroupForScreen, myPublicIdForScreen) {
+        activeGroupForScreen?.members?.firstOrNull {
+            it.id.trim().lowercase().removePrefix("dm_") == myPublicIdForScreen
+        }?.role
+    }
+    val isGroupPrivilegedForScreen = myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
+        myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
+    val isProtectContentRestricted = isGroupSession &&
+        activeGroupForScreen?.protectContent == true &&
+        !isGroupPrivilegedForScreen
+
+    androidx.compose.runtime.DisposableEffect(isProtectContentRestricted, context) {
+        val window = (context as? android.app.Activity)?.window
+        val hadSecureBefore = window != null &&
+            (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (isProtectContentRestricted && window != null) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            if (isProtectContentRestricted && !hadSecureBefore && window != null) {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
+
     CompositionLocalProvider(
         com.anongram.app.core.theme.LocalAnonGramScheme provides effectiveScheme,
         LocalMessageSnapshotRegistry provides snapshotRegistry,
-        com.anongram.app.features.chats.ui.components.bubble.LocalChatRevealedSpoilers provides revealedSpoilersMap
+        com.anongram.app.features.chats.ui.components.bubble.LocalChatRevealedSpoilers provides revealedSpoilersMap,
+        com.anongram.app.features.chats.ui.components.LocalChatProtectContent provides isProtectContentRestricted
     ) {
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(effectiveScheme.background)
     ) {
-        val liveGroupsForWallpaper by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
-        val groupWallpaperOverride = remember(liveGroupsForWallpaper, session.id) {
-            if (session is com.anongram.app.features.chats.group.GroupChatSession) {
-                val wid = liveGroupsForWallpaper[session.id]?.appearance?.wallpaperId.orEmpty()
+        val groupWallpaperOverride = remember(activeGroupForScreen, isGroupSession) {
+            if (isGroupSession) {
+                val wid = activeGroupForScreen?.appearance?.wallpaperId.orEmpty()
                 if (wid.isNotBlank() && wid != "custom_editor") {
                     com.anongram.app.features.wallpapers.model.ResolvedWallpaper(
                         source = com.anongram.app.features.wallpapers.model.WallpaperSource.Theme(

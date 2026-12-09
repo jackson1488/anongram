@@ -131,7 +131,8 @@ object GroupRemoteApi {
         reactionsMode: GroupReactionsMode? = null,
         joinApprovalRequired: Boolean? = null,
         applyToExistingLinks: Boolean? = null,
-        recentActionsPublic: Boolean? = null
+        recentActionsPublic: Boolean? = null,
+        protectContent: Boolean? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/update",
@@ -153,6 +154,7 @@ object GroupRemoteApi {
         joinApprovalRequired?.let { put("joinApprovalRequired", it) }
         applyToExistingLinks?.let { put("applyToExistingLinks", it) }
         recentActionsPublic?.let { put("recentActionsPublic", it) }
+        protectContent?.let { put("protectContent", it) }
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     suspend fun deleteGroup(
@@ -486,6 +488,7 @@ object GroupRemoteApi {
             epoch = obj.optInt("epoch", 1),
             joinApprovalRequired = obj.optBoolean("joinApprovalRequired", false),
             recentActionsPublic = obj.optBoolean("recentActionsPublic", false),
+            protectContent = obj.optBoolean("protectContent", false),
             pendingJoinRequests = joinRequests
         )
     }

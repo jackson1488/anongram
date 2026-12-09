@@ -63,6 +63,7 @@ internal fun SelectionPanel(
     val scheme = LocalAnonGramScheme.current
     val strings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
     val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+    val protectContent = com.anongram.app.features.chats.ui.components.LocalChatProtectContent.current
 
     Row(
         modifier = modifier
@@ -125,53 +126,55 @@ internal fun SelectionPanel(
             when {
                 selectedCount == 1 && isVideoCircle -> {
                     // Видео-кружочек: Редактировать / обрезать, Скачать (в галерею 1:1), Переслать, Поделиться, Удалить
-                    IconButton(
-                        onClick = onBrushEdit,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Brush,
-                            contentDescription = "Редактировать",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onDownload,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FileDownload,
-                            contentDescription = "Сохранить в галерею",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    if (devicePerms.canForwardMessages) {
+                    if (!protectContent) {
                         IconButton(
-                            onClick = onForward,
+                            onClick = onBrushEdit,
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Reply,
-                                contentDescription = "Переслать",
+                                imageVector = Icons.Outlined.Brush,
+                                contentDescription = "Редактировать",
                                 tint = scheme.textPrimary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .graphicsLayer { scaleX = -1f }
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = onShare,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = "Поделиться",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        IconButton(
+                            onClick = onDownload,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FileDownload,
+                                contentDescription = "Сохранить в галерею",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (devicePerms.canForwardMessages) {
+                            IconButton(
+                                onClick = onForward,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                    contentDescription = "Переслать",
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer { scaleX = -1f }
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onShare,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = "Поделиться",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     if (devicePerms.canDeleteMessages) {
                         IconButton(
@@ -189,53 +192,55 @@ internal fun SelectionPanel(
                 }
                 selectedCount == 1 && isVoice -> {
                     // Голосовое: Редактировать / обрезать, Скачать в Загрузки, Переслать, Поделиться, Удалить
-                    IconButton(
-                        onClick = onBrushEdit,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Brush,
-                            contentDescription = "Редактировать",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    IconButton(
-                        onClick = onDownload,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.FileDownload,
-                            contentDescription = "Сохранить в Загрузки",
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    if (devicePerms.canForwardMessages) {
+                    if (!protectContent) {
                         IconButton(
-                            onClick = onForward,
+                            onClick = onBrushEdit,
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Reply,
-                                contentDescription = "Переслать",
+                                imageVector = Icons.Outlined.Brush,
+                                contentDescription = "Редактировать",
                                 tint = scheme.textPrimary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .graphicsLayer { scaleX = -1f }
+                                modifier = Modifier.size(20.dp)
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = onShare,
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Share,
-                            contentDescription = strings.share,
-                            tint = scheme.textPrimary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        IconButton(
+                            onClick = onDownload,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.FileDownload,
+                                contentDescription = "Сохранить в Загрузки",
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (devicePerms.canForwardMessages) {
+                            IconButton(
+                                onClick = onForward,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                    contentDescription = "Переслать",
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer { scaleX = -1f }
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onShare,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Share,
+                                contentDescription = strings.share,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                     if (devicePerms.canDeleteMessages) {
                         IconButton(
@@ -252,101 +257,103 @@ internal fun SelectionPanel(
                     }
                 }
                 else -> {
-                    when {
-                        selectedCount == 1 && isPhoto -> {
-                            // Одиночное фото/видео: Кисточка, Сохранить в галерею, Поделиться
-                            IconButton(
-                                onClick = onBrushEdit,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Brush,
-                                    contentDescription = strings.editOrReplace,
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                    if (!protectContent) {
+                        when {
+                            selectedCount == 1 && isPhoto -> {
+                                // Одиночное фото/видео: Кисточка, Сохранить в галерею, Поделиться
+                                IconButton(
+                                    onClick = onBrushEdit,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Brush,
+                                        contentDescription = strings.editOrReplace,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDownload,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FileDownload,
+                                        contentDescription = strings.saveToGallery,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onShare,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = strings.share,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
-                            IconButton(
-                                onClick = onDownload,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FileDownload,
-                                    contentDescription = strings.saveToGallery,
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            selectedCount == 1 && isMediaAlbum -> {
+                                // Альбом (например, 4 фото): Сохранить всё в галерею
+                                IconButton(
+                                    onClick = onDownload,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FileDownload,
+                                        contentDescription = strings.saveAlbumToGallery,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
-                            IconButton(
-                                onClick = onShare,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Share,
-                                    contentDescription = strings.share,
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            selectedCount == 1 && isFileOrMusic -> {
+                                // Файл или музыка: Скачать
+                                IconButton(
+                                    onClick = onDownload,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.FileDownload,
+                                        contentDescription = strings.save,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            else -> {
+                                // Текст или мультивыбор: Копировать
+                                IconButton(
+                                    onClick = onCopy,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = strings.copy,
+                                        tint = scheme.textPrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
-                        selectedCount == 1 && isMediaAlbum -> {
-                            // Альбом (например, 4 фото): Сохранить всё в галерею
-                            IconButton(
-                                onClick = onDownload,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FileDownload,
-                                    contentDescription = strings.saveAlbumToGallery,
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        selectedCount == 1 && isFileOrMusic -> {
-                            // Файл или музыка: Скачать
-                            IconButton(
-                                onClick = onDownload,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.FileDownload,
-                                    contentDescription = strings.save,
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        else -> {
-                            // Текст или мультивыбор: Копировать
-                            IconButton(
-                                onClick = onCopy,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ContentCopy,
-                                    contentDescription = strings.copy,
-                                    tint = scheme.textPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
 
-                    // Переслать — чистая стрелка вправо как в Telegram
-                    if (devicePerms.canForwardMessages) {
-                        IconButton(
-                            onClick = onForward,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Reply,
-                                contentDescription = strings.forward,
-                                tint = scheme.textPrimary,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .graphicsLayer { scaleX = -1f }
-                            )
+                        // Переслать — чистая стрелка вправо как в Telegram
+                        if (devicePerms.canForwardMessages) {
+                            IconButton(
+                                onClick = onForward,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Reply,
+                                    contentDescription = strings.forward,
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer { scaleX = -1f }
+                                )
+                            }
                         }
                     }
 

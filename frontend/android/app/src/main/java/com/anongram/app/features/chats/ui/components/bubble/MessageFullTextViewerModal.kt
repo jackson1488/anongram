@@ -56,6 +56,7 @@ fun MessageFullTextViewerModal(
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
+    val protectContent = com.anongram.app.features.chats.ui.components.LocalChatProtectContent.current
     val isCode = message.text.startsWith("```") || message.text.contains("ABNF")
 
     BackHandler { onClose() }
@@ -105,25 +106,27 @@ fun MessageFullTextViewerModal(
                     }
                 }
 
-                // Кнопка копирования полного текста
-                IconButton(
-                    onClick = {
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        clipboard.setPrimaryClip(ClipData.newPlainText("message", message.text))
-                        ChatActionBannerBus.show(Icons.Outlined.ContentCopy) { it.bannerFullTextCopied }
-                    },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = "Скопировать всё",
-                        tint = scheme.accent,
-                        modifier = Modifier.size(20.dp)
-                    )
+                // Кнопка копирования полного текста (скрыта при Запретить копирование)
+                if (!protectContent) {
+                    IconButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("message", message.text))
+                            ChatActionBannerBus.show(Icons.Outlined.ContentCopy) { it.bannerFullTextCopied }
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Скопировать всё",
+                            tint = scheme.accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
-            // Текстовая область со скроллом и возможностью выделения
+            // Текстовая область со скроллом (без выделения, если контент защищён)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -134,7 +137,7 @@ fun MessageFullTextViewerModal(
                     .padding(14.dp)
             ) {
                 val scrollState = rememberScrollState()
-                SelectionContainer {
+                val bodyText: @Composable () -> Unit = {
                     Text(
                         text = message.text,
                         color = scheme.textPrimary,
@@ -145,6 +148,13 @@ fun MessageFullTextViewerModal(
                             .fillMaxWidth()
                             .verticalScroll(scrollState)
                     )
+                }
+                if (protectContent) {
+                    bodyText()
+                } else {
+                    SelectionContainer {
+                        bodyText()
+                    }
                 }
             }
         }

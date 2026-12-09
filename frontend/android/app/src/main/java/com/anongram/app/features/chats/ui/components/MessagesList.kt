@@ -85,6 +85,9 @@ internal val LocalAnimationsSettings = compositionLocalOf { AnimationsSettingsSt
 /** Флаг автоперевода входящих сообщений, прокинутый один раз на весь список */
 internal val LocalAutoTranslateIncoming = compositionLocalOf { false }
 
+/** Флаг запрета копирования/сохранения/пересылки контента в защищённой группе */
+internal val LocalChatProtectContent = compositionLocalOf { false }
+
 /** Окно между сообщениями одной группы — 2dp, между группами — 8dp. */
 private const val GROUP_GAP_MS = 5 * 60_000L
 
