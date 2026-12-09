@@ -4429,8 +4429,10 @@ object MultiDeviceChatSyncManager {
                 put("x25519Hex", x25519Hex)
                 put("mlkemBase64", mlkemB64)
                 put("nonce", nonce)
-                put("ed25519Hex", sig.ed25519Hex)
-                put("mldsaBase64", sig.mldsaBase64)
+                put("signature", JSONObject().apply {
+                    put("ed25519Hex", sig.ed25519Hex)
+                    put("mldsaBase64", sig.mldsaBase64)
+                })
             }
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (java.net.URL("$baseUrl/api/v1/prekeys").openConnection() as java.net.HttpURLConnection).apply {

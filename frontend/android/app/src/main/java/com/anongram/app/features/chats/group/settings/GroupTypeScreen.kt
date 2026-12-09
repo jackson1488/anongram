@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -73,12 +75,13 @@ fun GroupTypeScreen(
     var type by remember(group.groupId) { mutableStateOf(group.groupType) }
     var publicHandle by remember(group.groupId) { mutableStateOf(group.publicHandle) }
     var protectContent by remember(group.groupId) { mutableStateOf(group.protectContent) }
+    val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 84.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
+                contentPadding = PaddingValues(top = statusBarTop + 88.dp, bottom = 44.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item(key = "type_card") {
@@ -204,7 +207,7 @@ fun GroupTypeScreen(
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "anongram.me/",
+                                    text = "api.anongram.kairat.engineer/",
                                     color = scheme.textSecondary,
                                     fontSize = 15.sp
                                 )

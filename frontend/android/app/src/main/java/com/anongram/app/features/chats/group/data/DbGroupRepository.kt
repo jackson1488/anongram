@@ -104,7 +104,7 @@ object DbGroupRepository : IGroupRepository {
                     list.add(
                         GroupInviteLinkUi(
                             id = code,
-                            url = "https://anongram.me/+$code",
+                            url = "https://api.anongram.kairat.engineer/+$code",
                             label = ic.getString(2),
                             isPrimary = list.isEmpty(),
                             requireApproval = ic.getInt(3) != 0,
@@ -272,11 +272,17 @@ object DbGroupRepository : IGroupRepository {
         val owner = GroupMemberUi(id = myId, name = ownerName.ifBlank { "Вы" }, role = GroupMemberRole.OWNER, isOnline = true)
         val members = buildList {
             add(owner)
-            draft.initialMembers.filter { it.id != owner.id }.forEach { add(it.copy(role = GroupMemberRole.MEMBER)) }
+            draft.initialMembers
+                .map { it.copy(id = it.id.removePrefix("dm_").lowercase(), role = GroupMemberRole.MEMBER) }
+                .filter { it.id != owner.id && it.id.isNotBlank() }
+                .forEach { add(it) }
             val existingIds = map { it.id }.toSet()
-            draft.memberIds.filter { it !in existingIds }.forEach { mid ->
-                add(GroupMemberUi(id = mid, name = "Участник ${mid.take(6)}", role = GroupMemberRole.MEMBER))
-            }
+            draft.memberIds
+                .map { it.removePrefix("dm_").lowercase() }
+                .filter { it !in existingIds && it.isNotBlank() }
+                .forEach { mid ->
+                    add(GroupMemberUi(id = mid, name = "Участник ${mid.take(6)}", role = GroupMemberRole.MEMBER))
+                }
         }
         val encryptionMode = if (members.size > 20) "SENDER_KEYS" else "PAIRWISE"
         val details = GroupDetailsUi(
@@ -410,9 +416,10 @@ object DbGroupRepository : IGroupRepository {
 
     override fun addMembers(groupId: String, members: List<GroupMemberUi>) {
         if (members.isEmpty()) return
+        val normalized = members.map { it.copy(id = it.id.removePrefix("dm_").lowercase()) }
         update(groupId) { current ->
             val existingIds = current.members.mapTo(mutableSetOf()) { it.id }
-            val toAdd = members.filter { it.id !in existingIds }
+            val toAdd = normalized.filter { it.id !in existingIds && it.id.isNotBlank() }
             val nextMembers = current.members + toAdd
             val nextMode = if (nextMembers.size > 20 || current.encryptionMode == "SENDER_KEYS") "SENDER_KEYS" else "PAIRWISE"
             val nextEpoch = if (nextMode != current.encryptionMode) current.epoch + 1 else current.epoch
@@ -420,7 +427,7 @@ object DbGroupRepository : IGroupRepository {
         }
         appContext?.let { ctx ->
             scope.launch {
-                members.forEach { m ->
+                normalized.forEach { m ->
                     GroupRemoteApi.manageMember(ctx, groupId, "add", m.id)
                         .onSuccess { upsertFromServerSnapshot(it) }
                 }
@@ -615,6 +622,6 @@ object DbGroupRepository : IGroupRepository {
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
         val rng = SecureRandom()
         val token = buildString { repeat(16) { append(alphabet[rng.nextInt(alphabet.length)]) } }
-        return "https://anongram.me/+$token"
+        return "https://api.anongram.kairat.engineer/+$token"
     }
 }

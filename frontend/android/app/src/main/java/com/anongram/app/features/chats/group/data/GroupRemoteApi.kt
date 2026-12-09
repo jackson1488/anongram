@@ -65,8 +65,10 @@ object GroupRemoteApi {
                 put("publicId", publicId)
                 put("deviceId", deviceIdHex)
                 put("nonce", nonce)
-                put("ed25519Hex", edHex)
-                if (mlB64.isNotBlank()) put("mldsaBase64", mlB64)
+                put("signature", JSONObject().apply {
+                    put("ed25519Hex", edHex)
+                    if (mlB64.isNotBlank()) put("mldsaBase64", mlB64)
+                })
                 bodyBuilder()
             }
 
@@ -284,7 +286,7 @@ object GroupRemoteApi {
             val code = inv.optString("code")
             GroupInviteLinkUi(
                 id = code,
-                url = "https://anongram.me/+$code",
+                url = "https://api.anongram.kairat.engineer/+$code",
                 label = inv.optString("label"),
                 isPrimary = idx == 0,
                 expireSeconds = inv.optLong("expiresAt").takeIf { it > 0 },

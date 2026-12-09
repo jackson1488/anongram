@@ -19,6 +19,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +76,13 @@ fun GroupMemberRow(
                 .padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+            val liveSpec = peerStates[member.id.lowercase()]?.avatarSpec?.takeIf { it.isNotBlank() }
+                ?: member.avatarUri?.takeIf { it.isNotBlank() }
+            val resolvedAvatar: ProfileAvatar? = remember(liveSpec) {
+                liveSpec?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+                    ?.takeIf { it !is ProfileAvatar.None }
+            }
             Box(
                 modifier = Modifier
                     .size(44.dp)
@@ -82,9 +90,9 @@ fun GroupMemberRow(
                     .background(scheme.accent.copy(alpha = 0.22f)),
                 contentAlignment = Alignment.Center
             ) {
-                if (!member.avatarUri.isNullOrBlank()) {
+                if (resolvedAvatar != null) {
                     ProfileAvatarView(
-                        avatar = ProfileAvatar.Photo(uriString = member.avatarUri),
+                        avatar = resolvedAvatar,
                         displayName = member.name,
                         modifier = Modifier.fillMaxSize()
                     )

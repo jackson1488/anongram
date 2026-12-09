@@ -508,7 +508,9 @@ class MainActivity : FragmentActivity() {
                 data.host.equals("anongram.kairat.engineer", ignoreCase = true)) &&
             data.path.orEmpty().startsWith("/q/", ignoreCase = true)
         val isGroupInviteLink = (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) &&
-            data.host.equals("anongram.me", ignoreCase = true) &&
+            (data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||
+                data.host.equals("anongram.kairat.engineer", ignoreCase = true) ||
+                data.host.equals("anongram.me", ignoreCase = true)) &&
             data.path.orEmpty().startsWith("/+", ignoreCase = true)
         if (isGroupInviteLink) {
             val code = data.path.orEmpty().removePrefix("/+").trim()

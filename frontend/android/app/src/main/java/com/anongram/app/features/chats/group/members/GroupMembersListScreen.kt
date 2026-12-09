@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -89,10 +92,14 @@ fun GroupMembersListScreen(
     }
 
     var showPickAdminDialog by remember { mutableStateOf(false) }
+    var isSearchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
-    val list = remember(group.members, adminsOnly) {
-        if (adminsOnly) group.members.filter { it.role != GroupMemberRole.MEMBER }
+    val list = remember(group.members, adminsOnly, searchQuery) {
+        val base = if (adminsOnly) group.members.filter { it.role != GroupMemberRole.MEMBER }
         else group.members
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) base else base.filter { it.name.lowercase().contains(q) || (it.customTag?.lowercase()?.contains(q) == true) }
     }
     val nonAdmins = remember(group.members) {
         group.members.filter { it.role == GroupMemberRole.MEMBER }
@@ -231,7 +238,14 @@ fun GroupMembersListScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .settingsGlassPill(hazeState, CircleShape, glassBlurEnabled)
-                            .clickable(onClick = onBack),
+                            .clickable {
+                                if (isSearchOpen) {
+                                    isSearchOpen = false
+                                    searchQuery = ""
+                                } else {
+                                    onBack()
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -242,12 +256,80 @@ fun GroupMembersListScreen(
                         )
                     }
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = if (adminsOnly) strings.administrators else strings.members,
-                        color = scheme.textPrimary,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = !isSearchOpen,
+                            enter = androidx.compose.animation.fadeIn(),
+                            exit = androidx.compose.animation.fadeOut()
+                        ) {
+                            Text(
+                                text = if (adminsOnly) strings.administrators else strings.members,
+                                color = scheme.textPrimary,
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isSearchOpen,
+                            enter = androidx.compose.animation.expandHorizontally(expandFrom = Alignment.End) + androidx.compose.animation.fadeIn(),
+                            exit = androidx.compose.animation.shrinkHorizontally(shrinkTowards = Alignment.End) + androidx.compose.animation.fadeOut()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(scheme.surface.copy(alpha = 0.9f))
+                                    .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(text = strings.search, color = scheme.textMuted, fontSize = 14.sp)
+                                }
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = androidx.compose.ui.text.TextStyle(color = scheme.textPrimary, fontSize = 14.sp),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(scheme.accent),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if (!isSearchOpen) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .settingsGlassPill(hazeState, CircleShape, glassBlurEnabled)
+                                .clickable { isSearchOpen = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = strings.search,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    } else if (searchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .settingsGlassPill(hazeState, CircleShape, glassBlurEnabled)
+                                .clickable { searchQuery = "" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = null,
+                                tint = scheme.textPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
 

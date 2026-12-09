@@ -330,8 +330,22 @@ fun ChatScreen(
             .fillMaxSize()
             .background(effectiveScheme.background)
     ) {
+        val liveGroupsForWallpaper by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+        val groupWallpaperOverride = remember(liveGroupsForWallpaper, session.id) {
+            if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                val wid = liveGroupsForWallpaper[session.id]?.appearance?.wallpaperId.orEmpty()
+                if (wid.isNotBlank() && wid != "custom_editor") {
+                    com.anongram.app.features.wallpapers.model.ResolvedWallpaper(
+                        source = com.anongram.app.features.wallpapers.model.WallpaperSource.Theme(
+                            com.anongram.app.features.wallpapers.model.ThemePreset.find(wid).id
+                        )
+                    )
+                } else null
+            } else null
+        }
         WallpaperBackground(
             chatId = session.id,
+            previewWallpaper = groupWallpaperOverride,
             modifier = Modifier
                 .matchParentSize()
                 .then(if (isCircleOverlayActive || isReplyPreviewOpen) Modifier.blur(22.dp) else Modifier)

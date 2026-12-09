@@ -475,7 +475,9 @@ pub async fn create_group(
         )?;
 
         for raw_m in &req.member_ids {
-            let member_id = normalize_hex_id(raw_m);
+            let trimmed_m = raw_m.trim();
+            let stripped_m = trimmed_m.strip_prefix("dm_").or_else(|| trimmed_m.strip_prefix("DM_")).unwrap_or(trimmed_m);
+            let member_id = normalize_hex_id(stripped_m);
             if member_id.is_empty() || member_id == actor_id {
                 continue;
             }
@@ -691,7 +693,9 @@ pub async fn manage_group_member(
     }
     let extra = format!("{}:{}", group_id, req.action.trim());
     let actor_id = verify_group_actor(&state, &req.auth, "group_member", &extra)?;
-    let target_id = normalize_hex_id(&req.target_public_id);
+    let raw_target = req.target_public_id.trim();
+    let stripped_target = raw_target.strip_prefix("dm_").or_else(|| raw_target.strip_prefix("DM_")).unwrap_or(raw_target);
+    let target_id = normalize_hex_id(stripped_target);
     let now = now_unix();
 
     let (snapshot, removed_member) = state.db.with_conn(|conn| {
@@ -952,7 +956,7 @@ pub async fn create_invite(
     Ok(Json(json!({
         "status": "created",
         "code": code,
-        "inviteUrl": format!("https://anongram.me/+{}", code),
+        "inviteUrl": format!("https://api.anongram.kairat.engineer/+{}", code),
         "group": snapshot
     })))
 }
