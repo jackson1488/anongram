@@ -56,6 +56,7 @@ object DbGroupRepository : IGroupRepository {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        GroupAvatarStore.init(context)
         reloadFromDb()
     }
 
@@ -117,11 +118,13 @@ object DbGroupRepository : IGroupRepository {
             }
 
             db.query(
-                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch FROM groups ORDER BY updated_at DESC",
+                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref FROM groups ORDER BY updated_at DESC",
                 emptyArray()
             ).use { gc ->
                 while (gc.moveToNext()) {
                     val gid = gc.getString(0)
+                    val avatarRef = gc.getString(13)
+                    GroupAvatarStore.loadFromDbSpec(gid, avatarRef)
                     val permsObj = runCatching { JSONObject(gc.getString(7)) }.getOrNull() ?: JSONObject()
                     val appObj = runCatching { JSONObject(gc.getString(3)) }.getOrNull() ?: JSONObject()
                     val details = GroupDetailsUi(
@@ -233,6 +236,8 @@ object DbGroupRepository : IGroupRepository {
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         _groupsFlow.update { it + (group.groupId to group) }
         persistGroupToDb(group)
+        val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
+        com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(group, primarySpec)
     }
 
     override fun ensureGroup(session: GroupChatSession, ownerName: String): GroupDetailsUi {

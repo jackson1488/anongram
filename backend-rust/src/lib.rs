@@ -247,6 +247,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/groups/invite/join", post(groups::join_by_invite))
         .route("/api/v1/groups/invite/revoke", post(groups::revoke_invite))
         .route("/api/v1/groups/invite/:code", get(groups::preview_invite))
+        .route("/api/v1/groups/check-username", get(groups::check_group_username))
+        .route("/api/v1/groups/search", get(groups::search_public_groups))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_middleware,

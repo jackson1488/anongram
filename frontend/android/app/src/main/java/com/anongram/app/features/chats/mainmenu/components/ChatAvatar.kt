@@ -107,7 +107,18 @@ internal fun ChatAvatar(
                     contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.size(46.dp)
                 )
-            } else when (session.avatarGlyph) {
+            } else {
+                val groupAvatars by com.anongram.app.features.chats.group.data.GroupAvatarStore.avatarsByGroup.collectAsState()
+                val groupPrimary = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                    groupAvatars[session.id]?.firstOrNull()
+                } else null
+                if (groupPrimary != null && groupPrimary !is com.anongram.app.features.profile.avatar.ProfileAvatar.None) {
+                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                        avatar = groupPrimary,
+                        displayName = session.title,
+                        modifier = Modifier.size(46.dp)
+                    )
+                } else when (session.avatarGlyph) {
                 SessionGlyph.MONOGRAM -> Text(
                     text = session.avatarMonogram ?: "··",
                     fontWeight = FontWeight.Bold,
@@ -128,6 +139,7 @@ internal fun ChatAvatar(
                     tint = accent,
                     modifier = Modifier.size(22.dp)
                 )
+            }
             }
         }
         }

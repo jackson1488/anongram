@@ -159,6 +159,19 @@ fun GroupTypeScreen(
 
                 if (type == GroupType.PUBLIC) {
                     item(key = "public_link_card") {
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        var isAvailable by remember { mutableStateOf<Boolean?>(null) }
+                        androidx.compose.runtime.LaunchedEffect(publicHandle) {
+                            val clean = publicHandle.trim().lowercase()
+                            if (clean.length < 5) {
+                                isAvailable = null
+                            } else {
+                                kotlinx.coroutines.delay(300L)
+                                isAvailable = com.anongram.app.features.chats.group.data.GroupRemoteApi
+                                    .checkGroupUsername(ctx, clean, group.groupId)
+                                    .getOrNull()
+                            }
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -167,12 +180,27 @@ fun GroupTypeScreen(
                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                 .padding(horizontal = 16.dp, vertical = 14.dp)
                         ) {
-                            Text(
-                                text = strings.publicLinkLabel,
-                                color = scheme.accent,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = strings.publicLinkLabel,
+                                    color = scheme.accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (strings.back == "Back") "From title" else "Из названия",
+                                    color = scheme.accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.clickable {
+                                        publicHandle = transliterateGroupTitle(group.title)
+                                    }
+                                )
+                            }
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -190,12 +218,98 @@ fun GroupTypeScreen(
                                     }
                                     BasicTextField(
                                         value = publicHandle,
-                                        onValueChange = { publicHandle = it.filter { ch -> ch.isLetterOrDigit() || ch == '_' }.take(32) },
+                                        onValueChange = { publicHandle = it.lowercase().filter { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '_' }.take(32) },
                                         singleLine = true,
                                         textStyle = TextStyle(color = scheme.textPrimary, fontSize = 15.sp),
                                         cursorBrush = SolidColor(scheme.accent),
                                         modifier = Modifier.fillMaxWidth()
                                     )
+                                }
+                            }
+                            if (publicHandle.isNotEmpty()) {
+                                Spacer(Modifier.height(6.dp))
+                                val statusText = when {
+                                    publicHandle.length < 5 -> if (strings.back == "Back") "Minimum 5 characters" else "Минимум 5 символов"
+                                    isAvailable == true -> if (strings.back == "Back") "Link is available ✓" else "Ссылка свободна ✓"
+                                    isAvailable == false -> if (strings.back == "Back") "Link is already taken ✕" else "Ссылка уже занята ✕"
+                                    else -> if (strings.back == "Back") "Checking..." else "Проверка на сервере..."
+                                }
+                                val statusColor = when {
+                                    isAvailable == true -> androidx.compose.ui.graphics.Color(0xFF4CAF50)
+                                    publicHandle.length < 5 || isAvailable == false -> androidx.compose.material3.MaterialTheme.colorScheme.error
+                                    else -> scheme.textSecondary
+                                }
+                                Text(text = statusText, color = statusColor, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                } else {
+                    val primaryUrl = group.primaryInviteLink?.url
+                    if (!primaryUrl.isNullOrBlank()) {
+                        item(key = "private_invite_card") {
+                            val ctx = androidx.compose.ui.platform.LocalContext.current
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(scheme.card)
+                                    .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = strings.inviteLinkCardTitle,
+                                    color = scheme.accent,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(scheme.surface)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                ) {
+                                    Text(
+                                        text = primaryUrl,
+                                        color = scheme.textPrimary,
+                                        fontSize = 14.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(scheme.accent)
+                                            .clickable {
+                                                val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("invite", primaryUrl))
+                                                android.widget.Toast.makeText(ctx, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(vertical = 11.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(strings.copy, color = scheme.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(scheme.accent)
+                                            .clickable {
+                                                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                    setType("text/plain")
+                                                    putExtra(android.content.Intent.EXTRA_TEXT, primaryUrl)
+                                                }
+                                                runCatching { ctx.startActivity(android.content.Intent.createChooser(intent, strings.share)) }
+                                            }
+                                            .padding(vertical = 11.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(strings.share, color = scheme.onAccent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
                         }
@@ -296,4 +410,25 @@ fun GroupTypeScreen(
             }
         }
     }
+}
+
+private fun transliterateGroupTitle(title: String): String {
+    val map = mapOf(
+        'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "e",
+        'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
+        'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u",
+        'ф' to "f", 'х' to "h", 'ц' to "ts", 'ч' to "ch", 'ш' to "sh", 'щ' to "sch",
+        'ъ' to "", 'ы' to "y", 'ь' to "", 'э' to "e", 'ю' to "yu", 'я' to "ya", ' ' to "_"
+    )
+    val sb = StringBuilder()
+    for (ch in title.trim().lowercase()) {
+        val mapped = map[ch]
+        when {
+            mapped != null -> sb.append(mapped)
+            ch in 'a'..'z' || ch in '0'..'9' || ch == '_' -> sb.append(ch)
+        }
+    }
+    var res = sb.toString().replace(Regex("_+"), "_").trim('_')
+    while (res.length in 1..4) res += "_grp"
+    return res.take(32)
 }

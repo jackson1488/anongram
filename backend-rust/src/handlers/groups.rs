@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     Json,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -1083,4 +1083,97 @@ pub async fn revoke_invite(
 
     broadcast_group_update(&state, &group_id, &snapshot);
     Ok(Json(json!({ "status": "revoked", "group": snapshot })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckGroupUsernameQuery {
+    pub username: String,
+    #[serde(default)]
+    pub group_id: String,
+}
+
+/// `GET /api/v1/groups/check-username?username=...&groupId=...`
+pub async fn check_group_username(
+    State(state): State<AppState>,
+    Query(q): Query<CheckGroupUsernameQuery>,
+) -> Result<Json<Value>, AppError> {
+    let norm = q.username.trim().trim_start_matches('@').to_ascii_lowercase();
+    let gid = normalize_hex_id(&q.group_id);
+    let valid = norm.len() >= 5
+        && norm.len() <= 32
+        && norm.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !valid {
+        return Ok(Json(json!({
+            "available": false,
+            "reason": "invalid_format",
+            "normalized": norm
+        })));
+    }
+    let taken: bool = state.db.with_conn(|conn| {
+        let existing_group: Option<String> = conn
+            .query_row(
+                "SELECT group_id FROM groups WHERE LOWER(public_username) = ?1 AND group_id != ?2 LIMIT 1",
+                params![norm, gid],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing_group.is_some() {
+            return Ok(true);
+        }
+        let existing_handle: Option<String> = conn
+            .query_row(
+                "SELECT public_id FROM handles WHERE handle_norm = ?1 LIMIT 1",
+                params![norm],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(existing_handle.is_some())
+    })?;
+    Ok(Json(json!({
+        "available": !taken,
+        "normalized": norm
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SearchGroupsQuery {
+    pub q: String,
+}
+
+/// `GET /api/v1/groups/search?q=...`
+pub async fn search_public_groups(
+    State(state): State<AppState>,
+    Query(query): Query<SearchGroupsQuery>,
+) -> Result<Json<Value>, AppError> {
+    let needle = query.q.trim().trim_start_matches('@').to_ascii_lowercase();
+    if needle.is_empty() {
+        return Ok(Json(json!({ "groups": [] })));
+    }
+    let like = format!("%{needle}%");
+    let items = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT g.group_id, g.title, g.description, g.avatar_spec, g.public_username,
+                    (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.group_id)
+             FROM groups g
+             WHERE g.group_type = 'PUBLIC'
+               AND (LOWER(g.title) LIKE ?1 OR LOWER(g.public_username) LIKE ?1)
+             ORDER BY g.updated_at DESC
+             LIMIT 25",
+        )?;
+        let rows = stmt
+            .query_map(params![like], |r| {
+                Ok(json!({
+                    "groupId": r.get::<_, String>(0)?,
+                    "title": r.get::<_, String>(1)?,
+                    "description": r.get::<_, String>(2)?,
+                    "avatarSpec": r.get::<_, String>(3)?,
+                    "publicUsername": r.get::<_, String>(4)?,
+                    "memberCount": r.get::<_, i64>(5)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    Ok(Json(json!({ "groups": items })))
 }

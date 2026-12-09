@@ -295,7 +295,7 @@ fun GroupProfileHost(
                 GroupMembersListScreen(
                     group = group,
                     adminsOnly = true,
-                    onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
+                    onOpenAddMembers = { navigateTo(GroupSubScreen.MEMBERS) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
                     onOpenMemberPermissions = { m ->
                         selectedMemberForPermsId = m.id

@@ -12,6 +12,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -531,6 +533,17 @@ private fun ChatMessageActionAndSettingsOverlays(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
+    val groupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+    val groupDetails = if (session is com.anongram.app.features.chats.group.GroupChatSession) groupsMap[session.id] else null
+    val myPublicId = remember(context) {
+        com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId.orEmpty()
+    }
+    val isGroupPrivileged = groupDetails?.members?.any {
+        it.id == myPublicId &&
+            (it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
+                it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
+    } == true
+    val copyRestricted = groupDetails?.protectContent == true && !isGroupPrivileged
 
     state.actionMenuFor?.let { message ->
         MessageContextMenu(
@@ -548,23 +561,36 @@ private fun ChatMessageActionAndSettingsOverlays(
                 keyboardController?.show()
             },
             onCopy = {
-                val rawCopyText = when (val att = message.attachment) {
-                    is MessageAttachment.Contact -> message.text.ifBlank { "${att.name}: ${att.phone}" }
-                    is MessageAttachment.Geo -> message.text.ifBlank { att.address }
-                    else -> message.text
+                if (copyRestricted) {
+                    viewModel.closeActionMenu()
+                    android.widget.Toast.makeText(context, "Копирование запрещено настройками группы", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    val rawCopyText = when (val att = message.attachment) {
+                        is MessageAttachment.Contact -> message.text.ifBlank { "${att.name}: ${att.phone}" }
+                        is MessageAttachment.Geo -> message.text.ifBlank { att.address }
+                        else -> message.text
+                    }
+                    val cleanCopyText = com.anongram.app.features.chats.input.bar.stripRichFormattingForClipboard(rawCopyText)
+                    clipboard.setText(AnnotatedString(cleanCopyText))
+                    viewModel.closeActionMenu()
+                    ChatActionBannerBus.show(Icons.Outlined.ContentCopy) { it.bannerCopiedToClipboard }
                 }
-                val cleanCopyText = com.anongram.app.features.chats.input.bar.stripRichFormattingForClipboard(rawCopyText)
-                clipboard.setText(AnnotatedString(cleanCopyText))
-                viewModel.closeActionMenu()
-                ChatActionBannerBus.show(Icons.Outlined.ContentCopy) { it.bannerCopiedToClipboard }
             },
             onSave = {
                 viewModel.closeActionMenu()
-                scope.launch { saveMessageMediaToDevice(context, message) }
+                if (copyRestricted) {
+                    android.widget.Toast.makeText(context, "Сохранение запрещено настройками группы", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    scope.launch { saveMessageMediaToDevice(context, message) }
+                }
             },
             onShare = {
                 viewModel.closeActionMenu()
-                scope.launch { shareMessageMediaSystem(context, message) }
+                if (copyRestricted) {
+                    android.widget.Toast.makeText(context, "Пересылка запрещена настройками группы", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    scope.launch { shareMessageMediaSystem(context, message) }
+                }
             },
             onEdit = {
                 viewModel.startEdit(message)
@@ -576,9 +602,20 @@ private fun ChatMessageActionAndSettingsOverlays(
             },
             onForward = {
                 viewModel.closeActionMenu()
-                onStartForward(listOf(message.id))
+                if (copyRestricted) {
+                    android.widget.Toast.makeText(context, "Пересылка запрещена настройками группы", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    onStartForward(listOf(message.id))
+                }
             },
-            onPin = { viewModel.togglePinMessage(message.id) },
+            onPin = {
+                if (groupDetails != null && !isGroupPrivileged && !groupDetails.permissions.pinMessages) {
+                    viewModel.closeActionMenu()
+                    android.widget.Toast.makeText(context, "Закрепление ограничено правами группы", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    viewModel.togglePinMessage(message.id)
+                }
+            },
             onDelete = { viewModel.requestDelete(listOf(message.id)) },
             onDismiss = viewModel::closeActionMenu
         )
@@ -643,10 +680,19 @@ private fun ChatMessageActionAndSettingsOverlays(
     val deleteSnapshotRegistry = LocalMessageSnapshotRegistry.current
     val deleteCoroutineScope = rememberCoroutineScope()
     state.deleteDialogFor?.let { targets ->
+        val canDeleteEveryoneInGroup = if (groupDetails == null || isGroupPrivileged) {
+            true
+        } else {
+            targets.all { targetKey ->
+                val baseId = targetKey.substringBefore('#')
+                state.messages.firstOrNull { it.id == baseId }?.direction == MessageDirection.OUTGOING
+            }
+        }
         DeleteMessageDialog(
             count = targets.size,
             peerName = session.title,
             onConfirm = { forEveryone ->
+                val effectiveForEveryone = forEveryone && canDeleteEveryoneInGroup
                 val animState = AnimationsSettingsStore.state.value
                 deleteCoroutineScope.launch {
                     deleteSnapshotRegistry?.triggerDeleteAnimations(
@@ -655,7 +701,7 @@ private fun ChatMessageActionAndSettingsOverlays(
                         speedMultiplier = animState.speedMultiplier,
                         reduceMotion = animState.reduceMotionEnabled
                     )
-                    viewModel.confirmDelete(forEveryone)
+                    viewModel.confirmDelete(effectiveForEveryone)
                 }
             },
             onDismiss = viewModel::dismissDeleteDialog

@@ -1,25 +1,53 @@
 package com.anongram.app.features.chats.group.data
 
+import android.content.ContentValues
+import android.content.Context
+import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.features.profile.avatar.ProfileAvatar
+import com.anongram.app.features.profile.avatar.ProfileAvatarStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 /**
- * Локальное хранилище мульти-аватарок для каждой группы (`groupId -> List<ProfileAvatar>`).
- * Поддерживает несколько фото/видео/эмодзи в группе, выбор главного и удаление —
- * полностью совместимо с [com.anongram.app.features.profile.avatar.ProfileAvatarView].
+ * Постоянное хранилище мульти-аватарок для каждой группы (`groupId -> List<ProfileAvatar>`).
+ * Сохраняется в SQLCipher (`groups.avatar_ref` и `chats.avatar_ref`) и синхронизируется с сервером.
  */
 object GroupAvatarStore {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _avatarsByGroup = MutableStateFlow<Map<String, List<ProfileAvatar>>>(emptyMap())
     val avatarsByGroup: StateFlow<Map<String, List<ProfileAvatar>>> = _avatarsByGroup.asStateFlow()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
     fun avatarsFor(groupId: String): List<ProfileAvatar> =
         _avatarsByGroup.value[groupId].orEmpty()
 
     fun primaryAvatarFor(groupId: String): ProfileAvatar =
         _avatarsByGroup.value[groupId]?.firstOrNull() ?: ProfileAvatar.None
+
+    fun primarySpecFor(groupId: String): String =
+        encodeSingle(primaryAvatarFor(groupId))
+
+    fun loadFromDbSpec(groupId: String, rawSpec: String?) {
+        val clean = rawSpec?.trim().orEmpty()
+        if (clean.isBlank()) return
+        val list = decodeList(clean)
+        if (list.isNotEmpty()) {
+            _avatarsByGroup.update { it + (groupId to list) }
+        }
+    }
 
     fun addAvatar(groupId: String, avatar: ProfileAvatar) {
         if (avatar is ProfileAvatar.None) return
@@ -28,6 +56,7 @@ object GroupAvatarStore {
             val updated = listOf(avatar) + current.filterNot { it == avatar }
             map + (groupId to updated.take(12))
         }
+        persistAndSync(groupId)
     }
 
     fun setPrimaryAvatar(groupId: String, index: Int) {
@@ -38,6 +67,7 @@ object GroupAvatarStore {
             val reordered = listOf(chosen) + current.filterIndexed { i, _ -> i != index }
             map + (groupId to reordered)
         }
+        persistAndSync(groupId)
     }
 
     fun removeAvatarAt(groupId: String, index: Int) {
@@ -47,9 +77,71 @@ object GroupAvatarStore {
             val updated = current.filterIndexed { i, _ -> i != index }
             if (updated.isEmpty()) map - groupId else map + (groupId to updated)
         }
+        persistAndSync(groupId)
     }
 
     fun clearGroup(groupId: String) {
         _avatarsByGroup.update { it - groupId }
+    }
+
+    private fun persistAndSync(groupId: String) {
+        val list = _avatarsByGroup.value[groupId].orEmpty()
+        val encodedJson = JSONArray().apply {
+            list.map { encodeSingle(it) }.filter { it.isNotBlank() }.forEach { put(it) }
+        }.toString()
+        val primarySpec = list.firstOrNull()?.let { encodeSingle(it) }.orEmpty()
+
+        val db = AnonGramEncryptedDb.getDbOrNull()
+        if (db != null) {
+            runCatching {
+                val cv = ContentValues().apply { put("avatar_ref", encodedJson) }
+                db.update("groups", 0, cv, "group_id = ?", arrayOf(groupId))
+                val chatCv = ContentValues().apply { put("avatar_ref", primarySpec.ifBlank { null }) }
+                db.update("chats", 0, chatCv, "chat_id = ?", arrayOf(groupId))
+            }
+        }
+
+        DbGroupRepository.groupsFlow.value[groupId]?.let { details ->
+            com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(
+                details,
+                primarySpec.ifBlank { null }
+            )
+        }
+
+        val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull()
+        if (ctx != null && primarySpec.isNotBlank()) {
+            scope.launch {
+                GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = primarySpec)
+            }
+        }
+    }
+
+    fun encodeSingle(avatar: ProfileAvatar): String = when (avatar) {
+        is ProfileAvatar.None -> ""
+        is ProfileAvatar.Photo -> avatar.uriString
+        is ProfileAvatar.Video -> "video|${avatar.uriString}"
+        is ProfileAvatar.Emoji -> "emoji|${avatar.emoji}|${avatar.bgStartArgb}|${avatar.bgEndArgb}"
+    }
+
+    private fun decodeList(raw: String): List<ProfileAvatar> {
+        val trimmed = raw.trim()
+        if (trimmed.startsWith("[")) {
+            val arr = runCatching { JSONArray(trimmed) }.getOrNull() ?: return emptyList()
+            return (0 until arr.length()).mapNotNull { i ->
+                decodeSingle(arr.optString(i, "")).takeIf { it !is ProfileAvatar.None }
+            }
+        }
+        val single = decodeSingle(trimmed)
+        return if (single is ProfileAvatar.None) emptyList() else listOf(single)
+    }
+
+    private fun decodeSingle(spec: String): ProfileAvatar {
+        val clean = spec.trim()
+        if (clean.isBlank()) return ProfileAvatar.None
+        if (clean.startsWith("video|")) {
+            val uri = clean.removePrefix("video|")
+            if (uri.isNotBlank()) return ProfileAvatar.Video(uri)
+        }
+        return ProfileAvatarStore.parseContactAvatarSpec(clean)
     }
 }

@@ -118,6 +118,7 @@ object GroupRemoteApi {
         groupId: String,
         title: String? = null,
         description: String? = null,
+        avatarSpec: String? = null,
         appearanceJson: String? = null,
         groupType: GroupType? = null,
         publicHandle: String? = null,
@@ -135,6 +136,7 @@ object GroupRemoteApi {
         put("groupId", groupId)
         title?.let { put("title", it) }
         description?.let { put("description", it) }
+        avatarSpec?.let { put("avatarSpec", it) }
         appearanceJson?.let { put("appearanceJson", it) }
         groupType?.let { put("groupType", it.name) }
         publicHandle?.let { put("publicUsername", it) }
@@ -241,6 +243,28 @@ object GroupRemoteApi {
         (0 until arr.length()).map { idx -> parseGroupSnapshot(arr.getJSONObject(idx)) }
     }
 
+    suspend fun checkGroupUsername(
+        context: Context,
+        username: String,
+        groupId: String = ""
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val encUser = java.net.URLEncoder.encode(username.trim(), "UTF-8")
+            val encGid = java.net.URLEncoder.encode(groupId.trim(), "UTF-8")
+            val conn = (URL("$baseUrl/api/v1/groups/check-username?username=$encUser&groupId=$encGid").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            val code = conn.responseCode
+            val raw = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
+            conn.disconnect()
+            if (code !in 200..299 || raw.isBlank()) false
+            else JSONObject(raw).optBoolean("available", false)
+        }
+    }
+
     fun parseGroupSnapshot(obj: JSONObject): GroupDetailsUi {
         val membersArr = obj.optJSONArray("members") ?: JSONArray()
         val members = (0 until membersArr.length()).map { i ->
@@ -306,8 +330,13 @@ object GroupRemoteApi {
             GroupReactionsMode.valueOf(obj.optString("reactionsMode", "ALL"))
         }.getOrDefault(GroupReactionsMode.ALL)
 
+        val gid = obj.optString("groupId")
+        val avatarSpec = obj.optString("avatarSpec", "").trim()
+        if (gid.isNotBlank() && avatarSpec.isNotBlank()) {
+            GroupAvatarStore.loadFromDbSpec(gid, avatarSpec)
+        }
         return GroupDetailsUi(
-            groupId = obj.optString("groupId"),
+            groupId = gid,
             title = obj.optString("title"),
             description = obj.optString("description"),
             groupType = groupType,

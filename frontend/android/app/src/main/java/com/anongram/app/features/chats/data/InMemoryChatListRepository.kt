@@ -511,6 +511,50 @@ class InMemoryChatListRepository(
         return synchronized(sessions) { sessions.toList() }
     }
 
+    fun upsertGroupSessionFromSync(
+        group: com.anongram.app.features.chats.group.domain.GroupDetailsUi,
+        avatarSpec: String?
+    ) {
+        var changed = false
+        synchronized(sessions) {
+            val idx = sessions.indexOfFirst { it.id == group.groupId }
+            if (idx >= 0) {
+                val cur = sessions[idx] as? GroupChatSession
+                if (cur != null) {
+                    val updated = cur.copy(
+                        title = group.title,
+                        avatarUri = avatarSpec ?: cur.avatarUri,
+                        memberCount = group.members.size,
+                        description = group.description,
+                        isPublic = group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,
+                        slowModeSec = group.slowModeSeconds
+                    )
+                    sessions[idx] = updated
+                    persistSessionMeta(updated)
+                    changed = true
+                }
+            } else {
+                val created = GroupChatSession(
+                    id = group.groupId,
+                    title = group.title,
+                    fingerprint = "GRP-" + group.groupId.takeLast(8).uppercase(),
+                    lastMessagePreview = "",
+                    lastMessageEpochMs = System.currentTimeMillis(),
+                    tier = ChatSecurityTier.POST_QUANTUM,
+                    avatarUri = avatarSpec,
+                    memberCount = group.members.size,
+                    description = group.description,
+                    isPublic = group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,
+                    slowModeSec = group.slowModeSeconds
+                )
+                sessions.add(0, created)
+                persistSessionMeta(created)
+                changed = true
+            }
+        }
+        if (changed) notifyChanged()
+    }
+
     private fun persistSessionMeta(session: IChatSession) {
         if (!AnonGramEncryptedDb.isUnlocked()) return
         val type = when (session) {
@@ -621,5 +665,14 @@ class InMemoryChatListRepository(
         is MessageAttachment.Geo -> "Геолокация"
         is MessageAttachment.Sticker -> att.symbol
         null -> ""
+    }
+
+    init {
+        activeInstance = this
+    }
+
+    companion object {
+        @Volatile
+        var activeInstance: InMemoryChatListRepository? = null
     }
 }

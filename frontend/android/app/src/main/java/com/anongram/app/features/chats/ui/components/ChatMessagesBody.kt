@@ -196,14 +196,32 @@ internal fun ChatMessagesBody(
                     viewModel.requestDelete(listOf(subKey))
                 },
                 onPlayVideoCircle = { targetMsg ->
-                    buildVideoCircleTrack(targetMsg, session.title, session.id)?.let { track ->
+                    val playbackOwnerTitle = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                        if (targetMsg.direction == com.anongram.app.features.chats.messages.domain.MessageDirection.OUTGOING) {
+                            "Вы"
+                        } else {
+                            groupDetailsForChat?.members?.firstOrNull {
+                                it.role != com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+                            }?.name ?: session.title
+                        }
+                    } else session.title
+                    buildVideoCircleTrack(targetMsg, playbackOwnerTitle, session.id)?.let { track ->
                         audioController.play(listOf(track), track, autoStart = true)
                     }
                 },
                 onEmptyAreaTap = { audioController.stopVideoCircle() },
                 onPlayVoice = { targetMsg ->
                     viewModel.markVoiceListened(targetMsg.id)
-                    val (voiceTracks, current) = buildVoiceQueue(state.messages, targetMsg, session.title, session.id)
+                    val playbackOwnerTitle = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                        if (targetMsg.direction == com.anongram.app.features.chats.messages.domain.MessageDirection.OUTGOING) {
+                            "Вы"
+                        } else {
+                            groupDetailsForChat?.members?.firstOrNull {
+                                it.role != com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+                            }?.name ?: session.title
+                        }
+                    } else session.title
+                    val (voiceTracks, current) = buildVoiceQueue(state.messages, targetMsg, playbackOwnerTitle, session.id)
                     if (current != null) {
                         audioController.playVoiceSequence(voiceTracks, current)
                     }

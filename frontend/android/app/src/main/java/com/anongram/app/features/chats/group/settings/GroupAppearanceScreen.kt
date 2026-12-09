@@ -1,8 +1,6 @@
 package com.anongram.app.features.chats.group.settings
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -48,30 +46,50 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.anongram.app.features.profile.avatar.ProfileAvatar
-import com.anongram.app.features.profile.avatar.ProfileAvatarView
+import androidx.compose.ui.zIndex
+import com.anongram.app.core.theme.AnonGramThemes
 import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.theme.LocalThemeController
+import com.anongram.app.core.theme.rememberThemeRevealLauncher
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
 import com.anongram.app.core.ui.AnonGramScreenSurface
 import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.features.chats.group.data.GroupAvatarStore
 import com.anongram.app.features.chats.group.domain.GroupAppearanceUi
 import com.anongram.app.features.chats.group.domain.GroupDetailsUi
 import com.anongram.app.features.chats.group.i18n.GroupI18n
+import com.anongram.app.features.profile.avatar.ProfileAvatar
+import com.anongram.app.features.profile.avatar.ProfileAvatarView
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import com.anongram.app.features.settings.common.ui.settingsGlassPill
+import com.anongram.app.features.wallpapers.api.WallpaperModule
+import com.anongram.app.features.wallpapers.logic.EditorViewModel
+import com.anongram.app.features.wallpapers.model.ResolvedWallpaper
+import com.anongram.app.features.wallpapers.model.ThemePreset
+import com.anongram.app.features.wallpapers.model.Wallpaper
+import com.anongram.app.features.wallpapers.model.WallpaperSource
+import com.anongram.app.features.wallpapers.ui.WallpaperBackground
+import com.anongram.app.features.wallpapers.ui.WallpaperEditorScreen
+import com.anongram.app.features.wallpapers.ui.components.CustomGalleryPickerSheet
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.launch
 
 private val SOLID_SWATCHES = listOf(
     Color(0xFF4285F4),
@@ -95,26 +113,12 @@ private val SPLIT_SWATCHES = listOf(
     Color(0xFF6B7B8C) to Color(0xFFB5C2CF)
 )
 
-private data class GroupWallpaperPreset(
-    val id: String,
-    val badgeEmoji: String,
-    val bgTop: Color,
-    val bgBottom: Color
-)
-
-private val GROUP_WALLPAPERS = listOf(
-    GroupWallpaperPreset("duck", "\uD83D\uDC25", Color(0xFF141821), Color(0xFF1E2430)),
-    GroupWallpaperPreset("snow", "☃️", Color(0xFF111C28), Color(0xFF1A2D40)),
-    GroupWallpaperPreset("diamond", "\uD83D\uDC8E", Color(0xFF171424), Color(0xFF261E3C)),
-    GroupWallpaperPreset("nerd", "\uD83E\uDD13", Color(0xFF171E17), Color(0xFF222E22)),
-    GroupWallpaperPreset("stars", "✨", Color(0xFF1E1722), Color(0xFF2E2036))
-)
-
 private val EMOJI_CHOICES = listOf("", "✨", "\uD83D\uDD25", "\uD83D\uDC8E", "\uD83D\uDE0E", "\uD83D\uDEE1\uFE0F", "\uD83C\uDF19", "⚡", "\uD83D\uDC51", "\uD83C\uDF40")
 
 /**
- * Экран оформления группы (без каких-либо уровней и бустов — все настройки открыты бесплатно).
- * Изолирован от 1-на-1 шейдерных обоев.
+ * Экран оформления группы (без уровней/бустов — все настройки бесплатны).
+ * Использует наши обои [ThemePreset.MainPresets], кастомную шторку [CustomGalleryPickerSheet] и редактор [WallpaperEditorScreen],
+ * а также переключение светлой/тёмной темы с эффектом капли [rememberThemeRevealLauncher] во всём приложении.
  */
 @Composable
 fun GroupAppearanceScreen(
@@ -123,11 +127,15 @@ fun GroupAppearanceScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
+    val themeController = LocalThemeController.current
+    val revealLauncher = rememberThemeRevealLauncher()
     val strings = GroupI18n.current
     val animState by AnimationsSettingsStore.state.collectAsState()
     val hazeState = remember { HazeState() }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val headerScrollFraction by remember {
         derivedStateOf {
             if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8) 1f else 0f
@@ -139,21 +147,33 @@ fun GroupAppearanceScreen(
     var emojiPack by remember(group.groupId) { mutableStateOf(group.appearance.emojiPackName) }
     var emojiStatus by remember(group.groupId) { mutableStateOf(group.appearance.emojiStatus) }
     var wallpaperId by remember(group.groupId) { mutableStateOf(group.appearance.wallpaperId) }
-    var previewDark by remember { mutableStateOf(true) }
-
-    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) {
-            wallpaperId = "uri:$uri"
-        }
-    }
 
     var pickerTarget by remember { mutableStateOf<String?>(null) }
+    var showGallerySheet by remember { mutableStateOf(false) }
+    var editingPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var toggleOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    val groupAvatars by GroupAvatarStore.avatarsByGroup.collectAsState()
+    val primaryAvatar = groupAvatars[group.groupId]?.firstOrNull() ?: ProfileAvatar.None
+
+    val wallpaperRepo = remember(context) { WallpaperModule.getRepository(context) }
 
     val selectedSwatchColor = remember(colorIndex, scheme.accent) {
         when {
             colorIndex in 0..7 -> SOLID_SWATCHES[colorIndex]
             colorIndex in 8..15 -> SPLIT_SWATCHES[colorIndex - 8].first
             else -> scheme.accent
+        }
+    }
+
+    val previewWallpaper: ResolvedWallpaper? = remember(wallpaperId) {
+        when {
+            wallpaperId.isBlank() -> ResolvedWallpaper.Empty
+            wallpaperId == "custom_editor" -> null // читаем из WallpaperBackground(chatId)
+            else -> {
+                val preset = ThemePreset.find(wallpaperId)
+                ResolvedWallpaper(source = WallpaperSource.Theme(preset.id))
+            }
         }
     }
 
@@ -167,7 +187,7 @@ fun GroupAppearanceScreen(
                     .fillMaxSize()
                     .hazeSource(hazeState),
                 contentPadding = PaddingValues(
-                    top = statusBarTop + 60.dp,
+                    top = statusBarTop + 88.dp,
                     bottom = 104.dp,
                     start = 14.dp,
                     end = 14.dp
@@ -189,17 +209,25 @@ fun GroupAppearanceScreen(
                             Box(
                                 modifier = Modifier
                                     .size(72.dp)
-                                    .clip(RoundedCornerShape(22.dp))
+                                    .clip(CircleShape)
                                     .background(selectedSwatchColor)
-                                    .border(2.dp, scheme.onAccent.copy(alpha = 0.4f), RoundedCornerShape(22.dp)),
+                                    .border(2.dp, scheme.onAccent.copy(alpha = 0.4f), CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = group.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G",
-                                    color = scheme.onAccent,
-                                    fontSize = 30.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                if (primaryAvatar !is ProfileAvatar.None) {
+                                    ProfileAvatarView(
+                                        avatar = primaryAvatar,
+                                        displayName = group.title,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = group.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "G",
+                                        color = scheme.onAccent,
+                                        fontSize = 30.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                             Spacer(Modifier.height(10.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -366,14 +394,8 @@ fun GroupAppearanceScreen(
                     }
                 }
 
-                // Превью чата + карусель обоев группы
+                // Превью чата + наши обои (без шейдерных) + кастомная шторка галереи и редактор
                 item(key = "wallpaper_preview_card") {
-                    val preset = GROUP_WALLPAPERS.firstOrNull { it.id == wallpaperId }
-                    val customUri = wallpaperId.removePrefix("uri:").takeIf { wallpaperId.startsWith("uri:") && it.isNotBlank() }
-                    val previewBgTop = if (previewDark) Color(0xFF0E1117) else Color(0xFFF3F5F8)
-                    val previewBgBot = if (previewDark) Color(0xFF171C26) else Color(0xFFE7ECF2)
-                    val previewBubbleIn = if (previewDark) Color(0xFF1F2633) else Color(0xFFFFFFFF)
-                    val previewTextIn = if (previewDark) Color(0xFFF2F4F8) else Color(0xFF11141A)
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(
                             modifier = Modifier
@@ -382,55 +404,39 @@ fun GroupAppearanceScreen(
                                 .background(scheme.card)
                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                         ) {
-                            // Живое превью чата (аватар собеседника слева, без моего аватара справа)
+                            // Живое превью чата (наши обои + аватар собеседника слева, без моего аватара справа)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(172.dp)
-                                    .background(
-                                        if (preset != null) {
-                                            Brush.verticalGradient(listOf(preset.bgTop, preset.bgBottom))
-                                        } else {
-                                            Brush.verticalGradient(listOf(previewBgTop, previewBgBot))
-                                        }
-                                    )
+                                    .height(176.dp)
+                                    .background(scheme.background)
                             ) {
-                                if (customUri != null) {
-                                    ProfileAvatarView(
-                                        avatar = ProfileAvatar.Photo(uriString = customUri),
-                                        displayName = "",
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else if (preset != null) {
-                                    Text(
-                                        text = "${preset.badgeEmoji}   ${preset.badgeEmoji}   ${preset.badgeEmoji}",
-                                        fontSize = 18.sp,
-                                        color = previewTextIn.copy(alpha = 0.22f),
-                                        modifier = Modifier.align(Alignment.Center)
-                                    )
-                                }
+                                WallpaperBackground(
+                                    chatId = group.groupId,
+                                    previewWallpaper = previewWallpaper,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    // Входящее сообщение с маленьким круглым аватаром слева и тегом справа
                                     Row(verticalAlignment = Alignment.Bottom) {
                                         Box(
                                             modifier = Modifier
                                                 .size(28.dp)
                                                 .clip(CircleShape)
-                                                .background(Color(0xFFE67E22)),
+                                                .background(selectedSwatchColor),
                                             contentAlignment = Alignment.Center
                                         ) {
-                                            Text("M", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            Text("M", color = scheme.onAccent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         Column(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(16.dp))
-                                                .background(previewBubbleIn.copy(alpha = 0.94f))
+                                                .background(scheme.incomingBubbleBg.copy(alpha = 0.94f))
                                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                                         ) {
                                             Row(
@@ -444,19 +450,18 @@ fun GroupAppearanceScreen(
                                                     fontWeight = FontWeight.SemiBold
                                                 )
                                                 Text(
-                                                    text = "админ",
-                                                    color = previewTextIn.copy(alpha = 0.55f),
+                                                    text = "Админ",
+                                                    color = scheme.textSecondary,
                                                     fontSize = 10.sp
                                                 )
                                             }
                                             Text(
                                                 text = strings.memberTagPreviewSample,
-                                                color = previewTextIn,
+                                                color = scheme.incomingText,
                                                 fontSize = 13.sp
                                             )
                                         }
                                     }
-                                    // Исходящее сообщение (без моего аватара)
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.End)
@@ -481,8 +486,8 @@ fun GroupAppearanceScreen(
                                 item(key = "wp_none") {
                                     Column(
                                         modifier = Modifier
-                                            .width(72.dp)
-                                            .height(100.dp)
+                                            .width(74.dp)
+                                            .height(102.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(scheme.surface)
                                             .border(
@@ -513,16 +518,16 @@ fun GroupAppearanceScreen(
                                 item(key = "wp_pick_photo") {
                                     Column(
                                         modifier = Modifier
-                                            .width(72.dp)
-                                            .height(100.dp)
+                                            .width(74.dp)
+                                            .height(102.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                             .background(scheme.surface)
                                             .border(
-                                                width = if (wallpaperId.startsWith("uri:")) 2.dp else 0.8.dp,
-                                                color = if (wallpaperId.startsWith("uri:")) scheme.accent else scheme.cardBorder,
+                                                width = if (wallpaperId == "custom_editor") 2.dp else 0.8.dp,
+                                                color = if (wallpaperId == "custom_editor") scheme.accent else scheme.cardBorder,
                                                 shape = RoundedCornerShape(14.dp)
                                             )
-                                            .clickable { galleryLauncher.launch("image/*") }
+                                            .clickable { showGallerySheet = true }
                                             .padding(6.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
@@ -542,23 +547,39 @@ fun GroupAppearanceScreen(
                                         )
                                     }
                                 }
-                                items(GROUP_WALLPAPERS, key = { it.id }) { wp ->
-                                    val selected = wallpaperId == wp.id
+                                items(ThemePreset.MainPresets, key = { it.id }) { preset ->
+                                    val selected = wallpaperId == preset.id
                                     Box(
                                         modifier = Modifier
-                                            .width(72.dp)
-                                            .height(100.dp)
+                                            .width(74.dp)
+                                            .height(102.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .background(Brush.verticalGradient(listOf(wp.bgTop, wp.bgBottom)))
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(preset.primaryColor, preset.secondaryColor, preset.tertiaryColor)
+                                                )
+                                            )
                                             .border(
                                                 width = if (selected) 2.dp else 0.8.dp,
                                                 color = if (selected) scheme.accent else scheme.cardBorder,
                                                 shape = RoundedCornerShape(14.dp)
                                             )
-                                            .clickable { wallpaperId = wp.id },
-                                        contentAlignment = Alignment.Center
+                                            .clickable { wallpaperId = preset.id }
+                                            .padding(6.dp)
                                     ) {
-                                        Text(text = wp.badgeEmoji, fontSize = 26.sp)
+                                        Text(
+                                            text = preset.emojiBadge,
+                                            fontSize = 18.sp,
+                                            modifier = Modifier.align(Alignment.Center)
+                                        )
+                                        Text(
+                                            text = preset.title.substringBefore(" "),
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            modifier = Modifier.align(Alignment.BottomCenter)
+                                        )
                                     }
                                 }
                             }
@@ -581,7 +602,7 @@ fun GroupAppearanceScreen(
                 }
             }
 
-            // Топбар
+            // Топбар с эффектом капли смены темы во всём приложении
             AnonGramGlassHeaderColumn(
                 hazeState = hazeState,
                 glassBlurEnabled = animState.glassBlurEnabled,
@@ -620,13 +641,23 @@ fun GroupAppearanceScreen(
                     Box(
                         modifier = Modifier
                             .size(40.dp)
+                            .onGloballyPositioned { toggleOrigin = it.boundsInRoot().center }
                             .clip(CircleShape)
                             .settingsGlassPill(hazeState, CircleShape, animState.glassBlurEnabled)
-                            .clickable { previewDark = !previewDark },
+                            .clickable {
+                                val nextThemeId = if (scheme.isDark) {
+                                    AnonGramThemes.AnonVioletLight.id
+                                } else {
+                                    AnonGramThemes.AnonVioletDark.id
+                                }
+                                revealLauncher(toggleOrigin) {
+                                    themeController?.selectTheme(nextThemeId)
+                                }
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = if (previewDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            imageVector = if (scheme.isDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
                             contentDescription = null,
                             tint = scheme.textPrimary,
                             modifier = Modifier.size(20.dp)
@@ -655,6 +686,13 @@ fun GroupAppearanceScreen(
                         .clip(RoundedCornerShape(24.dp))
                         .background(scheme.accent)
                         .clickable {
+                            scope.launch {
+                                if (wallpaperId.isBlank()) {
+                                    wallpaperRepo.saveWallpaper(Wallpaper(chatId = group.groupId, source = WallpaperSource.None))
+                                } else if (wallpaperId != "custom_editor") {
+                                    wallpaperRepo.saveWallpaper(Wallpaper(chatId = group.groupId, source = WallpaperSource.Theme(wallpaperId)))
+                                }
+                            }
                             onApply(
                                 GroupAppearanceUi(
                                     profileColorIndex = colorIndex,
@@ -676,7 +714,44 @@ fun GroupAppearanceScreen(
                     )
                 }
             }
+
+            // Наш кастомный редактор обоев для выбранного фото
+            val editorUri = editingPhotoUri
+            if (editorUri != null) {
+                val editorVm = remember(editorUri, group.groupId) {
+                    EditorViewModel(
+                        chatId = group.groupId,
+                        repository = wallpaperRepo,
+                        initialPhotoPath = editorUri.toString()
+                    )
+                }
+                Box(modifier = Modifier.fillMaxSize().zIndex(25f)) {
+                    WallpaperEditorScreen(
+                        chatId = group.groupId,
+                        viewModel = editorVm,
+                        onBack = { editingPhotoUri = null },
+                        onChangePhoto = {
+                            editingPhotoUri = null
+                            showGallerySheet = true
+                        },
+                        onApplied = {
+                            wallpaperId = "custom_editor"
+                            editingPhotoUri = null
+                        }
+                    )
+                }
+            }
         }
+    }
+
+    if (showGallerySheet) {
+        CustomGalleryPickerSheet(
+            onPickUri = { uri ->
+                showGallerySheet = false
+                editingPhotoUri = uri
+            },
+            onDismiss = { showGallerySheet = false }
+        )
     }
 
     if (pickerTarget != null) {
