@@ -380,4 +380,40 @@ object GroupRemoteApi {
         put("emojiStatus", a.emojiStatus)
         put("wallpaperId", a.wallpaperId)
     }.toString()
+
+    data class GroupRecentActionDto(
+        val id: Long,
+        val actorId: String,
+        val actorName: String,
+        val category: String,
+        val eventType: String,
+        val summary: String,
+        val createdAtSec: Long
+    )
+
+    suspend fun fetchRecentActions(
+        context: Context,
+        groupId: String
+    ): Result<List<GroupRecentActionDto>> = signedPost(
+        context = context,
+        path = "/api/v1/groups/recent-actions",
+        action = "groups_recent_actions",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
+    }.map { resp ->
+        val arr = resp.optJSONArray("events") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            GroupRecentActionDto(
+                id = o.optLong("id", i.toLong()),
+                actorId = o.optString("actorId", ""),
+                actorName = o.optString("actorName", ""),
+                category = o.optString("category", "GROUP_SETTINGS"),
+                eventType = o.optString("eventType", "GROUP_INFO"),
+                summary = o.optString("summary", ""),
+                createdAtSec = o.optLong("createdAt", 0L)
+            )
+        }
+    }
 }

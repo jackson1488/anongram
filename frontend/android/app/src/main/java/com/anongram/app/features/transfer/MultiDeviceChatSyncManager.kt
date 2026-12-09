@@ -1112,6 +1112,7 @@ object MultiDeviceChatSyncManager {
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
         val allowTyping = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING).audience !=
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val invitePolicy = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.INVITES).audience.name
 
         val vault = KeystoreVault(appCtx)
         val identity = vault.loadIdentity()
@@ -1147,6 +1148,7 @@ object MultiDeviceChatSyncManager {
                     put("allowVideo", allowVideo)
                     put("allowCalls", allowCalls)
                     put("allowTyping", allowTyping)
+                    put("invitePolicy", invitePolicy)
                     put("online", isAppForeground)
                 }
             )
@@ -1165,7 +1167,8 @@ object MultiDeviceChatSyncManager {
                     allowVoice = allowVoice,
                     allowVideo = allowVideo,
                     allowCalls = allowCalls,
-                    allowTyping = allowTyping
+                    allowTyping = allowTyping,
+                    invitePolicy = invitePolicy
                 )
             }
         }
@@ -1407,6 +1410,7 @@ object MultiDeviceChatSyncManager {
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
         val allowTyping = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING).audience !=
             com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
+        val invitePolicy = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.INVITES).audience.name
         val client = clientRef.get()
         if (client != null && isWsReady()) {
             client.enqueueJson(
@@ -1420,6 +1424,7 @@ object MultiDeviceChatSyncManager {
                     put("allowVideo", allowVideo)
                     put("allowCalls", allowCalls)
                     put("allowTyping", allowTyping)
+                    put("invitePolicy", invitePolicy)
                     put("policyJson", com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.exportSyncJson(appCtx))
                 }
             )
@@ -1434,7 +1439,8 @@ object MultiDeviceChatSyncManager {
                     allowVoice = allowVoice,
                     allowVideo = allowVideo,
                     allowCalls = allowCalls,
-                    allowTyping = allowTyping
+                    allowTyping = allowTyping,
+                    invitePolicy = invitePolicy
                 )
             }
         }
@@ -1453,7 +1459,8 @@ object MultiDeviceChatSyncManager {
         allowVoice: Boolean? = null,
         allowVideo: Boolean? = null,
         allowCalls: Boolean? = null,
-        allowTyping: Boolean? = null
+        allowTyping: Boolean? = null,
+        invitePolicy: String? = null
     ) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
         val appCtx = context.applicationContext
@@ -1501,7 +1508,8 @@ object MultiDeviceChatSyncManager {
             allowVoice = allowVoice,
             allowVideo = allowVideo,
             allowCalls = allowCalls,
-            allowTyping = allowTyping
+            allowTyping = allowTyping,
+            invitePolicy = invitePolicy
         )
     }
 
@@ -2861,6 +2869,7 @@ object MultiDeviceChatSyncManager {
                     allowVideo = item.optBoolean("allowVideo", true),
                     allowCalls = item.optBoolean("allowCalls", true),
                     allowTyping = item.optBoolean("allowTyping", true),
+                    invitePolicy = item.optString("invitePolicy", "EVERYBODY"),
                     isBlockedByPeer = item.optBoolean("blocked", false)
                 )
                 syncScope.launch {
@@ -3032,7 +3041,8 @@ object MultiDeviceChatSyncManager {
                 allowVoice = if (envelope.has("allowVoice")) envelope.optBoolean("allowVoice", true) else null,
                 allowVideo = if (envelope.has("allowVideo")) envelope.optBoolean("allowVideo", true) else null,
                 allowCalls = if (envelope.has("allowCalls")) envelope.optBoolean("allowCalls", true) else null,
-                allowTyping = if (envelope.has("allowTyping")) envelope.optBoolean("allowTyping", true) else null
+                allowTyping = if (envelope.has("allowTyping")) envelope.optBoolean("allowTyping", true) else null,
+                invitePolicy = if (envelope.has("invitePolicy")) envelope.optString("invitePolicy", "EVERYBODY") else null
             )
             syncScope.launch {
                 val cleanSpec = avatarSpec.takeIf { it.isNotBlank() && !it.equals("null", true) }

@@ -1898,6 +1898,7 @@ pub struct UpdateProfileHttpRequest {
     pub allow_video: Option<bool>,
     pub allow_calls: Option<bool>,
     pub allow_typing: Option<bool>,
+    pub invite_policy: Option<String>,
     pub nonce: String,
     pub signature: Option<SignatureDto>,
     pub ed25519_hex: Option<String>,
@@ -2077,6 +2078,17 @@ pub async fn update_account_profile(
             conn.execute(
                 "UPDATE accounts SET allow_typing = ?1, updated_at = ?2 WHERE public_id = ?3",
                 params![at as i64, now, public_id],
+            )?;
+        }
+        if let Some(ref ip) = req.invite_policy {
+            let norm = match ip.trim().to_ascii_uppercase().as_str() {
+                "NOBODY" => "NOBODY",
+                "CONTACTS" => "CONTACTS",
+                _ => "EVERYBODY",
+            };
+            conn.execute(
+                "UPDATE accounts SET invite_policy = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![norm, now, public_id],
             )?;
         }
         if let Some(ref raw_h) = req.handle {

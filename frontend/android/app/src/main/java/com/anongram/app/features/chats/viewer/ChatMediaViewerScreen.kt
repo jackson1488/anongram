@@ -270,10 +270,13 @@ internal fun ChatMediaFullscreenViewer(
                         totalDy += delta.y
 
                         if (!dragging) {
-                            if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
+                            if (pagerState.isScrollInProgress) {
+                                break
+                            }
+                            if (abs(totalDy) > touchSlop * 1.2f && abs(totalDy) > abs(totalDx) * 1.35f) {
                                 dragging = true
                                 isVerticalDragging = true
-                            } else if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.25f) {
+                            } else if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
                                 // Горизонтальный свайп отдаём HorizontalPager
                                 break
                             }

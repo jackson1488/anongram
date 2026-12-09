@@ -77,11 +77,21 @@ fun GroupMemberRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val peerStates by com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.collectAsState()
+            val selfAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
+            val myPublicId = remember {
+                val ctx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                if (ctx != null) com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty() else ""
+            }
+            val isSelf = myPublicId.isNotBlank() && member.id.trim().lowercase().removePrefix("dm_") == myPublicId
             val liveSpec = peerStates[member.id.lowercase()]?.avatarSpec?.takeIf { it.isNotBlank() }
                 ?: member.avatarUri?.takeIf { it.isNotBlank() }
-            val resolvedAvatar: ProfileAvatar? = remember(liveSpec) {
-                liveSpec?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
-                    ?.takeIf { it !is ProfileAvatar.None }
+            val resolvedAvatar: ProfileAvatar? = remember(liveSpec, isSelf, selfAvatar) {
+                if (isSelf && selfAvatar !is ProfileAvatar.None) {
+                    selfAvatar
+                } else {
+                    liveSpec?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+                        ?.takeIf { it !is ProfileAvatar.None }
+                }
             }
             Box(
                 modifier = Modifier

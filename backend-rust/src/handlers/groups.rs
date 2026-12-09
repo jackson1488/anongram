@@ -620,6 +620,13 @@ pub async fn update_group(
             )?;
         }
 
+        if req.avatar_spec.is_some() {
+            let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
+        }
+        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() {
+            let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
+        }
+
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
     })?;
@@ -818,6 +825,21 @@ pub async fn manage_group_member(
                 }
             }
             _ => return Err(AppError::BadRequest("unsupported_member_action".to_string())),
+        }
+
+        match req.action.trim() {
+            "add" => {
+                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now);
+            }
+            "remove" => {
+                let et = if actor_id == target_id { "MEMBER_LEFT" } else { "MEMBER_BANNED" };
+                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
+            }
+            "set_role" => {
+                let et = if req.custom_title.is_some() { "MEMBER_TAG" } else { "ADMIN_RIGHTS" };
+                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
+            }
+            _ => {}
         }
 
         if removed.is_some() {
@@ -1043,6 +1065,7 @@ pub async fn join_by_invite(
             "UPDATE group_invites SET uses = uses + 1 WHERE code = ?1",
             params![code],
         )?;
+        let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &actor_id, now);
         maybe_upgrade_encryption_mode(conn, &group_id, now)?;
         let snap = fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
@@ -1180,4 +1203,80 @@ pub async fn search_public_groups(
         Ok(rows)
     })?;
     Ok(Json(json!({ "groups": items })))
+}
+
+fn record_group_event(
+    conn: &Connection,
+    group_id: &str,
+    actor_id: &str,
+    category: &str,
+    event_type: &str,
+    summary: &str,
+    now: i64,
+) -> Result<(), rusqlite::Error> {
+    let actor_name: String = conn
+        .query_row(
+            "SELECT display_name FROM accounts WHERE public_id = ?1 LIMIT 1",
+            params![actor_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    conn.execute(
+        "INSERT INTO group_events(group_id, actor_id, actor_name, category, event_type, summary, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![group_id, actor_id, actor_name, category, event_type, summary, now],
+    )?;
+    Ok(())
+}
+
+/// `POST /api/v1/groups/recent-actions`
+pub async fn get_recent_actions(
+    State(state): State<AppState>,
+    Json(req): Json<GroupSnapshotRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = req.group_id.trim().to_string();
+    let actor_id = verify_group_actor(
+        &state,
+        &req.auth,
+        "groups_recent_actions",
+        &group_id,
+    )?;
+    let cutoff = now_unix().saturating_sub(48 * 3600);
+    let events = state.db.with_conn(|conn| {
+        let role: Option<String> = conn
+            .query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
+                params![group_id, actor_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(r) = role else {
+            return Err(AppError::Forbidden("not_group_member".to_string()));
+        };
+        if r != "OWNER" && r != "ADMIN" {
+            return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+        }
+        let mut stmt = conn.prepare(
+            "SELECT id, actor_id, actor_name, category, event_type, summary, created_at
+             FROM group_events
+             WHERE group_id = ?1 AND created_at >= ?2
+             ORDER BY created_at DESC, id DESC
+             LIMIT 200",
+        )?;
+        let rows = stmt
+            .query_map(params![group_id, cutoff], |r| {
+                Ok(json!({
+                    "id": r.get::<_, i64>(0)?,
+                    "actorId": r.get::<_, String>(1)?,
+                    "actorName": r.get::<_, String>(2)?,
+                    "category": r.get::<_, String>(3)?,
+                    "eventType": r.get::<_, String>(4)?,
+                    "summary": r.get::<_, String>(5)?,
+                    "createdAt": r.get::<_, i64>(6)?,
+                }))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    Ok(Json(json!({ "events": events })))
 }

@@ -567,14 +567,15 @@ async fn handle_socket(
                 let allow_video = val.get("allowVideo").and_then(Value::as_bool).unwrap_or(true);
                 let allow_calls = val.get("allowCalls").and_then(Value::as_bool).unwrap_or(true);
                 let allow_typing = val.get("allowTyping").and_then(Value::as_bool).unwrap_or(true);
+                let invite_policy = normalize_invite_policy(val.get("invitePolicy").and_then(Value::as_str));
                 let now = now_unix();
                 let _ = state.db.with_conn(|conn| {
                     conn.execute(
                         "UPDATE accounts
                          SET hide_last_seen = ?1, hide_avatar = ?2, hide_bio = ?3, hide_birthday = ?4,
                              allow_voice = ?5, allow_video = ?6, allow_calls = ?7, allow_typing = ?8,
-                             last_active_at = ?9, updated_at = ?9
-                         WHERE public_id = ?10",
+                             invite_policy = ?9, last_active_at = ?10, updated_at = ?10
+                         WHERE public_id = ?11",
                         params![
                             hide_last_seen as i64,
                             hide_avatar as i64,
@@ -584,6 +585,7 @@ async fn handle_socket(
                             allow_video as i64,
                             allow_calls as i64,
                             allow_typing as i64,
+                            invite_policy,
                             now,
                             sess.public_id
                         ],
@@ -1949,6 +1951,7 @@ pub(crate) fn broadcast_peer_profile_per_viewer(
         allow_video: i64,
         allow_calls: i64,
         allow_typing: i64,
+        invite_policy: String,
         last_active_at: i64,
         handle: Option<String>,
     }
@@ -1960,7 +1963,7 @@ pub(crate) fn broadcast_peer_profile_per_viewer(
                 "SELECT a.master_ed25519_hex, a.display_name, a.bio, a.birthday, a.avatar_spec,
                         a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
                         a.allow_voice, a.allow_video, a.allow_calls, a.allow_typing,
-                        a.last_active_at, h.handle_display
+                        a.invite_policy, a.last_active_at, h.handle_display
                  FROM accounts a
                  LEFT JOIN handles h ON h.public_id = a.public_id
                  WHERE a.public_id = ?1",
@@ -1980,8 +1983,9 @@ pub(crate) fn broadcast_peer_profile_per_viewer(
                         allow_video: r.get(10)?,
                         allow_calls: r.get(11)?,
                         allow_typing: r.get(12)?,
-                        last_active_at: r.get(13)?,
-                        handle: r.get(14)?,
+                        invite_policy: r.get(13)?,
+                        last_active_at: r.get(14)?,
+                        handle: r.get(15)?,
                     })
                 },
             )
@@ -2071,6 +2075,7 @@ pub(crate) fn broadcast_peer_profile_per_viewer(
             "allowVideo": allow_video,
             "allowCalls": allow_calls,
             "allowTyping": allow_typing,
+            "invitePolicy": if is_blocked { "NOBODY" } else { row.invite_policy.as_str() },
             "blocked": is_blocked,
             "updatedAt": now
         })
@@ -2110,7 +2115,7 @@ fn handle_presence_query(
                         "SELECT a.public_id, a.master_ed25519_hex, a.status, a.display_name, a.bio, a.birthday,
                                 a.avatar_spec, a.hide_last_seen, a.hide_avatar, a.hide_bio, a.hide_birthday,
                                 a.allow_voice, a.allow_video, a.allow_calls, a.allow_typing,
-                                a.last_active_at, h.handle_display
+                                a.last_active_at, h.handle_display, a.invite_policy
                          FROM accounts a
                          LEFT JOIN handles h ON h.public_id = a.public_id
                          WHERE a.public_id = ?1 OR a.master_ed25519_hex = ?1
@@ -2135,6 +2140,7 @@ fn handle_presence_query(
                                 r.get::<_, i64>(14)?,
                                 r.get::<_, i64>(15)?,
                                 r.get::<_, Option<String>>(16)?,
+                                r.get::<_, String>(17)?,
                             ))
                         },
                     )
@@ -2187,6 +2193,7 @@ fn handle_presence_query(
                 allow_typing_i,
                 last_active_at,
                 handle_opt,
+                invite_policy,
             ),
             acl_opt,
         )) = row_opt
@@ -2231,6 +2238,7 @@ fn handle_presence_query(
                 "allowVideo": allow_video,
                 "allowCalls": allow_calls,
                 "allowTyping": allow_typing,
+                "invitePolicy": if is_blocked { "NOBODY" } else { invite_policy.as_str() },
                 "blocked": is_blocked,
                 "displayName": if is_blocked { "" } else { display_name.as_str() },
                 "handle": if is_blocked { "" } else { handle_str.as_str() },
@@ -2403,6 +2411,7 @@ fn handle_profile_full_sync(
     let opt_allow_video = val.get("allowVideo").and_then(Value::as_bool);
     let opt_allow_calls = val.get("allowCalls").and_then(Value::as_bool);
     let opt_allow_typing = val.get("allowTyping").and_then(Value::as_bool);
+    let opt_invite_policy = val.get("invitePolicy").and_then(Value::as_str).map(|s| normalize_invite_policy(Some(s)));
     let online_hint = val.get("online").and_then(Value::as_bool).unwrap_or(true);
     let opt_handle_raw = val.get("handle").and_then(Value::as_str).map(str::trim);
 
@@ -2475,6 +2484,12 @@ fn handle_profile_full_sync(
                 params![at as i64, now, public_id],
             )?;
         }
+        if let Some(ref ip) = opt_invite_policy {
+            conn.execute(
+                "UPDATE accounts SET invite_policy = ?1, updated_at = ?2 WHERE public_id = ?3",
+                params![ip, now, public_id],
+            )?;
+        }
         conn.execute(
             "UPDATE accounts SET last_active_at = ?1 WHERE public_id = ?2",
             params![now, public_id],
@@ -2523,4 +2538,12 @@ fn handle_profile_full_sync(
         })
         .to_string(),
     );
+}
+
+fn normalize_invite_policy(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("").trim().to_ascii_uppercase().as_str() {
+        "NOBODY" => "NOBODY",
+        "CONTACTS" => "CONTACTS",
+        _ => "EVERYBODY",
+    }
 }

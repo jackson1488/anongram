@@ -58,6 +58,9 @@ fun CreateGroupFlowHost(
     var publicHandle by remember { mutableStateOf("") }
     var selfDestruct by remember { mutableStateOf(SelfDestruct.OFF) }
     var selectedAvatar by remember { mutableStateOf<ProfileAvatar?>(null) }
+    var pendingRestrictedContacts by remember { mutableStateOf<List<Contact>>(emptyList()) }
+    var pendingInviteUrl by remember { mutableStateOf("") }
+    var pendingCreatedSession by remember { mutableStateOf<GroupChatSession?>(null) }
 
     val animState by AnimationsSettingsStore.state.collectAsState()
     val navConfig = remember(animState) { resolveNavigationConfig(animState) }
@@ -110,7 +113,14 @@ fun CreateGroupFlowHost(
                     onSelfDestructChange = { selfDestruct = it },
                     onAvatarSelected = { selectedAvatar = it },
                     onConfirmCreate = {
-                        val initialMembers = selectedContactsMap.values.map { c ->
+                        val allChosen = selectedContactsMap.values.toList()
+                        val restricted = allChosen.filter {
+                            com.anongram.app.features.chats.group.members.isContactInviteRestricted(it)
+                        }
+                        val allowed = allChosen.filterNot {
+                            com.anongram.app.features.chats.group.members.isContactInviteRestricted(it)
+                        }
+                        val initialMembers = allowed.map { c ->
                             GroupMemberUi(
                                 id = c.id,
                                 name = c.name,
@@ -122,7 +132,7 @@ fun CreateGroupFlowHost(
                         }
                         val draft = GroupCreateDraft(
                             title = groupTitle.trim(),
-                            memberIds = selectedContactsMap.keys.toList(),
+                            memberIds = allowed.map { it.id },
                             initialMembers = initialMembers,
                             selfDestruct = selfDestruct,
                             initialAvatar = selectedAvatar
@@ -131,7 +141,6 @@ fun CreateGroupFlowHost(
                             draft = draft,
                             ownerName = ownerName.ifBlank { "Anon" }
                         )
-                        // Сохраняем аватар владельца в карточке участника
                         if (!ownerAvatarUri.isNullOrBlank()) {
                             repository.ensureGroup(createdSession, ownerName.ifBlank { "Anon" })
                         }
@@ -148,13 +157,34 @@ fun CreateGroupFlowHost(
                         selectedAvatar?.let { avatar ->
                             GroupAvatarStore.addAvatar(createdSession.id, avatar)
                         }
-                        onGroupCreated(
-                            createdSession.copy(isPublic = groupType == GroupType.PUBLIC)
-                        )
+                        val finalSession = createdSession.copy(isPublic = groupType == GroupType.PUBLIC)
+                        if (restricted.isNotEmpty()) {
+                            val details = repository.groupsFlow.value[createdSession.id]
+                            val url = details?.inviteLinks?.firstOrNull { !it.isRevoked }?.url
+                                ?: "https://api.anongram.kairat.engineer/+${createdSession.id}"
+                            pendingRestrictedContacts = restricted
+                            pendingInviteUrl = url
+                            pendingCreatedSession = finalSession
+                        } else {
+                            onGroupCreated(finalSession)
+                        }
                     },
                     onBack = { step = CreateGroupStep.MEMBERS }
                 )
             }
         }
+    }
+
+    if (pendingRestrictedContacts.isNotEmpty()) {
+        com.anongram.app.features.chats.group.members.GroupInviteRestrictedSheet(
+            restrictedContacts = pendingRestrictedContacts,
+            inviteUrl = pendingInviteUrl,
+            onDismiss = {
+                val sess = pendingCreatedSession
+                pendingRestrictedContacts = emptyList()
+                pendingCreatedSession = null
+                if (sess != null) onGroupCreated(sess)
+            }
+        )
     }
 }

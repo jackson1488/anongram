@@ -30,6 +30,7 @@ data class PeerRemoteState(
     val allowVideo: Boolean = true,
     val allowCalls: Boolean = true,
     val allowTyping: Boolean = true,
+    val invitePolicy: String = "EVERYBODY",
     val isBlockedByPeer: Boolean = false,
     val isDeleted: Boolean = false
 )
@@ -213,6 +214,7 @@ object PeerPresenceStore {
         allowVideo: Boolean? = null,
         allowCalls: Boolean? = null,
         allowTyping: Boolean? = null,
+        invitePolicy: String? = null,
         isBlockedByPeer: Boolean? = null
     ) {
         val pid = normalize(publicId)
@@ -255,6 +257,7 @@ object PeerPresenceStore {
             allowVideo = if (blocked) false else (allowVideo ?: prev.allowVideo),
             allowCalls = if (blocked) false else (allowCalls ?: prev.allowCalls),
             allowTyping = if (blocked) false else (allowTyping ?: prev.allowTyping),
+            invitePolicy = if (blocked) "NOBODY" else (invitePolicy?.trim()?.uppercase()?.takeIf { it in setOf("EVERYBODY", "CONTACTS", "NOBODY") } ?: prev.invitePolicy),
             isBlockedByPeer = blocked,
             isDeleted = false
         )

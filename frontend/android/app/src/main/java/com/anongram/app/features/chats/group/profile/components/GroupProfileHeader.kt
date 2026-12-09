@@ -2,15 +2,24 @@ package com.anongram.app.features.chats.group.profile.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -56,6 +65,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -376,28 +387,70 @@ fun GroupAvatarFullscreenViewer(
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, avatars.lastIndex),
         pageCount = { avatars.size }
     )
     var showChrome by remember { mutableStateOf(true) }
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
+    var activePageScale by remember { mutableFloatStateOf(1f) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    BackHandler(onBack = onClose)
+    val dragY = remember { Animatable(0f) }
+    val dismissThresholdPx = with(density) { 130.dp.toPx() }
+    val bgAlpha = (1f - kotlin.math.abs(dragY.value) / (dismissThresholdPx * 3.5f)).coerceIn(0.15f, 1f)
+    val contentScale = (1f - kotlin.math.abs(dragY.value) / (dismissThresholdPx * 7f)).coerceIn(0.84f, 1f)
+
+    androidx.compose.runtime.LaunchedEffect(pagerState.currentPage) {
+        activePageScale = 1f
+    }
+
+    fun dismissSmoothly() {
+        scope.launch {
+            val targetY = if (dragY.value >= 0f) dismissThresholdPx * 3.5f else -dismissThresholdPx * 3.5f
+            dragY.animateTo(targetY, tween(170, easing = FastOutSlowInEasing))
+            onClose()
+        }
+    }
+
+    BackHandler { dismissSmoothly() }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(scheme.background)
+            .background(Color.Black.copy(alpha = bgAlpha))
     ) {
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = scale <= 1.05f,
-            modifier = Modifier.fillMaxSize()
+            userScrollEnabled = activePageScale <= 1.05f,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = dragY.value
+                    scaleX = contentScale
+                    scaleY = contentScale
+                }
+                .draggable(
+                    orientation = Orientation.Vertical,
+                    enabled = activePageScale <= 1.05f,
+                    state = rememberDraggableState { delta ->
+                        scope.launch { dragY.snapTo(dragY.value + delta) }
+                    },
+                    onDragStopped = { velocity ->
+                        scope.launch {
+                            if (kotlin.math.abs(dragY.value) > dismissThresholdPx || kotlin.math.abs(velocity) > 1100f) {
+                                dismissSmoothly()
+                            } else {
+                                dragY.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 340f))
+                            }
+                        }
+                    }
+                )
         ) { page ->
+            var scale by remember(page, pagerState.currentPage) { mutableFloatStateOf(1f) }
+            var offsetX by remember(page, pagerState.currentPage) { mutableFloatStateOf(0f) }
+            var offsetY by remember(page, pagerState.currentPage) { mutableFloatStateOf(0f) }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -412,20 +465,34 @@ fun GroupAvatarFullscreenViewer(
                                 } else {
                                     scale = 2.4f
                                 }
+                                if (page == pagerState.currentPage) activePageScale = scale
                             }
                         )
                     }
                     .pointerInput(page) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                            scale = nextScale
-                            if (nextScale > 1f) {
-                                offsetX += pan.x
-                                offsetY += pan.y
-                            } else {
-                                offsetX = 0f
-                                offsetY = 0f
-                            }
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val pointerCount = event.changes.count { it.pressed }
+                                if (pointerCount >= 2 || scale > 1.05f) {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                    scale = nextScale
+                                    if (page == pagerState.currentPage) activePageScale = nextScale
+                                    if (nextScale > 1.05f) {
+                                        val maxX = (size.width * (nextScale - 1f)) / 2f
+                                        val maxY = (size.height * (nextScale - 1f)) / 2f
+                                        offsetX = (offsetX + panChange.x).coerceIn(-maxX, maxX)
+                                        offsetY = (offsetY + panChange.y).coerceIn(-maxY, maxY)
+                                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    } else {
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
                         }
                     },
                 contentAlignment = Alignment.Center

@@ -838,7 +838,8 @@ object AuthRemoteApi {
         allowVoice: Boolean? = null,
         allowVideo: Boolean? = null,
         allowCalls: Boolean? = null,
-        allowTyping: Boolean? = null
+        allowTyping: Boolean? = null,
+        invitePolicy: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("publicId", publicId)
@@ -855,6 +856,7 @@ object AuthRemoteApi {
             allowVideo?.let { put("allowVideo", it) }
             allowCalls?.let { put("allowCalls", it) }
             allowTyping?.let { put("allowTyping", it) }
+            invitePolicy?.let { put("invitePolicy", it) }
             put("nonce", nonce)
             put("ed25519Hex", ed25519Hex)
             if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)

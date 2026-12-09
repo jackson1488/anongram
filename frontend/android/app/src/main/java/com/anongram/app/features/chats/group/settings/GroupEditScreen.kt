@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Group
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mood
@@ -96,6 +97,7 @@ fun GroupEditScreen(
     onOpenInviteLinks: () -> Unit,
     onOpenAdmins: () -> Unit,
     onOpenMembers: () -> Unit,
+    onOpenRecentActions: () -> Unit = {},
     onDeleteAndLeave: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -388,6 +390,13 @@ fun GroupEditScreen(
                             title = strings.members,
                             trailingValue = group.members.size.toString(),
                             onClick = onOpenMembers
+                        )
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                        GroupSettingRow(
+                            icon = Icons.Outlined.History,
+                            title = strings.recentActions,
+                            trailingValue = "",
+                            onClick = onOpenRecentActions
                         )
                     }
                 }

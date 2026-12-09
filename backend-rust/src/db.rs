@@ -242,6 +242,18 @@ impl Db {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_group_invites_group ON group_invites(group_id);
+
+            CREATE TABLE IF NOT EXISTS group_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id TEXT NOT NULL,
+                actor_id TEXT NOT NULL,
+                actor_name TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_group_events_group_time ON group_events(group_id, created_at DESC);
             ",
         )?;
 
@@ -265,6 +277,7 @@ impl Db {
             "ALTER TABLE accounts ADD COLUMN allow_video INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE accounts ADD COLUMN allow_calls INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE accounts ADD COLUMN allow_typing INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE accounts ADD COLUMN invite_policy TEXT NOT NULL DEFAULT 'EVERYBODY'",
             "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'android'",
             "ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN accept_secret_chats INTEGER NOT NULL DEFAULT 1",

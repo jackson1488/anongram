@@ -198,6 +198,25 @@ interface GroupStrings {
     val transferOwnershipConfirmMsg: String
     val slowModeWaitToast: String
     val permissionDeniedToast: String
+    val addSelectedMembersBtn: String
+    val inviteRestrictedTitle: String
+    val inviteRestrictedSingle: String
+    val inviteRestrictedMulti: String
+    val sendInviteLinkBtn: String
+    val inviteLinkSentToast: String
+    val recentActions: String
+    val allActions: String
+    val recentActionsInfoTitle: String
+    val recentActionsInfoBody: String
+    val recentActionsSettings: String
+    val recentActionsSelectTypes: String
+    val recentActionsSelectAdmins: String
+    val recentActionsAllAdmins: String
+    val recentActionsApplyFilter: String
+    val recentActionsEmpty: String
+    val recentActionsCatMembers: String
+    val recentActionsCatSettings: String
+    val recentActionsCatMessages: String
 }
 
 object GroupI18n {

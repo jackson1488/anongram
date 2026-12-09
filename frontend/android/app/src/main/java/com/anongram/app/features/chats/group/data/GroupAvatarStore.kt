@@ -89,14 +89,15 @@ object GroupAvatarStore {
         val encodedJson = JSONArray().apply {
             list.map { encodeSingle(it) }.filter { it.isNotBlank() }.forEach { put(it) }
         }.toString()
-        val primarySpec = list.firstOrNull()?.let { encodeSingle(it) }.orEmpty()
+        val primaryAvatar = list.firstOrNull()
+        val localPrimarySpec = primaryAvatar?.let { encodeSingle(it) }.orEmpty()
 
         val db = AnonGramEncryptedDb.getDbOrNull()
         if (db != null) {
             runCatching {
                 val cv = ContentValues().apply { put("avatar_ref", encodedJson) }
                 db.update("groups", 0, cv, "group_id = ?", arrayOf(groupId))
-                val chatCv = ContentValues().apply { put("avatar_ref", primarySpec.ifBlank { null }) }
+                val chatCv = ContentValues().apply { put("avatar_ref", localPrimarySpec.ifBlank { null }) }
                 db.update("chats", 0, chatCv, "chat_id = ?", arrayOf(groupId))
             }
         }
@@ -104,14 +105,20 @@ object GroupAvatarStore {
         DbGroupRepository.groupsFlow.value[groupId]?.let { details ->
             com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(
                 details,
-                primarySpec.ifBlank { null }
+                localPrimarySpec.ifBlank { null }
             )
         }
 
         val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull()
-        if (ctx != null && primarySpec.isNotBlank()) {
+        if (ctx != null) {
             scope.launch {
-                GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = primarySpec)
+                val transportSpec = when (primaryAvatar) {
+                    null, is ProfileAvatar.None -> ""
+                    is ProfileAvatar.Emoji -> encodeSingle(primaryAvatar)
+                    else -> ProfileAvatarStore.encodeContactAvatarSpec(primaryAvatar, ctx).orEmpty()
+                        .ifBlank { localPrimarySpec }
+                }
+                GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = transportSpec)
             }
         }
     }
