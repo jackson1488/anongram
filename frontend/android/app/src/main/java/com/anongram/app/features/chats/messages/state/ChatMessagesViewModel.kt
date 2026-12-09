@@ -206,41 +206,62 @@ class ChatMessagesViewModel(
         // Живой статус «печатает…» по WebSocket (с алиасом publicId <-> masterVkHex)
         viewModelScope.launch {
             var clearTypingJob: Job? = null
+            val activeGroupTypers = mutableMapOf<String, Pair<TypingPeerUi, Job>>()
+            fun refreshGroupTypingState() {
+                val list = activeGroupTypers.values.map { it.first }
+                val label = when {
+                    list.isEmpty() -> null
+                    list.size == 1 -> "${list[0].name} печатает…"
+                    list.size == 2 -> "${list[0].name}, ${list[1].name} печатают…"
+                    else -> "${list[0].name}, ${list[1].name} и ещё ${list.size - 2} печатают…"
+                }
+                _uiState.update {
+                    it.copy(
+                        isPeerTyping = list.isNotEmpty(),
+                        peerActivity = label,
+                        typingSenderName = list.firstOrNull()?.name,
+                        typingSenderAvatar = list.firstOrNull()?.avatarSpec,
+                        typingGroupPeers = list
+                    )
+                }
+            }
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.peerTypingFlow.collect { (from, isTyping, activity) ->
                 val isGroupMatch = from.equals(sessionId, ignoreCase = true) &&
                     com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null
-                if (isGroupMatch || com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(from, sessionId)) {
-                    clearTypingJob?.cancel()
+                if (isGroupMatch) {
                     val groupSenderId = if (activity?.startsWith("group_from:") == true) {
                         activity.removePrefix("group_from:").substringBefore("|").trim().lowercase()
-                    } else null
-                    val rawAct = if (activity?.startsWith("group_from:") == true) {
-                        activity.substringAfter("|", "")
-                    } else activity.orEmpty()
-                    val groupMember = if (isGroupMatch && !groupSenderId.isNullOrBlank()) {
-                        com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
-                            ?.members?.firstOrNull { it.id.trim().lowercase().removePrefix("dm_") == groupSenderId }
-                    } else null
-                    val peerState = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[
-                        (groupSenderId ?: from).lowercase()
-                    ]
-                    val senderName = groupMember?.name?.takeIf { it.isNotBlank() }
-                        ?: peerState?.displayName?.takeIf { it.isNotBlank() }
-                    val senderAvatar = peerState?.avatarSpec?.takeIf { it.isNotBlank() }
-                        ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
-                    val label = if (!isTyping) {
-                        null
-                    } else if (isGroupMatch && !senderName.isNullOrBlank()) {
-                        "$senderName печатает…"
-                    } else {
-                        rawAct.takeIf { a -> a.isNotBlank() && a != "typing" } ?: "печатает…"
+                    } else ""
+                    val senderKey = groupSenderId.ifBlank { "member" }
+                    activeGroupTypers.remove(senderKey)?.second?.cancel()
+                    if (isTyping) {
+                        val groupMember = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
+                            ?.members?.firstOrNull { it.id.trim().lowercase().removePrefix("dm_") == senderKey }
+                        val peerState = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[senderKey]
+                        val senderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                            ?: peerState?.displayName?.takeIf { it.isNotBlank() }
+                            ?: senderKey.take(8)
+                        val senderAvatar = peerState?.avatarSpec?.takeIf { it.isNotBlank() }
+                            ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
+                        val expiryJob = viewModelScope.launch {
+                            delay(2400L)
+                            activeGroupTypers.remove(senderKey)
+                            refreshGroupTypingState()
+                        }
+                        activeGroupTypers[senderKey] = TypingPeerUi(senderKey, senderName, senderAvatar) to expiryJob
                     }
+                    refreshGroupTypingState()
+                } else if (com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(from, sessionId)) {
+                    clearTypingJob?.cancel()
+                    val rawAct = activity.orEmpty()
+                    val label = if (!isTyping) null else rawAct.takeIf { a -> a.isNotBlank() && a != "typing" } ?: "печатает…"
                     _uiState.update {
                         it.copy(
                             isPeerTyping = isTyping,
                             peerActivity = label,
-                            typingSenderName = if (isTyping) senderName else null,
-                            typingSenderAvatar = if (isTyping) senderAvatar else null
+                            typingSenderName = null,
+                            typingSenderAvatar = null,
+                            typingGroupPeers = emptyList()
                         )
                     }
                     if (isTyping) {
@@ -251,7 +272,8 @@ class ChatMessagesViewModel(
                                     isPeerTyping = false,
                                     peerActivity = null,
                                     typingSenderName = null,
-                                    typingSenderAvatar = null
+                                    typingSenderAvatar = null,
+                                    typingGroupPeers = emptyList()
                                 )
                             }
                         }

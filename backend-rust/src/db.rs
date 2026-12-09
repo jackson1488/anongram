@@ -254,6 +254,14 @@ impl Db {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_group_events_group_time ON group_events(group_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS group_join_requests (
+                group_id TEXT NOT NULL,
+                public_id TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                PRIMARY KEY(group_id, public_id)
+            );
             ",
         )?;
 
@@ -278,6 +286,7 @@ impl Db {
             "ALTER TABLE accounts ADD COLUMN allow_calls INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE accounts ADD COLUMN allow_typing INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE accounts ADD COLUMN invite_policy TEXT NOT NULL DEFAULT 'EVERYBODY'",
+            "ALTER TABLE groups ADD COLUMN join_approval_required INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE devices ADD COLUMN platform TEXT NOT NULL DEFAULT 'android'",
             "ALTER TABLE devices ADD COLUMN app_version TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN accept_secret_chats INTEGER NOT NULL DEFAULT 1",

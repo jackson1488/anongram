@@ -27,6 +27,12 @@ object GroupAvatarStore {
     @Volatile
     private var appContext: Context? = null
 
+    init {
+        AnonGramEncryptedDb.addScopeResetListener { _, _ ->
+            _avatarsByGroup.value = emptyMap()
+        }
+    }
+
     fun init(context: Context) {
         appContext = context.applicationContext
     }

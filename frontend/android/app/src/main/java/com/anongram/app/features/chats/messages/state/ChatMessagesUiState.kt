@@ -42,6 +42,12 @@ enum class SelfDestruct(val label: String, val ms: Long) {
 }
 
 /** Неизменяемое состояние экрана чата: единственный источник истины для UI. */
+data class TypingPeerUi(
+    val id: String,
+    val name: String,
+    val avatarSpec: String? = null
+)
+
 data class ChatMessagesUiState(
     val messages: List<ChatMessage> = emptyList(),
     val input: String = "",
@@ -62,6 +68,7 @@ data class ChatMessagesUiState(
     val peerActivity: String? = null,
     val typingSenderName: String? = null,
     val typingSenderAvatar: String? = null,
+    val typingGroupPeers: List<TypingPeerUi> = emptyList(),
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val searchMatches: List<String> = emptyList(),

@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
@@ -75,6 +76,12 @@ fun GroupTypeScreen(
     var type by remember(group.groupId) { mutableStateOf(group.groupType) }
     var publicHandle by remember(group.groupId) { mutableStateOf(group.publicHandle) }
     var protectContent by remember(group.groupId) { mutableStateOf(group.protectContent) }
+    var joinApproval by remember(group.groupId) { mutableStateOf(group.joinApprovalRequired) }
+    var applyToExistingLinks by remember(group.groupId) { mutableStateOf(false) }
+    var showApplyLinksDialog by remember { mutableStateOf(false) }
+    val activeLinksCount = remember(group.inviteLinks) { group.inviteLinks.count { !it.isRevoked } }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     val statusBarTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
@@ -319,6 +326,52 @@ fun GroupTypeScreen(
                     }
                 }
 
+                item(key = "join_approval_card") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable {
+                                    val next = !joinApproval
+                                    joinApproval = next
+                                    if (next && activeLinksCount > 0) showApplyLinksDialog = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.joinRequestsToggle,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = joinApproval,
+                                onCheckedChange = { next ->
+                                    joinApproval = next
+                                    if (next && activeLinksCount > 0) showApplyLinksDialog = true
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = scheme.onAccent,
+                                    checkedTrackColor = scheme.accent,
+                                    uncheckedThumbColor = scheme.textSecondary,
+                                    uncheckedTrackColor = scheme.surface
+                                )
+                            )
+                        }
+                        Text(
+                            text = strings.joinRequestsFooter,
+                            color = scheme.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
+                    }
+                }
+
                 item(key = "protect_content_card") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
@@ -398,6 +451,16 @@ fun GroupTypeScreen(
                         .background(scheme.accent)
                         .clickable {
                             onSave(type, publicHandle.trim(), protectContent)
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                com.anongram.app.features.chats.group.data.GroupRemoteApi.updateGroup(
+                                    context = ctx,
+                                    groupId = group.groupId,
+                                    joinApprovalRequired = joinApproval,
+                                    applyToExistingLinks = applyToExistingLinks
+                                ).onSuccess {
+                                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(it)
+                                }
+                            }
                             onBack()
                         }
                         .padding(horizontal = 18.dp, vertical = 9.dp),
@@ -412,6 +475,48 @@ fun GroupTypeScreen(
                 }
             }
         }
+    }
+
+    if (showApplyLinksDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showApplyLinksDialog = false },
+            containerColor = scheme.card,
+            shape = RoundedCornerShape(22.dp),
+            title = {
+                Text(
+                    text = strings.applyToExistingLinksTitle,
+                    color = scheme.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = String.format(strings.applyToExistingLinksMsg, activeLinksCount),
+                    color = scheme.textSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        applyToExistingLinks = true
+                        showApplyLinksDialog = false
+                    }
+                ) {
+                    Text(strings.applyBtn, color = scheme.accent, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        applyToExistingLinks = false
+                        showApplyLinksDialog = false
+                    }
+                ) {
+                    Text(strings.doNotApplyBtn, color = scheme.textSecondary)
+                }
+            }
+        )
     }
 }
 

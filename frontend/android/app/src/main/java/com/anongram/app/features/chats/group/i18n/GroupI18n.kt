@@ -217,6 +217,11 @@ interface GroupStrings {
     val recentActionsCatMembers: String
     val recentActionsCatSettings: String
     val recentActionsCatMessages: String
+    val joinRequestsToggle: String
+    val applyToExistingLinksTitle: String
+    val applyToExistingLinksMsg: String
+    val applyBtn: String
+    val doNotApplyBtn: String
 }
 
 object GroupI18n {

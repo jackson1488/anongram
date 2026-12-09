@@ -251,6 +251,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/groups/search", get(groups::search_public_groups))
         .route("/api/v1/groups/recent-actions", post(groups::get_recent_actions))
         .route("/api/v1/groups/event", post(groups::log_group_event))
+        .route("/api/v1/groups/join-requests/decide", post(groups::decide_join_request))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             rate_limit_middleware,

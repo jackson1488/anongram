@@ -355,6 +355,21 @@ class MainActivity : FragmentActivity() {
                                 }
                                 }
 
+                                val pendingInviteCode by com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus
+                                    .pendingCode.collectAsState()
+                                pendingInviteCode?.let { inviteCode ->
+                                    com.anongram.app.features.chats.group.invites.GroupJoinPreviewSheet(
+                                        code = inviteCode,
+                                        onJoined = { joinedGroup ->
+                                            com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.dismiss()
+                                            com.anongram.app.core.navigation.PendingDeepLinkBus.emit("anongram://group/${joinedGroup.groupId}")
+                                        },
+                                        onDismiss = {
+                                            com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.dismiss()
+                                        }
+                                    )
+                                }
+
                                 if (shouldBlurRecents) {
                                     Box(
                                         modifier = Modifier
@@ -515,17 +530,7 @@ class MainActivity : FragmentActivity() {
         if (isGroupInviteLink) {
             val code = data.path.orEmpty().removePrefix("/+").trim()
             if (code.isNotBlank()) {
-                val appCtx = applicationContext
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).run {
-                    java.util.concurrent.Executors.newSingleThreadExecutor().execute {
-                        kotlinx.coroutines.runBlocking {
-                            com.anongram.app.features.chats.group.data.GroupRemoteApi.joinByInvite(appCtx, code)
-                                .onSuccess { group ->
-                                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(group)
-                                }
-                        }
-                    }
-                }
+                com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show(code)
             }
         }
         if (isCustomScheme || isAppLink || isGroupInviteLink) {

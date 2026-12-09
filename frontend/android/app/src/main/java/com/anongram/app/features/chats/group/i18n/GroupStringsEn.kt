@@ -204,4 +204,9 @@ object GroupStringsEn : GroupStrings {
     override val recentActionsCatMembers = "Members & Admins"
     override val recentActionsCatSettings = "Group Settings"
     override val recentActionsCatMessages = "Messages"
+    override val joinRequestsToggle = "Approve new members"
+    override val applyToExistingLinksTitle = "Apply to existing links"
+    override val applyToExistingLinksMsg = "Would you like to enable join requests for %d active invite link(s) to this group as well?"
+    override val applyBtn = "Apply"
+    override val doNotApplyBtn = "Don't apply"
 }

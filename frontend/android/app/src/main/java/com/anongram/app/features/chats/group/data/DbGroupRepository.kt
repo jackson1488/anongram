@@ -46,9 +46,8 @@ object DbGroupRepository : IGroupRepository {
 
     init {
         AnonGramEncryptedDb.addScopeResetListener { _, lockedOrResetting ->
-            if (lockedOrResetting) {
-                _groupsFlow.value = emptyMap()
-            } else {
+            _groupsFlow.value = emptyMap()
+            if (!lockedOrResetting) {
                 reloadFromDb()
             }
         }
@@ -173,9 +172,7 @@ object DbGroupRepository : IGroupRepository {
                 }
             }
         }
-        if (loaded.isNotEmpty()) {
-            _groupsFlow.update { current -> current + loaded }
-        }
+        _groupsFlow.value = loaded
     }
 
     private fun persistGroupToDb(details: GroupDetailsUi) {

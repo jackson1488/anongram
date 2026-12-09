@@ -128,7 +128,9 @@ object GroupRemoteApi {
         permissionsJson: String? = null,
         slowModeSeconds: Int? = null,
         autoDeleteSeconds: Int? = null,
-        reactionsMode: GroupReactionsMode? = null
+        reactionsMode: GroupReactionsMode? = null,
+        joinApprovalRequired: Boolean? = null,
+        applyToExistingLinks: Boolean? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/update",
@@ -147,6 +149,8 @@ object GroupRemoteApi {
         slowModeSeconds?.let { put("slowModeSeconds", it) }
         autoDeleteSeconds?.let { put("autoDeleteSeconds", it) }
         reactionsMode?.let { put("reactionsMode", it.name) }
+        joinApprovalRequired?.let { put("joinApprovalRequired", it) }
+        applyToExistingLinks?.let { put("applyToExistingLinks", it) }
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     suspend fun manageMember(
@@ -201,6 +205,90 @@ object GroupRemoteApi {
         put("requiresApproval", requiresApproval)
         put("maxUses", maxUses ?: 0)
         put("expiresAt", expiresAt ?: 0L)
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    data class GroupInvitePreviewDto(
+        val code: String,
+        val groupId: String,
+        val title: String,
+        val description: String,
+        val avatarSpec: String,
+        val groupType: GroupType,
+        val memberCount: Int,
+        val requiresApproval: Boolean
+    )
+
+    sealed class JoinInviteOutcome {
+        data class Joined(val group: GroupDetailsUi) : JoinInviteOutcome()
+        data class PendingApproval(val groupId: String) : JoinInviteOutcome()
+    }
+
+    suspend fun previewInvite(
+        context: Context,
+        code: String
+    ): Result<GroupInvitePreviewDto> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanCode = code.trim().removePrefix("+")
+            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+            val conn = (URL("$baseUrl/api/v1/groups/invite/$cleanCode").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6_000
+                readTimeout = 6_000
+            }
+            val codeResp = conn.responseCode
+            val raw = (if (codeResp in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+            conn.disconnect()
+            if (codeResp !in 200..299) error("http_${codeResp}:$raw")
+            val o = JSONObject(raw)
+            GroupInvitePreviewDto(
+                code = o.optString("code", cleanCode),
+                groupId = o.optString("groupId", ""),
+                title = o.optString("title", ""),
+                description = o.optString("description", ""),
+                avatarSpec = o.optString("avatarSpec", ""),
+                groupType = if (o.optString("groupType").equals("PUBLIC", true)) GroupType.PUBLIC else GroupType.PRIVATE,
+                memberCount = o.optInt("memberCount", 0),
+                requiresApproval = o.optBoolean("requiresApproval", false)
+            )
+        }
+    }
+
+    suspend fun joinByInviteWithApproval(
+        context: Context,
+        code: String
+    ): Result<JoinInviteOutcome> {
+        val cleanCode = code.trim().removePrefix("+")
+        return signedPost(
+            context = context,
+            path = "/api/v1/groups/invite/join",
+            action = "group_invite_join",
+            extra = cleanCode
+        ) {
+            put("code", cleanCode)
+        }.mapCatching { resp ->
+            if (resp.optString("status") == "pending_approval") {
+                JoinInviteOutcome.PendingApproval(resp.optString("groupId", ""))
+            } else {
+                JoinInviteOutcome.Joined(parseGroupSnapshot(resp.getJSONObject("group")))
+            }
+        }
+    }
+
+    suspend fun decideJoinRequest(
+        context: Context,
+        groupId: String,
+        targetPublicId: String,
+        approve: Boolean
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/join-requests/decide",
+        action = "groups_join_decide",
+        extra = "$groupId:${targetPublicId.trim().lowercase().removePrefix("dm_")}"
+    ) {
+        put("groupId", groupId)
+        put("targetPublicId", targetPublicId.trim().lowercase().removePrefix("dm_"))
+        put("approve", approve)
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     suspend fun joinByInvite(
@@ -337,6 +425,18 @@ object GroupRemoteApi {
         if (gid.isNotBlank() && avatarSpec.isNotBlank()) {
             GroupAvatarStore.loadFromDbSpec(gid, avatarSpec)
         }
+        val jrArr = obj.optJSONArray("pendingJoinRequests") ?: JSONArray()
+        val joinRequests = (0 until jrArr.length()).mapNotNull { i ->
+            val jr = jrArr.optJSONObject(i) ?: return@mapNotNull null
+            val pid = jr.optString("publicId", "").trim().lowercase()
+            if (pid.isBlank()) return@mapNotNull null
+            com.anongram.app.features.chats.group.domain.GroupJoinRequestUi(
+                publicId = pid,
+                displayName = jr.optString("displayName", "").ifBlank { pid.take(10) },
+                avatarSpec = jr.optString("avatarSpec", ""),
+                createdAtSec = jr.optLong("createdAt", 0L)
+            )
+        }
         return GroupDetailsUi(
             groupId = gid,
             title = obj.optString("title"),
@@ -351,7 +451,9 @@ object GroupRemoteApi {
             inviteLinks = invites,
             appearance = appearance,
             encryptionMode = obj.optString("encryptionMode", "PAIRWISE"),
-            epoch = obj.optInt("epoch", 1)
+            epoch = obj.optInt("epoch", 1),
+            joinApprovalRequired = obj.optBoolean("joinApprovalRequired", false),
+            pendingJoinRequests = joinRequests
         )
     }
 

@@ -125,6 +125,7 @@ internal fun ChatMessagesBody(
                 listState = listState,
                 groupDetails = groupDetailsForChat,
                 isPeerTyping = state.isPeerTyping,
+                typingPeers = state.typingGroupPeers,
                 typingSenderName = state.typingSenderName,
                 typingSenderAvatar = state.typingSenderAvatar ?: session.avatarUri,
                 searchQuery = if (state.isSearchOpen) state.searchQuery else "",

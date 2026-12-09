@@ -124,6 +124,13 @@ data class GroupAppearanceUi(
     val wallpaperId: String = ""
 )
 
+data class GroupJoinRequestUi(
+    val publicId: String,
+    val displayName: String,
+    val avatarSpec: String = "",
+    val createdAtSec: Long = 0L
+)
+
 data class GroupDetailsUi(
     val groupId: String,
     val title: String,
@@ -144,7 +151,9 @@ data class GroupDetailsUi(
     val showAddMembersBanner: Boolean = true,
     val appearance: GroupAppearanceUi = GroupAppearanceUi(),
     val encryptionMode: String = "PAIRWISE",
-    val epoch: Int = 1
+    val epoch: Int = 1,
+    val joinApprovalRequired: Boolean = false,
+    val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList()
 ) {
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }

@@ -213,4 +213,9 @@ object GroupStringsRu : GroupStrings {
     override val recentActionsCatMembers = "Участники и админы"
     override val recentActionsCatSettings = "Настройки группы"
     override val recentActionsCatMessages = "Сообщения"
+    override val joinRequestsToggle = "Заявки на вступление"
+    override val applyToExistingLinksTitle = "Применить к действующим ссылкам"
+    override val applyToExistingLinksMsg = "Хотите также включить заявки на вступление для %d действующих пригласительных ссылок на эту группу?"
+    override val applyBtn = "Применить"
+    override val doNotApplyBtn = "Не применять"
 }

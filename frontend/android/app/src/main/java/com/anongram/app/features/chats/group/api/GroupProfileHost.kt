@@ -40,6 +40,7 @@ enum class GroupSubScreen(val depth: Int) {
     APPEARANCE(2),
     INVITE_LINKS(2),
     NEW_LINK(3),
+    JOIN_REQUESTS(2),
     RECENT_ACTIONS(2),
     ADMINS(2),
     MEMBERS(2),
@@ -220,6 +221,7 @@ fun GroupProfileHost(
                     onOpenAdmins = { navigateTo(GroupSubScreen.ADMINS) },
                     onOpenMembers = { navigateTo(GroupSubScreen.MEMBERS) },
                     onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
+                    onOpenJoinRequests = { navigateTo(GroupSubScreen.JOIN_REQUESTS) },
                     onDeleteAndLeave = {
                         repository.deleteOrLeaveGroup(group.groupId)
                         onLeaveGroup()
@@ -289,6 +291,13 @@ fun GroupProfileHost(
                             label = name
                         )
                     },
+                    onBack = ::popBack
+                )
+            }
+
+            GroupSubScreen.JOIN_REQUESTS -> {
+                com.anongram.app.features.chats.group.invites.GroupJoinRequestsScreen(
+                    group = group,
                     onBack = ::popBack
                 )
             }

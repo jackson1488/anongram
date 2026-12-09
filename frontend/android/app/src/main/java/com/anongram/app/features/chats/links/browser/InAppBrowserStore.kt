@@ -106,6 +106,11 @@ object InAppBrowserStore {
     }
 
     fun openUrl(context: Context, rawUrl: String) {
+        val inviteCode = extractGroupInviteCode(rawUrl)
+        if (inviteCode != null) {
+            com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show(inviteCode)
+            return
+        }
         ensureInitialized(context)
         val url = normalizeUrl(rawUrl)
         val host = extractHost(url)
@@ -432,5 +437,16 @@ object InAppBrowserStore {
                 searchEngine = engine
             )
         }
+    }
+
+    private fun extractGroupInviteCode(rawUrl: String): String? {
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase().orEmpty()
+        if (host != "api.anongram.kairat.engineer" && host != "anongram.kairat.engineer" && host != "anongram.me") {
+            return null
+        }
+        val path = uri.path.orEmpty()
+        if (!path.startsWith("/+")) return null
+        return path.removePrefix("/+").trim().takeIf { it.isNotBlank() }
     }
 }

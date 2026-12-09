@@ -97,6 +97,7 @@ internal fun MessagesList(
     listState: LazyListState,
     groupDetails: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null,
     isPeerTyping: Boolean = false,
+    typingPeers: List<com.anongram.app.features.chats.messages.state.TypingPeerUi> = emptyList(),
     typingSenderName: String? = null,
     typingSenderAvatar: String? = null,
     searchQuery: String = "",
@@ -321,12 +322,12 @@ internal fun MessagesList(
             ),
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = topPadding, bottom = bottomPadding)
     ) {
-        if (isPeerTyping) {
+        if (isPeerTyping && groupDetails != null) {
             item(key = "typing_indicator_bubble") {
                 TypingIndicatorBubble(
-                    senderName = typingSenderName ?: peerName,
-                    avatarSpec = typingSenderAvatar,
-                    isGroup = groupDetails != null
+                    typingPeers = typingPeers,
+                    fallbackName = typingSenderName ?: peerName,
+                    fallbackAvatar = typingSenderAvatar
                 )
             }
         }
@@ -531,9 +532,9 @@ private fun EmptyThreadHint() {
 
 @Composable
 private fun TypingIndicatorBubble(
-    senderName: String,
-    avatarSpec: String?,
-    isGroup: Boolean
+    typingPeers: List<com.anongram.app.features.chats.messages.state.TypingPeerUi>,
+    fallbackName: String,
+    fallbackAvatar: String?
 ) {
     val scheme = LocalAnonGramScheme.current
     val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "chatTypingBubble")
@@ -567,10 +568,17 @@ private fun TypingIndicatorBubble(
         ),
         label = "td3"
     )
-    val resolvedAvatar = remember(avatarSpec) {
-        avatarSpec?.takeIf { it.isNotBlank() }?.let {
-            com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it)
-        }?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+    val displayPeers = remember(typingPeers, fallbackName, fallbackAvatar) {
+        if (typingPeers.isNotEmpty()) typingPeers.take(3)
+        else listOf(com.anongram.app.features.chats.messages.state.TypingPeerUi("peer", fallbackName, fallbackAvatar))
+    }
+    val namesLabel = remember(typingPeers, fallbackName) {
+        when {
+            typingPeers.isEmpty() -> fallbackName
+            typingPeers.size == 1 -> typingPeers[0].name
+            typingPeers.size == 2 -> "${typingPeers[0].name}, ${typingPeers[1].name}"
+            else -> "${typingPeers[0].name}, ${typingPeers[1].name} +${typingPeers.size - 2}"
+        }
     }
 
     Row(
@@ -580,26 +588,40 @@ private fun TypingIndicatorBubble(
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.Start
     ) {
+        // Стек мини-аватарок (до 3 одновременно печатающих)
         Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(scheme.accent.copy(alpha = 0.22f)),
-            contentAlignment = Alignment.Center
+            modifier = Modifier.width((28 + (displayPeers.size - 1) * 14).dp)
         ) {
-            if (resolvedAvatar != null) {
-                com.anongram.app.features.profile.avatar.ProfileAvatarView(
-                    avatar = resolvedAvatar,
-                    displayName = senderName,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Text(
-                    text = senderName.take(1).uppercase().ifBlank { "?" },
-                    color = scheme.accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+            displayPeers.forEachIndexed { idx, tp ->
+                val resolvedAvatar = remember(tp.avatarSpec) {
+                    tp.avatarSpec?.takeIf { it.isNotBlank() }?.let {
+                        com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it)
+                    }?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(start = (idx * 14).dp)
+                        .size(28.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(scheme.accent.copy(alpha = 0.22f))
+                        .border(1.2.dp, scheme.background, androidx.compose.foundation.shape.CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (resolvedAvatar != null) {
+                        com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                            avatar = resolvedAvatar,
+                            displayName = tp.name,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Text(
+                            text = tp.name.take(1).uppercase().ifBlank { "?" },
+                            color = scheme.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
         Spacer(modifier = Modifier.width(6.dp))
@@ -626,9 +648,9 @@ private fun TypingIndicatorBubble(
                 )
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            if (isGroup && senderName.isNotBlank()) {
+            if (namesLabel.isNotBlank()) {
                 Text(
-                    text = senderName,
+                    text = namesLabel,
                     color = scheme.accent,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,

@@ -768,6 +768,60 @@ fun ChatScreen(
             )
         }
 
+        if (session is com.anongram.app.features.chats.group.GroupChatSession &&
+            !state.isSearchOpen &&
+            !state.isSelectionMode
+        ) {
+            val liveGroup = liveGroupsMap[session.id]
+            val reqCount = liveGroup?.pendingJoinRequests?.size ?: 0
+            val myPid = remember {
+                val ctx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
+                if (ctx != null) com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty() else ""
+            }
+            val isPriv = liveGroup?.members?.firstOrNull {
+                it.id.trim().lowercase().removePrefix("dm_") == myPid
+            }?.let {
+                it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
+                    it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
+            } ?: false
+            if (isPriv && reqCount > 0) {
+                val isRu = com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value !=
+                    com.anongram.app.core.i18n.AppLanguage.EN
+                val bannerText = if (isRu) "Заявки на вступление ($reqCount)" else "Join Requests ($reqCount)"
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .zIndex(1.6f)
+                        .safeStatusBarPadding()
+                        .padding(top = 62.dp, start = 14.dp, end = 14.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(scheme.card.copy(alpha = 0.96f))
+                        .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
+                        .clickable {
+                            groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.JOIN_REQUESTS
+                            isUserProfileOpen = true
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = bannerText,
+                        color = scheme.accent,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = if (isRu) "Открыть" else "View",
+                        color = scheme.accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+
         // Модальные оверлеи (скрепка, замена вложения, просмотр медиа, меню и т.д.)
         // ВСЕГДА выше шапки (z=1) и поля ввода (z=3).
         Box(

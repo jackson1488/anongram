@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Mood
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.WavingHand
 import androidx.compose.material3.HorizontalDivider
@@ -98,6 +99,7 @@ fun GroupEditScreen(
     onOpenAdmins: () -> Unit,
     onOpenMembers: () -> Unit,
     onOpenRecentActions: () -> Unit = {},
+    onOpenJoinRequests: () -> Unit = {},
     onDeleteAndLeave: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -397,6 +399,13 @@ fun GroupEditScreen(
                             title = strings.recentActions,
                             trailingValue = "",
                             onClick = onOpenRecentActions
+                        )
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                        GroupSettingRow(
+                            icon = Icons.Outlined.PersonAdd,
+                            title = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState().value != com.anongram.app.core.i18n.AppLanguage.EN) "Заявки на вступление" else "Join Requests",
+                            trailingValue = group.pendingJoinRequests.size.takeIf { it > 0 }?.toString().orEmpty(),
+                            onClick = onOpenJoinRequests
                         )
                     }
                 }
