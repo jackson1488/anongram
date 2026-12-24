@@ -9,10 +9,10 @@ on:
 
 jobs:
   core:
-    name: Rust core (fmt, clippy, test)
+    name: Rust core tests
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     defaults:
       run:
         working-directory: frontend/core
@@ -24,16 +24,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: frontend/core
-      - name: Format code
-        run: |
-          cargo fmt
-          if ! git diff --quiet; then
-            git config user.name "keneshevkairat07"
-            git config user.email "keneshevkairat07@gmail.com"
-            git add -A
-            git commit -m "style: apply rustfmt formatting"
-            git push origin main
-          fi
-      - name: Clippy & Tests
-        run: |
-          cargo test --all -- --nocapture 2>&1 | tee test_output.log || (cat test_output.log && exit 1)
+      - name: Test workspace
+        run: cargo test --workspace

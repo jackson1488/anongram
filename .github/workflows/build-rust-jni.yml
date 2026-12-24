@@ -14,10 +14,10 @@ concurrency:
 
 jobs:
   build-jni:
-    name: 🦀 Build libanongram_ffi.so (All Android ABIs)
+    name: 🦀 Build libanongram_ffi.so (arm64-v8a)
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: 📥 Checkout repository
@@ -26,7 +26,7 @@ jobs:
       - name: 🦀 Setup Rust Toolchain + Android Targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          targets: aarch64-linux-android
 
       - name: 📦 Cache Rust Build
         uses: Swatinem/rust-cache@v2
@@ -38,7 +38,7 @@ jobs:
         with:
           tool: cargo-ndk
 
-      - name: 📱 Locate Android NDK & Build .so for all ABIs
+      - name: 📱 Locate Android NDK & Build .so for arm64-v8a
         working-directory: frontend/core
         run: |
           if [ -z "$ANDROID_NDK_HOME" ]; then
@@ -48,21 +48,12 @@ jobs:
           echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
           cargo ndk \
             -t arm64-v8a \
-            -t armeabi-v7a \
-            -t x86_64 \
-            -t x86 \
             -o ../android/app/src/main/jniLibs \
             build --release -p anongram_ffi
           ls -lh ../android/app/src/main/jniLibs/*/libanongram_ffi.so
 
-      - name: 📤 Commit precompiled .so libraries to jniLibs
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add frontend/android/app/src/main/jniLibs
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(jni): update precompiled libanongram_ffi.so for all Android ABIs [skip ci]"
-            git push origin main
-          else
-            echo "No changes in jniLibs"
-          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-jni-arm64
+          path: frontend/android/app/src/main/jniLibs/arm64-v8a/libanongram_ffi.so
+          if-no-files-found: error

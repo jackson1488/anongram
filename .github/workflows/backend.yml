@@ -3,9 +3,9 @@ name: Backend CI
 on:
   push:
     branches: [main]
-    paths: ["backend/**", ".github/workflows/backend.yml"]
+    paths: ["backend/**", "backend-rust/**", "frontend/core/crates/crypto/**", "frontend/core/crates/identity/**", ".github/workflows/backend.yml"]
   pull_request:
-    paths: ["backend/**", ".github/workflows/backend.yml"]
+    paths: ["backend/**", "backend-rust/**", "frontend/core/crates/crypto/**", "frontend/core/crates/identity/**", ".github/workflows/backend.yml"]
 
 jobs:
   build:
@@ -20,3 +20,13 @@ jobs:
           node-version: 22
       - run: npm install
       - run: npm run build
+
+  relay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend-rust
+      - run: cargo test --manifest-path backend-rust/Cargo.toml
