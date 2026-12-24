@@ -64,8 +64,7 @@ object AnonGramGroupsDb {
     fun openWithKey(
         context: Context,
         keyBytes: ByteArray,
-        scope: String,
-        legacyMainDb: SupportSQLiteDatabase? = null
+        scope: String
     ): SupportSQLiteDatabase {
         return synchronized(dbLock) {
             val cleanScope = AnonGramEncryptedDb.normalizeScope(scope)
@@ -121,9 +120,6 @@ object AnonGramGroupsDb {
             }
 
             ensureSchema(writable)
-            if (legacyMainDb != null) {
-                migrateFromMainDbIfNeeded(legacyMainDb, writable)
-            }
             activeHelper = helper
             activeDb = writable
             activeHelperScope = cleanScope
@@ -148,7 +144,7 @@ object AnonGramGroupsDb {
             activeHelper = null
             activeHelperScope = null
             runCatching {
-                openWithKey(context, newKeyBytes, activeScope, null)
+                openWithKey(context, newKeyBytes, activeScope)
                 true
             }.getOrDefault(false)
         }
@@ -292,141 +288,6 @@ object AnonGramGroupsDb {
             )
             """.trimIndent()
         )
-    }
-
-    private fun migrateFromMainDbIfNeeded(mainDb: SupportSQLiteDatabase, groupDb: SupportSQLiteDatabase) {
-        runCatching {
-            val hasGroups = mainDb.query("SELECT 1 FROM groups LIMIT 1").use { it.moveToFirst() }
-            val hasGroupChats = mainDb.query("SELECT 1 FROM chats WHERE LOWER(chat_type) LIKE 'group%' LIMIT 1").use { it.moveToFirst() }
-            if (!hasGroups && !hasGroupChats) return
-
-            groupDb.beginTransaction()
-            try {
-                if (hasGroups) {
-                    mainDb.query(
-                        "SELECT group_id, title, description, avatar_ref, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, owner_id, updated_at FROM groups"
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            val cv = ContentValues().apply {
-                                put("group_id", c.getString(0))
-                                put("title", c.getString(1))
-                                put("description", c.getString(2))
-                                if (!c.isNull(3)) put("avatar_ref", c.getString(3))
-                                put("appearance_json", c.getString(4))
-                                put("group_type", c.getString(5))
-                                put("public_username", c.getString(6))
-                                put("history_visibility", c.getString(7))
-                                put("permissions_json", c.getString(8))
-                                put("slow_mode_seconds", c.getInt(9))
-                                put("auto_delete_seconds", c.getInt(10))
-                                put("reactions_mode", c.getString(11))
-                                put("encryption_mode", c.getString(12))
-                                put("epoch", c.getInt(13))
-                                put("owner_id", c.getString(14))
-                                put("updated_at", c.getLong(15))
-                            }
-                            groupDb.insert("groups", SQLiteDatabase.CONFLICT_IGNORE, cv)
-                        }
-                    }
-
-                    mainDb.query(
-                        "SELECT group_id, public_id, display_name, role, custom_title, is_anonymous, admin_rights_json, restricted_rights_json, joined_at FROM group_members"
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            val cv = ContentValues().apply {
-                                put("group_id", c.getString(0))
-                                put("public_id", c.getString(1))
-                                put("display_name", c.getString(2))
-                                put("role", c.getString(3))
-                                put("custom_title", c.getString(4))
-                                put("is_anonymous", c.getInt(5))
-                                put("admin_rights_json", c.getString(6))
-                                put("restricted_rights_json", c.getString(7))
-                                put("joined_at", c.getLong(8))
-                            }
-                            groupDb.insert("group_members", SQLiteDatabase.CONFLICT_IGNORE, cv)
-                        }
-                    }
-
-                    mainDb.query(
-                        "SELECT code, group_id, label, created_by, requires_approval, max_uses, uses, expires_at, revoked, created_at FROM group_invites"
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            val cv = ContentValues().apply {
-                                put("code", c.getString(0))
-                                put("group_id", c.getString(1))
-                                put("label", c.getString(2))
-                                put("created_by", c.getString(3))
-                                put("requires_approval", c.getInt(4))
-                                put("max_uses", c.getInt(5))
-                                put("uses", c.getInt(6))
-                                put("expires_at", c.getLong(7))
-                                put("revoked", c.getInt(8))
-                                put("created_at", c.getLong(9))
-                            }
-                            groupDb.insert("group_invites", SQLiteDatabase.CONFLICT_IGNORE, cv)
-                        }
-                    }
-
-                    mainDb.query(
-                        "SELECT group_id, sender_id, epoch, chain_key_b64, counter, updated_at FROM group_sender_keys"
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            val cv = ContentValues().apply {
-                                put("group_id", c.getString(0))
-                                put("sender_id", c.getString(1))
-                                put("epoch", c.getInt(2))
-                                put("chain_key_b64", c.getString(3))
-                                put("counter", c.getInt(4))
-                                put("updated_at", c.getLong(5))
-                            }
-                            groupDb.insert("group_sender_keys", SQLiteDatabase.CONFLICT_IGNORE, cv)
-                        }
-                    }
-                }
-
-                if (hasGroupChats) {
-                    mainDb.query(
-                        "SELECT chat_id, title, chat_type, fingerprint, avatar_ref, last_msg_preview, last_msg_ts, unread_count, is_pinned, is_archived, muted_until_ms, payload_json, updated_at FROM chats WHERE LOWER(chat_type) LIKE 'group%'"
-                    ).use { c ->
-                        while (c.moveToNext()) {
-                            val cv = ContentValues().apply {
-                                put("chat_id", c.getString(0))
-                                put("title", c.getString(1))
-                                put("chat_type", c.getString(2))
-                                put("fingerprint", c.getString(3))
-                                if (!c.isNull(4)) put("avatar_ref", c.getString(4))
-                                put("last_msg_preview", c.getString(5))
-                                put("last_msg_ts", c.getLong(6))
-                                put("unread_count", c.getInt(7))
-                                put("is_pinned", c.getInt(8))
-                                put("is_archived", c.getInt(9))
-                                if (!c.isNull(10)) put("muted_until_ms", c.getLong(10))
-                                put("payload_json", c.getString(11))
-                                put("updated_at", c.getLong(12))
-                            }
-                            groupDb.insert("group_chat_meta", SQLiteDatabase.CONFLICT_IGNORE, cv)
-                        }
-                    }
-                }
-
-                groupDb.setTransactionSuccessful()
-            } finally {
-                groupDb.endTransaction()
-            }
-
-            mainDb.beginTransaction()
-            try {
-                mainDb.delete("groups", null, null)
-                mainDb.delete("group_members", null, null)
-                mainDb.delete("group_invites", null, null)
-                mainDb.delete("group_sender_keys", null, null)
-                mainDb.delete("chats", "LOWER(chat_type) LIKE 'group%'", null)
-                mainDb.setTransactionSuccessful()
-            } finally {
-                mainDb.endTransaction()
-            }
-        }
     }
 
     // --- Group Tombstones & Physical Wipe ---

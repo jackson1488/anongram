@@ -261,11 +261,6 @@ object MultiAccountStore {
             dropIds.forEach { remove("slot_$it") }
             commit()
         }
-        val acctPrefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val legacyOwner = acctPrefs.getString("legacy_db_owner", null)
-        if (legacyOwner in dropIds) {
-            acctPrefs.edit().putString("legacy_db_owner", "done").commit()
-        }
         val updated = _accounts.value.filterNot {
             val itemNorm = AnonGramEncryptedDb.normalizeScope(it.id)
             it.id in dropIds || itemNorm in dropIds || !slotPrefs.contains("slot_$itemNorm")

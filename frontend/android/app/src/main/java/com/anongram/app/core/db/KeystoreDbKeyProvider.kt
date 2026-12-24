@@ -19,7 +19,7 @@ object KeystoreDbKeyProvider {
 
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "anongram_db_master_key"
-    private const val LEGACY_PREFS = "anongram_security_settings"
+    private const val DEFAULT_PREFS = "anongram_security_settings"
     private const val PREF_WRAPPED_KEY = "key_db_wrapped_key"
     private const val PREF_WRAPPED_IV = "key_db_wrapped_iv"
     private const val PREF_BIO_WRAPPED_KEY = "key_bio_db_wrapped_key"
@@ -28,7 +28,7 @@ object KeystoreDbKeyProvider {
 
     private fun prefsNameForScope(scope: String): String {
         val clean = scope.trim().lowercase()
-        return if (clean.isBlank() || clean == "default") LEGACY_PREFS else "anongram_db_keys_$clean"
+        return if (clean.isBlank() || clean == "default") DEFAULT_PREFS else "anongram_db_keys_$clean"
     }
 
     private fun getOrCreateKeystoreKey(): SecretKey {
@@ -82,28 +82,6 @@ object KeystoreDbKeyProvider {
             .putString(PREF_WRAPPED_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .apply()
         return rawKey
-    }
-
-    @Synchronized
-    fun copyLegacyKeyToScopeIfMissing(context: Context, targetScope: String) {
-        val appCtx = context.applicationContext
-        val legacy = appCtx.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
-        val target = appCtx.getSharedPreferences(prefsNameForScope(targetScope), Context.MODE_PRIVATE)
-        if (!target.getString(PREF_WRAPPED_KEY, null).isNullOrBlank()) return
-        val w = legacy.getString(PREF_WRAPPED_KEY, null)
-        val iv = legacy.getString(PREF_WRAPPED_IV, null)
-        val bw = legacy.getString(PREF_BIO_WRAPPED_KEY, null)
-        val biv = legacy.getString(PREF_BIO_WRAPPED_IV, null)
-        target.edit().apply {
-            if (!w.isNullOrBlank() && !iv.isNullOrBlank()) {
-                putString(PREF_WRAPPED_KEY, w)
-                putString(PREF_WRAPPED_IV, iv)
-            }
-            if (!bw.isNullOrBlank() && !biv.isNullOrBlank()) {
-                putString(PREF_BIO_WRAPPED_KEY, bw)
-                putString(PREF_BIO_WRAPPED_IV, biv)
-            }
-        }.apply()
     }
 
     @Synchronized
