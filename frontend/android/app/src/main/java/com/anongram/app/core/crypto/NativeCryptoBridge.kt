@@ -166,10 +166,14 @@ object NativeCryptoBridge : ICryptoBridge {
         return runCatching { nativeOpenTransferArchive(secretKeyB64, sealedArchive) }.getOrNull()
     }
 
-    fun generateHybridKemKeypairJson(): String? {
-        if (!loaded) return null
-        return runCatching { nativeGenerateLinkKemKeypairJson() }.getOrNull()
-    }
+    fun generateStoredKem(): ByteArray? =
+        if (loaded) runCatching { nativeGenerateStoredKem() }.getOrNull() else null
+
+    fun verifiedDevices(publicId: String, blob: ByteArray): String? =
+        if (loaded) runCatching { nativeVerifiedDevices(publicId, blob) }.getOrNull() else null
+
+    private external fun nativeGenerateStoredKem(): ByteArray?
+    private external fun nativeVerifiedDevices(publicId: String, blob: ByteArray): String?
 
     /**
      * Инкапсулирует гибридный ключ (`X25519 + ML-KEM-1024`) под [hybridPkBytes] (`x25519_pk(32) || mlkem_pk`).

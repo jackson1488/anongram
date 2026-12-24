@@ -436,21 +436,21 @@ fn test_full_autonomous_core_machine() {
     let group_id = [0x77u8; 32];
     let mut group = GroupEncryptionSession::new(group_id, alice_peer_id, GroupMode::Adaptive);
 
-    // Populate 30 members (remains in pairwise Double Ratchet mode)
+    // Populate 20 members (remains in pairwise Double Ratchet mode)
     for i in 1..=MAX_PAIRWISE_PARTICIPANTS {
         let mut member_id = [0u8; 32];
         member_id[0] = i as u8;
         group.add_participant(member_id, [0x55; 32]);
     }
-    assert_eq!(group.participants.len(), 30);
+    assert_eq!(group.participants.len(), MAX_PAIRWISE_PARTICIPANTS);
     assert!(group.pending_system_notification.is_none());
 
-    // 31st member joins -> triggers safe transition, key destruction & chat notification!
-    let mut member_31 = [0u8; 32];
-    member_31[0] = 31;
-    group.add_participant(member_31, [0x55; 32]);
+    // 21st member joins -> triggers safe transition, key destruction & chat notification!
+    let mut member_21 = [0u8; 32];
+    member_21[0] = 21;
+    group.add_participant(member_21, [0x55; 32]);
 
-    assert_eq!(group.participants.len(), 31);
+    assert_eq!(group.participants.len(), 21);
     assert_eq!(
         group.pairwise_sessions.len(),
         0,
@@ -460,10 +460,11 @@ fn test_full_autonomous_core_machine() {
         .pending_system_notification
         .take()
         .expect("Notice must be present");
-    assert!(notice.contains("30 участников"));
+    assert!(notice.contains("20 участников"));
 
+    group.distribute(|_, _| Ok(())).unwrap();
     let group_encrypted = group
-        .seal_message(b"Broadcast to 31 members via Sender Keys")
+        .seal_message(b"Broadcast to 21 members via Sender Keys")
         .unwrap();
     assert_eq!(group_encrypted.mode, GroupMode::SenderKeys);
 

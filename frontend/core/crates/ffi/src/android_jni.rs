@@ -201,7 +201,6 @@ struct DerivedIdentityJson {
     mldsa_vk_base64: String,
     pq_master_vk_hex: String,
     master_device_id_hex: String,
-    profile_key_hex: String,
 }
 
 #[derive(Deserialize)]
@@ -256,15 +255,12 @@ fn derive_identity_24_json(phrase: &str, passphrase: &str) -> Result<Zeroizing<S
     let (seed, _) = MasterSeed::from_phrase_24(phrase, passphrase).map_err(|_| ())?;
     let master_sk = seed.master_signing_key();
     let vk = master_sk.verifying_key();
-    let profile_key = seed.profile_key();
-
     let payload = DerivedIdentityJson {
         public_id: public_id_of(vk),
         ed25519_vk_hex: hex::encode(vk.ed25519),
         mldsa_vk_base64: B64.encode(&vk.mldsa),
         pq_master_vk_hex: hex::encode(Sha256::digest(&vk.mldsa)),
         master_device_id_hex: hex::encode(seed.master_device_id()),
-        profile_key_hex: hex::encode(profile_key.as_slice()),
     };
 
     let json = serde_json::to_string(&payload).map_err(|_| ())?;
@@ -328,7 +324,12 @@ fn build_signed_passport_bytes(
     let encrypted_profile =
         PassportBody::seal_profile(&master_vk, version, &profile_key, profile_plain)
             .map_err(|_| ())?;
-    let prekey = kem::generate_keypair().public_key().clone();
+    // AGPB v1 reserves these fields. The only usable prekey is the independently
+    // signed, expiring record. An empty ML-KEM encoding cannot be encapsulated to.
+    let prekey = HybridPublicKey {
+        x25519: [0; 32],
+        mlkem: Vec::new(),
+    };
 
     let body = PassportBody {
         version,
@@ -552,6 +553,52 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     env.byte_array_from_slice(&blob)
         .map(|a| a.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeGenerateStoredKem(
+    env: JNIEnv,
+    _class: JClass,
+) -> jbyteArray {
+    let sk = kem::generate_keypair();
+    let mut bytes = Zeroizing::new(sk.public_key().to_bytes());
+    bytes.extend_from_slice(&sk.to_bytes());
+    env.byte_array_from_slice(&bytes)
+        .map(|a| a.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn verified_devices(public_id: &str, blob: &[u8]) -> Option<String> {
+    let passport = Passport::from_bytes(blob).ok()?;
+    if passport.public_id() != public_id {
+        return None;
+    }
+    let mut keys = std::collections::BTreeMap::new();
+    for d in &passport.body().devices {
+        if !d.revoked
+            && keys
+                .insert(hex::encode(d.device_id), hex::encode(d.key.ed25519))
+                .is_some()
+        {
+            return None;
+        }
+    }
+    Some(serde_json::json!({"version":passport.version(),"keys":keys}).to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifiedDevices(
+    mut env: JNIEnv,
+    _class: JClass,
+    expected: JString,
+    blob: JByteArray,
+) -> jstring {
+    let result = (|| {
+        let id = get_jstring(&mut env, &expected)?;
+        let json = verified_devices(&id, &env.convert_byte_array(blob).ok()?)?;
+        Some(env.new_string(json).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 fn verified_group(sender: &str, group: &str, level: &str, raw: &[u8]) -> Option<Vec<u8>> {
@@ -864,7 +911,7 @@ mod tests {
         assert!(!val["mldsaVkBase64"].as_str().unwrap().is_empty());
         assert_eq!(val["pqMasterVkHex"].as_str().unwrap().len(), 64);
         assert_eq!(val["masterDeviceIdHex"].as_str().unwrap().len(), 32);
-        assert_eq!(val["profileKeyHex"].as_str().unwrap().len(), 64);
+        assert!(val.get("profileKeyHex").is_none());
 
         // Passport with empty devicesJson falls back to master device
         let passport_bytes =
@@ -872,6 +919,12 @@ mod tests {
                 .unwrap();
         let parsed = Passport::from_bytes(&passport_bytes).unwrap();
         assert_eq!(parsed.version(), 1);
+        assert!(verified_devices(&parsed.public_id(), &passport_bytes).is_some());
+        assert!(verified_devices("wrong", &passport_bytes).is_none());
+        let mut corrupted = passport_bytes.clone();
+        corrupted[15] ^= 1;
+        assert!(verified_devices(&parsed.public_id(), &corrupted).is_none());
+        assert!(kem::encapsulate(&parsed.body().prekey).is_err());
         assert_eq!(parsed.body().devices.len(), 1);
 
         let (restored, _) = MasterSeed::from_phrase_24(&phrase, "pass123").unwrap();

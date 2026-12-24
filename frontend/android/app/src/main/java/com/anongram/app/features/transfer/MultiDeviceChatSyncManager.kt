@@ -4161,7 +4161,7 @@ object MultiDeviceChatSyncManager {
         if (cachedSiblings.isEmpty() || now - lastSiblingsRefreshMs > 15_000L) {
             refreshSiblings(context, force = false)
         }
-        return cachedSiblings
+        return if (System.currentTimeMillis() - lastSiblingsRefreshMs in 0L..15_000L) cachedSiblings else emptyList()
     }
 
     private suspend fun refreshSiblings(context: Context, force: Boolean) {
@@ -4169,7 +4169,19 @@ object MultiDeviceChatSyncManager {
         if (!force && now - lastSiblingsRefreshMs < 5_000L) return
         val creds = loadCredentials(context) ?: return
         val snapshot = DeviceLinkCoordinator.fetchDevicesSnapshot(context).getOrNull() ?: return
+        // Otherwise a malicious directory can receive a copy via the sender's own sync channel.
+        val raw = AuthRemoteApi.fetchPassport(context, creds.publicId).getOrNull()
+            ?.optString("blobBase64") ?: return
+        val blob = runCatching { Base64.getDecoder().decode(raw) }.getOrNull() ?: return
+        val signed = com.anongram.app.core.crypto.NativeCryptoBridge.verifiedDevices(creds.publicId, blob)
+            ?.let { JSONObject(it) } ?: return
+        val version = signed.getLong("version")
+        val versions = context.getSharedPreferences("verified_device_versions", Context.MODE_PRIVATE)
+        if (version < versions.getLong(creds.publicId, 0L)) return
+        if (version > versions.getLong(creds.publicId, 0L) && !versions.edit().putLong(creds.publicId, version).commit()) return
+        val keys = signed.getJSONObject("keys")
         val siblings = snapshot.devices.mapNotNull { dev ->
+            if (!keys.optString(dev.deviceIdHex.lowercase()).equals(dev.ed25519VkHex, true)) return@mapNotNull null
             if (dev.revoked || dev.deviceIdHex.equals(creds.deviceId, ignoreCase = true)) {
                 null
             } else {
@@ -4179,6 +4191,7 @@ object MultiDeviceChatSyncManager {
                 } else null
             }
         }
+        if (loadCredentials(context)?.publicId != creds.publicId) return
         cachedSiblings = siblings
         cachedDraftAllowedSiblingIds = snapshot.devices
             .filter { !it.revoked && !it.deviceIdHex.equals(creds.deviceId, ignoreCase = true) }

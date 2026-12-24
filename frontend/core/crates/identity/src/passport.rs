@@ -1,7 +1,7 @@
 //! Passport Blob: the signed, portable description of an identity.
 //!
-//! Contents: master verifying key, device keys (with revocation flags), a long-term
-//! hybrid KEM prekey and an encrypted profile. The whole body is signed by the master
+//! Contents: master verifying key, device keys (with revocation flags), a legacy
+//! KEM slot (empty for clients publishing signed prekeys separately) and an encrypted profile. The whole body is signed by the master
 //! hybrid key. A `Passport` value can only exist if its signature was verified, so
 //! unverified data is never handled as a passport.
 //!

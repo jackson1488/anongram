@@ -54,6 +54,10 @@ class KeystoreVault(private val context: Context) {
         val encryptedDeviceSeed = deviceSeedHex?.takeIf { it.isNotBlank() }?.let { encryptString(it) }
 
         prefs.edit().apply {
+            if (prefs.getString(KEY_PUBLIC_ID, null) != identity.publicId) {
+                remove(KEY_HYBRID_KEM_PK).remove(KEY_ENCRYPTED_HYBRID_KEM_SK).remove(KEM_CREATED)
+                remove(PREVIOUS_PK).remove(PREVIOUS_SK).remove(PREVIOUS_UNTIL)
+            }
             putString(KEY_PUBLIC_ID, identity.publicId)
             putString(KEY_NICKNAME, identity.nickname)
             putString(KEY_AVATAR_URI, identity.avatarUri)
@@ -87,6 +91,10 @@ class KeystoreVault(private val context: Context) {
     ) {
         val encryptedDeviceSeed = encryptString(deviceSeedHex)
         prefs.edit().apply {
+            if (prefs.getString(KEY_PUBLIC_ID, null) != identity.publicId) {
+                remove(KEY_HYBRID_KEM_PK).remove(KEY_ENCRYPTED_HYBRID_KEM_SK).remove(KEM_CREATED)
+                remove(PREVIOUS_PK).remove(PREVIOUS_SK).remove(PREVIOUS_UNTIL)
+            }
             putString(KEY_PUBLIC_ID, identity.publicId)
             putString(KEY_NICKNAME, identity.nickname)
             putString(KEY_AVATAR_URI, identity.avatarUri)
@@ -352,7 +360,8 @@ class KeystoreVault(private val context: Context) {
         val pk = Base64.decode(prefs.getString(publicKey, null) ?: return null, Base64.NO_WRAP)
         if (pk.size != 1600) return null
         val encrypted = prefs.getString(encryptedKey, null) ?: return null
-        val sk = Base64.decode(decryptString(encrypted) ?: return null, Base64.NO_WRAP)
+        val plain = decryptBytes(encrypted) ?: return null
+        val sk = try { Base64.decode(plain, Base64.NO_WRAP) } finally { plain.fill(0) }
         pk to sk
     }.getOrNull()
 
@@ -380,15 +389,15 @@ class KeystoreVault(private val context: Context) {
     }
 
     private fun generatePair(now: Long): Pair<ByteArray, ByteArray>? {
-        val rawJson = com.anongram.app.core.crypto.NativeCryptoBridge.generateHybridKemKeypairJson() ?: return null
-        val obj = runCatching { org.json.JSONObject(rawJson) }.getOrNull() ?: return null
-        val pkB64 = obj.optString("publicKeyBase64", "").ifBlank { obj.optString("public_key_base64", "") }
-        val skB64 = obj.optString("secretKeyBase64", "").ifBlank { obj.optString("secret_key_base64", "") }
-        if (pkB64.isBlank() || skB64.isBlank()) return null
-        val pk = runCatching { Base64.decode(pkB64, Base64.NO_WRAP) }.getOrNull() ?: return null
-        val sk = runCatching { Base64.decode(skB64, Base64.NO_WRAP) }.getOrNull() ?: return null
-        if (pk.size != 1600 || sk.size <= 32) return null
+        val combined = com.anongram.app.core.crypto.NativeCryptoBridge.generateStoredKem() ?: return null
+        if (combined.size != 1600 + 32 + 3168) { combined.fill(0); return null }
+        val pk = combined.copyOfRange(0, 1600)
+        val sk = combined.copyOfRange(1600, combined.size)
+        combined.fill(0)
+        val pkB64 = Base64.encodeToString(pk, Base64.NO_WRAP)
         ensureMasterKeyExists()
+        val encoded = Base64.encode(sk, Base64.NO_WRAP)
+        val encryptedSecret = try { encryptBytes(encoded) } finally { encoded.fill(0) }
         val editor = prefs.edit()
         if (prefs.contains(KEY_ENCRYPTED_HYBRID_KEM_SK)) {
             editor.putString(PREVIOUS_PK, prefs.getString(KEY_HYBRID_KEM_PK, null))
@@ -396,7 +405,7 @@ class KeystoreVault(private val context: Context) {
                 .putLong(PREVIOUS_UNTIL, now + 2 * 86400L)
         }
         val stored = editor.putString(KEY_HYBRID_KEM_PK, pkB64)
-            .putString(KEY_ENCRYPTED_HYBRID_KEM_SK, encryptString(skB64))
+            .putString(KEY_ENCRYPTED_HYBRID_KEM_SK, encryptedSecret)
             .putLong(KEM_CREATED, now)
             .commit()
         if (!stored) { sk.fill(0); return null }
@@ -482,10 +491,15 @@ class KeystoreVault(private val context: Context) {
     }
 
     private fun encryptString(plainText: String): String {
+        val bytes = plainText.toByteArray(StandardCharsets.UTF_8)
+        return try { encryptBytes(bytes) } finally { bytes.fill(0) }
+    }
+
+    private fun encryptBytes(bytes: ByteArray): String {
         val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())
         val iv = cipher.iv
-        val cipherText = cipher.doFinal(plainText.toByteArray(StandardCharsets.UTF_8))
+        val cipherText = cipher.doFinal(bytes)
 
         val combined = ByteArray(iv.size + cipherText.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
@@ -494,6 +508,11 @@ class KeystoreVault(private val context: Context) {
     }
 
     private fun decryptString(encodedText: String): String? {
+        val bytes = decryptBytes(encodedText) ?: return null
+        return try { String(bytes, StandardCharsets.UTF_8) } finally { bytes.fill(0) }
+    }
+
+    private fun decryptBytes(encodedText: String): ByteArray? {
         return runCatching {
             val combined = Base64.decode(encodedText, Base64.NO_WRAP)
             if (combined.size <= GCM_IV_LENGTH) return@runCatching null
@@ -502,7 +521,7 @@ class KeystoreVault(private val context: Context) {
             val cipherText = combined.copyOfRange(GCM_IV_LENGTH, combined.size)
             val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(cipherText), StandardCharsets.UTF_8)
+            cipher.doFinal(cipherText)
         }.getOrNull()
     }
 
