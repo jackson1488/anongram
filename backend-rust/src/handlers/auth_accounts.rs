@@ -2772,3 +2772,65 @@ pub async fn turn_credentials(
         "urls":[url], "username":username, "credential":credential, "expiresAt":expires
     }))))
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedKey {
+    public_id: String,
+    device_id: String,
+    pk: String,
+    expires_at: i64,
+    proof: String,
+    nonce: String,
+    auth: String,
+}
+
+// The master key has a separate hybrid proof. This directory can only serve linked devices.
+pub async fn publish_linked_key(
+    State(state): State<AppState>, Json(req): Json<LinkedKey>,
+) -> Result<Json<Value>, AppError> {
+    let now = now_unix();
+    let fail = || AppError::Unauthorized("invalid_device_prekey".into());
+    if req.pk.len() != 2136 || req.expires_at <= now || req.expires_at > now + 604800
+        || req.public_id.contains('|') || req.device_id.contains('|')
+        || BASE64.decode(&req.pk).map_err(|_| fail())?.len() != 1600 {
+        return Err(fail());
+    }
+    state.db.consume_challenge(&req.nonce, &req.public_id, "update_prekeys", now)?;
+    state.db.with_conn(|conn| {
+        let key: String = conn.query_row(
+            "SELECT device_pk_hex FROM devices JOIN accounts USING(public_id)
+             WHERE public_id=?1 AND device_id=?2 AND role!='master' AND revoked=0 AND status!='burned'
+             AND (session_expires_at=0 OR session_expires_at>?3)",
+            params![req.public_id,req.device_id,now], |r| r.get(0)
+        ).optional()?.ok_or_else(fail)?;
+        let transcript = format!("ANONGRAM_LINKED_KEM_V1|{}|{}|{}|{}",req.public_id,req.device_id,req.expires_at,req.pk);
+        verify_device_ed25519_action(&key,"update_prekeys",&req.public_id,&req.nonce,&transcript,&req.auth)?;
+        let vk = hex::decode(&key).map_err(|_| fail())?.try_into().map_err(|_| fail())?;
+        let sig = hex::decode(&req.proof).map_err(|_| fail())?.try_into().map_err(|_| fail())?;
+        crypto::sign::verify_ed25519_raw(&vk,transcript.as_bytes(),&sig).map_err(|_| fail())?;
+        let saved = conn.execute(
+            "INSERT INTO linked_prekeys(public_id,device_id,pk,expires_at,proof) VALUES(?1,?2,?3,?4,?5)
+             ON CONFLICT(public_id,device_id) DO UPDATE SET pk=excluded.pk,expires_at=excluded.expires_at,proof=excluded.proof
+             WHERE excluded.expires_at>linked_prekeys.expires_at OR (excluded.expires_at=linked_prekeys.expires_at AND excluded.pk=linked_prekeys.pk)",
+            params![req.public_id,req.device_id,req.pk,req.expires_at,req.proof]
+        )?;
+        if saved == 0 { return Err(AppError::Conflict("stale_prekey".into())); }
+        Ok(())
+    })?;
+    Ok(Json(json!({"status":"saved"})))
+}
+
+pub async fn linked_key(
+    State(state): State<AppState>, Path((id,device)): Path<(String,String)>,
+) -> Result<Json<Value>, AppError> {
+    state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT pk,expires_at,proof FROM linked_prekeys JOIN devices USING(public_id,device_id)
+             JOIN accounts USING(public_id) WHERE public_id=?1 AND device_id=?2 AND role!='master'
+             AND revoked=0 AND status!='burned' AND expires_at>?3 AND (session_expires_at=0 OR session_expires_at>?3)",
+            params![id,device,now_unix()],
+            |r| Ok(Json(json!({"pk":r.get::<_,String>(0)?, "expiresAt":r.get::<_,i64>(1)?, "proof":r.get::<_,String>(2)?})))
+        ).optional()?.ok_or_else(|| AppError::NotFound("signed_prekey_unavailable".into()))
+    })
+}

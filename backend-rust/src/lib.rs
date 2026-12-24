@@ -135,6 +135,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/passport", post(auth_accounts::update_passport))
         .route("/api/v1/passport/:publicId", get(auth_accounts::get_passport))
         .route("/api/v1/turn", get(auth_accounts::turn_credentials))
+        .route("/api/v1/linked-prekeys", post(auth_accounts::publish_linked_key))
+        .route("/api/v1/linked-prekeys/:publicId/:deviceId", get(auth_accounts::linked_key))
         .route("/api/v1/prekeys", post(auth_accounts::upload_prekeys))
         .route("/api/v1/prekeys/:publicId", get(auth_accounts::get_prekeys))
         .route("/api/v1/push/register", post(auth_accounts::register_push_token))

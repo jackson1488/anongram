@@ -620,7 +620,7 @@ async fn test_device_link_qr_ack_deletes_bin_and_revoke_blocks_non_master() {
     assert_eq!(sess_resp["ephemeralKemPkB64"], eph_kem_b64);
 
     // 3. Master approves with Passport v2 + encrypted archive
-    let alice_dev2_sk = HybridSigningKey::generate();
+    let alice_dev2_sk = HybridSigningKey::from_seeds(&[71;32], &[72;32]);
     let alice_dev2_id = [0x44u8; 16];
     let alice_dev2_id_hex = hex::encode(alice_dev2_id);
     let mut devices_v2 = alice_p1.body().devices.clone();
@@ -661,6 +661,24 @@ async fn test_device_link_qr_ack_deletes_bin_and_revoke_blocks_non_master() {
         .await
         .unwrap();
     assert_eq!(approve_resp.status().as_u16(), 200);
+
+    let pk = BASE64.encode(generate_keypair().public_key().to_bytes());
+    let expiry = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()+3600;
+    let transcript = format!("ANONGRAM_LINKED_KEM_V1|{alice_id}|{alice_dev2_id_hex}|{expiry}|{pk}");
+    for valid in [false,true] {
+        let nonce = fetch_challenge(&client,&srv.base_url,&alice_id,"update_prekeys").await;
+        let auth = format!("ANONGRAM_AUTH_V1|update_prekeys|{alice_id}|{nonce}|{transcript}");
+        let proof_seed = if valid { [71;32] } else { [73;32] };
+        let r = client.post(format!("{}/api/v1/linked-prekeys",srv.base_url)).json(&json!({
+            "publicId":alice_id,"deviceId":alice_dev2_id_hex,"pk":pk,"expiresAt":expiry,"nonce":nonce,
+            "proof":hex::encode(crypto::sign::sign_ed25519_raw(&proof_seed,transcript.as_bytes())),
+            "auth":hex::encode(crypto::sign::sign_ed25519_raw(&[71;32],auth.as_bytes()))
+        })).send().await.unwrap();
+        assert_eq!(r.status().is_success(),valid);
+    }
+    let key:Value=client.get(format!("{}/api/v1/linked-prekeys/{alice_id}/{alice_dev2_id_hex}",srv.base_url))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(key["pk"],pk);
 
     let bin_path = srv.transfers_dir.join(format!("{sid}.bin"));
     assert!(bin_path.exists(), "transfer .bin file must exist before ack");

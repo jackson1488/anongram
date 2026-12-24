@@ -291,6 +291,12 @@ impl Db {
 
         // Membership changes include invite acceptance, approved requests and account deletion.
         conn.execute_batch("
+            CREATE TABLE IF NOT EXISTS linked_prekeys (
+                public_id TEXT NOT NULL, device_id TEXT NOT NULL, pk TEXT NOT NULL,
+                expires_at INTEGER NOT NULL, proof TEXT NOT NULL, PRIMARY KEY(public_id,device_id)
+            );
+            CREATE TRIGGER IF NOT EXISTS remove_linked_key AFTER DELETE ON devices
+            BEGIN DELETE FROM linked_prekeys WHERE public_id=OLD.public_id AND device_id=OLD.device_id; END;
             CREATE TRIGGER IF NOT EXISTS rotate_on_join AFTER INSERT ON group_members
             BEGIN UPDATE groups SET epoch = epoch + 1 WHERE group_id = NEW.group_id; END;
             CREATE TRIGGER IF NOT EXISTS rotate_on_leave AFTER DELETE ON group_members
