@@ -30,3 +30,13 @@ jobs:
         with:
           workspaces: backend-rust
       - run: cargo test --locked --manifest-path backend-rust/Cargo.toml
+      - name: Build locked relay for Linux x86_64
+        if: github.event_name == 'push'
+        run: cargo build --locked --release --manifest-path backend-rust/Cargo.toml --bin anongram-relay
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: anongram-relay-linux-x86_64
+          path: backend-rust/target/release/anongram-relay
+          if-no-files-found: error
+          retention-days: 14
