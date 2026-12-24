@@ -150,6 +150,17 @@ async fn register_identity(
     (seed, device_sk, device_id, public_id, passport, passport_b64)
 }
 
+fn signed_read(sk:&HybridSigningKey,device:[u8;16],id:&str,action:&str,target:&str)-> reqwest::header::HeaderMap {
+    let ts = anongram_relay::db::now_unix().to_string();
+    let sig = sk.sign(build_auth_message(action,id,&ts,target).as_bytes());
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("x-anongram-publicid",id.parse().unwrap());
+    headers.insert("x-anongram-deviceid",hex::encode(device).parse().unwrap());
+    headers.insert("x-anongram-ts",ts.parse().unwrap());
+    headers.insert("x-anongram-sig",hex::encode(sig.ed25519).parse().unwrap());
+    headers
+}
+
 async fn ws_connect_and_auth(
     ws_url: &str,
     public_id: &str,
@@ -507,7 +518,16 @@ async fn test_recover_lite_and_lockout() {
     let (_ws_tx, _ws_rx) =
         ws_connect_and_auth(&srv.ws_url, &bob_id, &bob_lite_dev_id, &bob_lite_sk, false).await;
 
-    // Account registered without password (skipped liteAuthTokenHex) cleanly rejects recover-lite
+}
+
+#[tokio::test]
+async fn recover_without_password_is_disabled() {
+    // A fresh server isolates this assertion from the lockout test's per-IP rate limit.
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let bob_lite_dev_id = hex::encode([2u8;16]);
+    let bob_lite_pk = hex::encode(HybridSigningKey::generate().verifying_key().ed25519);
+
     let no_pw_seed = MasterSeed::generate_24(identity::seed::SeedLanguage::English).unwrap().1;
     let no_pw_sk = no_pw_seed.master_signing_key();
     let no_pw_vk = no_pw_sk.verifying_key().clone();
@@ -888,6 +908,7 @@ async fn test_device_capabilities_reject_session_ttl_and_dev_ai_models() {
     // 1. Dev AI models endpoint is available cleanly without exposing keys
     let models_resp = client
         .get(format!("{}/api/v1/dev-ai/models", srv.base_url))
+        .headers(signed_read(&master_dev_sk,master_dev_id,&public_id,"dev_ai","dev_ai"))
         .send()
         .await
         .unwrap();
@@ -993,6 +1014,7 @@ async fn test_device_capabilities_reject_session_ttl_and_dev_ai_models() {
     // Verify GET /api/v1/account/:id/devices returns updated TTL & capabilities
     let devs_json: Value = client
         .get(format!("{}/api/v1/account/{public_id}/devices", srv.base_url))
+        .headers(signed_read(&master_dev_sk,master_dev_id,&public_id,"devices_list",&public_id))
         .send()
         .await
         .unwrap()
@@ -1237,6 +1259,7 @@ async fn test_session_auto_terminate_6_months_and_1_year_enforced() {
 
     let snap_6m: Value = client
         .get(format!("{}/api/v1/account/{public_id}/devices", srv.base_url))
+        .headers(signed_read(&master_dev_sk,master_dev_id,&public_id,"devices_list",&public_id))
         .send()
         .await
         .unwrap()
@@ -1270,6 +1293,7 @@ async fn test_session_auto_terminate_6_months_and_1_year_enforced() {
 
     let snap_1y: Value = client
         .get(format!("{}/api/v1/account/{public_id}/devices", srv.base_url))
+        .headers(signed_read(&master_dev_sk,master_dev_id,&public_id,"devices_list",&public_id))
         .send()
         .await
         .unwrap()
@@ -1929,6 +1953,7 @@ async fn test_peer_acl_sync_voice_video_calls_block_and_handle_removal() {
     // 2. GET /avatar?viewer=b_pid reflects Bob's personalized ACL
     let meta: Value = client
         .get(format!("{}/api/v1/account/{a_pid}/avatar?viewer={b_pid}", srv.base_url))
+        .headers(signed_read(&b_dev_sk,b_dev_id,&b_pid,"profile_view",&a_pid))
         .send()
         .await
         .unwrap()
@@ -2393,4 +2418,34 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
     assert_eq!(my_resp.status().as_u16(), 200);
     let my_val: Value = my_resp.json().await.unwrap();
     assert!(my_val["groups"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn prekey_auth_and_public_attestation_are_separate() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let (seed,_,_,id,_,_) = register_identity(&client,&srv.base_url,None,"test").await;
+    let sk = seed.master_signing_key();
+    let kem = generate_keypair();
+    let x = hex::encode(kem.public_key().x25519);
+    let ml = BASE64.encode(&kem.public_key().mlkem);
+    let expiry = anongram_relay::db::now_unix()+3600;
+    let url = format!("{}/api/v1/prekeys",srv.base_url);
+    let lookup = format!("{url}/{id}");
+    assert_eq!(client.get(&lookup).send().await.unwrap().status(),404);
+    let signed = sk.sign(identity::prekey::transcript(&id,&x,&ml,expiry).as_bytes());
+    let proof = json!({"ed25519Hex":hex::encode(signed.ed25519),"mldsaBase64":BASE64.encode(signed.mldsa)});
+    for valid in [false,true] {
+        let nonce = fetch_challenge(&client,&srv.base_url,&id,"update_prekeys").await;
+        let auth = sign_auth(&sk,"update_prekeys",&id,&nonce,&format!("{x}:{ml}:{expiry}"));
+        let result = client.post(&url).json(&json!({
+            "publicId":id, "nonce":nonce, "signature":auth, "x25519Hex":x, "mlkemBase64":ml,
+            "expiresAt":expiry, "prekeySignature":if valid {&proof} else {&auth}
+        })).send().await.unwrap();
+        assert_eq!(result.status().as_u16(),if valid {200} else {401});
+    }
+    let record:Value=client.get(lookup).send().await.unwrap().json().await.unwrap();
+    assert_eq!(record["signature"],proof);
+    assert_eq!(record["expiresAt"],expiry);
+    assert_eq!(record["masterEd25519Hex"],hex::encode(sk.verifying_key().ed25519));
 }

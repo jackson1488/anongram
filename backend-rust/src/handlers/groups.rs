@@ -457,7 +457,6 @@ fn maybe_upgrade_encryption_mode(conn: &Connection, group_id: &str, now: i64) ->
         conn.execute(
             "UPDATE groups
              SET encryption_mode = 'SENDER_KEYS',
-                 epoch = CASE WHEN encryption_mode != 'SENDER_KEYS' THEN epoch + 1 ELSE epoch END,
                  updated_at = ?2
              WHERE group_id = ?1",
             params![group_id, now],
@@ -813,7 +812,7 @@ pub async fn delete_group(
             } else {
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_LEFT", &actor_id, now);
                 conn.execute(
-                    "UPDATE groups SET epoch = epoch + 1, updated_at = ?2 WHERE group_id = ?1",
+                    "UPDATE groups SET updated_at = ?2 WHERE group_id = ?1",
                     params![group_id, now],
                 )?;
                 maybe_upgrade_encryption_mode(conn, &group_id, now)?;
@@ -1062,7 +1061,7 @@ pub async fn manage_group_member(
 
         if removed.is_some() {
             conn.execute(
-                "UPDATE groups SET epoch = epoch + 1, updated_at = ?2 WHERE group_id = ?1",
+                "UPDATE groups SET updated_at = ?2 WHERE group_id = ?1",
                 params![group_id, now],
             )?;
         }

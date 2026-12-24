@@ -1582,6 +1582,10 @@ fn deliver_group_envelope(
             if is_member.is_none() {
                 return Err(AppError::Forbidden("not_group_member".to_string()));
             }
+            let epoch: i64 = conn.query_row("SELECT epoch FROM groups WHERE group_id = ?1", params![group_id], |r|r.get(0))?;
+            if val.get("epoch").and_then(Value::as_i64) != Some(epoch) {
+                return Err(AppError::Conflict("stale_group_epoch".into()));
+            }
             let mut stmt = conn.prepare(
                 "SELECT gm.public_id, d.device_id
                  FROM group_members gm

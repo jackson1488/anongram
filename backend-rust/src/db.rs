@@ -289,6 +289,13 @@ impl Db {
             ",
         )?;
 
+        // Membership changes include invite acceptance, approved requests and account deletion.
+        conn.execute_batch("
+            CREATE TRIGGER IF NOT EXISTS rotate_on_join AFTER INSERT ON group_members
+            BEGIN UPDATE groups SET epoch = epoch + 1 WHERE group_id = NEW.group_id; END;
+            CREATE TRIGGER IF NOT EXISTS rotate_on_leave AFTER DELETE ON group_members
+            BEGIN UPDATE groups SET epoch = epoch + 1 WHERE group_id = OLD.group_id; END;
+        ")?;
         // Idempotent column migrations for existing production databases
         let migrations = [
             "ALTER TABLE prekeys ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0",

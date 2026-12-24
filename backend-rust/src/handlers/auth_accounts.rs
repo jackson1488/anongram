@@ -2748,3 +2748,27 @@ a.btn{{display:inline-block;width:100%;box-sizing:border-box;padding:14px 18px;b
     );
     axum::response::Html(html)
 }
+
+/// Short-lived coturn REST credentials. The shared secret stays on the relay.
+pub async fn turn_credentials(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    use hmac::{Hmac, Mac};
+    let (caller, _) = crate::crypto_auth::verify_optional_signed_read_headers(
+        &state.db, &headers, "turn_credentials", "turn"
+    )?.ok_or_else(|| AppError::Unauthorized("turn_auth_required".into()))?;
+    state.rate_limiter.check_rate("turn", &caller, 6, 60)?;
+    let disabled = || AppError::NotFound("turn_disabled".into());
+    let url = std::env::var("ANONGRAM_TURNS_URL").map_err(|_|disabled())?;
+    let secret = std::env::var("ANONGRAM_TURN_SECRET").map_err(|_|disabled())?;
+    if !url.starts_with("turns:") || secret.len() < 32 {return Err(disabled());}
+    let expires = now_unix() + 600;
+    let username = format!("{expires}:{}", random_hex(16));
+    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(secret.as_bytes()).map_err(|_|disabled())?;
+    mac.update(username.as_bytes());
+    let credential = BASE64.encode(mac.finalize().into_bytes());
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")],Json(json!({
+        "urls":[url], "username":username, "credential":credential, "expiresAt":expires
+    }))))
+}

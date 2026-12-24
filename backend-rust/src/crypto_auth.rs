@@ -183,7 +183,7 @@ pub fn verify_optional_signed_read_headers(
         .parse()
         .map_err(|_| AppError::Unauthorized("invalid_read_auth_ts".to_string()))?;
     let now = crate::db::now_unix();
-    if (now - ts).abs() > 90 {
+    if now.abs_diff(ts) > 90 {
         return Err(AppError::Unauthorized("expired_read_auth_ts".to_string()));
     }
 
