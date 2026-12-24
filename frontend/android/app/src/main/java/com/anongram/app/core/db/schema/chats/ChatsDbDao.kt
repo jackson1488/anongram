@@ -100,14 +100,20 @@ object ChatsDbDao {
         }.getOrDefault(false)
     }
 
-    fun loadMessages(chatId: String, limit: Int = 1000): List<ChatMessage> {
+    fun loadMessages(chatId: String, limit: Int = 1000): List<ChatMessage> =
+        loadMessagesPage(chatId, null, limit)
+
+    fun loadMessagesPage(chatId: String, before: ChatMessage?, limit: Int): List<ChatMessage> {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
         return runCatching {
             val out = mutableListOf<ChatMessage>()
+            val cursor = if (before == null) "" else " AND (created_at < ? OR (created_at = ? AND message_id < ?))"
+            val args = if (before == null) arrayOf(chatId, limit.toString()) else
+                arrayOf(chatId, before.epochMs.toString(), before.epochMs.toString(), before.id, limit.toString())
             db.query(
                 "SELECT message_id, sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
-                    "FROM messages WHERE chat_id = ? AND is_deleted = 0 ORDER BY created_at DESC LIMIT ?",
-                arrayOf(chatId, limit.toString())
+                    "FROM messages WHERE chat_id = ? AND is_deleted = 0$cursor ORDER BY created_at DESC, message_id DESC LIMIT ?",
+                args
             ).use { c ->
                 while (c.moveToNext()) {
                     val id = c.getString(0)

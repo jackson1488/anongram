@@ -1,5 +1,9 @@
 package com.anongram.app.features.chats.mainmenu.components
 
+import com.anongram.app.core.db.schema.chats.ChatsDbDao
+import com.anongram.app.features.chats.group.i18n.GroupI18n
+import com.anongram.app.features.chats.group.i18n.groupServiceLabel
+import kotlinx.coroutines.flow.collect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -107,6 +111,24 @@ internal fun ChatListItemCard(
     val accent = session.accentColor
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val group = session is com.anongram.app.features.chats.group.GroupChatSession
+    val latestGroupMessage by androidx.compose.runtime.produceState<com.anongram.app.features.chats.messages.domain.ChatMessage?>(
+        null, session.id, group, session.lastMessageEpochMs
+    ) {
+        value = null
+        if (group) {
+            suspend fun readLatest() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ChatsDbDao.loadMessages(session.id, 1).firstOrNull()
+            }
+            value = readLatest()
+            ChatsDbDao.chatUpdatesFlow.collect { if (it == session.id) value = readLatest() }
+        }
+    }
+    val event = latestGroupMessage?.takeIf { !it.serviceAction.isNullOrBlank() }
+    val eventLabel = if (event != null) {
+        val groups by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+        groupServiceLabel(event, groups[session.id], GroupI18n.current)
+    } else null
     val scope = rememberCoroutineScope()
 
     val effectiveSwipeCallback = onSwipeAction ?: onSwipeArchive
@@ -332,7 +354,7 @@ internal fun ChatListItemCard(
                             )
                         }
                     }
-                    if (session.lastMessagePreview.isNotEmpty()) {
+                    if (session.lastMessagePreview.isNotEmpty() || latestGroupMessage != null) {
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = timeLabel,
@@ -344,8 +366,8 @@ internal fun ChatListItemCard(
 
                 Spacer(modifier = Modifier.height(3.dp))
 
-                val att = session.lastMessageAttachment
-                val cleanPreview = session.lastMessagePreview.trim()
+                val att = latestGroupMessage?.attachment ?: session.lastMessageAttachment
+                val cleanPreview = (latestGroupMessage?.text ?: session.lastMessagePreview).trim()
                 val looksLikeProtocol = cleanPreview.equals(session.securityLabel, ignoreCase = true) ||
                     cleanPreview.contains("ML-KEM", ignoreCase = true) ||
                     cleanPreview.contains("Kyber", ignoreCase = true) ||
@@ -405,7 +427,8 @@ internal fun ChatListItemCard(
                             append(draftText)
                         }
                     }
-                    cleanPreview.isNotEmpty() && !looksLikeProtocol -> buildAnnotatedString {
+                    !eventLabel.isNullOrBlank() -> buildAnnotatedString { append(eventLabel) }
+                    cleanPreview.isNotEmpty() && (group || !looksLikeProtocol) -> buildAnnotatedString {
                         append(cleanPreview)
                     }
                     attachmentFallbackLabel.isNotEmpty() -> buildAnnotatedString {

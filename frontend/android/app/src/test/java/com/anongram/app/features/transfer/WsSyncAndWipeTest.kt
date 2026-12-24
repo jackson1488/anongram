@@ -43,54 +43,20 @@ class WsSyncAndWipeTest {
 
     @Test
     fun multiDeviceWsCipherRoundTripAndAadAndDeviceIsolation() {
-        val dev1Seed = ByteArray(32) { (it * 3 + 1).toByte() }
-        val dev1Pub = KeyGenerator.deriveEd25519PublicKey(dev1Seed)
-        val dev2Seed = ByteArray(32) { (it * 5 + 7).toByte() }
-        val dev2Pub = KeyGenerator.deriveEd25519PublicKey(dev2Seed)
-        val revokedSeed = ByteArray(32) { (it * 7 + 9).toByte() }
-
-        val aad = "anongram/md-sync/v1|pub1234".toByteArray(StandardCharsets.UTF_8)
-        val secretPayload = "Избранное: фото и сообщение".toByteArray(StandardCharsets.UTF_8)
-
-        val sealed = MultiDeviceWsCipher.sealForDevices(
-            plaintext = secretPayload,
-            aad = aad,
-            targets = listOf(
-                "dev_001" to dev1Pub,
-                "dev_002" to dev2Pub
-            )
-        )
-        assertNotNull(sealed)
-        assertEquals(2, sealed!!.wraps.size)
-
-        val wrap1 = sealed.wraps.first { it.targetDeviceId == "dev_001" }
-        val wrap2 = sealed.wraps.first { it.targetDeviceId == "dev_002" }
-
-        assertArrayEquals(
-            secretPayload,
-            MultiDeviceWsCipher.openForDevice("dev_001", dev1Seed, wrap1.wrappedCekB64, sealed.ciphertextB64, aad)
-        )
-        assertArrayEquals(
-            secretPayload,
-            MultiDeviceWsCipher.openForDevice("dev_002", dev2Seed, wrap2.wrappedCekB64, sealed.ciphertextB64, aad)
-        )
-
-        // Защита от подмены deviceId, ключа и AAD
-        assertNull(
-            MultiDeviceWsCipher.openForDevice("dev_002", dev2Seed, wrap1.wrappedCekB64, sealed.ciphertextB64, aad)
-        )
-        assertNull(
-            MultiDeviceWsCipher.openForDevice("dev_001", revokedSeed, wrap1.wrappedCekB64, sealed.ciphertextB64, aad)
-        )
-        assertNull(
-            MultiDeviceWsCipher.openForDevice(
-                "dev_001",
-                dev1Seed,
-                wrap1.wrappedCekB64,
-                sealed.ciphertextB64,
-                "tampered-aad".toByteArray(StandardCharsets.UTF_8)
-            )
-        )
+        val key = ByteArray(32) { it.toByte() }
+        val iv = ByteArray(12)
+        val payload = "message".toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(payload)
+        val aad = DeviceRatchets.binding("alice","phone","bob","tablet",digest)
+        val sealed = DeviceRatchets.crypt(javax.crypto.Cipher.ENCRYPT_MODE,key,iv,aad,payload)
+        fun open(k: ByteArray, binding: ByteArray) = runCatching {
+            DeviceRatchets.crypt(javax.crypto.Cipher.DECRYPT_MODE,k,iv,binding,sealed)
+        }.getOrNull()
+        assertArrayEquals(payload,open(key,aad))
+        assertNull(open(ByteArray(32),aad))
+        assertNull(open(key,DeviceRatchets.binding("alice","phone","bob","other",digest)))
+        assertNull(open(key,DeviceRatchets.binding("alice","other","bob","tablet",digest)))
+        assertNull(open(key,DeviceRatchets.binding("alice","phone","bob","tablet",ByteArray(32))))
     }
 
     @Test

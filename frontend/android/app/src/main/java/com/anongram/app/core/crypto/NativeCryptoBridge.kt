@@ -179,6 +179,13 @@ object NativeCryptoBridge : ICryptoBridge {
      * Инкапсулирует гибридный ключ (`X25519 + ML-KEM-1024`) под [hybridPkBytes] (`x25519_pk(32) || mlkem_pk`).
      * Возвращает `shared_secret(32) || x25519_eph_pk(32) || mlkem_ct`.
      */
+    internal fun ratchet(sending: Boolean, state: ByteArray, kem: ByteArray, identity: ByteArray,
+                         aad: ByteArray, input: ByteArray): ByteArray? =
+        if (loaded) nativeRatchet(sending, state, kem, identity, aad, input) else null
+
+    private external fun nativeRatchet(sending: Boolean, state: ByteArray, kem: ByteArray,
+                                       identity: ByteArray, aad: ByteArray, input: ByteArray): ByteArray?
+
     fun hybridKemEncapsulate(hybridPkBytes: ByteArray): ByteArray? {
         if (!loaded || hybridPkBytes.size <= 32) return null
         return runCatching { nativeHybridKemEncapsulate(hybridPkBytes) }.getOrNull()

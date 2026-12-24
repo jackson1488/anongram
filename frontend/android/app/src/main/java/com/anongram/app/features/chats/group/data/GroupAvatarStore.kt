@@ -46,6 +46,10 @@ object GroupAvatarStore {
     fun primarySpecFor(groupId: String): String =
         encodeSingle(primaryAvatarFor(groupId))
 
+    fun storedSpec(groupId: String): String = JSONArray().apply {
+        avatarsFor(groupId).map(::encodeSingle).filter { it.isNotBlank() }.forEach { put(it) }
+    }.toString()
+
     fun loadFromDbSpec(groupId: String, rawSpec: String?) {
         val clean = rawSpec?.trim().orEmpty()
         if (clean.isBlank()) return
@@ -55,14 +59,14 @@ object GroupAvatarStore {
         }
     }
 
-    fun addAvatar(groupId: String, avatar: ProfileAvatar) {
+    fun addAvatar(groupId: String, avatar: ProfileAvatar, publish: Boolean = true) {
         if (avatar is ProfileAvatar.None) return
         _avatarsByGroup.update { map ->
             val current = map[groupId].orEmpty()
             val updated = listOf(avatar) + current.filterNot { it == avatar }
             map + (groupId to updated.take(12))
         }
-        persistAndSync(groupId, emitServiceAction = "AVATAR_UPDATED")
+        if (publish) persistAndSync(groupId, emitServiceAction = "AVATAR_UPDATED")
     }
 
     fun setPrimaryAvatar(groupId: String, index: Int) {
@@ -92,6 +96,11 @@ object GroupAvatarStore {
         _avatarsByGroup.update { it - groupId }
     }
 
+    fun publishInitial(groupId: String, avatar: ProfileAvatar) {
+        addAvatar(groupId, avatar, publish = false)
+        persistAndSync(groupId)
+    }
+
     private fun persistAndSync(groupId: String, emitServiceAction: String? = null) {
         val list = _avatarsByGroup.value[groupId].orEmpty()
         val encodedJson = JSONArray().apply {
@@ -119,8 +128,7 @@ object GroupAvatarStore {
                 val transportSpec = when (primaryAvatar) {
                     null, is ProfileAvatar.None -> ""
                     is ProfileAvatar.Emoji -> encodeSingle(primaryAvatar)
-                    else -> ProfileAvatarStore.encodeContactAvatarSpec(primaryAvatar, ctx).orEmpty()
-                        .ifBlank { localPrimarySpec }
+                    else -> ProfileAvatarStore.encodeContactAvatarSpec(primaryAvatar, ctx) ?: return@launch
                 }
                 GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = transportSpec)
                 if (!emitServiceAction.isNullOrBlank()) {

@@ -440,7 +440,7 @@ internal fun MessagesList(
                         }
                     }
                 }
-                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() && !it.equals(senderPid?.take(10), true) }
                     ?: senderContact?.name?.takeIf { it.isNotBlank() }
                     ?: senderPeerState?.displayName?.takeIf { it.isNotBlank() }
                     ?: item.message.senderName?.takeIf { it.isNotBlank() }
@@ -557,27 +557,7 @@ private fun GroupServiceEventRow(
 ) {
     val scheme = LocalAnonGramScheme.current
     val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
-    val actorIdNorm = msg.senderId?.trim()?.lowercase()?.removePrefix("dm_").orEmpty()
-    val actor = groupDetails?.members?.firstOrNull {
-        it.id.trim().lowercase().removePrefix("dm_") == actorIdNorm
-    }?.name?.takeIf { it.isNotBlank() }
-        ?: msg.senderName?.takeIf { it.isNotBlank() }
-        ?: "Anon"
-    val target = msg.serviceTargetName.orEmpty()
-    val label = when (msg.serviceAction) {
-        "GROUP_CREATED" -> groupStrings.serviceGroupCreated(actor, target.ifBlank { groupDetails?.title.orEmpty() })
-        "MEMBER_JOINED" -> groupStrings.serviceMemberJoined(actor)
-        "MEMBER_JOINED_LINK" -> groupStrings.serviceMemberJoinedViaLink(actor)
-        "MEMBER_ADDED" -> groupStrings.serviceMemberAdded(actor, target)
-        "MEMBER_REMOVED" -> groupStrings.serviceMemberRemoved(actor, target)
-        "MEMBER_LEFT" -> groupStrings.serviceMemberLeft(actor)
-        "TITLE_CHANGED" -> groupStrings.serviceTitleChanged(actor, target)
-        "AVATAR_UPDATED" -> groupStrings.serviceAvatarUpdated(actor)
-        "AVATAR_REMOVED" -> groupStrings.serviceAvatarRemoved(actor)
-        "MSG_DELETED_ADMIN" -> groupStrings.serviceMsgDeletedByAdmin(actor, target)
-        "MSG_PINNED" -> groupStrings.serviceMessagePinned(actor)
-        else -> msg.text.ifBlank { actor }
-    }
+    val label = com.anongram.app.features.chats.group.i18n.groupServiceLabel(msg, groupDetails, groupStrings)
     Column(
         modifier = Modifier
             .fillMaxWidth()

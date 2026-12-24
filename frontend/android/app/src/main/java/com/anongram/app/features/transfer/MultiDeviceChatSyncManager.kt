@@ -56,7 +56,7 @@ import javax.crypto.spec.SecretKeySpec
  */
 object MultiDeviceChatSyncManager {
 
-    private const val SHIELD_LEVEL = "x25519_aes256gcm"
+    private const val SHIELD_LEVEL = "dr_v1"
     private const val MAX_INLINE_MEDIA_BYTES = 6 * 1024 * 1024
     private const val MAX_TOTAL_MEDIA_BYTES = 8 * 1024 * 1024
 
@@ -259,6 +259,19 @@ object MultiDeviceChatSyncManager {
                     loadCredentials(appCtx)?.let {
                         // Запрашиваем все неподтверждённые конверты с 0, чтобы ни один пропущенный serverSeq не потерялся.
                         clientRef.get()?.sendSyncSince(0L)
+                        if (!it.isMaster && AnonGramEncryptedDb.isUnlocked()) {
+                            val me = it
+                            val device = DeviceLinkCoordinator.fetchDevicesSnapshot(appCtx).getOrNull()
+                                ?.devices?.firstOrNull { d -> d.deviceIdHex.equals(me.deviceId,true) && !d.revoked }
+                            if (device != null && device.addedAtSec > 0 && loadCredentials(appCtx) == me) {
+                                val from = device.addedAtSec * 1000L
+                                val prefs = appCtx.getSharedPreferences("history_sync_v1",Context.MODE_PRIVATE)
+                                val last = prefs.getLong(me.publicId + me.deviceId,0L)
+                                if (System.currentTimeMillis() - last > 60000L) {
+                                    requestHistoryCatchUpFromMaster(appCtx,maxOf(from,last - 60000L))
+                                }
+                            }
+                        }
                     }
                     sendPresencePingNow(isAppForeground)
                     pullOwnProfileFromServer(appCtx)
@@ -543,7 +556,7 @@ object MultiDeviceChatSyncManager {
                 }
             }.toString().toByteArray(StandardCharsets.UTF_8)
             val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = MultiDeviceWsCipher.sealForDevices(bodyJson, aad, targets) ?: return@launch
+            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, targets) ?: return@launch
             val wrapsArr = JSONArray().apply {
                 sealed.wraps.forEach { w ->
                     put(JSONObject().apply {
@@ -600,7 +613,7 @@ object MultiDeviceChatSyncManager {
                 put("contact", contactObj)
             }.toString().toByteArray(StandardCharsets.UTF_8)
             val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = MultiDeviceWsCipher.sealForDevices(bodyJson, aad, targets) ?: return@launch
+            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, targets) ?: return@launch
             val wrapsArr = JSONArray().apply {
                 sealed.wraps.forEach { w ->
                     put(JSONObject().apply {
@@ -654,7 +667,7 @@ object MultiDeviceChatSyncManager {
                 put("ids", idsArr)
             }.toString().toByteArray(StandardCharsets.UTF_8)
             val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = MultiDeviceWsCipher.sealForDevices(bodyJson, aad, targets) ?: return@launch
+            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, targets) ?: return@launch
             val wrapsArr = JSONArray().apply {
                 sealed.wraps.forEach { w ->
                     put(JSONObject().apply {
@@ -762,7 +775,7 @@ object MultiDeviceChatSyncManager {
         }
         val bodyBytes = body.toString().toByteArray(StandardCharsets.UTF_8)
         val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-        val sealed = MultiDeviceWsCipher.sealForDevices(bodyBytes, aad, targets) ?: return
+        val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyBytes, aad, targets) ?: return
         val wrapsArr = JSONArray().apply {
             sealed.wraps.forEach { w ->
                 put(JSONObject().apply {
@@ -954,7 +967,8 @@ object MultiDeviceChatSyncManager {
         syncScope.launch {
             val creds = loadCredentials(appCtx) ?: return@launch
             if (creds.isMaster) return@launch
-            val siblings = getSiblingTargets(appCtx)
+            val keys = verifiedDeviceKeys(appCtx,creds.publicId) ?: return@launch
+            val siblings = getSiblingTargets(appCtx).filter { keys.optString(it.first) == keys.optString("_master") }
             if (siblings.isEmpty()) return@launch
             val bodyJson = JSONObject().apply {
                 put("kind", "history_gap_request")
@@ -962,7 +976,7 @@ object MultiDeviceChatSyncManager {
                 put("sinceEpochMs", sinceEpochMs)
             }.toString().toByteArray(StandardCharsets.UTF_8)
             val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = MultiDeviceWsCipher.sealForDevices(bodyJson, aad, siblings) ?: return@launch
+            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, siblings) ?: return@launch
             val wrapsArr = JSONArray().apply {
                 sealed.wraps.forEach { w ->
                     put(JSONObject().apply {
@@ -974,7 +988,7 @@ object MultiDeviceChatSyncManager {
             val frame = JSONObject().apply {
                 put("type", "multi_envelope")
                 put("recipientId", creds.publicId)
-                put("shieldLevel", "pq_hybrid")
+                put("shieldLevel", SHIELD_LEVEL)
                 put("ciphertextB64", sealed.ciphertextB64)
                 put("wraps", wrapsArr)
             }
@@ -1977,22 +1991,15 @@ object MultiDeviceChatSyncManager {
         targets: List<Pair<String, ByteArray>>,
         body: JSONObject,
         plainBytes: ByteArray? = null,
-        context: Context? = appContext
+        context: Context? = appContext,
+        expectedSender: String? = null
     ): JSONObject? {
         if (targets.isEmpty()) return null
         val cleanRecipient = recipientPublicId.trim().lowercase()
         val aad = "$aadPrefix|$cleanRecipient".toByteArray(StandardCharsets.UTF_8)
         val plain = plainBytes ?: body.toString().toByteArray(StandardCharsets.UTF_8)
-        val siblingSync = aadPrefix == "anongram/md-sync/v1"
-        val sealed = if (!siblingSync) {
-            val prekey = context?.let { fetchHybridPrekeyBytes(it, cleanRecipient) }
-            MultiDeviceWsCipher.sealForPeer(plain, aad, cleanRecipient, prekey, targets.map { it.first })
-        } else if (targets.size > 1) {
-            sealForDevicesParallel(plain, aad, targets)
-        } else {
-            MultiDeviceWsCipher.sealForDevices(plain, aad, targets)
-        }
-        if (sealed == null) return null
+        val sealed = sealDeviceFrame(context ?: return null, cleanRecipient, plain, aad, targets, expectedSender)
+            ?: return null
         return JSONObject().apply {
             put("type", "multi_envelope")
             put("clientMsgId", java.util.UUID.randomUUID().toString())
@@ -2040,80 +2047,25 @@ object MultiDeviceChatSyncManager {
         return digest.joinToString("") { "%02x".format(it) }.take(32)
     }
 
-    /**
-     * Parallel per-device E2EE fan-out: encrypts payload once with a random CEK and wraps
-     * the CEK for each target device in parallel on [Dispatchers.Default] before batching into
-     * a single `multi_envelope` frame.
-     */
-    private suspend fun sealForDevicesParallel(
-        plaintext: ByteArray,
-        aad: ByteArray,
-        targets: List<Pair<String, ByteArray>>
+    private suspend fun sealDeviceFrame(
+        ctx: Context, peer: String, plain: ByteArray, aad: ByteArray,
+        targets: List<Pair<String,ByteArray>>, expectedSender: String? = null
     ): MultiDeviceWsCipher.SealedEnvelope? {
-        if (targets.isEmpty()) return null
-        val rng = SecureRandom()
-        val cek = ByteArray(32).also { rng.nextBytes(it) }
-        val payloadIv = ByteArray(12).also { rng.nextBytes(it) }
-        val ephSk = Ed25519ToX25519.generateEphemeralX25519PrivateKey()
-
-        return try {
-            val payloadCipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                init(Cipher.ENCRYPT_MODE, SecretKeySpec(cek, "AES"), GCMParameterSpec(128, payloadIv))
-                if (aad.isNotEmpty()) updateAAD(aad)
-            }
-            val payloadCt = payloadCipher.doFinal(plaintext)
-            val payloadBlob = ByteArray(12 + payloadCt.size).apply {
-                System.arraycopy(payloadIv, 0, this, 0, 12)
-                System.arraycopy(payloadCt, 0, this, 12, payloadCt.size)
-            }
-            val ephPk = Ed25519ToX25519.x25519PublicKeyFromPrivate(ephSk)
-            val wraps = coroutineScope {
-                targets.map { (rawDeviceId, edPubBytes) ->
-                    async(Dispatchers.Default) {
-                        val deviceId = rawDeviceId.trim().lowercase()
-                        val peerX25519Pk = Ed25519ToX25519.ed25519PublicKeyToX25519(edPubBytes)
-                            ?: return@async null
-                        val shared = Ed25519ToX25519.x25519SharedSecret(ephSk, peerX25519Pk)
-                            ?: return@async null
-                        val md = MessageDigest.getInstance("SHA-256")
-                        md.update("anongram/md-wrap/v1|".toByteArray(StandardCharsets.UTF_8))
-                        md.update(shared)
-                        md.update(ephPk)
-                        md.update(peerX25519Pk)
-                        md.update(deviceId.toByteArray(StandardCharsets.UTF_8))
-                        val kek = md.digest()
-                        shared.fill(0)
-
-                        val wrapIv = ByteArray(12).also { SecureRandom().nextBytes(it) }
-                        val wrapAad = ("wrap|$deviceId").toByteArray(StandardCharsets.UTF_8)
-                        val wrapCipher = Cipher.getInstance("AES/GCM/NoPadding").apply {
-                            init(Cipher.ENCRYPT_MODE, SecretKeySpec(kek, "AES"), GCMParameterSpec(128, wrapIv))
-                            updateAAD(wrapAad)
-                        }
-                        val wrappedCt = wrapCipher.doFinal(cek)
-                        kek.fill(0)
-
-                        val wrappedBlob = ByteArray(32 + 12 + wrappedCt.size).apply {
-                            System.arraycopy(ephPk, 0, this, 0, 32)
-                            System.arraycopy(wrapIv, 0, this, 32, 12)
-                            System.arraycopy(wrappedCt, 0, this, 44, wrappedCt.size)
-                        }
-                        MultiDeviceWsCipher.DeviceWrap(
-                            targetDeviceId = deviceId,
-                            wrappedCekB64 = Base64.getEncoder().encodeToString(wrappedBlob)
-                        )
-                    }
-                }.awaitAll().filterNotNull()
-            }
-            if (wraps.isEmpty()) return null
-            MultiDeviceWsCipher.SealedEnvelope(
-                ciphertextB64 = Base64.getEncoder().encodeToString(payloadBlob),
-                wraps = wraps
-            )
-        } finally {
-            cek.fill(0)
-            ephSk.fill(0)
+        val me = loadCredentials(ctx) ?: return null
+        if (expectedSender != null && me.publicId != expectedSender) return null
+        val keys = verifiedDeviceKeys(ctx,peer) ?: return null
+        val verified = targets.filter { (id, vk) ->
+            id.matches(Regex("[0-9a-f]{32}")) && keys.optString(id).equals(KeyGenerator.bytesToHex(vk),true)
         }
+        if (verified.isEmpty() || loadCredentials(ctx) != me) return null
+        val seed = loadMyEd25519Seed(ctx) ?: return null
+        return try {
+            DeviceRatchets.seal(me,seed,peer,plain,aad,verified) { id, vk ->
+                if (keys.optString("_master").equals(KeyGenerator.bytesToHex(vk),true))
+                    fetchHybridPrekeyBytes(ctx,peer)
+                else fetchHybridPrekeyBytes(ctx,peer,id,vk)
+            }
+        } finally { seed.fill(0) }
     }
 
     private suspend fun sendEnvelopeHttpFallback(
@@ -2309,6 +2261,7 @@ object MultiDeviceChatSyncManager {
                         put("fingerprint", meta.fingerprint)
                         put("lastPreview", meta.lastPreview)
                         put("lastTs", meta.lastTs)
+                        put("avatarUri",TransferArchiveSerializer.portableAvatar(meta.avatarUri))
                         put("isPinned", meta.isPinned)
                         put("isArchived", meta.isArchived)
                     })
@@ -3358,7 +3311,7 @@ object MultiDeviceChatSyncManager {
             groupEpoch = 0
             ciphertextB64 = rawCiphertext
         }
-        val myEdSeed = loadMyEd25519Seed(context) ?: return@withLock null
+        var delivery: DeviceRatchets.Received? = null
         val aadPrefix = when {
             envelopeGroupId.isNotBlank() -> "anongram/group-sync/v2"
             isSelfSync -> "anongram/md-sync/v1"
@@ -3376,6 +3329,17 @@ object MultiDeviceChatSyncManager {
                     ciphertextB64 = ciphertextB64
                 )
             }
+            envelopeGroupId.isBlank() -> {
+                val keys = verifiedDeviceKeys(context,senderId) ?: return@withLock null
+                val device = if (senderDeviceId == "master") keys.keys().asSequence().firstOrNull {
+                    it != "_master" && keys.optString(it) == keys.optString("_master")
+                } ?: return@withLock null else senderDeviceId
+                if (!device.matches(Regex("[0-9a-f]{32}"))) return@withLock null
+                val vk = keys.optString(device).takeIf { it.length == 64 } ?: return@withLock null
+                delivery = DeviceRatchets.open(context, creds, senderId, device, KeyGenerator.hexToBytes(vk),
+                    wrappedCekB64, ciphertextB64, aad)
+                delivery?.body
+            }
             else -> {
                 val kemVault = KeystoreVault(context)
                 fun tryKey(pair: Pair<ByteArray, ByteArray>?): ByteArray? {
@@ -3389,16 +3353,9 @@ object MultiDeviceChatSyncManager {
                 }
                 val openedV2 = if (wrappedCekB64.isBlank()) null else
                     tryKey(kemVault.getOrCreateHybridKemKeypair()) ?: tryKey(kemVault.previousKemKeypair())
-                openedV2 ?: if (!isSelfSync || envelopeGroupId.isNotBlank()) null else MultiDeviceWsCipher.openForDevice(
-                    myDeviceId = creds.deviceId,
-                    myEd25519Seed32 = myEdSeed,
-                    wrappedCekB64 = wrappedCekB64,
-                    ciphertextB64 = ciphertextB64,
-                    aad = aad
-                )
+                openedV2
             }
         }
-        myEdSeed.fill(0)
         plainBytes ?: return@withLock null
 
         com.anongram.app.features.settings.data_storage.data.NetworkTrafficTracker.recordReceived(
@@ -3431,10 +3388,27 @@ object MultiDeviceChatSyncManager {
                     peerSenderPublicId = senderId
                 )
             }
+            "history_page_v1", "history_complete_v1" -> if (isSelfSync && !creds.isMaster) {
+                val signed = verifiedDeviceKeys(context,creds.publicId) ?: return@withLock null
+                if (senderDeviceId != "master" && signed.optString(senderDeviceId) != signed.optString("_master"))
+                    return@withLock null
+                val page = body.optJSONArray("items")
+                if (page != null && page.length() in 1..32) {
+                    for (index in 0 until page.length()) {
+                        val item = page.optJSONObject(index) ?: continue
+                        applyIncomingMessageUpsert(context,item,true,creds.publicId)
+                    }
+                } else if (body.optString("kind") == "history_complete_v1") {
+                    val time = body.optLong("asOf").coerceAtMost(System.currentTimeMillis())
+                    val prefs = context.getSharedPreferences("history_sync_v1",Context.MODE_PRIVATE)
+                    val key = creds.publicId + creds.deviceId
+                    if (time > prefs.getLong(key,0L)) prefs.edit().putLong(key,time).apply()
+                }
+            }
             "history_gap_request" -> if (isSelfSync && creds.isMaster) {
                 val requesterDevId = body.optString("requesterDeviceId", "").trim().lowercase()
                 val sinceEpochMs = body.optLong("sinceEpochMs", 0L)
-                if (requesterDevId.isNotBlank() && requesterDevId != creds.deviceId) {
+                if (requesterDevId == senderDeviceId && requesterDevId.isNotBlank() && requesterDevId != creds.deviceId) {
                     syncScope.launch {
                         serveHistoryGapToLinkedDevice(context, creds, requesterDevId, sinceEpochMs)
                     }
@@ -3726,6 +3700,7 @@ object MultiDeviceChatSyncManager {
         }
 
         // Помечаем применённым и возвращаем serverSeq для ACK СТРОГО ПОСЛЕ записи в SQLCipher БД!
+        delivery?.applied()
         dedup.markApplied(serverSeq, clientMsgId)
         if (serverSeq > 0L) {
             saveAppliedSeq(context, creds.publicId, creds.deviceId, dedup.lastAppliedSeq)
@@ -3754,70 +3729,81 @@ object MultiDeviceChatSyncManager {
             targetDeviceId = requesterDeviceId
         )
         publishBlacklistSnapshotToDevice(context, requesterDeviceId)
+        val asOf = System.currentTimeMillis()
         val allChats = ChatsDbDao.loadAllChatMeta()
-        val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-        for ((chatId, meta) in allChats) {
-            if (chatId.startsWith("otp_") || com.anongram.app.features.devai.DevAiChatEngine.isDevSession(chatId)) continue
-            val msgs = ChatsDbDao.loadMessages(chatId, 200)
-                .filter { it.epochMs >= sinceEpochMs }
-                .takeLast(80)
-            for (msg in msgs) {
-                val safeMsg = if (msg.direction == MessageDirection.OUTGOING &&
-                    (msg.status == MessageStatus.SENDING || msg.status == MessageStatus.FAILED)
-                ) {
-                    msg.copy(status = MessageStatus.SENT)
-                } else msg
-                val payloadRaw = ChatsDbDao.encodeMessagePayload(safeMsg)
-                val body = JSONObject().apply {
-                    put("kind", "chat_msg_upsert")
-                    put("chatId", chatId)
-                    put("msg", JSONObject().apply {
-                        put("id", safeMsg.id)
-                        put("direction", safeMsg.direction.name)
-                        put("text", safeMsg.text)
-                        put("replyToId", safeMsg.replyToId ?: "")
-                        put("statusOrd", safeMsg.status.ordinal)
-                        put("payloadRaw", payloadRaw)
-                        put("epochMs", safeMsg.epochMs)
-                        put("isEdited", safeMsg.isEdited)
-                    })
-                    put("chatMeta", JSONObject().apply {
-                        put("title", meta.title)
-                        put("chatType", meta.chatType)
-                        put("fingerprint", meta.fingerprint)
-                        put("lastPreview", meta.lastPreview)
-                        put("isPinned", meta.isPinned)
-                        put("isArchived", meta.isArchived)
-                    })
-                }
-                val sealed = MultiDeviceWsCipher.sealForDevices(
-                    body.toString().toByteArray(StandardCharsets.UTF_8),
-                    aad,
-                    targets
-                ) ?: continue
-                val wrapsArr = JSONArray().apply {
-                    sealed.wraps.forEach { w ->
-                        put(JSONObject().apply {
-                            put("targetDeviceId", w.targetDeviceId)
-                            put("wrappedCekB64", w.wrappedCekB64)
-                        })
-                    }
-                }
-                val frame = JSONObject().apply {
-                    put("type", "multi_envelope")
-                    put("recipientId", creds.publicId)
-                    put("clientMsgId", "gap_${safeMsg.id}")
-                    put("shieldLevel", "pq_hybrid")
-                    put("ciphertextB64", sealed.ciphertextB64)
-                    put("wraps", wrapsArr)
-                }
-                val client = clientRef.get()
-                if (client != null && isWsReady()) {
-                    client.enqueueJson(frame)
-                } else {
-                    sendEnvelopeHttpFallback(context, creds, frame)
-                }
+        suspend fun send(body: JSONObject): Boolean {
+            if (loadCredentials(context) != creds || !AnonGramEncryptedDb.isUnlocked()) return false
+            val allowed = getSiblingTargets(context).filter { it.first == requesterDeviceId }
+            if (allowed.isEmpty()) return false
+            val frame = buildMultiEnvelopeFrame(creds.publicId,"anongram/md-sync/v1",allowed,body,
+                context = context, expectedSender = creds.publicId) ?: return false
+            val client = clientRef.get()
+            if (client != null && isWsReady()) {
+                client.enqueueJson(frame)
+                kotlinx.coroutines.delay(300)
+                return true
             }
+            return sendEnvelopeHttpFallback(context,creds,frame)
+        }
+        val device = DeviceLinkCoordinator.fetchDevicesSnapshot(context).getOrNull()?.devices
+            ?.firstOrNull { it.deviceIdHex.equals(requesterDeviceId,true) && !it.revoked } ?: return
+        for ((chatId,meta) in allChats.entries.sortedByDescending { it.value.lastTs }) {
+            if (!TransferChatFilter.isTransferEligible(meta,device.acceptSecretChats) ||
+                com.anongram.app.features.devai.DevAiChatEngine.isDevSession(chatId)) continue
+            var before: ChatMessage? = null
+            while (true) {
+                if (loadCredentials(context) != creds || !AnonGramEncryptedDb.isUnlocked()) return
+                val page = ChatsDbDao.loadMessagesPage(chatId,before,32)
+                if (page.isEmpty()) break
+                var items = JSONArray()
+                var bytes = 0
+                for (msg in page.asReversed()) {
+                    if (msg.epochMs < sinceEpochMs) break
+                    val item = syncItem(meta,msg)
+                    val size = item.toString().toByteArray().size
+                    if (size > 340000) return
+                    if (bytes + size > 340000) {
+                        if (!send(JSONObject().put("kind","history_page_v1").put("items",items))) return
+                        items = JSONArray()
+                        bytes = 0
+                    }
+                    items.put(item)
+                    bytes += size
+                }
+                if (items.length() > 0 && !send(JSONObject().put("kind","history_page_v1").put("items",items))) return
+                before = page.first()
+                if (page.size < 32 || before.epochMs < sinceEpochMs) break
+            }
+        }
+        send(JSONObject().put("kind","history_complete_v1").put("asOf",asOf))
+    }
+
+    private fun syncItem(meta: PersistedChatMeta, message: ChatMessage): JSONObject {
+        val msg = message.copy(forwardedFrom = null)
+        return JSONObject().apply {
+            put("kind","chat_msg_upsert")
+            put("chatId",meta.chatId)
+            if (meta.chatType.startsWith("group")) put("groupId",meta.chatId)
+            put("msg",JSONObject().apply {
+                put("id",msg.id)
+                put("text",msg.text)
+                put("direction",msg.direction.name)
+                put("statusOrd",msg.status.ordinal)
+                put("epochMs",msg.epochMs)
+                put("isEdited",msg.isEdited)
+                put("replyToId",msg.replyToId.orEmpty())
+                put("payloadRaw",ChatsDbDao.encodeMessagePayload(msg))
+            })
+            put("chatMeta",JSONObject().apply {
+                put("title",meta.title)
+                put("chatType",meta.chatType)
+                put("fingerprint",meta.fingerprint)
+                put("lastPreview",meta.lastPreview)
+                put("lastTs",meta.lastTs)
+                put("isPinned",meta.isPinned)
+                put("isArchived",meta.isArchived)
+                put("avatarUri",TransferArchiveSerializer.portableAvatar(meta.avatarUri))
+            })
         }
     }
 
@@ -3872,6 +3858,8 @@ object MultiDeviceChatSyncManager {
             }?.chatId ?: "dm_$peerSenderPublicId"
         }
 
+        if (isSelfSync && groupId.isNotBlank() &&
+            com.anongram.app.core.db.AnonGramGroupsDb.isGroupDeletedTombstone(groupId)) return
         val mObj = body.optJSONObject("msg") ?: return
         val msgId = mObj.optString("id", "").ifBlank { return }
         val msgEpochMs = mObj.optLong("epochMs", System.currentTimeMillis())
@@ -3985,7 +3973,7 @@ object MultiDeviceChatSyncManager {
                         }
                 } else null
                 val peerMeta = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[peerSenderPublicId.lowercase()]
-                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() }
+                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() && !it.equals(peerSenderPublicId.take(10),true) }
                     ?: incomingSenderName
                     ?: peerMeta?.displayName?.takeIf { it.isNotBlank() }
                     ?: base.senderName
@@ -4122,12 +4110,18 @@ object MultiDeviceChatSyncManager {
                 isPinned = metaObj?.optBoolean("isPinned", existing?.isPinned ?: (chatId == "0")) ?: (existing?.isPinned ?: (chatId == "0")),
                 isArchived = metaObj?.optBoolean("isArchived", existing?.isArchived ?: false) ?: (existing?.isArchived ?: false),
                 mutedUntilMs = existing?.mutedUntilMs,
-                isDeleted = false
+                isDeleted = false,
+                avatarUri = TransferArchiveSerializer.portableAvatar(metaObj?.optString("avatarUri"))
+                    ?: existing?.avatarUri
             )
-            ChatsDbDao.upsertChatMeta(resolvedMeta)
+            if (existing == null || incomingTs >= existing.lastTs) ChatsDbDao.upsertChatMeta(resolvedMeta)
         }
 
         ChatsDbDao.upsertMessage(chatId, cleanMsg)
+        if (!isSelfSync && groupId.isNotBlank() && loadCredentials(context)?.isMaster == true) {
+            val snapshot = ChatsDbDao.loadAllChatMeta()[chatId]
+            if (snapshot != null) syncScope.launch { sendSiblingEncryptedControl(context,syncItem(snapshot,cleanMsg)) }
+        }
         ChatsDbDao.notifyChatUpdated(chatId)
         if (isTargetChatOpen) {
             sendPeerReadReceipt(chatId, cleanMsg.id)
@@ -4143,8 +4137,11 @@ object MultiDeviceChatSyncManager {
     }
 
     private val passportVersionLock = Any()
+    private val passportCache = java.util.concurrent.ConcurrentHashMap<String,Pair<Long,JSONObject>>()
 
     internal suspend fun verifiedDeviceKeys(context: Context, publicId: String): JSONObject? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        passportCache[publicId]?.takeIf { now - it.first in 0L..10000L }?.let { return it.second }
         val raw = AuthRemoteApi.fetchPassport(context, publicId).getOrNull()
             ?.optString("blobBase64") ?: return null
         val blob = runCatching { Base64.getDecoder().decode(raw) }.getOrNull() ?: return null
@@ -4157,7 +4154,10 @@ object MultiDeviceChatSyncManager {
             if (version < previous) return null
             if (version > previous && !versions.edit().putLong(publicId, version).commit()) return null
         }
-        return signed.getJSONObject("keys")
+        val keys = signed.getJSONObject("keys").put("_master",signed.getString("master"))
+        if (passportCache.size > 512) passportCache.clear()
+        passportCache[publicId] = now to keys
+        return keys
     }
 
     private suspend fun refreshSiblings(context: Context, force: Boolean) {
@@ -4547,12 +4547,10 @@ object MultiDeviceChatSyncManager {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return
         val vault = KeystoreVault(context)
         val creds = loadCredentials(context) ?: return
-        if (!creds.isMaster) return
         val (pk, expiry) = vault.publicationKey() ?: return
         if (pk.size != 1600) return
-        val pkTag = "${creds.publicId}:${pk.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }}"
+        val pkTag = "${creds.publicId}:${creds.deviceId}:${pk.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }}"
         if (publishedHybridPkForId == pkTag) return
-        val phrase = vault.loadSeedPhrase() ?: return
 
         val x25519Hex = pk.copyOfRange(0, 32).joinToString("") { "%02x".format(it) }
         val mlkemB64 = Base64.getEncoder().encodeToString(pk.copyOfRange(32, 1600))
@@ -4585,31 +4583,35 @@ object MultiDeviceChatSyncManager {
                     put("mldsaBase64", sig.mldsaBase64)
                 })
             }
-            val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
-            val conn = (java.net.URL("$baseUrl/api/v1/prekeys").openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 6_000
-                readTimeout = 8_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) {
-                publishedHybridPkForId = pkTag
-            }
+            if (postSignedKey(context,"prekeys",body)) publishedHybridPkForId = pkTag
         }
     }
 
-    private fun fetchHybridPrekeyBytes(context: Context, publicId: String): ByteArray? {
+    private fun postSignedKey(context: Context,path: String,body: JSONObject): Boolean {
+        val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
+        val conn = java.net.URL("$baseUrl/api/v1/$path").openConnection() as javax.net.ssl.HttpsURLConnection
+        return try {
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 6000
+            conn.readTimeout = 8000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type","application/json")
+            conn.outputStream.use { it.write(body.toString().toByteArray()) }
+            conn.responseCode in 200..299
+        } finally { conn.disconnect() }
+    }
+
+    private fun fetchHybridPrekeyBytes(context: Context, publicId: String, device: String? = null, vk: ByteArray? = null): ByteArray? {
         val clean = publicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
         if (!clean.matches(Regex("[0-9a-f]{64}"))) return null
         val now = System.currentTimeMillis() / 1000L
-        hybridPrekeyCache[clean]?.takeIf { now < it.until }?.let { return it.bytes }
+        val cacheId = if (device == null) clean else "$clean/$device/${KeyGenerator.bytesToHex(vk ?: return null)}"
+        hybridPrekeyCache[cacheId]?.takeIf { now < it.until }?.let { return it.bytes }
         return runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
-            val conn = java.net.URL("$baseUrl/api/v1/prekeys/$clean").openConnection() as javax.net.ssl.HttpsURLConnection
+            val path = if (device == null) "prekeys/$clean" else "linked-prekeys/$clean/$device"
+            val conn = java.net.URL("$baseUrl/api/v1/$path").openConnection() as javax.net.ssl.HttpsURLConnection
             val raw = try {
                 conn.instanceFollowRedirects = false
                 conn.connectTimeout = 5000
@@ -4627,6 +4629,19 @@ object MultiDeviceChatSyncManager {
                     buf.copyOf(size)
                 }
             } finally { conn.disconnect() }
+            if (device != null) {
+                val data = JSONObject(String(raw, Charsets.UTF_8))
+                val until = data.getLong("expiresAt")
+                if (until <= now || until > now + 604800L) return null
+                val pk = data.getString("pk")
+                val signed = "ANONGRAM_LINKED_KEM_V1|$clean|$device|$until|$pk"
+                if (!KeyGenerator.verifyEd25519Signature(vk ?: return null,signed.toByteArray(),
+                        KeyGenerator.hexToBytes(data.getString("proof")))) return null
+                val bytes = Base64.getDecoder().decode(pk).takeIf { it.size == 1600 } ?: return null
+                if (hybridPrekeyCache.size >= 1024) hybridPrekeyCache.clear()
+                hybridPrekeyCache[cacheId] = VerifiedPrekey(bytes,minOf(until,now+300))
+                return bytes
+            }
             val result = com.anongram.app.core.crypto.NativeCryptoBridge.verifiedPrekey(clean, raw)
                 ?.takeIf { it.size == 1608 } ?: return null
             val expiry = java.nio.ByteBuffer.wrap(result).long
@@ -4740,8 +4755,24 @@ object MultiDeviceChatSyncManager {
         groupOverride: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null
     ) {
         val appCtx = context.applicationContext
-        val group = groupOverride ?: com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
         val creds = loadCredentials(appCtx) ?: return
+        val group = groupOverride ?: com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
+        if (body.optString("kind") == "chat_msg_upsert" && creds.isMaster) {
+            val copy = JSONObject(body.toString())
+            copy.optJSONObject("msg")?.put("direction",MessageDirection.OUTGOING.name)
+            syncScope.launch {
+                if (loadCredentials(appCtx) != creds) return@launch
+                val meta = ChatsDbDao.loadAllChatMeta()[groupId]
+                copy.put("chatMeta",JSONObject().apply {
+                    put("chatType",meta?.chatType ?: "group")
+                    put("title",group.title)
+                    put("fingerprint",meta?.fingerprint ?: groupId)
+                    put("lastTs",copy.getJSONObject("msg").optLong("epochMs"))
+                    put("lastPreview",copy.getJSONObject("msg").optString("text"))
+                })
+                sendSiblingEncryptedControl(appCtx,copy)
+            }
+        }
         val client = clientRef.get() ?: return
 
         syncScope.launch(Dispatchers.IO) {

@@ -322,6 +322,7 @@ object TransferArchiveSerializer {
         "chatId" to meta.chatId,
         "title" to meta.title,
         "chatType" to meta.chatType,
+        "avatarUri" to portableAvatar(meta.avatarUri),
         "fingerprint" to meta.fingerprint,
         "lastPreview" to meta.lastPreview,
         "lastTs" to meta.lastTs,
@@ -337,6 +338,7 @@ object TransferArchiveSerializer {
         return PersistedChatMeta(
             chatId = cid,
             title = (o["title"] as? String).orEmpty(),
+            avatarUri = portableAvatar(o["avatarUri"] as? String),
             chatType = (o["chatType"] as? String).orEmpty().ifBlank { "direct" },
             fingerprint = (o["fingerprint"] as? String).orEmpty(),
             lastPreview = (o["lastPreview"] as? String).orEmpty(),
@@ -349,6 +351,10 @@ object TransferArchiveSerializer {
         )
     }
 
+    // A content:// or vault URI refers to storage on the source device only.
+    internal fun portableAvatar(raw: String?): String? =
+        raw?.takeIf { it.startsWith("img|") || it.startsWith("emoji|") }
+
     fun serializeMessage(rawMsg: ChatMessage): Map<String, Any?> {
         // Абсолютная анонимность: forwardedFrom всегда null
         val msg = rawMsg.copy(forwardedFrom = null)
@@ -360,6 +366,12 @@ object TransferArchiveSerializer {
             "status" to msg.status.name,
             "replyToId" to msg.replyToId,
             "replyToSubIndex" to msg.replyToSubIndex,
+            "senderId" to msg.senderId,
+            "senderName" to msg.senderName,
+            "senderAvatarUri" to portableAvatar(msg.senderAvatarUri),
+            "isSystemEvent" to msg.isSystemEvent,
+            "serviceAction" to msg.serviceAction,
+            "serviceTargetName" to msg.serviceTargetName,
             "isEdited" to msg.isEdited,
             "isUnread" to msg.isUnread,
             "forwardedFrom" to null,
@@ -413,6 +425,12 @@ object TransferArchiveSerializer {
             status = status,
             replyToId = (m["replyToId"] as? String)?.ifBlank { null },
             replyToSubIndex = (m["replyToSubIndex"] as? Number)?.toInt(),
+            senderId = m["senderId"] as? String,
+            senderName = m["senderName"] as? String,
+            senderAvatarUri = portableAvatar(m["senderAvatarUri"] as? String),
+            isSystemEvent = m["isSystemEvent"] == true,
+            serviceAction = m["serviceAction"] as? String,
+            serviceTargetName = m["serviceTargetName"] as? String,
             isEdited = (m["isEdited"] as? Boolean) ?: false,
             isUnread = (m["isUnread"] as? Boolean) ?: false,
             forwardedFrom = null,

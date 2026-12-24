@@ -25,11 +25,31 @@ import java.nio.file.Files
 class MultiDeviceSyncExtensionsTest {
 
     @Test
+    fun groupHistoryKeepsActorAvatarAndLocalizedEventButNotForwardSource() {
+        val msg = ChatMessage("svc_1", MessageDirection.INCOMING, epochMs = 1000L,
+            senderId = "owner", senderName = "Alex", senderAvatarUri = "img|aabb",
+            isSystemEvent = true, serviceAction = "TITLE_CHANGED", serviceTargetName = "News",
+            forwardedFrom = "private")
+        val batch = TransferArchiveSerializer.serializeChatBatchPayload("group",true,listOf(msg))
+        val restored = TransferArchiveSerializer.deserializeChatBatchPayload(batch).third.single()
+        assertEquals(msg.copy(forwardedFrom = null),restored)
+        val en = com.anongram.app.features.chats.group.i18n.GroupStringsEn
+        val ru = com.anongram.app.features.chats.group.i18n.GroupStringsRu
+        for (strings in listOf(en,ru)) {
+            assertEquals(strings.serviceTitleChanged("Alex","News"),
+                com.anongram.app.features.chats.group.i18n.groupServiceLabel(restored,null,strings))
+            assertEquals(strings.serviceAvatarUpdated("Alex"),
+                com.anongram.app.features.chats.group.i18n.groupServiceLabel(restored.copy(serviceAction="AVATAR_UPDATED"),null,strings))
+        }
+        assertNull(TransferArchiveSerializer.portableAvatar("content://local/file"))
+    }
+
+    @Test
     fun peerRoutingIdsNeverSubstituteForVerifiedHybridPrekey() {
         val ids = listOf("01".repeat(32), "02".repeat(32))
         for (prekey in listOf(null, ByteArray(32), ByteArray(1599), ByteArray(1601))) {
-            assertNull(MultiDeviceWsCipher.sealForPeer(
-                byteArrayOf(1), byteArrayOf(2), "ab".repeat(32), prekey, ids
+            assertNull(MultiDeviceWsCipher.sealForHybridTargets(
+                byteArrayOf(1), byteArrayOf(2), ids.map { it to (prekey ?: ByteArray(0)) }
             ))
         }
     }

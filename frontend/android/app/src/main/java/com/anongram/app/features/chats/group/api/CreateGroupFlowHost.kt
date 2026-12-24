@@ -151,9 +151,6 @@ fun CreateGroupFlowHost(
                             greetingEnabled = false,
                             protectContent = false
                         )
-                        selectedAvatar?.let { avatar ->
-                            GroupAvatarStore.addAvatar(createdSession.id, avatar)
-                        }
                         val finalSession = createdSession.copy(isPublic = groupType == GroupType.PUBLIC)
                         if (restricted.isNotEmpty()) {
                             val details = repository.groupsFlow.value[createdSession.id]

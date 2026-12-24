@@ -293,6 +293,7 @@ object DbGroupRepository : IGroupRepository {
                 put("auto_delete_seconds", (details.selfDestruct.ms / 1000L).toInt())
                 put("reactions_mode", details.reactionsMode.name)
                 put("encryption_mode", details.encryptionMode)
+                put("avatar_ref", GroupAvatarStore.storedSpec(details.groupId))
                 put("epoch", details.epoch)
                 put("owner_id", ownerId)
                 put("join_approval_required", if (details.joinApprovalRequired) 1 else 0)
@@ -407,7 +408,7 @@ object DbGroupRepository : IGroupRepository {
         )
         pendingCreateIds.add(id)
         upsertJoinedGroupFromServerSnapshot(details)
-        draft.initialAvatar?.let { GroupAvatarStore.addAvatar(id, it) }
+        draft.initialAvatar?.let { GroupAvatarStore.addAvatar(id, it, publish = false) }
 
         appContext?.let { ctx ->
             scope.launch {
@@ -422,6 +423,7 @@ object DbGroupRepository : IGroupRepository {
                         appearanceJson = GroupRemoteApi.encodeAppearance(details.appearance)
                     ).onSuccess { serverSnap ->
                         upsertFromServerSnapshot(serverSnap)
+                        draft.initialAvatar?.let { GroupAvatarStore.publishInitial(id, it) }
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
                             context = ctx,
                             groupId = id,

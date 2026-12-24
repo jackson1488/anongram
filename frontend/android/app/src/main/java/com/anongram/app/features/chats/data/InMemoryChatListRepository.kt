@@ -555,7 +555,7 @@ class InMemoryChatListRepository(
                 if (cur != null) {
                     val updated = cur.copy(
                         title = group.title,
-                        avatarUri = avatarSpec ?: cur.avatarUri,
+                        avatarUri = avatarSpec,
                         memberCount = group.members.size,
                         description = group.description,
                         isPublic = group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,

@@ -970,6 +970,7 @@ data class DeviceTransferArchive(
                     "chatId" to chat.meta.chatId,
                     "title" to chat.meta.title,
                     "chatType" to chat.meta.chatType,
+                    "avatarUri" to TransferArchiveSerializer.portableAvatar(chat.meta.avatarUri),
                     "fingerprint" to chat.meta.fingerprint,
                     "lastPreview" to chat.meta.lastPreview,
                     "lastTs" to chat.meta.lastTs,
@@ -977,22 +978,7 @@ data class DeviceTransferArchive(
                     "isPinned" to chat.meta.isPinned,
                     "isArchived" to chat.meta.isArchived,
                     "mutedUntilMs" to chat.meta.mutedUntilMs,
-                    "messages" to chat.messages.map { rawMsg ->
-                        // Абсолютная анонимность: forwardedFrom всегда null
-                        val msg = rawMsg.copy(forwardedFrom = null)
-                        linkedMapOf<String, Any?>(
-                            "id" to msg.id,
-                            "direction" to msg.direction.name,
-                            "text" to msg.text,
-                            "epochMs" to msg.epochMs,
-                            "status" to msg.status.name,
-                            "replyToId" to msg.replyToId,
-                            "replyToSubIndex" to msg.replyToSubIndex,
-                            "isEdited" to msg.isEdited,
-                            "isUnread" to msg.isUnread,
-                            "forwardedFrom" to null
-                        )
-                    }
+                    "messages" to chat.messages.map(TransferArchiveSerializer::serializeMessage)
                 )
             }
         )
@@ -1086,6 +1072,7 @@ data class DeviceTransferArchive(
                 val meta = PersistedChatMeta(
                     chatId = co["chatId"] as String,
                     title = co["title"] as? String ?: "",
+                    avatarUri = TransferArchiveSerializer.portableAvatar(co["avatarUri"] as? String),
                     chatType = co["chatType"] as? String ?: "direct",
                     fingerprint = co["fingerprint"] as? String ?: "",
                     lastPreview = co["lastPreview"] as? String ?: "",
@@ -1099,24 +1086,7 @@ data class DeviceTransferArchive(
                 val msgsList = co["messages"] as? List<Any?> ?: emptyList()
                 val msgs = msgsList.mapNotNull { mItem ->
                     val mo = mItem as? Map<String, Any?> ?: return@mapNotNull null
-                    val dir = runCatching {
-                        MessageDirection.valueOf(mo["direction"] as? String ?: MessageDirection.INCOMING.name)
-                    }.getOrDefault(MessageDirection.INCOMING)
-                    val st = runCatching {
-                        MessageStatus.valueOf(mo["status"] as? String ?: MessageStatus.READ.name)
-                    }.getOrDefault(MessageStatus.READ)
-                    ChatMessage(
-                        id = mo["id"] as String,
-                        direction = dir,
-                        text = mo["text"] as? String ?: "",
-                        epochMs = (mo["epochMs"] as? Number)?.toLong() ?: 0L,
-                        status = st,
-                        replyToId = (mo["replyToId"] as? String)?.ifBlank { null },
-                        replyToSubIndex = (mo["replyToSubIndex"] as? Number)?.toInt(),
-                        isEdited = mo["isEdited"] as? Boolean ?: false,
-                        isUnread = mo["isUnread"] as? Boolean ?: false,
-                        forwardedFrom = null // Жёсткий сброс при распаковке
-                    )
+                    TransferArchiveSerializer.deserializeMessage(mo)
                 }
                 TransferChatBundle(meta = meta, messages = msgs)
             }

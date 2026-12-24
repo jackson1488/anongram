@@ -502,8 +502,9 @@ object GroupRemoteApi {
 
         val gid = obj.optString("groupId")
         val avatarSpec = obj.optString("avatarSpec", "").trim()
-        if (gid.isNotBlank() && avatarSpec.isNotBlank()) {
-            GroupAvatarStore.loadFromDbSpec(gid, avatarSpec)
+        if (gid.isNotBlank() && obj.has("avatarSpec")) {
+            if (avatarSpec.isBlank()) GroupAvatarStore.clearGroup(gid)
+            else GroupAvatarStore.loadFromDbSpec(gid, avatarSpec)
         }
         val jrArr = obj.optJSONArray("pendingJoinRequests") ?: JSONArray()
         val joinRequests = (0 until jrArr.length()).mapNotNull { i ->

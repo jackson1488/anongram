@@ -151,7 +151,9 @@ class AnonBackgroundSyncWorker(
             val activePublicId = runCatching { activeVault.loadIdentity()?.publicId?.trim()?.lowercase() }.getOrNull()
 
             for ((scope, items) in byScope) {
-                if (PendingRegistrationSyncManager.isPending(appCtx, items.first().senderPublicId)) {
+                if (scope != AnonGramEncryptedDb.activeAccountScope || !AnonGramEncryptedDb.isUnlocked() ||
+                    activePublicId != items.first().senderPublicId.lowercase() ||
+                    PendingRegistrationSyncManager.isPending(appCtx, items.first().senderPublicId)) {
                     needsRetry = true
                     continue
                 }
@@ -197,7 +199,7 @@ class AnonBackgroundSyncWorker(
                     var hasAnyDelivery = false
                     if (!siblingTargets.isNullOrEmpty()) {
                         val frame = MultiDeviceChatSyncManager.buildMultiEnvelopeFrame(
-                            senderPub, "anongram/md-sync/v1", siblingTargets, bodyObj, context = appCtx
+                            senderPub, "anongram/md-sync/v1", siblingTargets, bodyObj, context = appCtx, expectedSender = senderPub
                         )
                         if (frame != null) {
                             val tid = "${item.accountScope}|${item.chatId}|${item.messageId}|sib"
@@ -222,7 +224,7 @@ class AnonBackgroundSyncWorker(
                             continue
                         }
                         val frame = MultiDeviceChatSyncManager.buildMultiEnvelopeFrame(
-                            peerPid, "anongram/p2p-sync/v1", pTargets, bodyObj, context = appCtx
+                            peerPid, "anongram/p2p-sync/v1", pTargets, bodyObj, context = appCtx, expectedSender = senderPub
                         )
                         if (frame == null) {
                             PendingOutboxStore.markAttempt(
