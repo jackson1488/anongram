@@ -83,7 +83,13 @@ internal fun ChatAvatar(
             contentAlignment = Alignment.Center
         ) {
             val resId = session.avatarResId
+            val groupAvatars by com.anongram.app.features.chats.group.data.GroupAvatarStore.avatarsByGroup.collectAsState()
+            val groupPrimary = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+                groupAvatars[session.id]?.firstOrNull()
+            } else null
             val avUri = when {
+                groupPrimary != null -> null
+                session is com.anongram.app.features.chats.group.GroupChatSession -> session.avatarUri
                 remotePeer.peerHidesAvatar -> null
                 remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
                 remotePeer.publicId.isNotBlank() -> null
@@ -108,10 +114,6 @@ internal fun ChatAvatar(
                     modifier = Modifier.size(46.dp)
                 )
             } else {
-                val groupAvatars by com.anongram.app.features.chats.group.data.GroupAvatarStore.avatarsByGroup.collectAsState()
-                val groupPrimary = if (session is com.anongram.app.features.chats.group.GroupChatSession) {
-                    groupAvatars[session.id]?.firstOrNull()
-                } else null
                 if (groupPrimary != null && groupPrimary !is com.anongram.app.features.profile.avatar.ProfileAvatar.None) {
                     com.anongram.app.features.profile.avatar.ProfileAvatarView(
                         avatar = groupPrimary,

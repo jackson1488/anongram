@@ -566,12 +566,17 @@ class InMemoryChatListRepository(
                     changed = true
                 }
             } else {
+                val saved = ChatsDbDao.loadAllChatMeta()[group.groupId]
                 val created = GroupChatSession(
                     id = group.groupId,
                     title = group.title,
                     fingerprint = "GRP-" + group.groupId.takeLast(8).uppercase(),
-                    lastMessagePreview = "",
-                    lastMessageEpochMs = System.currentTimeMillis(),
+                    lastMessagePreview = saved?.lastPreview.orEmpty(),
+                    lastMessageEpochMs = saved?.lastTs ?: System.currentTimeMillis(),
+                    isPinned = saved?.isPinned ?: false,
+                    isArchived = saved?.isArchived ?: false,
+                    mutedUntil = saved?.mutedUntilMs,
+                    unreadCount = saved?.unreadCount ?: 0,
                     tier = ChatSecurityTier.POST_QUANTUM,
                     avatarUri = avatarSpec,
                     memberCount = group.members.size,
