@@ -9,3 +9,6 @@ crypto = { path = "../crypto" }
 network = { path = "../network" }
 thiserror = "1"
 zeroize = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+tempfile = "3"
+fs2 = "0.4"

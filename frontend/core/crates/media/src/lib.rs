@@ -616,7 +616,22 @@ pub fn compress_payload(data: &[u8]) -> Result<Vec<u8>, MediaError> {
 }
 
 pub fn decompress_payload(compressed: &[u8]) -> Result<Vec<u8>, MediaError> {
-    zstd::decode_all(compressed).map_err(|_| MediaError::Decompression)
+    use std::io::Read;
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let mut decoder =
+        zstd::stream::read::Decoder::new(compressed).map_err(|_| MediaError::Decompression)?;
+    decoder
+        .window_log_max(26)
+        .map_err(|_| MediaError::Decompression)?;
+    let mut bytes = Vec::new();
+    decoder
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| MediaError::Decompression)?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(MediaError::Decompression);
+    }
+    Ok(bytes)
 }
 
 pub fn seal_media(

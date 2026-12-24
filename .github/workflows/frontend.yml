@@ -25,4 +25,4 @@ jobs:
         with:
           workspaces: frontend/core
       - name: Test workspace
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast

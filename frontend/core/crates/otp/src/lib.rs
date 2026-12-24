@@ -10,12 +10,13 @@
 //!   - Tag = Poly1305(ciphertext, key = pad[0..32]).
 //!   - Authenticators are zeroized along with payload pad bytes.
 //! - Strict Zeroize: Used pad bytes are securely wiped with zeroize/zeros in memory and storage.
-//! - Out-of-order tolerance: explicitly indexed chunks reject rewinds or re-use.
+//! - Ordered delivery: reject rewinds or re-use.
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use zeroize::Zeroize;
+use subtle::ConstantTimeEq;
+use zeroize::{Zeroize, Zeroizing};
 
 pub mod error;
 pub use error::OtpError;
@@ -184,43 +185,32 @@ impl OtpStorage {
             return Err(OtpError::OutOfBounds);
         }
 
-        // Advance pointers if appropriate to prevent reuse
-        match self.local_side {
-            PadSide::SideA => {
-                // Incoming from Side B (tailwards)
-                if msg.offset < self.head {
-                    // Collision with our own head!
-                    return Err(OtpError::OutOfBounds);
-                }
-                if msg.offset < self.tail {
-                    self.tail = msg.offset;
-                }
-            }
-            PadSide::SideB => {
-                // Incoming from Side A (headwards)
-                if end_offset > self.tail {
-                    // Collision with our own tail!
-                    return Err(OtpError::OutOfBounds);
-                }
-                if end_offset > self.head {
-                    self.head = end_offset;
-                }
-            }
+        if msg.offset < self.head || end_offset > self.tail {
+            return Err(OtpError::OutOfBounds);
         }
-
-        // Read pad slice & zeroize on storage
-        let mut pad_bytes = vec![0u8; total_needed];
-        self.read_and_wipe(msg.offset, &mut pad_bytes)?;
-
-        let mut mac_key = [0u8; MAC_KEY_LEN];
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)
+            .map_err(|_| OtpError::Io)?;
+        let mut pad_bytes = Zeroizing::new(vec![0; total_needed]);
+        file.seek(SeekFrom::Start(msg.offset))
+            .map_err(|_| OtpError::Io)?;
+        file.read_exact(&mut pad_bytes).map_err(|_| OtpError::Io)?;
+        let mut mac_key = Zeroizing::new([0; MAC_KEY_LEN]);
         mac_key.copy_from_slice(&pad_bytes[..MAC_KEY_LEN]);
-
-        // Verify Poly1305 tag
         let expected_tag = compute_poly1305(&mac_key, &msg.ciphertext);
-        if expected_tag != msg.tag {
-            pad_bytes.zeroize();
-            mac_key.zeroize();
+        if bool::from(mac_key.ct_eq(&[0; MAC_KEY_LEN]) | !expected_tag.ct_eq(&msg.tag)) {
             return Err(OtpError::AuthFailed);
+        }
+        file.seek(SeekFrom::Start(msg.offset))
+            .map_err(|_| OtpError::Io)?;
+        file.write_all(&vec![0; total_needed])
+            .map_err(|_| OtpError::Io)?;
+        file.sync_data().map_err(|_| OtpError::Io)?;
+        match self.local_side {
+            PadSide::SideA => self.tail = msg.offset,
+            PadSide::SideB => self.head = end_offset,
         }
 
         // Pure OTP XOR
@@ -339,6 +329,9 @@ mod tests {
         enc.ciphertext[0] ^= 0x01; // Tamper 1 bit
 
         assert_eq!(side_b.decrypt(&enc).unwrap_err(), OtpError::AuthFailed);
+        enc.ciphertext[0] ^= 1;
+        assert_eq!(side_b.decrypt(&enc).unwrap(), b"Strict OTP message");
+        assert!(side_b.decrypt(&enc).is_err());
     }
 
     #[test]

@@ -6,6 +6,7 @@ plugins {
 
 android {
     namespace = "com.anongram.app"
+    androidResources { ignoreAssetsPattern = "index.html" }
     compileSdk = 35
 
     defaultConfig {
@@ -13,7 +14,7 @@ android {
         minSdk = 28
         targetSdk = 35
         // Растёт с каждой сборкой CI: нужно для установки поверх старой версии.
-        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.plus(60) ?: 1
         versionCode = runNumber
         versionName = "1.0.$runNumber"
 

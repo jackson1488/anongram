@@ -579,6 +579,8 @@ pub async fn create_group(
             }
         }
 
+        // All initial members belong to a single unpublished epoch.
+        conn.execute("UPDATE groups SET epoch = 1 WHERE group_id = ?1", params![group_id])?;
         maybe_upgrade_encryption_mode(conn, &group_id, now)?;
         let primary_code = random_hex(12);
         conn.execute(

@@ -47,6 +47,14 @@ impl KernelCommander {
         }
     }
 
+    pub fn configure_push(
+        &mut self,
+        master: crypto::sign::HybridVerifyingKey,
+        account_dir: PathBuf,
+    ) {
+        self.push_processor = PushProcessor::with_authority(master, account_dir);
+    }
+
     pub fn state(&self) -> CoreLifecycleState {
         self.state
     }
@@ -179,7 +187,10 @@ mod tests {
         let action = PushAction::RotateServerEndpoint {
             new_endpoint: "https://stealth-node.space:8443/ws".to_string(),
         };
-        let packed = PushProcessor::pack_push_payload(&TEST_KEY, 1, &action).unwrap();
+        let signer = crypto::sign::HybridSigningKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        commander.configure_push(signer.verifying_key().clone(), dir.path().into());
+        let packed = PushProcessor::pack_command(&TEST_KEY, 1, &action, &signer).unwrap();
 
         // Commander processes push
         let result = commander.handle_encrypted_push(&TEST_KEY, &packed).unwrap();
@@ -217,7 +228,10 @@ mod tests {
 
         // Send PanicWipe via Push
         let panic_action = PushAction::PanicWipe;
-        let packed = PushProcessor::pack_push_payload(&TEST_KEY, 10, &panic_action).unwrap();
+        let signer = crypto::sign::HybridSigningKey::generate();
+        let dir = tempfile::tempdir().unwrap();
+        commander.configure_push(signer.verifying_key().clone(), dir.path().into());
+        let packed = PushProcessor::pack_command(&TEST_KEY, 10, &panic_action, &signer).unwrap();
 
         let res = commander.handle_encrypted_push(&TEST_KEY, &packed).unwrap();
         assert_eq!(res, PushAction::PanicWipe);

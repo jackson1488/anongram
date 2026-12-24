@@ -168,13 +168,15 @@ fn test_full_autonomous_core_machine() {
     // Profile Turbo -> AmneziaWG
     orchestrator.set_profile(CensorshipProfile::Turbo);
     assert_eq!(orchestrator.active_protocol(), VpnProtocol::AmneziaWg);
+    let mut transport_packet = 4u32.to_le_bytes().to_vec();
+    transport_packet.extend_from_slice(&sealed_media);
     let wrapped_wg = orchestrator
-        .wrap_outgoing_packet(&sealed_media)
+        .wrap_outgoing_packet(&transport_packet)
         .expect("Wrap WG");
     let unwrapped_wg = orchestrator
         .unwrap_incoming_packet(&wrapped_wg)
         .expect("Unwrap WG");
-    assert_eq!(unwrapped_wg, sealed_media);
+    assert_eq!(unwrapped_wg, transport_packet);
 
     // DPI Block simulation -> Auto Fallback to Shadowsocks 2022
     let fallback_proto = orchestrator.trigger_dpi_fallback();
@@ -218,7 +220,8 @@ fn test_full_autonomous_core_machine() {
 
     println!("=== 9. STEALTH PUSH NOTIFICATION & COMMAND DISPATCH ===");
     use anongram_core::push::{PushAction, PushProcessor};
-    let mut push_proc = PushProcessor::new();
+    let push_state = tempfile::tempdir().unwrap();
+    let mut push_proc = PushProcessor::with_authority(alice_vk.clone(), push_state.path().into());
     let push_session_key: [u8; KEY_LEN] = [0x7A; KEY_LEN];
 
     // Push Action 1: Incoming message from Alice
@@ -239,9 +242,10 @@ fn test_full_autonomous_core_machine() {
 
     // Push Action 2: Silent command to rotate server endpoint
     let rotate_cmd = PushAction::RotateServerEndpoint {
-        new_endpoint: "cloud.neongram.space:443/api/v2".to_string(),
+        new_endpoint: "https://cloud.neongram.space:443/api/v2".to_string(),
     };
-    let packed_cmd = PushProcessor::pack_push_payload(&push_session_key, 2, &rotate_cmd).unwrap();
+    let packed_cmd =
+        PushProcessor::pack_command(&push_session_key, 2, &rotate_cmd, &alice_master_key).unwrap();
     let unpacked_cmd = push_proc
         .unpack_push_payload(&push_session_key, &packed_cmd)
         .unwrap();
@@ -299,8 +303,14 @@ fn test_full_autonomous_core_machine() {
 
     // Push triggers cascading panic wipe across ALL modules
     let commander_push_key: [u8; KEY_LEN] = [0x55; KEY_LEN];
-    let wipe_push =
-        PushProcessor::pack_push_payload(&commander_push_key, 99, &PushAction::PanicWipe).unwrap();
+    commander.configure_push(alice_vk.clone(), push_state.path().into());
+    let wipe_push = PushProcessor::pack_command(
+        &commander_push_key,
+        99,
+        &PushAction::PanicWipe,
+        &alice_master_key,
+    )
+    .unwrap();
     let processed_action = commander
         .handle_encrypted_push(&commander_push_key, &wipe_push)
         .unwrap();

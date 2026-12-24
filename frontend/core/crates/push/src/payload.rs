@@ -8,7 +8,13 @@
 //!    - PanicWipe (emergency wipe)
 
 use crypto::aead::{self, KEY_LEN};
-use zeroize::Zeroize;
+use crypto::sign::{HybridSignature, HybridSigningKey, HybridVerifyingKey};
+use sha2::{Digest, Sha256};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
+use zeroize::Zeroizing;
 
 use crate::error::PushError;
 
@@ -29,6 +35,7 @@ pub enum PushAction {
 
 pub struct PushProcessor {
     last_nonce: u64,
+    authority: Option<(HybridVerifyingKey, PathBuf)>,
 }
 
 impl Default for PushProcessor {
@@ -39,112 +46,174 @@ impl Default for PushProcessor {
 
 impl PushProcessor {
     pub fn new() -> Self {
-        Self { last_nonce: 0 }
+        Self {
+            last_nonce: 0,
+            authority: None,
+        }
     }
 
-    /// Packs and encrypts a push notification payload (Sender side).
+    /// Provision once per account using its trusted master VK and private persistent directory.
+    pub fn with_authority(master: HybridVerifyingKey, directory: PathBuf) -> Self {
+        Self {
+            last_nonce: 0,
+            authority: Some((master, directory)),
+        }
+    }
+
+    fn signed_bytes(session: &[u8; KEY_LEN], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = b"anongram/push/command/v2".to_vec();
+        bytes.extend(Sha256::digest(session));
+        bytes.extend(payload);
+        bytes
+    }
+
     pub fn pack_push_payload(
-        session_key: &[u8; KEY_LEN],
+        session: &[u8; KEY_LEN],
         nonce: u64,
         action: &PushAction,
     ) -> Result<Vec<u8>, PushError> {
-        let mut buffer = Vec::new();
-        buffer.extend_from_slice(&nonce.to_be_bytes());
-
+        let mut buf = Zeroizing::new(nonce.to_be_bytes().to_vec());
         match action {
             PushAction::IncomingMessage {
                 sender_id,
                 plaintext,
             } => {
-                buffer.push(0x01); // Tag: Message
-                buffer.extend_from_slice(sender_id);
-                buffer.extend_from_slice(plaintext);
+                buf.push(1);
+                buf.extend(sender_id);
+                buf.extend(plaintext);
             }
-            PushAction::RotateServerEndpoint { new_endpoint } => {
-                buffer.push(0x02); // Tag: RotateEndpoint
-                let ep_bytes = new_endpoint.as_bytes();
-                buffer.extend_from_slice(&(ep_bytes.len() as u16).to_be_bytes());
-                buffer.extend_from_slice(ep_bytes);
-            }
-            PushAction::WakeAndSync => {
-                buffer.push(0x03); // Tag: WakeAndSync
-            }
-            PushAction::PanicWipe => {
-                buffer.push(0xFF); // Tag: PanicWipe
-            }
+            PushAction::WakeAndSync => buf.push(3),
+            _ => return Err(PushError::AuthFailed),
         }
-
-        let aad = b"anongram/push/v1";
-        aead::seal(session_key, aad, &buffer).map_err(|_| PushError::Crypto)
+        aead::seal(session, b"anongram/push/v1", &buf).map_err(|_| PushError::Crypto)
     }
 
-    /// Decrypts, verifies replay protection and processes incoming push payload (Receiver background).
+    pub fn pack_command(
+        session: &[u8; KEY_LEN],
+        nonce: u64,
+        action: &PushAction,
+        signer: &HybridSigningKey,
+    ) -> Result<Vec<u8>, PushError> {
+        let mut buf = nonce.to_be_bytes().to_vec();
+        match action {
+            PushAction::RotateServerEndpoint { new_endpoint } => {
+                check_endpoint(new_endpoint)?;
+                let len = u16::try_from(new_endpoint.len()).map_err(|_| PushError::Malformed)?;
+                buf.push(2);
+                buf.extend(len.to_be_bytes());
+                buf.extend(new_endpoint.as_bytes());
+            }
+            PushAction::PanicWipe => buf.push(255),
+            _ => return Err(PushError::Malformed),
+        }
+        let sig = signer.sign(&Self::signed_bytes(session, &buf));
+        buf.extend(sig.ed25519);
+        buf.extend(sig.mldsa);
+        aead::seal(session, b"anongram/push/v1", &buf).map_err(|_| PushError::Crypto)
+    }
+
     pub fn unpack_push_payload(
         &mut self,
-        session_key: &[u8; KEY_LEN],
-        encrypted_blob: &[u8],
+        session: &[u8; KEY_LEN],
+        blob: &[u8],
     ) -> Result<PushAction, PushError> {
-        let aad = b"anongram/push/v1";
-        let mut plain =
-            aead::open(session_key, aad, encrypted_blob).map_err(|_| PushError::AuthFailed)?;
-
+        let plain = Zeroizing::new(
+            aead::open(session, b"anongram/push/v1", blob).map_err(|_| PushError::AuthFailed)?,
+        );
         if plain.len() < 9 {
-            // 8 bytes nonce + 1 byte tag
-            plain.zeroize();
             return Err(PushError::Malformed);
         }
-
-        let nonce = u64::from_be_bytes(plain[0..8].try_into().unwrap());
+        let nonce = u64::from_be_bytes(plain[..8].try_into().unwrap());
+        let action = match plain[8] {
+            1 if plain.len() >= 41 => PushAction::IncomingMessage {
+                sender_id: plain[9..41].try_into().unwrap(),
+                plaintext: plain[41..].to_vec(),
+            },
+            3 if plain.len() == 9 => PushAction::WakeAndSync,
+            2 | 255 => {
+                let (master, directory) = self.authority.as_ref().ok_or(PushError::AuthFailed)?;
+                let end = if plain[8] == 255 {
+                    9
+                } else {
+                    if plain.len() < 11 {
+                        return Err(PushError::Malformed);
+                    }
+                    11 + u16::from_be_bytes([plain[9], plain[10]]) as usize
+                };
+                if plain.len() <= end + 64 {
+                    return Err(PushError::AuthFailed);
+                }
+                let sig = HybridSignature {
+                    ed25519: plain[end..end + 64].try_into().unwrap(),
+                    mldsa: plain[end + 64..].to_vec(),
+                };
+                master
+                    .verify(&Self::signed_bytes(session, &plain[..end]), &sig)
+                    .map_err(|_| PushError::AuthFailed)?;
+                let command = if plain[8] == 255 {
+                    PushAction::PanicWipe
+                } else {
+                    let url =
+                        std::str::from_utf8(&plain[11..end]).map_err(|_| PushError::Malformed)?;
+                    check_endpoint(url)?;
+                    PushAction::RotateServerEndpoint {
+                        new_endpoint: url.into(),
+                    }
+                };
+                advance(directory, "commands", nonce)?;
+                return Ok(command);
+            }
+            _ => return Err(PushError::Malformed),
+        };
         if nonce <= self.last_nonce {
-            plain.zeroize();
             return Err(PushError::ReplayDetected);
         }
+        if let Some((_, directory)) = &self.authority {
+            advance(directory, "notifications", nonce)?;
+        }
         self.last_nonce = nonce;
-
-        let tag = plain[8];
-        let action = match tag {
-            0x01 => {
-                // Incoming message
-                if plain.len() < 9 + 32 {
-                    plain.zeroize();
-                    return Err(PushError::Malformed);
-                }
-                let mut sender_id = [0u8; 32];
-                sender_id.copy_from_slice(&plain[9..41]);
-                let plaintext = plain[41..].to_vec();
-                PushAction::IncomingMessage {
-                    sender_id,
-                    plaintext,
-                }
-            }
-            0x02 => {
-                // Rotate endpoint
-                if plain.len() < 11 {
-                    plain.zeroize();
-                    return Err(PushError::Malformed);
-                }
-                let len = u16::from_be_bytes([plain[9], plain[10]]) as usize;
-                if plain.len() < 11 + len {
-                    plain.zeroize();
-                    return Err(PushError::Malformed);
-                }
-                let ep_str = String::from_utf8(plain[11..11 + len].to_vec())
-                    .map_err(|_| PushError::Malformed)?;
-                PushAction::RotateServerEndpoint {
-                    new_endpoint: ep_str,
-                }
-            }
-            0x03 => PushAction::WakeAndSync,
-            0xFF => PushAction::PanicWipe,
-            _ => {
-                plain.zeroize();
-                return Err(PushError::Malformed);
-            }
-        };
-
-        plain.zeroize();
         Ok(action)
     }
+}
+
+fn check_endpoint(url: &str) -> Result<(), PushError> {
+    if !(url.starts_with("https://") || url.starts_with("wss://"))
+        || url.chars().any(char::is_whitespace)
+    {
+        return Err(PushError::Malformed);
+    }
+    network::ServerEndpoint::parse(url)?;
+    Ok(())
+}
+
+// Serialize readers across processes and persist before any destructive side effect.
+fn advance(dir: &Path, name: &str, nonce: u64) -> Result<(), PushError> {
+    let io_err = |_| PushError::Crypto;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("push.lock"))
+        .map_err(io_err)?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(io_err)?;
+    let path = dir.join(name);
+    let last = match std::fs::read(&path) {
+        Ok(bytes) => u64::from_be_bytes(bytes.try_into().map_err(|_| PushError::Crypto)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(_) => return Err(PushError::Crypto),
+    };
+    if nonce <= last {
+        return Err(PushError::ReplayDetected);
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(io_err)?;
+    tmp.write_all(&nonce.to_be_bytes()).map_err(io_err)?;
+    tmp.as_file().sync_all().map_err(io_err)?;
+    tmp.persist(path).map_err(|_| PushError::Crypto)?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)
+        .and_then(|d| d.sync_all())
+        .map_err(io_err)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -181,16 +250,36 @@ mod tests {
 
     #[test]
     fn test_push_command_rotate_endpoint() {
-        let mut processor = PushProcessor::new();
+        let dir = tempfile::tempdir().unwrap();
+        let signer = HybridSigningKey::generate();
+        let new_receiver =
+            || PushProcessor::with_authority(signer.verifying_key().clone(), dir.path().into());
+        let mut processor = new_receiver();
         let new_url = "https://backup-relay.anongram.net:8443/api".to_string();
 
         let action = PushAction::RotateServerEndpoint {
             new_endpoint: new_url.clone(),
         };
 
-        let blob = PushProcessor::pack_push_payload(&TEST_KEY, 10, &action).unwrap();
+        assert!(PushProcessor::pack_push_payload(&TEST_KEY, 10, &action).is_err());
+        let forged = PushProcessor::pack_command(
+            &TEST_KEY,
+            u64::MAX,
+            &action,
+            &HybridSigningKey::generate(),
+        )
+        .unwrap();
+        assert!(processor.unpack_push_payload(&TEST_KEY, &forged).is_err());
+        let blob = PushProcessor::pack_command(&TEST_KEY, 10, &action, &signer).unwrap();
+        assert!(PushProcessor::new()
+            .unpack_push_payload(&TEST_KEY, &blob)
+            .is_err());
         let received = processor.unpack_push_payload(&TEST_KEY, &blob).unwrap();
 
+        assert!(matches!(
+            new_receiver().unpack_push_payload(&TEST_KEY, &blob),
+            Err(PushError::ReplayDetected)
+        ));
         assert_eq!(
             received,
             PushAction::RotateServerEndpoint {

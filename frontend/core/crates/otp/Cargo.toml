@@ -8,6 +8,7 @@ description = "Two-ended One-Time Pad engine with Wegman-Carter MAC and zeroizat
 crypto = { path = "../crypto" }
 zeroize = { version = "1", features = ["derive"] }
 thiserror = "1"
+subtle = "2"
 
 [dev-dependencies]
 tempfile = "3"

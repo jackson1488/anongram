@@ -7,10 +7,12 @@
 
 use std::collections::HashMap;
 
+use crate::sign::{sign_ed25519_raw, verify_ed25519_raw};
+use ed25519_dalek::SigningKey;
 use hkdf::Hkdf;
 use rand::{rngs::OsRng, RngCore};
 use sha2::Sha256;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::aead::{self, KEY_LEN};
 use crate::error::CryptoError;
@@ -33,32 +35,43 @@ pub struct SenderKeyChain {
     pub chain_id: u32,
     pub iteration: u32,
     chain_key: [u8; KEY_LEN],
+    verifying_key: [u8; 32],
+    signing_seed: Option<Zeroizing<[u8; 32]>>,
 }
 
 impl SenderKeyChain {
     pub fn new(chain_id: u32) -> Self {
         let mut key = [0u8; KEY_LEN];
         OsRng.fill_bytes(&mut key);
+        let mut seed = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(seed.as_mut());
+        let verifying_key = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
         Self {
             chain_id,
             iteration: 0,
             chain_key: key,
+            verifying_key,
+            signing_seed: Some(seed),
         }
     }
 
-    pub fn from_received_key(chain_id: u32, key: [u8; KEY_LEN]) -> Self {
+    /// Only the chain key and verification key travel via the authenticated pairwise channel.
+    pub fn receiving_chain(&self) -> Self {
         Self {
-            chain_id,
-            iteration: 0,
-            chain_key: key,
+            chain_id: self.chain_id,
+            iteration: self.iteration,
+            chain_key: self.chain_key,
+            verifying_key: self.verifying_key,
+            signing_seed: None,
         }
     }
 
-    /// Advances the chain and derives a single-use message key.
-    pub fn ratchet_step(&mut self) -> (u32, [u8; KEY_LEN]) {
+    fn ratchet_step(&mut self) -> Result<(u32, Zeroizing<[u8; KEY_LEN]>), CryptoError> {
         let current_iter = self.iteration;
-        self.iteration += 1;
-
+        self.iteration = self
+            .iteration
+            .checked_add(1)
+            .ok_or(CryptoError::Malformed)?;
         let hk = Hkdf::<Sha256>::new(None, &self.chain_key);
         let mut next_chain = [0u8; KEY_LEN];
         let mut msg_key = [0u8; KEY_LEN];
@@ -67,8 +80,9 @@ impl SenderKeyChain {
             .expect("HKDF");
         hk.expand(b"ANONGRAM/SK/msg", &mut msg_key).expect("HKDF");
 
+        self.chain_key.zeroize();
         self.chain_key = next_chain;
-        (current_iter, msg_key)
+        Ok((current_iter, Zeroizing::new(msg_key)))
     }
 
     pub fn current_chain_key(&self) -> [u8; KEY_LEN] {
@@ -87,6 +101,7 @@ pub struct GroupSenderKeyMessage {
     pub chain_id: u32,
     pub iteration: u32,
     pub ciphertext: Vec<u8>,
+    pub signature: [u8; 64],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +120,7 @@ pub struct GroupEncryptionSession {
     pub pairwise_sessions: HashMap<[u8; 32], DoubleRatchet>,
     pub remote_sender_keys: HashMap<[u8; 32], SenderKeyChain>,
     pub our_sender_key: SenderKeyChain,
+    distribution_pending: bool,
     pub pending_system_notification: Option<String>,
 }
 
@@ -118,46 +134,62 @@ impl GroupEncryptionSession {
             pairwise_sessions: HashMap::new(),
             remote_sender_keys: HashMap::new(),
             our_sender_key: SenderKeyChain::new(1),
+            distribution_pending: false,
             pending_system_notification: None,
         }
     }
 
     /// Adds a participant into the group session.
     pub fn add_participant(&mut self, peer_id: [u8; 32], public_key: [u8; 32]) {
-        self.participants.insert(peer_id, public_key);
-
-        // If in Adaptive mode and count exceeds 20, trigger transition to SenderKeys
+        if self.participants.insert(peer_id, public_key) == Some(public_key) {
+            return;
+        }
+        self.pairwise_sessions.remove(&peer_id);
         if self.mode == GroupMode::Adaptive && self.participants.len() > MAX_PAIRWISE_PARTICIPANTS {
             self.transition_to_sender_keys();
+        } else {
+            self.rotate();
         }
     }
 
-    /// Removes a participant from the group session and rotates sender keys.
     pub fn remove_participant(&mut self, peer_id: &[u8; 32]) {
-        self.participants.remove(peer_id);
-        self.pairwise_sessions.remove(peer_id);
-        self.remote_sender_keys.remove(peer_id);
-
-        // Immediate rotation of local sender key for Forward Secrecy
-        self.our_sender_key = SenderKeyChain::new(self.our_sender_key.chain_id + 1);
-
-        // If in Adaptive mode and count drops <= 20, note that SenderKeys remains active without downgrade
-        if self.mode == GroupMode::Adaptive && self.participants.len() <= MAX_PAIRWISE_PARTICIPANTS
-        {
-            self.pending_system_notification = Some(
-                "Участников стало <= 20. Режим Sender Keys сохранён для стабильности.".to_string(),
-            );
+        if self.participants.remove(peer_id).is_none() {
+            return;
         }
+        self.pairwise_sessions.remove(peer_id);
+        self.rotate();
     }
 
-    /// Forces or triggers transition from pairwise to Sender Keys protocol.
+    fn rotate(&mut self) {
+        self.remote_sender_keys.clear();
+        let mut id = OsRng.next_u32();
+        while id == self.our_sender_key.chain_id {
+            id = OsRng.next_u32();
+        }
+        self.our_sender_key = SenderKeyChain::new(id);
+        self.distribution_pending = true;
+    }
+
+    /// The caller must deliver each receiving chain over an authenticated pairwise channel.
+    /// A failed delivery keeps sending blocked until the whole roster is covered.
+    pub fn distribute<F>(&mut self, mut deliver: F) -> Result<(), CryptoError>
+    where
+        F: FnMut(&[u8; 32], SenderKeyChain) -> Result<(), CryptoError>,
+    {
+        if self.participants.is_empty() {
+            return Err(CryptoError::Encrypt);
+        }
+        for peer in self.participants.keys() {
+            deliver(peer, self.our_sender_key.receiving_chain())?;
+        }
+        self.distribution_pending = false;
+        Ok(())
+    }
+
     pub fn transition_to_sender_keys(&mut self) {
-        // 1. Wipe all old pairwise sessions from memory
+        self.mode = GroupMode::SenderKeys;
         self.pairwise_sessions.clear();
-
-        // 2. Fresh sender key generation
-        self.our_sender_key = SenderKeyChain::new(self.our_sender_key.chain_id + 1);
-
+        self.rotate();
         // 3. Set alert
         self.pending_system_notification = Some(
             "В группе более 20 участников. Режим шифрования автоматически переключен на высокоскоростной Sender Keys. Старые ключи уничтожены."
@@ -174,16 +206,20 @@ impl GroupEncryptionSession {
         };
 
         if is_sender_keys {
-            // 1 encryption for all 300+ members!
-            let (iter, mut msg_key) = self.our_sender_key.ratchet_step();
-            let mut aad = Vec::with_capacity(40);
-            aad.extend_from_slice(&self.group_id);
-            aad.extend_from_slice(&self.local_id);
-            aad.extend_from_slice(&iter.to_be_bytes());
-
+            if self.distribution_pending || self.participants.is_empty() {
+                return Err(CryptoError::Encrypt);
+            }
+            let mut pending = self.our_sender_key.clone();
+            let (iter, msg_key) = pending.ratchet_step()?;
+            let mut aad = sender_header(&self.group_id, &self.local_id, pending.chain_id, iter);
             let ct = aead::seal(&msg_key, &aad, plaintext)?;
-            msg_key.zeroize();
-
+            aad.extend(&ct);
+            let seed = pending
+                .signing_seed
+                .as_ref()
+                .ok_or(CryptoError::Signature)?;
+            let signature = sign_ed25519_raw(seed, &aad);
+            self.our_sender_key = pending;
             Ok(GroupMessagePayload {
                 mode: GroupMode::SenderKeys,
                 sender_id: self.local_id,
@@ -192,10 +228,19 @@ impl GroupEncryptionSession {
                     chain_id: self.our_sender_key.chain_id,
                     iteration: iter,
                     ciphertext: ct,
+                    signature,
                 }),
             })
         } else {
             // Pairwise mode: separate message per participant
+            if self.pairwise_sessions.is_empty()
+                || self
+                    .participants
+                    .keys()
+                    .any(|id| !self.pairwise_sessions.contains_key(id))
+            {
+                return Err(CryptoError::Encrypt);
+            }
             let mut payloads = HashMap::new();
             for (peer_id, session) in self.pairwise_sessions.iter_mut() {
                 let msg = session.ratchet_encrypt(plaintext, &self.group_id)?;
@@ -219,14 +264,25 @@ impl GroupEncryptionSession {
                 .get_mut(&payload.sender_id)
                 .ok_or(CryptoError::Decrypt)?;
 
-            let (_, mut msg_key) = chain.ratchet_step();
-            let mut aad = Vec::with_capacity(40);
-            aad.extend_from_slice(&self.group_id);
-            aad.extend_from_slice(&payload.sender_id);
-            aad.extend_from_slice(&sk_msg.iteration.to_be_bytes());
-
-            let pt = aead::open(&msg_key, &aad, &sk_msg.ciphertext)?;
-            msg_key.zeroize();
+            if sk_msg.chain_id != chain.chain_id
+                || sk_msg.iteration != chain.iteration
+                || !self.participants.contains_key(&payload.sender_id)
+            {
+                return Err(CryptoError::Decrypt);
+            }
+            let mut aad = sender_header(
+                &self.group_id,
+                &payload.sender_id,
+                sk_msg.chain_id,
+                sk_msg.iteration,
+            );
+            let header_len = aad.len();
+            aad.extend(&sk_msg.ciphertext);
+            verify_ed25519_raw(&chain.verifying_key, &aad, &sk_msg.signature)?;
+            let mut pending = chain.receiving_chain();
+            let (_, msg_key) = pending.ratchet_step()?;
+            let pt = aead::open(&msg_key, &aad[..header_len], &sk_msg.ciphertext)?;
+            *chain = pending;
             Ok(pt)
         } else if let Some(pairwise_map) = &payload.pairwise_payloads {
             let my_msg = pairwise_map
@@ -244,6 +300,15 @@ impl GroupEncryptionSession {
     }
 }
 
+fn sender_header(group: &[u8; 32], sender: &[u8; 32], id: u32, iter: u32) -> Vec<u8> {
+    let mut buf = b"anongram/group/sender/v2".to_vec();
+    buf.extend(group);
+    buf.extend(sender);
+    buf.extend(id.to_be_bytes());
+    buf.extend(iter.to_be_bytes());
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,20 +323,39 @@ mod tests {
             GroupEncryptionSession::new(group_id, alice_id, GroupMode::SenderKeys);
         let mut bob_session = GroupEncryptionSession::new(group_id, bob_id, GroupMode::SenderKeys);
 
-        // Alice shares her initial sender key with Bob
-        bob_session.remote_sender_keys.insert(
-            alice_id,
-            SenderKeyChain::from_received_key(1, alice_session.our_sender_key.current_chain_key()),
-        );
+        alice_session.add_participant(bob_id, [2; 32]);
+        bob_session.add_participant(alice_id, [1; 32]);
+        assert!(alice_session.seal_message(b"too soon").is_err());
+        alice_session
+            .distribute(|_, chain| {
+                bob_session.remote_sender_keys.insert(alice_id, chain);
+                Ok(())
+            })
+            .unwrap();
 
         // Alice sends message to group
         let msg = alice_session
             .seal_message(b"Hello Group via Sender Keys!")
             .unwrap();
 
+        let mut forged = msg.clone();
+        forged.sender_key_message.as_mut().unwrap().signature[0] ^= 1;
+        assert!(bob_session.open_message(&forged).is_err());
         // Bob opens it
         let dec = bob_session.open_message(&msg).unwrap();
         assert_eq!(dec, b"Hello Group via Sender Keys!");
+        assert!(bob_session.open_message(&msg).is_err());
+        alice_session.add_participant([3; 32], [3; 32]);
+        let old = alice_session.our_sender_key.current_chain_key();
+        alice_session.remove_participant(&bob_id);
+        assert_ne!(old, alice_session.our_sender_key.current_chain_key());
+        assert!(alice_session.seal_message(b"stale").is_err());
+        alice_session
+            .distribute(|id, _| {
+                assert_ne!(id, &bob_id);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
