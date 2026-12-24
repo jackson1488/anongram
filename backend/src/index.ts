@@ -5,6 +5,10 @@ import { BlindRelayRouter } from "./domain/services/blind_relay_router.js";
 import type { PassportRecord } from "./core/interfaces/i_passport_storage.js";
 import type { CallSignalMessage, EncryptedEnvelope } from "./core/interfaces/i_relay_router.js";
 
+if (process.env.NODE_ENV !== "development" || process.env.ALLOW_UNAUTHENTICATED_DEMO !== "1") {
+  throw new Error("Legacy unauthenticated demo disabled. Use backend-rust.");
+}
+
 const app = Fastify({ logger: false });
 await app.register(websocket);
 
@@ -106,4 +110,4 @@ app.register(async function (fastify) {
 });
 
 const port = Number(process.env.PORT ?? 8080);
-await app.listen({ port, host: "0.0.0.0" });
+await app.listen({ port, host: "127.0.0.1" });
