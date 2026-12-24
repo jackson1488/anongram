@@ -4558,6 +4558,27 @@ object MultiDeviceChatSyncManager {
             val nonce = com.anongram.app.features.auth.data.remote.AuthRemoteApi
                 .fetchChallenge(context, creds.publicId, "update_prekeys")
                 .getOrThrow()
+            if (loadCredentials(context) != creds) return
+            if (!creds.isMaster) {
+                val seed = loadMyEd25519Seed(context) ?: return
+                try {
+                    val encoded = Base64.getEncoder().encodeToString(pk)
+                    val transcript = "ANONGRAM_LINKED_KEM_V1|${creds.publicId}|${creds.deviceId}|$expiry|$encoded"
+                    val challenge = KeyGenerator.buildAuthSigningMessage("update_prekeys",creds.publicId,nonce,transcript)
+                    val linked = JSONObject().apply {
+                        put("publicId",creds.publicId)
+                        put("deviceId",creds.deviceId)
+                        put("expiresAt",expiry)
+                        put("pk",encoded)
+                        put("nonce",nonce)
+                        put("proof",KeyGenerator.bytesToHex(KeyGenerator.signEd25519(seed,transcript.toByteArray())))
+                        put("auth",KeyGenerator.bytesToHex(KeyGenerator.signEd25519(seed,challenge)))
+                    }
+                    if (postSignedKey(context,"linked-prekeys",linked)) publishedHybridPkForId = pkTag
+                } finally { seed.fill(0) }
+                return
+            }
+            val phrase = vault.loadSeedPhrase() ?: return
             val msg = com.anongram.app.features.auth.data.crypto.KeyGenerator.buildAuthSigningMessage(
                 action = "update_prekeys",
                 publicId = creds.publicId,

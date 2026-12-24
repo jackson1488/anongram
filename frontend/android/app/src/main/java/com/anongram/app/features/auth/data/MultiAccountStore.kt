@@ -199,12 +199,7 @@ object MultiAccountStore {
         }.getOrNull()
         if (cleanId == _activeAccountId.value && cleanId == activeVaultScope && KeystoreVault(appCtx).hasSession()) {
             if (rawPasscode != null && !AnonGramEncryptedDb.isUnlocked()) {
-                val key = PasscodeStore.deriveDbKeyBytes(appCtx, rawPasscode, cleanId)
-                try {
-                    AnonGramEncryptedDb.openWithKey(appCtx, key)
-                } finally {
-                    key.fill(0)
-                }
+                PasscodeStore.unlockAccount(appCtx,rawPasscode,cleanId)
             }
             return true
         }
@@ -226,13 +221,8 @@ object MultiAccountStore {
         com.anongram.app.features.chats.archive.ArchiveSettingsStore.reloadForActiveAccount(appCtx)
         _activeAccountId.value = cleanId
         if (rawPasscode != null) {
-            val dbKey = PasscodeStore.deriveDbKeyBytes(appCtx, rawPasscode, cleanId)
             val openOk = runCatching {
-                try {
-                    AnonGramEncryptedDb.openWithKey(appCtx, dbKey)
-                } finally {
-                    dbKey.fill(0)
-                }
+                PasscodeStore.unlockAccount(appCtx,rawPasscode,cleanId)
             }.isSuccess
             if (!openOk) return false
         } else if (!PasscodeStore.isPasscodeEnabled(appCtx, cleanId)) {

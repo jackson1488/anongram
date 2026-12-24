@@ -132,6 +132,7 @@ fun PasscodeLockOverlay(
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val lang by LanguageSettingsStore.language.collectAsState()
+    val passcodeStrings = com.anongram.app.features.settings.security.i18n.PasscodeI18n.forLanguage(lang)
     val isRu = lang == AppLanguage.RU
 
     BackHandler(enabled = true) {
@@ -200,15 +201,16 @@ fun PasscodeLockOverlay(
 
     fun openDbInBackground(passcode: String) {
         val appCtx = context.applicationContext
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                val dbKey = PasscodeStore.deriveDbKeyBytes(appCtx, passcode)
-                try {
-                    AnonGramEncryptedDb.openWithKey(appCtx, dbKey)
-                    KeystoreDbKeyProvider.saveBioDbKey(appCtx, dbKey)
-                } finally {
-                    dbKey.fill(0)
-                }
+        val account = AnonGramEncryptedDb.activeAccountScope
+        scope.launch {
+            val opened = withContext(Dispatchers.IO) {
+                runCatching { PasscodeStore.unlockAccount(appCtx,passcode,account) }.isSuccess
+            }
+            if (opened && account == AnonGramEncryptedDb.activeAccountScope) {
+                onSuccess()
+            } else {
+                errorText = passcodeStrings.openFailed
+                errorPulseCount += 1
             }
         }
     }
@@ -319,7 +321,6 @@ fun PasscodeLockOverlay(
                 input = ""
                 errorText = null
                 openDbInBackground(candidate)
-                onSuccess()
             } else if (!ok && input == candidate && onAccountSwitchWithPasscode != null) {
                 val matchedAccount = withContext(Dispatchers.Default) {
                     val ids = com.anongram.app.features.auth.data.MultiAccountStore.accounts.value.map { it.id }
@@ -362,7 +363,7 @@ fun PasscodeLockOverlay(
                     if (ok) {
                         onSuccess()
                     } else {
-                        errorText = if (isRu) "Не удалось перешифровать базу" else "Failed to rekey database"
+                        errorText = passcodeStrings.rekeyFailed
                         errorPulseCount += 1
                     }
                 }
@@ -401,7 +402,6 @@ fun PasscodeLockOverlay(
                     input = ""
                     errorText = null
                     openDbInBackground(current)
-                    onSuccess()
                 } else {
                     val matchedAccount = if (onAccountSwitchWithPasscode != null) {
                         withContext(Dispatchers.Default) {
@@ -450,7 +450,7 @@ fun PasscodeLockOverlay(
                     if (ok) {
                         onSuccess()
                     } else {
-                        errorText = if (isRu) "Не удалось перешифровать базу" else "Failed to rekey database"
+                        errorText = passcodeStrings.rekeyFailed
                         errorPulseCount += 1
                     }
                 }

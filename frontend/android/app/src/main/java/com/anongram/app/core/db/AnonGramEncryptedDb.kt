@@ -270,12 +270,13 @@ object AnonGramEncryptedDb {
             }
 
             val keyCopy = keyBytes.copyOf()
+            activeKeyBytes?.fill(0)
             activeKeyBytes = keyCopy
 
             val currentDbName = dbNameForScope(activeAccountScope)
             val modulesSnapshot = synchronized(schemaModules) { schemaModules.toList() }
         fun buildHelper(key: ByteArray): SupportSQLiteOpenHelper {
-            val factory = SupportOpenHelperFactory(key)
+            val factory = SupportOpenHelperFactory(key.copyOf())
             val config = SupportSQLiteOpenHelper.Configuration.builder(context.applicationContext)
                 .name(currentDbName)
                 .callback(object : SupportSQLiteOpenHelper.Callback(DB_VERSION) {
@@ -362,7 +363,40 @@ object AnonGramEncryptedDb {
         }
     }
 
-    fun rekey(context: Context, newKeyBytes: ByteArray): Boolean {
+    /** Migrate groups first. A durable pending marker lets either file reopen after interruption. */
+    internal fun unlockAccount(
+        context: Context, scope: String, current: ByteArray, previous: ByteArray?,
+        pending: Boolean, startMigration: () -> Unit, finishMigration: () -> Unit
+    ) = synchronized(dbOpenLock) {
+        check(activeAccountScope == scope)
+        if (previous == null) {
+            openWithKey(context,current)
+        } else {
+            val alreadyCurrent = activeHelperScope == scope && isUnlocked() &&
+                activeKeyBytes?.contentEquals(current) == true
+            val resumed = pending && (alreadyCurrent || (!isUnlocked() && runCatching {
+                openWithKey(context,current)
+            }.isSuccess))
+            if (!resumed) {
+                openWithKey(context,previous)
+                check(activeKeyBytes?.contentEquals(previous) == true)
+                if (!pending) startMigration()
+                if (AnonGramGroupsDb.isUnlocked()) {
+                    check(AnonGramGroupsDb.rekey(context,current))
+                } else {
+                    // Interrupted between the two file rekeys.
+                    check(pending)
+                    AnonGramGroupsDb.openWithKey(context,current,scope,null)
+                }
+                check(rekey(context,current,groupsAlreadyMigrated = true))
+            }
+            check(AnonGramGroupsDb.isUnlocked() && activeKeyBytes?.contentEquals(current) == true)
+            finishMigration()
+        }
+        KeystoreDbKeyProvider.saveBioDbKey(context,current,scope)
+    }
+
+    fun rekey(context: Context, newKeyBytes: ByteArray, groupsAlreadyMigrated: Boolean = false): Boolean {
         return synchronized(dbOpenLock) {
             ensureNativeLoaded()
             val db = activeHelper?.writableDatabase ?: return@synchronized false
@@ -375,7 +409,7 @@ object AnonGramEncryptedDb {
                 true
             }.getOrDefault(false)
             if (!ok) return@synchronized false
-            runCatching { AnonGramGroupsDb.rekey(context, newKeyBytes) }
+            if (!groupsAlreadyMigrated) runCatching { AnonGramGroupsDb.rekey(context, newKeyBytes) }
             activeDb = null
             runCatching { activeHelper?.close() }
             activeHelper = null

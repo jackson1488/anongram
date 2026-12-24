@@ -236,3 +236,39 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod stress {
+    use super::*;
+
+    #[test]
+    fn ten_thousand_messages_across_two_independent_device_pairs() {
+        let mut pairs = Vec::new();
+        for n in 1..=2 {
+            let secret = StaticSecret::random_from_rng(OsRng);
+            let public = XPublic::from(&secret).to_bytes();
+            let mut a = DoubleRatchet::new_initiator([n; 32], public).unwrap();
+            let mut b = DoubleRatchet::new_responder([n; 32], secret);
+            let initial = a.ratchet_encrypt(b"hello", b"device").unwrap();
+            b.ratchet_decrypt(&initial, b"device").unwrap();
+            pairs.push((a, b));
+        }
+        for n in 0..10000u32 {
+            let index = (n % 2) as usize;
+            let (a, b) = &mut pairs[index];
+            let (tx, rx) = if n / 100 % 2 == 0 { (a, b) } else { (b, a) };
+            let packet = tx.ratchet_encrypt(&n.to_be_bytes(), b"device").unwrap();
+            assert_eq!(
+                rx.ratchet_decrypt(&packet, b"device").unwrap(),
+                n.to_be_bytes()
+            );
+            assert!(rx.ratchet_decrypt(&packet, b"device").is_err());
+            if n % 127 == 0 {
+                assert!(pairs[1 - index]
+                    .1
+                    .ratchet_decrypt(&packet, b"device")
+                    .is_err());
+            }
+        }
+    }
+}

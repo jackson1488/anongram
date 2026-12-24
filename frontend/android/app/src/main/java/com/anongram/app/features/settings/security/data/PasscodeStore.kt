@@ -34,6 +34,7 @@ object PasscodeStore {
     private const val KEY_PASSCODE_TYPE = "key_passcode_type"
     private const val KEY_PASSCODE_LENGTH = "key_passcode_length"
     private const val KEY_PASSCODE_ITERATIONS = "key_passcode_iterations"
+    private const val REKEY_PENDING = "argon2_rekey_pending"
     private const val KEY_DB_V2 = "db_argon2id_v2"
     private const val KEY_VERIFY_V2 = "verify_argon2id_v2"
     private const val KEY_DB_SALT = "key_db_salt"
@@ -68,6 +69,7 @@ object PasscodeStore {
                     p.edit().apply {
                         putBoolean(KEY_PASSCODE_ENABLED, true)
                         putBoolean(KEY_DB_V2, legacy.getBoolean(KEY_DB_V2, false))
+                        putBoolean(REKEY_PENDING, legacy.getBoolean(REKEY_PENDING, false))
                         putBoolean(KEY_VERIFY_V2, legacy.getBoolean(KEY_VERIFY_V2, false))
                         legacy.getString(KEY_PASSCODE_HASH, null)?.let { putString(KEY_PASSCODE_HASH, it) }
                         legacy.getString(KEY_PASSCODE_SALT, null)?.let { putString(KEY_PASSCODE_SALT, it) }
@@ -218,6 +220,7 @@ object PasscodeStore {
             .putInt(KEY_PASSCODE_LENGTH, rawPasscode.length)
             .putBoolean(KEY_VERIFY_V2, true)
             .putBoolean(KEY_DB_V2, true)
+            .remove(REKEY_PENDING)
             .remove(KEY_PASSCODE_ITERATIONS)
             .putString(KEY_PASSCODE_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString(KEY_PASSCODE_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
@@ -287,6 +290,28 @@ object PasscodeStore {
         return null
     }
 
+    /** Only this migration path may derive the previous database key. */
+    fun unlockAccount(context: Context, pin: String, scope: String = AnonGramEncryptedDb.activeAccountScope) {
+        val prefs = pinPrefs(context,scope)
+        val current = deriveDbKeyBytes(context,pin,scope)
+        try {
+            val migrating = !prefs.getBoolean(KEY_DB_V2,false)
+            val previous = if (migrating) {
+                check(verifyPasscode(context,pin,scope))
+                val salt = Base64.decode(requireNotNull(prefs.getString(KEY_DB_SALT,null)),Base64.NO_WRAP)
+                try { deriveHash(pin.toCharArray(),salt,DB_KEY_ITERATIONS) } finally { salt.fill(0) }
+            } else null
+            try {
+                AnonGramEncryptedDb.unlockAccount(context,scope,current,previous,
+                    pending = prefs.getBoolean(REKEY_PENDING,false),
+                    startMigration = { check(prefs.edit().putBoolean(REKEY_PENDING,true).commit()) },
+                    finishMigration = {
+                        check(prefs.edit().putBoolean(KEY_DB_V2,true).remove(REKEY_PENDING).commit())
+                    })
+            } finally { previous?.fill(0) }
+        } finally { current.fill(0) }
+    }
+
     fun deriveDbKeyBytes(
         context: Context,
         rawPasscode: String,
@@ -303,8 +328,7 @@ object PasscodeStore {
             Base64.decode(existingSaltB64, Base64.NO_WRAP)
         }
         return try {
-            if (prefs.getBoolean(KEY_DB_V2, false)) deriveV2(rawPasscode, dbSalt, true)
-            else deriveHash(rawPasscode.toCharArray(), dbSalt, DB_KEY_ITERATIONS)
+            deriveV2(rawPasscode, dbSalt, true)
         } finally { dbSalt.fill(0) }
     }
 
