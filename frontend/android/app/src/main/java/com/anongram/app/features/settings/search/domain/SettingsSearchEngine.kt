@@ -86,7 +86,7 @@ object SettingsSearchEngine {
                 keywords = listOf(
                     "безопасность", "код-пароль", "пароль", "пин", "pin", "отпечаток", "биометрия", "face id", "сканер",
                     "автоблокировка", "снимок экрана", "скриншот", "двухэтапная", "2fa", "облачный пароль",
-                    "квантовая защита", "квантовый щит", "ml-dsa", "fips 204", "pfs", "forward secrecy", "анонимность",
+                    "квантовая защита", "квантовый щит", "ml-dsa", "fips 204", "анонимность",
                     "security", "passcode", "password", "pin", "fingerprint", "biometrics", "auto-lock", "screenshot",
                     "two-step", "2fa", "cloud password", "quantum", "shield", "anonymity"
                 )
@@ -233,8 +233,8 @@ object SettingsSearchEngine {
                 icon = Icons.Default.Shield,
                 iconBackgroundColor = Color(0xFF2E7D32),
                 keywords = listOf(
-                    "квантовая", "криптография", "шифрование", "ml-dsa-87", "fips 204", "pfs", "защита", "кванты",
-                    "quantum", "cryptography", "encryption", "ml-dsa-87", "fips 204", "pfs", "shield"
+                    "квантовая", "криптография", "шифрование", "ml-dsa-87", "fips 204", "защита", "кванты",
+                    "quantum", "cryptography", "encryption", "ml-dsa-87", "fips 204", "shield"
                 )
             )
         )

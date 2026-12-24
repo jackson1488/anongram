@@ -10,6 +10,7 @@ import com.anongram.app.features.services.ai.data.AiSystemPromptPreset
 
 data class LocalAiI18nStrings(
     val isRussian: Boolean,
+    val cloudPrivacyNotice: String,
     val title: String,
     val newChat: String,
     val searchChatsHint: String,
@@ -102,6 +103,7 @@ data class LocalAiI18nStrings(
 object LocalAiI18n {
     private val ru = LocalAiI18nStrings(
         isRussian = true,
+        cloudPrivacyNotice = "Облачный провайдер получит ваш запрос, историю этого чата и вложения. Не отправляйте конфиденциальные данные.",
         title = "ИИ Сервисы",
         newChat = "Новый чат",
         searchChatsHint = "Поиск по чатам ИИ...",
@@ -179,6 +181,7 @@ object LocalAiI18n {
 
     private val en = LocalAiI18nStrings(
         isRussian = false,
+        cloudPrivacyNotice = "The cloud provider receives your prompt, this chat’s history and attachments. Keep sensitive information out of this chat.",
         title = "AI Services",
         newChat = "New chat",
         searchChatsHint = "Search AI chats...",

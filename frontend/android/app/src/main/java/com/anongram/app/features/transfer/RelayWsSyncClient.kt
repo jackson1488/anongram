@@ -30,7 +30,6 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentLinkedQueue
-import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -581,23 +580,24 @@ internal class RelayWsSyncClient(
     companion object {
         private fun openWsSocket(wsUrl: String, timeoutMs: Int = 20_000): Socket {
             val uri = URI(wsUrl)
-            val isTls = uri.scheme.equals("wss", ignoreCase = true)
-            val host = uri.host ?: throw IllegalArgumentException("Missing WS host")
-            val port = if (uri.port > 0) uri.port else if (isTls) 443 else 80
-            return if (isTls) {
-                val ssl = SSLSocketFactory.getDefault().createSocket() as SSLSocket
-                ssl.sslParameters = ssl.sslParameters.apply {
-                    serverNames = listOf(SNIHostName(host))
-                }
-                ssl.connect(InetSocketAddress(host, port), 10_000)
+            require(uri.scheme.equals("wss", ignoreCase = true) && uri.rawUserInfo == null) {
+                "Secure relay URL required"
+            }
+            val host = requireNotNull(uri.host)
+            val port = if (uri.port > 0) uri.port else 443
+            val transport = Socket()
+            try {
+                transport.connect(InetSocketAddress(host, port), 10_000)
+                // Pass the original hostname to the TLS provider for SNI, Android pins and SAN matching.
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val ssl = factory.createSocket(transport, host, port, true) as SSLSocket
+                ssl.sslParameters = ssl.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
                 ssl.soTimeout = timeoutMs
                 ssl.startHandshake()
-                ssl
-            } else {
-                Socket().apply {
-                    connect(InetSocketAddress(host, port), 10_000)
-                    soTimeout = timeoutMs
-                }
+                return ssl
+            } catch (failure: Throwable) {
+                runCatching { transport.close() }
+                throw failure
             }
         }
 

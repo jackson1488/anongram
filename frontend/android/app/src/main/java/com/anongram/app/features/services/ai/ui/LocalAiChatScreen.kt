@@ -387,6 +387,16 @@ fun LocalAiChatScreen(
                     }
                 }
 
+                if (state.engineMode == com.anongram.app.features.services.ai.data.AiEngineMode.CLOUD_OPENAI) {
+                    Text(
+                        text = strings.cloudPrivacyNotice,
+                        color = scheme.textSecondary,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+
                 // Превью прикреплённых фото и файлов прямо над полем ввода
                 if (pendingAttachments.isNotEmpty()) {
                     LazyRow(
