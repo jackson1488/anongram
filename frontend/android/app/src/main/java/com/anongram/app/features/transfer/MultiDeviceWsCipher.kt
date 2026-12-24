@@ -30,6 +30,20 @@ internal object MultiDeviceWsCipher {
         val wraps: List<DeviceWrap>
     )
 
+    /** The directory supplies routing IDs only. A missing account prekey must block peer delivery. */
+    fun sealForPeer(
+        plaintext: ByteArray,
+        aad: ByteArray,
+        publicId: String,
+        verifiedPrekey: ByteArray?,
+        deviceIds: List<String>
+    ): SealedEnvelope? {
+        if (verifiedPrekey == null || verifiedPrekey.size != 1600 || deviceIds.isEmpty()) return null
+        val encrypted = sealForHybridTargets(plaintext, aad, listOf(publicId to verifiedPrekey)) ?: return null
+        val wrap = encrypted.wraps.singleOrNull()?.wrappedCekB64 ?: return null
+        return encrypted.copy(wraps = deviceIds.map { DeviceWrap(it, wrap) })
+    }
+
     /**
      * Зашифровывает [plaintext] один раз случайным 32-байтным CEK и оборачивает CEK
      * отдельно для каждого `(targetDeviceId, recipientEd25519Pub32)`.

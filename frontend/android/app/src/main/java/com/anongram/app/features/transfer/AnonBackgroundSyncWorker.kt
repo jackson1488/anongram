@@ -24,9 +24,7 @@ import com.anongram.app.features.settings.dev.data.DevModeStore
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import org.json.JSONArray
 import org.json.JSONObject
-import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -197,23 +195,20 @@ class AnonBackgroundSyncWorker(
                     val peerPid = item.peerPublicId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
 
                     var hasAnyDelivery = false
-                    if (siblingTargets.isNotEmpty()) {
-                        val aad = "anongram/md-sync/v1|$senderPub".toByteArray(StandardCharsets.UTF_8)
-                        val sealed = MultiDeviceWsCipher.sealForDevices(
-                            bodyObj.toString().toByteArray(StandardCharsets.UTF_8),
-                            aad,
-                            siblingTargets
+                    if (!siblingTargets.isNullOrEmpty()) {
+                        val frame = MultiDeviceChatSyncManager.buildMultiEnvelopeFrame(
+                            senderPub, "anongram/md-sync/v1", siblingTargets, bodyObj, context = appCtx
                         )
-                        if (sealed != null) {
+                        if (frame != null) {
                             val tid = "${item.accountScope}|${item.chatId}|${item.messageId}|sib"
-                            envelopes.add(tid to buildEnvelopeFrame(senderPub, sealed))
+                            envelopes.add(tid to frame)
                             hasAnyDelivery = true
                         }
                     }
 
                     if (peerPid != null) {
                         val pTargets = peerTargetsCache.getOrPut(peerPid) {
-                            fetchTargetsForAccount(appCtx, peerPid, excludeDeviceId = null)
+                            fetchTargetsForAccount(appCtx, peerPid, excludeDeviceId = null).orEmpty()
                         }
                         if (pTargets.isEmpty()) {
                             PendingOutboxStore.markAttempt(
@@ -226,18 +221,23 @@ class AnonBackgroundSyncWorker(
                             needsRetry = true
                             continue
                         }
-                        val aad = "anongram/p2p-sync/v1|$peerPid".toByteArray(StandardCharsets.UTF_8)
-                        val sealed = MultiDeviceWsCipher.sealForDevices(
-                            bodyObj.toString().toByteArray(StandardCharsets.UTF_8),
-                            aad,
-                            pTargets
+                        val frame = MultiDeviceChatSyncManager.buildMultiEnvelopeFrame(
+                            peerPid, "anongram/p2p-sync/v1", pTargets, bodyObj, context = appCtx
                         )
-                        if (sealed != null) {
-                            val tid = "${item.accountScope}|${item.chatId}|${item.messageId}|peer"
-                            envelopes.add(tid to buildEnvelopeFrame(peerPid, sealed))
-                            itemByTrackingId[tid] = item
-                            hasAnyDelivery = true
+                        if (frame == null) {
+                            PendingOutboxStore.markAttempt(
+                                appCtx, item.accountScope, item.chatId, item.messageId, "verified_prekey_unavailable"
+                            )
+                            needsRetry = true
+                            continue
                         }
+                        val tid = "${item.accountScope}|${item.chatId}|${item.messageId}|peer"
+                        envelopes.add(tid to frame)
+                        itemByTrackingId[tid] = item
+                    } else if (siblingTargets == null || (siblingTargets.isNotEmpty() && !hasAnyDelivery)) {
+                        // An unavailable passport must not look like a successful local-only delivery.
+                        needsRetry = true
+                        continue
                     } else if (hasAnyDelivery) {
                         // Избранное / заметки без внешнего пира
                         val sibTid = "${item.accountScope}|${item.chatId}|${item.messageId}|sib"
@@ -312,9 +312,12 @@ class AnonBackgroundSyncWorker(
         context: Context,
         publicId: String,
         excludeDeviceId: String?
-    ): List<Pair<String, ByteArray>> {
-        val json = AuthRemoteApi.fetchAccountDevices(context, publicId).getOrNull() ?: return emptyList()
-        val arr = json.optJSONArray("devices") ?: return emptyList()
+    ): List<Pair<String, ByteArray>>? {
+        val json = AuthRemoteApi.fetchAccountDevices(context, publicId).getOrNull() ?: return null
+        val arr = json.optJSONArray("devices") ?: return null
+        // Other accounts use only the routing ID. Our own copies use the device key itself.
+        val signedKeys = if (excludeDeviceId == null) null else
+            MultiDeviceChatSyncManager.verifiedDeviceKeys(context, publicId) ?: return null
         return buildList {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -324,30 +327,13 @@ class AnonBackgroundSyncWorker(
                     continue
                 }
                 val pkHex = o.optString("devicePkHex", o.optString("ed25519VkHex", "")).trim()
+                if (signedKeys != null && !signedKeys.optString(devId).equals(pkHex, true)) continue
                 val pkBytes = runCatching { KeyGenerator.hexToBytes(pkHex) }.getOrNull()
                 if (pkBytes != null && pkBytes.size == 32) {
                     add(devId to pkBytes)
                 }
             }
         }
-    }
-
-    private fun buildEnvelopeFrame(
-        cleanRecipient: String,
-        sealed: MultiDeviceWsCipher.SealedEnvelope
-    ): JSONObject = JSONObject().apply {
-        put("type", "multi_envelope")
-        put("recipientId", cleanRecipient)
-        put("shieldLevel", 4)
-        put("ciphertextB64", sealed.ciphertextB64)
-        put("wraps", JSONArray().apply {
-            sealed.wraps.forEach { w ->
-                put(JSONObject().apply {
-                    put("targetDeviceId", w.targetDeviceId)
-                    put("wrappedCekB64", w.wrappedCekB64)
-                })
-            }
-        })
     }
 
     private fun signWithSnapshot(

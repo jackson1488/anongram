@@ -25,6 +25,16 @@ import java.nio.file.Files
 class MultiDeviceSyncExtensionsTest {
 
     @Test
+    fun peerRoutingIdsNeverSubstituteForVerifiedHybridPrekey() {
+        val ids = listOf("01".repeat(32), "02".repeat(32))
+        for (prekey in listOf(null, ByteArray(32), ByteArray(1599), ByteArray(1601))) {
+            assertNull(MultiDeviceWsCipher.sealForPeer(
+                byteArrayOf(1), byteArrayOf(2), "ab".repeat(32), prekey, ids
+            ))
+        }
+    }
+
+    @Test
     fun blockedUsersStore_normalizesAllPeerIdFormatsConsistently() {
         val canonical = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         assertEquals(canonical, BlockedUsersStore.normalizePeerId("dm_$canonical"))
