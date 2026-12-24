@@ -1991,7 +1991,8 @@ object MultiDeviceChatSyncManager {
             sealForDevicesParallel(plain, aad, targets)
         } else {
             MultiDeviceWsCipher.sealForDevices(plain, aad, targets)
-        } ?: return null
+        }
+        if (sealed == null) return null
         return JSONObject().apply {
             put("type", "multi_envelope")
             put("clientMsgId", java.util.UUID.randomUUID().toString())
