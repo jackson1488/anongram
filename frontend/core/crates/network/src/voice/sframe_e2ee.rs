@@ -1,4 +1,4 @@
-//! SFrame (Secure Frame RFC 9605) End-to-End Encryption Engine.
+//! AnonGram media frame format. This is not the RFC 9605 wire format.
 //!
 //! Encrypts media frames (Opus Audio / VP8/H264 Video) at the client level before
 //! packetization and transmission through WebRTC (P2P, TURN, or SFU).
@@ -47,6 +47,7 @@ pub struct SFrameEngine {
     key_id: u32,
     frame_counter: u64,
     ratchet_key: [u8; KEY_LEN],
+    received: std::sync::Mutex<(u64, u128)>,
 }
 
 impl SFrameEngine {
@@ -54,6 +55,7 @@ impl SFrameEngine {
         Self {
             key_id,
             frame_counter: 0,
+            received: std::sync::Mutex::new((0, 0)),
             ratchet_key: session_key,
         }
     }
@@ -64,7 +66,10 @@ impl SFrameEngine {
         media_type: MediaType,
         raw_frame: &[u8],
     ) -> Result<EncryptedMediaFrame, NetworkError> {
-        self.frame_counter += 1;
+        self.frame_counter = self
+            .frame_counter
+            .checked_add(1)
+            .ok_or(NetworkError::MalformedFrame)?;
 
         // Construct SFrame unencrypted header for AAD authentication
         let mut aad = Vec::with_capacity(16);
@@ -89,6 +94,27 @@ impl SFrameEngine {
 
     /// Decrypts received SFrame after depacketization from WebRTC.
     pub fn open_frame(&self, frame: &EncryptedMediaFrame) -> Result<Vec<u8>, NetworkError> {
+        if frame.key_id != self.key_id || frame.frame_seq == 0 {
+            return Err(NetworkError::MalformedFrame);
+        }
+        let mut received = self
+            .received
+            .lock()
+            .map_err(|_| NetworkError::MalformedFrame)?;
+        let (max, bits) = *received;
+        let next = if frame.frame_seq > max {
+            let gap = frame.frame_seq - max;
+            (
+                frame.frame_seq,
+                if gap >= 128 { 1 } else { (bits << gap) | 1 },
+            )
+        } else {
+            let offset = max - frame.frame_seq;
+            if offset >= 128 || bits & (1u128 << offset) != 0 {
+                return Err(NetworkError::MalformedFrame);
+            }
+            (max, bits | (1u128 << offset))
+        };
         let mut aad = Vec::with_capacity(16);
         aad.extend_from_slice(&frame.key_id.to_be_bytes());
         aad.extend_from_slice(&frame.frame_seq.to_be_bytes());
@@ -98,8 +124,10 @@ impl SFrameEngine {
             MediaType::VideoH264 => 3,
         });
 
-        aead::open(&self.ratchet_key, &aad, &frame.ciphertext)
-            .map_err(|_| NetworkError::MalformedFrame)
+        let plaintext = aead::open(&self.ratchet_key, &aad, &frame.ciphertext)
+            .map_err(|_| NetworkError::MalformedFrame)?;
+        *received = next;
+        Ok(plaintext)
     }
 }
 

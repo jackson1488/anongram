@@ -61,8 +61,31 @@ impl CallSession {
         peer_id: [u8; 32],
         shared_session_key: [u8; KEY_LEN],
     ) -> Self {
-        let local_encryptor = SFrameEngine::new(0, shared_session_key);
-        let peer_decryptor = SFrameEngine::new(0, shared_session_key);
+        Self::directional(call_id, peer_id, shared_session_key, true)
+    }
+
+    pub fn answer_one_on_one(call_id: [u8; 16], peer_id: [u8; 32], key: [u8; KEY_LEN]) -> Self {
+        Self::directional(call_id, peer_id, key, false)
+    }
+
+    fn directional(
+        call_id: [u8; 16],
+        peer_id: [u8; 32],
+        shared_session_key: [u8; KEY_LEN],
+        caller: bool,
+    ) -> Self {
+        let hk = hkdf::Hkdf::<Sha256>::new(Some(&call_id), &shared_session_key);
+        let mut outgoing = zeroize::Zeroizing::new([0u8; KEY_LEN]);
+        let mut incoming = zeroize::Zeroizing::new([0u8; KEY_LEN]);
+        hk.expand(b"anongram/call/v2/caller", outgoing.as_mut())
+            .expect("32 bytes");
+        hk.expand(b"anongram/call/v2/answerer", incoming.as_mut())
+            .expect("32 bytes");
+        if !caller {
+            std::mem::swap(&mut outgoing, &mut incoming);
+        }
+        let local_encryptor = SFrameEngine::new(0, *outgoing);
+        let peer_decryptor = SFrameEngine::new(0, *incoming);
 
         let mut participants = HashMap::new();
         participants.insert(
@@ -221,9 +244,11 @@ mod tests {
         let audio_frame = session
             .produce_outgoing_frame(MediaType::AudioOpus, b"Alice speaking to Bob")
             .unwrap();
-        let bob_heard = session
+        assert!(session
             .consume_incoming_frame(&bob_id, &audio_frame)
-            .unwrap();
+            .is_err());
+        let bob = CallSession::answer_one_on_one(call_id, alice_id, SHARED_KEY);
+        let bob_heard = bob.consume_incoming_frame(&alice_id, &audio_frame).unwrap();
         assert_eq!(bob_heard, b"Alice speaking to Bob");
 
         // 2. Mid-call upgrade: Bob or Alice invites Charlie to join!

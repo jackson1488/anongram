@@ -170,9 +170,7 @@ object UniversalQrRouter {
         val trimmed = rawUri.trim()
         val prefixes = listOf(
             "https://api.anongram.kairat.engineer/q/",
-            "http://api.anongram.kairat.engineer/q/",
             "https://anongram.kairat.engineer/q/",
-            "http://anongram.kairat.engineer/q/"
         )
         for (prefix in prefixes) {
             if (trimmed.startsWith(prefix, ignoreCase = true)) {
@@ -267,7 +265,7 @@ object UniversalQrRouter {
                 }
             }
         }
-        if (uri != null && (uri.scheme.equals("https", true) || uri.scheme.equals("http", true))) {
+        if (uri != null && uri.scheme.equals("https", true)) {
             val host = uri.host.orEmpty().lowercase()
             if (host == "api.anongram.kairat.engineer" || host == "anongram.kairat.engineer" || host == "anongram.me") {
                 val rawPath = uri.path.orEmpty().trim()

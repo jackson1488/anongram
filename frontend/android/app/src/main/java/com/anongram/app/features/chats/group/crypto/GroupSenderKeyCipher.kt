@@ -37,11 +37,12 @@ object GroupSenderKeyCipher {
         val ciphertextB64: String
     )
 
+    @Synchronized
     fun getOrCreateOwnChain(groupId: String, ownPublicId: String, epoch: Int): SenderChainState {
         loadChain(groupId, ownPublicId, epoch)?.let { return it }
         val freshKey = ByteArray(32).also { rng.nextBytes(it) }
         val state = SenderChainState(groupId, ownPublicId, epoch, freshKey, 0)
-        saveChain(state)
+        check(saveChain(state))
         return state
     }
 
@@ -50,7 +51,7 @@ object GroupSenderKeyCipher {
         return runCatching {
             db.query(
                 "SELECT chain_key_b64, counter FROM group_sender_keys WHERE group_id = ? AND sender_id = ? AND epoch = ? LIMIT 1",
-                arrayOf(groupId, senderId, epoch.toString())
+                arrayOf(groupId, "signed-v1:$senderId", epoch.toString())
             ).use { c ->
                 if (!c.moveToFirst()) return@use null
                 val keyBytes = Base64.decode(c.getString(0), Base64.NO_WRAP)
@@ -60,19 +61,19 @@ object GroupSenderKeyCipher {
         }.getOrNull()
     }
 
-    fun saveChain(state: SenderChainState) {
-        val db = com.anongram.app.core.db.AnonGramGroupsDb.getDbOrNull() ?: return
+    private fun saveChain(state: SenderChainState): Boolean {
+        val db = com.anongram.app.core.db.AnonGramGroupsDb.getDbOrNull() ?: return false
         val cv = ContentValues().apply {
             put("group_id", state.groupId)
-            put("sender_id", state.senderId)
+            put("sender_id", "signed-v1:${state.senderId}")
             put("epoch", state.epoch)
             put("chain_key_b64", Base64.encodeToString(state.chainKey, Base64.NO_WRAP))
             put("counter", state.counter)
             put("updated_at", System.currentTimeMillis())
         }
-        runCatching {
-            db.insert("group_sender_keys", SQLiteDatabase.CONFLICT_REPLACE, cv)
-        }
+        return runCatching {
+            db.insert("group_sender_keys", SQLiteDatabase.CONFLICT_REPLACE, cv) != -1L
+        }.getOrDefault(false)
     }
 
     fun buildDistributionJson(state: SenderChainState): String {
@@ -86,7 +87,8 @@ object GroupSenderKeyCipher {
         }.toString()
     }
 
-    fun acceptDistributionJson(jsonText: String): Boolean {
+    @Synchronized
+    fun acceptDistributionJson(jsonText: String, expectedGroup: String, expectedSender: String, expectedEpoch: Int): Boolean {
         val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return false
         if (obj.optString("kind") != "sender_key_dist") return false
         val groupId = obj.optString("groupId")
@@ -96,11 +98,13 @@ object GroupSenderKeyCipher {
         val counter = obj.optInt("counter", 0)
         if (groupId.isBlank() || senderId.isBlank() || epoch <= 0 || keyB64.isBlank()) return false
         val key = runCatching { Base64.decode(keyB64, Base64.NO_WRAP) }.getOrNull() ?: return false
-        if (key.size != 32) return false
-        saveChain(SenderChainState(groupId, senderId, epoch, key, counter))
-        return true
+        if (key.size != 32 || counter != 0 || groupId != expectedGroup ||
+            senderId != expectedSender || epoch != expectedEpoch) return false
+        if (loadChain(groupId, senderId, epoch) != null) return false
+        return saveChain(SenderChainState(groupId, senderId, epoch, key, counter))
     }
 
+    @Synchronized
     fun encryptWithOwnChain(
         groupId: String,
         ownPublicId: String,
@@ -108,13 +112,15 @@ object GroupSenderKeyCipher {
         plaintext: ByteArray
     ): SealedSenderKeyMessage? {
         val current = getOrCreateOwnChain(groupId, ownPublicId, epoch)
+        if (current.counter !in 0 until Int.MAX_VALUE) return null
         val (msgKey, nextChain) = ratchetStep(current.chainKey)
+        current.chainKey.fill(0)
         val iv = ByteArray(GCM_IV_BYTES).also { rng.nextBytes(it) }
         val aad = "ag-sk:$groupId:$ownPublicId:$epoch:${current.counter}".toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(msgKey, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.updateAAD(aad)
-        val ct = cipher.doFinal(plaintext)
+        val ct = try { cipher.doFinal(plaintext) } finally { msgKey.fill(0) }
         val packed = ByteArray(4 + iv.size + ct.size)
         val c = current.counter
         packed[0] = ((c ushr 24) and 0xFF).toByte()
@@ -124,10 +130,13 @@ object GroupSenderKeyCipher {
         System.arraycopy(iv, 0, packed, 4, iv.size)
         System.arraycopy(ct, 0, packed, 4 + iv.size, ct.size)
 
-        saveChain(current.copy(chainKey = nextChain, counter = current.counter + 1))
+        val saved = saveChain(current.copy(chainKey = nextChain, counter = current.counter + 1))
+        nextChain.fill(0)
+        if (!saved) return null
         return SealedSenderKeyMessage(epoch, c, Base64.encodeToString(packed, Base64.NO_WRAP))
     }
 
+    @Synchronized
     fun decryptFromSender(
         groupId: String,
         senderId: String,
@@ -141,14 +150,16 @@ object GroupSenderKeyCipher {
             ((packed[2].toInt() and 0xFF) shl 8) or
             (packed[3].toInt() and 0xFF)
 
-        var state = loadChain(groupId, senderId, epoch) ?: return null
-        if (targetCounter < state.counter || targetCounter - state.counter > 512) return null
+        val state = loadChain(groupId, senderId, epoch) ?: return null
+        if (state.counter < 0 || targetCounter == Int.MAX_VALUE || targetCounter < state.counter || targetCounter - state.counter > 512) return null
 
         var chain = state.chainKey
         var idx = state.counter
         var msgKey = ByteArray(32)
         while (idx <= targetCounter) {
             val (mk, next) = ratchetStep(chain)
+            msgKey.fill(0)
+            chain.fill(0)
             msgKey = mk
             chain = next
             idx++
@@ -162,9 +173,13 @@ object GroupSenderKeyCipher {
             cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(msgKey, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
             cipher.updateAAD(aad)
             cipher.doFinal(ct)
-        }.getOrNull() ?: return null
-
-        saveChain(state.copy(chainKey = chain, counter = targetCounter + 1))
+        }.getOrNull()
+        msgKey.fill(0)
+        if (pt == null || !saveChain(state.copy(chainKey = chain, counter = targetCounter + 1))) {
+            chain.fill(0)
+            return null
+        }
+        chain.fill(0)
         return pt
     }
 

@@ -263,11 +263,9 @@ fn test_full_autonomous_core_machine() {
     let db_pass_key =
         PasswordKdf::derive_key("UserSecureMasterPassword!", &salt).expect("KDF derive");
     let bio_challenge = [0x33u8; 32];
-    let mut enclave_key =
-        BiometricAuth::release_enclave_key(BiometricType::Fingerprint, &bio_challenge)
-            .expect("Biometric release");
-    assert_ne!(enclave_key, [0u8; KEY_LEN]);
-    BiometricAuth::purge_key(&mut enclave_key);
+    assert!(
+        BiometricAuth::release_enclave_key(BiometricType::Fingerprint, &bio_challenge).is_err()
+    );
 
     let mut dev_mgr = DeviceManager::new();
     let dev_phone = [1u8; 16];
@@ -337,8 +335,9 @@ fn test_full_autonomous_core_machine() {
     let encrypted_audio = call
         .produce_outgoing_frame(MediaType::AudioOpus, b"Alice speaking to Bob: Secure Voice")
         .expect("Produce audio frame");
-    let bob_heard = call
-        .consume_incoming_frame(&peer_bob, &encrypted_audio)
+    let bob = CallSession::answer_one_on_one(call_id, [1; 32], call_shared_key);
+    let bob_heard = bob
+        .consume_incoming_frame(&[1; 32], &encrypted_audio)
         .expect("Decrypt audio frame");
     assert_eq!(bob_heard, b"Alice speaking to Bob: Secure Voice");
 

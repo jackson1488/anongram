@@ -67,7 +67,7 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
      */
     fun getInstalledModelPath(spec: ModuleAssetSpec): File? {
         val dir = assetDir(spec.id)
-        if (!dir.exists()) return null
+        if (spec.sha256.length != 64 || !File(dir, ".verified-${spec.sha256}").isFile) return null
         if (!spec.isZipArchive) {
             val file = File(dir, spec.fileName)
             return if (file.exists() && file.length() > 1024L) file else null
@@ -86,6 +86,7 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
     fun totalInstalledBytes(): Long = directorySizeBytes(modulesRoot)
 
     fun startDownload(spec: ModuleAssetSpec) {
+        if (spec.sha256.length != 64 || spec != ModuleAssetManifest.findById(spec.id)) return
         if (activeJobs.containsKey(spec.id)) return
         val job = scope.launch {
             val tempZipOrBin = File(modulesRoot, "${spec.id}.download.tmp")
@@ -113,11 +114,8 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
                     downloadWithRedirects(fb, tempZipOrBin, onProgress)
                 }
 
-                if (spec.sha256.isNotBlank()) {
-                    val actualHash = sha256Hex(tempZipOrBin)
-                    if (!actualHash.equals(spec.sha256, ignoreCase = true)) {
-                        throw IllegalStateException("SHA-256 mismatch")
-                    }
+                if (!sha256Hex(tempZipOrBin).equals(spec.sha256, ignoreCase = true)) {
+                    throw IllegalStateException("SHA-256 mismatch")
                 }
 
                 stageDir.deleteRecursively()
@@ -142,6 +140,7 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
                     stageDir.deleteRecursively()
                 }
 
+                check(File(finalDir, ".verified-${spec.sha256}").createNewFile())
                 val finalSize = directorySizeBytes(finalDir)
                 updateState(spec.id, AssetDownloadState.Installed(finalSize))
             } catch (_: CancellationException) {
@@ -191,6 +190,7 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
         var redirects = 0
         var conn: HttpURLConnection
         while (true) {
+            require(URL(currentUrl).protocol == "https")
             conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 15_000
@@ -227,6 +227,7 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
                         if (read == -1) break
                         output.write(buffer, 0, read)
                         downloaded += read
+                        check(downloaded <= 128L * 1024 * 1024)
                         val now = System.currentTimeMillis()
                         if (now - lastReportMs >= 120L) {
                             lastReportMs = now
@@ -246,8 +247,11 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
         val canonicalTarget = targetDir.canonicalPath + File.separator
         ZipInputStream(BufferedInputStream(zipFile.inputStream(), 32 * 1024)).use { zis ->
             val buffer = ByteArray(32 * 1024)
+            var extracted = 0L
+            var entries = 0
             while (true) {
                 val entry = zis.nextEntry ?: break
+                check(++entries <= 8192)
                 val outFile = File(targetDir, entry.name)
                 if (!outFile.canonicalPath.startsWith(canonicalTarget)) {
                     throw SecurityException("Zip slip detected: ${entry.name}")
@@ -260,6 +264,8 @@ class ExternalAssetManager private constructor(private val appContext: Context) 
                         while (true) {
                             val count = zis.read(buffer)
                             if (count == -1) break
+                            extracted += count
+                            check(extracted <= 512L * 1024 * 1024)
                             fos.write(buffer, 0, count)
                         }
                     }

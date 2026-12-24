@@ -20,6 +20,31 @@ object NativeModuleManager {
 
     private const val BASE_URL = "https://raw.githubusercontent.com/jackson1488/anongram-assets/main/"
 
+    // Pinned at release time, never fetch verification data alongside executable code.
+    private val hashes = mapOf(
+        LLAMA_SO to "a49bf9bff196b68037d29b57bf09280f51a953f2072e38ee360d99925cd455ea",
+        WHISPER_SO to "3bd5f394841ddc2fe29196c54e9073fb25bc40ae630afd6e51b38d210f78f941",
+        VOSK_SO to "29ddc0282af7e44c790f2a7dfbcf7ed9e557361dc1acf609142c89b792d714e1",
+        TRANSLATE_KIT_SO to "7c5982ccbec2cc14c7f1fa3486251c928eba5ba18312bbe7f35fcccf54367376"
+    )
+
+    private fun verified(file: File, name: String): Boolean {
+        val expected = hashes[name] ?: return false
+        if (!file.isFile || file.length() !in 100_000L..32_000_000L) return false
+        return runCatching {
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) } == expected
+        }.getOrDefault(false)
+    }
+
     fun libsDir(context: Context): File =
         File(context.applicationContext.filesDir, "native_libs/arm64-v8a").apply { mkdirs() }
 
@@ -33,15 +58,16 @@ object NativeModuleManager {
 
     fun isInstalled(context: Context, soName: String): Boolean {
         val f = libFile(context, soName)
-        return f.exists() && f.length() > 100_000L
+        return verified(f, soName)
     }
 
     suspend fun ensureDownloaded(context: Context, soName: String): Boolean = withContext(Dispatchers.IO) {
         val dir = libsDir(context)
         val target = File(dir, soName)
-        if (target.exists() && target.length() > 100_000L) return@withContext true
+        if (soName !in hashes) return@withContext false
+        if (verified(target, soName)) return@withContext true
 
-        val part = File(dir, "$soName.part")
+        val part = File.createTempFile(soName, ".part", dir)
         runCatching {
             val conn = (URL("$BASE_URL$soName").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
@@ -55,7 +81,7 @@ object NativeModuleManager {
                 conn.inputStream.use { input ->
                     part.outputStream().use { output -> input.copyTo(output) }
                 }
-                if (part.length() < 100_000L) {
+                if (!verified(part, soName)) {
                     part.delete()
                     return@withContext false
                 }
@@ -64,7 +90,6 @@ object NativeModuleManager {
                     com.anongram.app.features.settings.data_storage.data.TrafficCategory.MODULES,
                     part.length()
                 )
-                if (target.exists()) target.delete()
                 part.renameTo(target)
             } finally {
                 conn.disconnect()
@@ -77,11 +102,11 @@ object NativeModuleManager {
 
     fun loadLibrary(context: Context, soName: String, fallbackLibName: String): Boolean {
         val dir = libsDir(context)
-        if (soName == VOSK_SO) {
+        if (soName == VOSK_SO && isInstalled(context, soName)) {
             System.setProperty("jna.library.path", dir.absolutePath)
         }
         val external = File(dir, soName)
-        if (external.exists() && external.length() > 100_000L) {
+        if (verified(external, soName)) {
             return runCatching {
                 System.load(external.absolutePath)
                 true

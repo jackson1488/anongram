@@ -30,7 +30,7 @@ const EVE_ID: [u8; 32] = [0x05; 32];
 #[test]
 fn test_1on1_audio_opus_roundtrip() {
     let mut alice_call = CallSession::new_one_on_one(CALL_ID, BOB_ID, SHARED_1ON1_KEY);
-    let bob_call = CallSession::new_one_on_one(CALL_ID, ALICE_ID, SHARED_1ON1_KEY);
+    let bob_call = CallSession::answer_one_on_one(CALL_ID, ALICE_ID, SHARED_1ON1_KEY);
 
     assert_eq!(alice_call.call_type, CallType::OneOnOne);
     assert_eq!(alice_call.participant_count(), 2);
@@ -64,8 +64,9 @@ fn test_1on1_video_h264_and_vp8() {
         .expect("Produce H264 frame");
     assert_eq!(enc_h264.media_type, MediaType::VideoH264);
 
-    let dec_h264 = session
-        .consume_incoming_frame(&BOB_ID, &enc_h264)
+    let bob = CallSession::answer_one_on_one(CALL_ID, ALICE_ID, SHARED_1ON1_KEY);
+    let dec_h264 = bob
+        .consume_incoming_frame(&ALICE_ID, &enc_h264)
         .expect("Decrypt H264");
     assert_eq!(dec_h264, h264_payload);
 
@@ -76,8 +77,8 @@ fn test_1on1_video_h264_and_vp8() {
         .expect("Produce VP8 frame");
     assert_eq!(enc_vp8.media_type, MediaType::VideoVp8);
 
-    let dec_vp8 = session
-        .consume_incoming_frame(&BOB_ID, &enc_vp8)
+    let dec_vp8 = bob
+        .consume_incoming_frame(&ALICE_ID, &enc_vp8)
         .expect("Decrypt VP8");
     assert_eq!(dec_vp8, vp8_payload);
 }
@@ -126,11 +127,13 @@ fn test_sframe_replay_attack_prevention() {
     // Normal decryption succeeds
     let dec1 = decrypt_engine.open_frame(&frame1).expect("Open 1");
     assert_eq!(dec1, b"Packet 1");
+    assert!(decrypt_engine.open_frame(&frame1).is_err());
 
     // Replay with forged sequence number in AAD header fails
     let mut forged_frame = frame1.clone();
     forged_frame.frame_seq = 9999; // Attacker altered sequence in unencrypted header
     let forged_result = decrypt_engine.open_frame(&forged_frame);
+    assert!(decrypt_engine.open_frame(&frame2).is_ok());
     assert!(
         forged_result.is_err(),
         "Altering frame_seq without matching AAD MAC must fail"

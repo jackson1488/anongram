@@ -124,6 +124,11 @@ object NativeCryptoBridge : ICryptoBridge {
         }.getOrNull()
     }
 
+    fun verifiedGroup(sender: String, group: String, level: String, raw: ByteArray): ByteArray? =
+        if (loaded) runCatching { nativeVerifiedGroup(sender, group, level, raw) }.getOrNull() else null
+
+    private external fun nativeVerifiedGroup(sender: String, group: String, level: String, raw: ByteArray): ByteArray?
+
     fun verifiedPrekey(expectedId: String, json: ByteArray): ByteArray? =
         if (loaded) runCatching { nativeVerifiedPrekey(expectedId, json) }.getOrNull() else null
 
@@ -194,7 +199,7 @@ object NativeCryptoBridge : ICryptoBridge {
 
     private fun fallbackShredFile(path: String): Boolean = runCatching {
         val file = File(path)
-        if (!file.exists() || !file.isFile) return false
+        if (!file.exists() || !file.isFile || java.nio.file.Files.isSymbolicLink(file.toPath())) return false
         val len = file.length()
         if (len > 0L) {
             RandomAccessFile(file, "rw").use { raf ->
@@ -214,13 +219,7 @@ object NativeCryptoBridge : ICryptoBridge {
 
     private fun fallbackFingerprint(publicKey: ByteArray): String {
         val hash = MessageDigest.getInstance("SHA-256").digest(publicKey)
-        return String.format(
-            "0x%02X%02X…%02X%02X",
-            hash[0].toInt() and 0xFF,
-            hash[1].toInt() and 0xFF,
-            hash[30].toInt() and 0xFF,
-            hash[31].toInt() and 0xFF
-        )
+        return hash.take(16).joinToString("") { "%02X".format(it) }
     }
 
     private external fun nativeVersion(): String

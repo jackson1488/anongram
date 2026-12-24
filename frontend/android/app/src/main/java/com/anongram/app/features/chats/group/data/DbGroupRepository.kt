@@ -565,7 +565,7 @@ object DbGroupRepository : IGroupRepository {
             val toAdd = normalized.filter { it.id !in existingIds && it.id.isNotBlank() }
             val nextMembers = current.members + toAdd
             val nextMode = if (nextMembers.size > 20 || current.encryptionMode == "SENDER_KEYS") "SENDER_KEYS" else "PAIRWISE"
-            val nextEpoch = if (nextMode != current.encryptionMode) current.epoch + 1 else current.epoch
+            val nextEpoch = Math.addExact(current.epoch, toAdd.size)
             current.copy(members = nextMembers, encryptionMode = nextMode, epoch = nextEpoch)
         }
         appContext?.let { ctx ->

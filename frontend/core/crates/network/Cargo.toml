@@ -10,4 +10,4 @@ tokio = { version = "1", default-features = false, features = ["net", "rt", "syn
 thiserror = "1"
 zeroize = { version = "1", features = ["derive"] }
 sha2 = "0.10"
-
+hkdf = "0.12"

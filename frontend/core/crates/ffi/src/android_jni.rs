@@ -43,10 +43,7 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
         return std::ptr::null_mut();
     };
     let hash = Sha256::digest(&bytes);
-    let fp = format!(
-        "0x{:02X}{:02X}…{:02X}{:02X}",
-        hash[0], hash[1], hash[30], hash[31]
-    );
+    let fp = hex::encode_upper(&hash[..16]);
     match env.new_string(fp) {
         Ok(s) => s.into_raw(),
         Err(_) => std::ptr::null_mut(),
@@ -347,7 +344,10 @@ fn build_signed_passport_bytes(
 }
 
 fn sign_challenge_json(phrase: &str, passphrase: &str, message: &[u8]) -> Result<String, ()> {
-    if !message.starts_with(b"ANONGRAM_AUTH_V1|") && !message.starts_with(b"ANONGRAM_PREKEY_V1|") {
+    if !message.starts_with(b"ANONGRAM_AUTH_V1|")
+        && !message.starts_with(b"ANONGRAM_PREKEY_V1|")
+        && !message.starts_with(b"ANONGRAM_GROUP_V1|")
+    {
         return Err(());
     }
     let (seed, _) = MasterSeed::from_phrase_24(phrase, passphrase).map_err(|_| ())?;
@@ -405,17 +405,36 @@ fn open_transfer_archive(
 
 fn shred_file_path(path_str: &str) -> bool {
     let path = Path::new(path_str);
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
         return false;
     };
     if !meta.is_file() {
         return false;
     }
-    let file_size = meta.len() as usize;
-    let Ok(mut file) = OpenOptions::new().write(true).open(path) else {
+    let mut options = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let Ok(mut file) = options.write(true).open(path) else {
         return false;
     };
 
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
+    if !opened.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.nlink() != 1 || opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+            return false;
+        }
+    }
+    let file_size = opened.len() as usize;
     const CHUNK: usize = 8192;
     for pattern in [0xAAu8, 0x55u8, 0x00u8] {
         if file.seek(SeekFrom::Start(0)).is_err() {
@@ -533,6 +552,50 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     env.byte_array_from_slice(&blob)
         .map(|a| a.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+fn verified_group(sender: &str, group: &str, level: &str, raw: &[u8]) -> Option<Vec<u8>> {
+    let data: serde_json::Value = serde_json::from_slice(raw).ok()?;
+    let master = HybridVerifyingKey {
+        ed25519: hex::decode(data["ed"].as_str()?).ok()?.try_into().ok()?,
+        mldsa: B64.decode(data["ml"].as_str()?).ok()?,
+    };
+    if public_id_of(&master) != sender
+        || group.contains('|')
+        || !matches!(level, "pq_v2_pairwise" | "pq_v2_sender_key")
+    {
+        return None;
+    }
+    let sig = crypto::sign::HybridSignature {
+        ed25519: hex::decode(data["sigEd"].as_str()?).ok()?.try_into().ok()?,
+        mldsa: B64.decode(data["sigMl"].as_str()?).ok()?,
+    };
+    let epoch = i32::try_from(data["epoch"].as_i64()?).ok()?;
+    let ct = data["ct"].as_str()?;
+    let message = format!("ANONGRAM_GROUP_V1|{group}|{sender}|{epoch}|{level}|{ct}");
+    master.verify(message.as_bytes(), &sig).ok()?;
+    let mut bytes = epoch.to_be_bytes().to_vec();
+    bytes.extend(B64.decode(ct).ok()?);
+    Some(bytes)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifiedGroup(
+    mut env: JNIEnv,
+    _class: JClass,
+    sender: JString,
+    group: JString,
+    level: JString,
+    raw: JByteArray,
+) -> jbyteArray {
+    let result = (|| {
+        let sender = get_jstring(&mut env, &sender)?;
+        let group = get_jstring(&mut env, &group)?;
+        let level = get_jstring(&mut env, &level)?;
+        let bytes = verified_group(&sender, &group, &level, &env.convert_byte_array(raw).ok()?)?;
+        Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 fn verified_prekey(expected_id: &str, json: &[u8], now: i64) -> Option<Vec<u8>> {
@@ -867,5 +930,23 @@ mod tests {
         assert!(shred_file_path(tmp.to_str().unwrap()));
         assert!(!tmp.exists());
         assert!(!shred_file_path(tmp.to_str().unwrap()));
+    }
+
+    #[test]
+    fn group_signature_binds_sender_group_epoch_and_payload() {
+        let sk = crypto::sign::HybridSigningKey::generate();
+        let vk = sk.verifying_key();
+        let id = public_id_of(vk);
+        let level = "pq_v2_sender_key";
+        let ct = B64.encode(b"ciphertext");
+        let sig = sk.sign(format!("ANONGRAM_GROUP_V1|group|{id}|1|{level}|{ct}").as_bytes());
+        let mut data = serde_json::json!({"ed":hex::encode(vk.ed25519),"ml":B64.encode(&vk.mldsa),
+            "sigEd":hex::encode(sig.ed25519),"sigMl":B64.encode(sig.mldsa),"epoch":1,"ct":ct});
+        let raw = data.to_string();
+        assert!(verified_group(&id, "group", level, raw.as_bytes()).is_some());
+        assert!(verified_group("other", "group", level, raw.as_bytes()).is_none());
+        assert!(verified_group(&id, "other", level, raw.as_bytes()).is_none());
+        data["epoch"] = 2.into();
+        assert!(verified_group(&id, "group", level, data.to_string().as_bytes()).is_none());
     }
 }

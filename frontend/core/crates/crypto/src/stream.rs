@@ -69,9 +69,9 @@ impl StreamingAead {
         let mut chunk_index: u64 = 0;
         let mut total_plain_bytes: u64 = 0;
 
+        let mut bytes_read = 0;
         loop {
-            // Read full chunk
-            let mut bytes_read = 0;
+            // Carry the lookahead byte from the previous iteration.
             while bytes_read < chunk_size {
                 let n = reader
                     .read(&mut read_buf[bytes_read..])
@@ -130,56 +130,7 @@ impl StreamingAead {
             chunk_index += 1;
             // Place peeked byte into next buffer
             read_buf[0] = peek_buf[0];
-            let mut next_read = 1;
-            while next_read < chunk_size {
-                let n = reader
-                    .read(&mut read_buf[next_read..])
-                    .map_err(|e| CryptoError::Io(e.to_string()))?;
-                if n == 0 {
-                    break;
-                }
-                next_read += n;
-            }
-
-            let next_peek = reader
-                .read(&mut peek_buf)
-                .map_err(|e| CryptoError::Io(e.to_string()))?;
-            let next_is_last = next_peek == 0;
-
-            total_plain_bytes += next_read as u64;
-            let next_nonce = derive_chunk_nonce(&base_nonce, chunk_index);
-
-            let mut next_aad = Vec::with_capacity(18);
-            next_aad.extend_from_slice(b"AGSTREAM/chunk");
-            next_aad.extend_from_slice(&chunk_index.to_be_bytes());
-            next_aad.push(if next_is_last { 1 } else { 0 });
-
-            let next_ct = cipher
-                .encrypt(
-                    XNonce::from_slice(&next_nonce),
-                    Payload {
-                        msg: &read_buf[..next_read],
-                        aad: &next_aad,
-                    },
-                )
-                .map_err(|_| CryptoError::Encrypt)?;
-
-            let next_ct_len = next_ct.len() as u32;
-            writer
-                .write_all(&next_ct_len.to_be_bytes())
-                .map_err(|e| CryptoError::Io(e.to_string()))?;
-            writer
-                .write_all(&[if next_is_last { 1 } else { 0 }])
-                .map_err(|e| CryptoError::Io(e.to_string()))?;
-            writer
-                .write_all(&next_ct)
-                .map_err(|e| CryptoError::Io(e.to_string()))?;
-
-            if next_is_last {
-                break;
-            }
-
-            chunk_index += 1;
+            bytes_read = 1;
         }
 
         writer.flush().map_err(|e| CryptoError::Io(e.to_string()))?;
@@ -281,6 +232,13 @@ impl StreamingAead {
                 .map_err(|e| CryptoError::Io(e.to_string()))?;
 
             if is_last {
+                if reader
+                    .read(&mut [0u8; 1])
+                    .map_err(|e| CryptoError::Io(e.to_string()))?
+                    != 0
+                {
+                    return Err(CryptoError::Malformed);
+                }
                 break;
             }
             chunk_index += 1;
@@ -334,7 +292,7 @@ mod tests {
     fn test_stream_multi_chunk_roundtrip() {
         // Test with small chunk size to force multiple chunks
         let chunk_size = 64; // 64 bytes per chunk
-        let original_data = vec![0x42u8; 250]; // 4 chunks (64 + 64 + 64 + 58)
+        let original_data: Vec<u8> = (0..250).collect(); // 4 chunks (64 + 64 + 64 + 58)
 
         let mut encrypted_output = Vec::new();
         let bytes_encrypted = StreamingAead::encrypt_stream(

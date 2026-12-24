@@ -139,7 +139,8 @@ fn test_sender_keys_100_members_single_encryption() {
     }
     assert_eq!(alice_group.participants.len(), 100);
 
-    let bob_id = [50u8; 32];
+    let mut bob_id = [0; 32];
+    bob_id[0] = 50;
     let mut bob_group = GroupEncryptionSession::new(group_id, bob_id, GroupMode::SenderKeys);
     bob_group.add_participant(alice_id, [1; 32]);
     alice_group
