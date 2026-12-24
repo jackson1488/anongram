@@ -583,7 +583,7 @@ fn verified_devices(public_id: &str, blob: &[u8]) -> Option<String> {
             return None;
         }
     }
-    Some(serde_json::json!({"version":passport.version(),"keys":keys}).to_string())
+    Some(serde_json::json!({"version":passport.version(),"keys":keys,"master":hex::encode(passport.body().master.ed25519)}).to_string())
 }
 
 #[no_mangle]
@@ -1002,4 +1002,36 @@ mod tests {
         data["epoch"] = 2.into();
         assert!(verified_group(&id, "group", level, data.to_string().as_bytes()).is_none());
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeRatchet(
+    env: JNIEnv,
+    _class: JClass,
+    sending: jboolean,
+    snapshot: JByteArray,
+    bootstrap: JByteArray,
+    identity: JByteArray,
+    aad: JByteArray,
+    input: JByteArray,
+) -> jbyteArray {
+    let result = (|| {
+        let state = Zeroizing::new(env.convert_byte_array(snapshot).ok()?);
+        let kem = Zeroizing::new(env.convert_byte_array(bootstrap).ok()?);
+        let key = Zeroizing::new(env.convert_byte_array(identity).ok()?);
+        let context = env.convert_byte_array(aad).ok()?;
+        let data = Zeroizing::new(env.convert_byte_array(input).ok()?);
+        let id = key.as_slice().try_into().ok()?;
+        let (state, output) = if sending == JNI_TRUE {
+            crypto::ratchet::device::seal(&state, &kem, id, &context, &data)?
+        } else {
+            crypto::ratchet::device::open(&state, &kem, id, &context, &data)?
+        };
+        let mut bytes = Zeroizing::new(Vec::with_capacity(4 + state.len() + output.len()));
+        bytes.extend((state.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(&state);
+        bytes.extend_from_slice(&output);
+        Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
 }

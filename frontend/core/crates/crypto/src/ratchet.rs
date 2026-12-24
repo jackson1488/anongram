@@ -335,3 +335,4 @@ mod tests {
         assert!(bob.ratchet_decrypt(&late, b"").is_err());
     }
 }
+pub mod device;
