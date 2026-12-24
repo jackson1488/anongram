@@ -29,33 +29,33 @@ pub struct IceConfiguration {
 impl Default for IceConfiguration {
     fn default() -> Self {
         Self {
-            ice_servers: vec![
-                // Tier 1: Standard public STUN for NAT discovery
-                IceServer {
-                    urls: vec!["stun:stun.l.google.com:19302".to_string()],
-                    username: None,
-                    credential: None,
-                },
-                // Tier 2: Dedicated secure TURN relay on HTTPS Port 443 (bypasses ISP UDP blocks)
-                IceServer {
-                    urls: vec![
-                        "turn:cloud.neongram.space:3478?transport=udp".to_string(),
-                        "turns:cloud.neongram.space:443?transport=tcp".to_string(),
-                    ],
-                    username: Some("anongram-guest".to_string()),
-                    credential: Some("e2ee-session-token".to_string()),
-                },
-            ],
-            transport_policy: IceTransportPolicy::All,
+            ice_servers: Vec::new(),
+            transport_policy: IceTransportPolicy::RelayOnly,
         }
     }
 }
 
 impl IceConfiguration {
-    /// Forces all traffic exclusively through encrypted TURN relays to prevent IP address exposure.
     pub fn privacy_relay_only() -> Self {
-        let mut config = Self::default();
-        config.transport_policy = IceTransportPolicy::RelayOnly;
-        config
+        Self::default()
+    }
+
+    pub fn with_turn(url: String, username: String, credential: String, now: u64) -> Option<Self> {
+        let expiry: u64 = username.split_once(':')?.0.parse().ok()?;
+        if !url.starts_with("turns:")
+            || credential.is_empty()
+            || expiry <= now
+            || expiry - now > 3600
+        {
+            return None;
+        }
+        Some(Self {
+            ice_servers: vec![IceServer {
+                urls: vec![url],
+                username: Some(username),
+                credential: Some(credential),
+            }],
+            transport_policy: IceTransportPolicy::RelayOnly,
+        })
     }
 }

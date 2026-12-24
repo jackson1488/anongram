@@ -62,17 +62,18 @@ app.register(async function (fastify) {
         const msg = JSON.parse(raw.toString("utf8"));
 
         if (msg.type === "auth" && typeof msg.publicId === "string") {
-          authenticatedId = msg.publicId;
+          authenticatedId = String(msg.publicId);
           relayRouter.registerClient(authenticatedId, socket);
           socket.send(JSON.stringify({ type: "auth_ack", publicId: authenticatedId }));
           return;
         }
 
+        if (!authenticatedId) return;
         if (msg.type === "envelope") {
           const envelope: EncryptedEnvelope = {
             type: "envelope",
             recipientId: msg.recipientId,
-            senderId: authenticatedId ?? msg.senderId,
+            senderId: authenticatedId,
             shieldLevel: msg.shieldLevel ?? "pq_hybrid",
             payloadBase64: msg.payloadBase64,
             timestamp: Math.floor(Date.now() / 1000),
@@ -86,7 +87,7 @@ app.register(async function (fastify) {
           const signal: CallSignalMessage = {
             type: "call_signal",
             callId: msg.callId,
-            senderId: authenticatedId ?? msg.senderId,
+            senderId: authenticatedId,
             recipientId: msg.recipientId,
             signalType: msg.signalType,
             payloadJson: msg.payloadJson,

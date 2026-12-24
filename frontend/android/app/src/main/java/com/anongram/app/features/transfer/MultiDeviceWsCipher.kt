@@ -162,6 +162,7 @@ internal object MultiDeviceWsCipher {
                 if (enc.size <= KEY_LEN * 2) continue
                 val shared = enc.copyOfRange(0, KEY_LEN)
                 val hybridCt = enc.copyOfRange(KEY_LEN, enc.size)
+                enc.fill(0)
                 val kek = deriveWrapKekV2(shared, hybridCt, hybridPk, targetId)
                 shared.fill(0)
                 val wrapIv = ByteArray(GCM_IV_LEN).also { secureRandom.nextBytes(it) }
@@ -186,7 +187,7 @@ internal object MultiDeviceWsCipher {
                     wrappedCekB64 = Base64.getEncoder().encodeToString(wrappedBlob)
                 )
             }
-            if (wraps.isEmpty()) return null
+            if (wraps.size != targets.size) return null
             SealedEnvelope(
                 ciphertextB64 = Base64.getEncoder().encodeToString(payloadBlob),
                 wraps = wraps

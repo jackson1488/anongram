@@ -48,16 +48,10 @@ impl ServerEndpoint {
 
         let (scheme, rest) = if let Some(stripped) = trimmed.strip_prefix("https://") {
             (ProtocolScheme::Https, stripped)
-        } else if let Some(stripped) = trimmed.strip_prefix("http://") {
-            (ProtocolScheme::Http, stripped)
         } else if let Some(stripped) = trimmed.strip_prefix("wss://") {
             (ProtocolScheme::Wss, stripped)
-        } else if let Some(stripped) = trimmed.strip_prefix("ws://") {
-            (ProtocolScheme::Ws, stripped)
-        } else if let Some(stripped) = trimmed.strip_prefix("tcp://") {
-            (ProtocolScheme::Tcp, stripped)
-        } else if let Some(stripped) = trimmed.strip_prefix("udp://") {
-            (ProtocolScheme::Udp, stripped)
+        } else if trimmed.contains("://") {
+            return Err(NetworkError::InvalidEndpoint("TLS required".into()));
         } else {
             (ProtocolScheme::Https, trimmed)
         };
@@ -85,7 +79,12 @@ impl ServerEndpoint {
             (host_port.to_string(), default_port)
         };
 
-        if host.is_empty() {
+        if host.is_empty()
+            || port == 0
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        {
             return Err(NetworkError::InvalidEndpoint("Host cannot be empty".into()));
         }
 
@@ -139,6 +138,19 @@ mod tests {
         assert_eq!(ep.host, "cloud.neongram.space");
         assert_eq!(ep.port, 443);
         assert_eq!(ep.path, "/api/v1/sync");
+    }
+
+    #[test]
+    fn reject_insecure_endpoints() {
+        for url in [
+            "http://host",
+            "ws://host",
+            "tcp://host",
+            "https://user@host",
+            "https:///ws",
+        ] {
+            assert!(ServerEndpoint::parse(url).is_err());
+        }
     }
 
     #[test]

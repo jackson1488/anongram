@@ -106,6 +106,8 @@ pub struct BurnAccountRequest {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadPrekeysRequest {
+    pub expires_at: i64,
+    pub prekey_signature: SignatureDto,
     pub public_id: String,
     pub x25519_hex: String,
     pub mlkem_base64: String,
@@ -254,8 +256,7 @@ pub async fn search_directory(
 
     let handle_query = raw.strip_prefix('@').unwrap_or(raw).to_lowercase();
     let hex_query = raw.to_ascii_lowercase();
-    let is_hex_prefix =
-        hex_query.len() >= 6 && hex_query.chars().all(|c| c.is_ascii_hexdigit());
+    let is_hex_prefix = hex_query.len() >= 6 && hex_query.chars().all(|c| c.is_ascii_hexdigit());
 
     let results = state.db.with_conn(|conn| {
         let mut items = Vec::new();
@@ -642,7 +643,9 @@ pub async fn recover_lite(
 ) -> Result<Json<Value>, AppError> {
     let new_device_id = normalize_hex_id(&req.new_device_id_hex);
     if new_device_id.is_empty() || !new_device_id.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(AppError::BadRequest("invalid_new_device_id_hex".to_string()));
+        return Err(AppError::BadRequest(
+            "invalid_new_device_id_hex".to_string(),
+        ));
     }
     let new_device_pk = validate_ed25519_pk_hex(&req.new_device_pk_hex)?;
     let new_device_name = req
@@ -657,8 +660,14 @@ pub async fn recover_lite(
 
     // Resolve account by publicId or handle
     let target_public_id = match (
-        req.public_id.as_deref().map(normalize_hex_id).filter(|s| !s.is_empty()),
-        req.handle.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        req.public_id
+            .as_deref()
+            .map(normalize_hex_id)
+            .filter(|s| !s.is_empty()),
+        req.handle
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
     ) {
         (Some(pid), _) => pid,
         (None, Some(raw_handle)) => {
@@ -674,7 +683,11 @@ pub async fn recover_lite(
                 pid.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))
             })?
         }
-        (None, None) => return Err(AppError::BadRequest("missing_public_id_or_handle".to_string())),
+        (None, None) => {
+            return Err(AppError::BadRequest(
+                "missing_public_id_or_handle".to_string(),
+            ))
+        }
     };
 
     struct AccountRow {
@@ -713,7 +726,9 @@ pub async fn recover_lite(
     }
 
     if acc.verifier.trim().is_empty() {
-        return Err(AppError::BadRequest("lite_recovery_not_configured".to_string()));
+        return Err(AppError::BadRequest(
+            "lite_recovery_not_configured".to_string(),
+        ));
     }
 
     if req.lite_auth_token_hex.trim().is_empty() {
@@ -757,7 +772,9 @@ pub async fn recover_lite(
             Ok(())
         })?;
 
-        return Err(AppError::Unauthorized("invalid_lite_auth_token".to_string()));
+        return Err(AppError::Unauthorized(
+            "invalid_lite_auth_token".to_string(),
+        ));
     }
 
     let handle_display: Option<String> = state.db.with_conn(|conn| {
@@ -858,19 +875,26 @@ pub async fn get_passport(
         Some((_, _, status, _, _, _, _, _)) if status == "burned" => {
             Err(AppError::Gone("account_burned".to_string()))
         }
-        Some((version, blob_b64, _, updated_at, handle, session_ttl_secs, avatar_spec, avatar_updated_at)) => {
-            Ok(Json(json!({
-                "publicId": public_id,
-                "version": version,
-                "blobBase64": blob_b64,
-                "passportBlobBase64": blob_b64,
-                "handle": handle,
-                "updatedAt": updated_at,
-                "sessionAutoTerminateSecs": session_ttl_secs,
-                "avatarSpec": avatar_spec,
-                "avatarUpdatedAt": avatar_updated_at
-            })))
-        }
+        Some((
+            version,
+            blob_b64,
+            _,
+            updated_at,
+            handle,
+            session_ttl_secs,
+            avatar_spec,
+            avatar_updated_at,
+        )) => Ok(Json(json!({
+            "publicId": public_id,
+            "version": version,
+            "blobBase64": blob_b64,
+            "passportBlobBase64": blob_b64,
+            "handle": handle,
+            "updatedAt": updated_at,
+            "sessionAutoTerminateSecs": session_ttl_secs,
+            "avatarSpec": avatar_spec,
+            "avatarUpdatedAt": avatar_updated_at
+        }))),
     }
 }
 
@@ -893,7 +917,9 @@ pub async fn update_passport(
         return Err(AppError::BadRequest("public_id_mismatch".to_string()));
     }
 
-    let meta = state.db.with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
     let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
 
     if meta.status == "burned" {
@@ -934,12 +960,7 @@ pub async fn update_passport(
             "UPDATE accounts
              SET passport_version = ?1, passport_blob_b64 = ?2, updated_at = ?3
              WHERE public_id = ?4",
-            params![
-                new_version,
-                req.passport_blob_base64.trim(),
-                now,
-                public_id
-            ],
+            params![new_version, req.passport_blob_base64.trim(), now, public_id],
         )?;
 
         let revoked_ids = sync_passport_devices_tx(&tx, &public_id, &passport, now)?;
@@ -1021,7 +1042,9 @@ pub async fn burn_account(
     let (ed_hex, ml_b64) =
         resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
 
-    let meta = state.db.with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
     let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
 
     if meta.status == "burned" {
@@ -1063,10 +1086,22 @@ pub async fn burn_account(
              WHERE public_id = ?2",
             params![now, public_id],
         )?;
-        tx.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
-        tx.execute("DELETE FROM peer_acl WHERE owner_id = ?1 OR target_id = ?1", params![public_id])?;
-        tx.execute("DELETE FROM devices WHERE public_id = ?1", params![public_id])?;
-        tx.execute("DELETE FROM prekeys WHERE public_id = ?1", params![public_id])?;
+        tx.execute(
+            "DELETE FROM handles WHERE public_id = ?1",
+            params![public_id],
+        )?;
+        tx.execute(
+            "DELETE FROM peer_acl WHERE owner_id = ?1 OR target_id = ?1",
+            params![public_id],
+        )?;
+        tx.execute(
+            "DELETE FROM devices WHERE public_id = ?1",
+            params![public_id],
+        )?;
+        tx.execute(
+            "DELETE FROM prekeys WHERE public_id = ?1",
+            params![public_id],
+        )?;
         tx.execute(
             "DELETE FROM offline_envelopes WHERE recipient_id = ?1 OR sender_id = ?1",
             params![public_id],
@@ -1113,7 +1148,9 @@ pub async fn upload_prekeys(
     let (ed_hex, ml_b64) =
         resolve_signature_fields(&req.signature, &req.ed25519_hex, &req.mldsa_base64)?;
 
-    let meta = state.db.with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
+    let meta = state
+        .db
+        .with_conn(|conn| Db::get_account_status_and_keys(conn, &public_id))?;
     let meta = meta.ok_or_else(|| AppError::NotFound("account_not_found".to_string()))?;
     if meta.status == "burned" {
         return Err(AppError::Gone("account_burned".to_string()));
@@ -1125,7 +1162,26 @@ pub async fn upload_prekeys(
         .db
         .consume_challenge(req.nonce.trim(), &public_id, "update_prekeys", now)?;
 
-    let extra = format!("{}:{}", req.x25519_hex.trim(), req.mlkem_base64.trim());
+    let sig = &req.prekey_signature;
+    let invalid = || AppError::Unauthorized("invalid_prekey".into());
+    let signature = crypto::sign::HybridSignature {
+        ed25519: hex::decode(&sig.ed25519_hex)
+            .map_err(|_| invalid())?
+            .try_into()
+            .map_err(|_| invalid())?,
+        mldsa: BASE64.decode(&sig.mldsa_base64).map_err(|_| invalid())?,
+    };
+    identity::prekey::verify(
+        &public_id,
+        &master_vk,
+        &req.x25519_hex,
+        &req.mlkem_base64,
+        req.expires_at,
+        now,
+        &signature,
+    )
+    .map_err(|_| invalid())?;
+    let extra = format!("{}:{}:{}", req.x25519_hex, req.mlkem_base64, req.expires_at);
     verify_hybrid_auth_signature(
         &master_vk,
         "update_prekeys",
@@ -1138,22 +1194,16 @@ pub async fn upload_prekeys(
 
     state.db.with_conn(|conn| {
         conn.execute(
-            "INSERT INTO prekeys(public_id, x25519_hex, mlkem_b64, signature_ed25519_hex, signature_mldsa_b64, updated_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO prekeys(public_id, x25519_hex, mlkem_b64, signature_ed25519_hex, signature_mldsa_b64, updated_at, expires_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(public_id) DO UPDATE SET
                 x25519_hex = excluded.x25519_hex,
                 mlkem_b64 = excluded.mlkem_b64,
                 signature_ed25519_hex = excluded.signature_ed25519_hex,
                 signature_mldsa_b64 = excluded.signature_mldsa_b64,
-                updated_at = excluded.updated_at",
-            params![
-                public_id,
-                req.x25519_hex.trim().to_ascii_lowercase(),
-                req.mlkem_base64.trim(),
-                ed_hex.trim(),
-                ml_b64.trim(),
-                now
-            ],
+                updated_at = excluded.updated_at,
+                expires_at = excluded.expires_at",
+            params![public_id, req.x25519_hex, req.mlkem_base64, sig.ed25519_hex, sig.mldsa_base64, now, req.expires_at],
         )?;
         Ok(())
     })?;
@@ -1161,63 +1211,33 @@ pub async fn upload_prekeys(
     Ok(Json(json!({ "status": "saved", "publicId": public_id })))
 }
 
-/// `GET /api/v1/prekeys/:publicId`
+/// GET /api/v1/prekeys/:publicId. Never serve legacy challenge signatures or passport placeholders.
 pub async fn get_prekeys(
     State(state): State<AppState>,
     Path(raw_public_id): Path<String>,
 ) -> Result<Json<Value>, AppError> {
     let public_id = normalize_hex_id(&raw_public_id);
     let data = state.db.with_conn(|conn| {
-        let status: Option<String> = conn
-            .query_row(
-                "SELECT status FROM accounts WHERE public_id = ?1",
-                params![public_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match status.as_deref() {
-            None => return Err(AppError::NotFound("account_not_found".to_string())),
-            Some("burned") => return Err(AppError::Gone("account_burned".to_string())),
-            Some(_) => {}
+        let meta = Db::get_account_status_and_keys(conn, &public_id)?
+            .ok_or_else(|| AppError::NotFound("account_not_found".into()))?;
+        if meta.status == "burned" {
+            return Err(AppError::Gone("account_burned".into()));
         }
-
-        let explicit: Option<(String, String, String, String, i64)> = conn
-            .query_row(
-                "SELECT x25519_hex, mlkem_b64, signature_ed25519_hex, signature_mldsa_b64, updated_at
-                 FROM prekeys WHERE public_id = ?1",
-                params![public_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()?;
-
-        if let Some((x25519, mlkem, ed, ml, updated_at)) = explicit {
-            return Ok(json!({
+        conn.query_row(
+            "SELECT x25519_hex, mlkem_b64, signature_ed25519_hex, signature_mldsa_b64, updated_at, expires_at
+             FROM prekeys WHERE public_id = ?1 AND expires_at > ?2",
+            params![public_id, now_unix()],
+            |r| Ok(json!({
                 "publicId": public_id,
-                "x25519Hex": x25519,
-                "mlkemBase64": mlkem,
-                "signature": { "ed25519Hex": ed, "mldsaBase64": ml },
-                "updatedAt": updated_at
-            }));
-        }
-
-        // Fall back to passport-embedded prekey
-        let blob_b64: String = conn.query_row(
-            "SELECT passport_blob_b64 FROM accounts WHERE public_id = ?1",
-            params![public_id],
-            |r| r.get(0),
-        )?;
-        let raw = BASE64
-            .decode(blob_b64)
-            .map_err(|e| AppError::internal(format!("stored_passport_b64: {e}")))?;
-        let passport = Passport::from_bytes(&raw)
-            .map_err(|e| AppError::internal(format!("stored_passport_parse: {e}")))?;
-
-        Ok(json!({
-            "publicId": public_id,
-            "x25519Hex": hex::encode(passport.body().prekey.x25519),
-            "mlkemBase64": BASE64.encode(&passport.body().prekey.mlkem),
-            "source": "passport"
-        }))
+                "masterEd25519Hex": meta.master_ed25519_hex,
+                "masterMldsaBase64": meta.master_mldsa_b64,
+                "x25519Hex": r.get::<_, String>(0)?,
+                "mlkemBase64": r.get::<_, String>(1)?,
+                "signature": { "ed25519Hex": r.get::<_, String>(2)?, "mldsaBase64": r.get::<_, String>(3)? },
+                "updatedAt": r.get::<_, i64>(4)?,
+                "expiresAt": r.get::<_, i64>(5)?
+            })),
+        ).optional()?.ok_or_else(|| AppError::NotFound("signed_prekey_unavailable".into()))
     })?;
 
     Ok(Json(data))
@@ -1231,7 +1251,9 @@ pub async fn register_push_token(
     let public_id = normalize_hex_id(&req.public_id);
     let device_id = normalize_hex_id(&req.device_id);
     if public_id.is_empty() || device_id.is_empty() || req.token.trim().is_empty() {
-        return Err(AppError::BadRequest("invalid_push_registration".to_string()));
+        return Err(AppError::BadRequest(
+            "invalid_push_registration".to_string(),
+        ));
     }
 
     let now = now_unix();
@@ -1418,8 +1440,8 @@ pub async fn get_account_avatar(
         None => Err(AppError::NotFound("account_not_found".to_string())),
         Some(r) if r.status == "burned" => Err(AppError::Gone("account_burned".to_string())),
         Some(r) => {
-            let is_self = !viewer_id.is_empty()
-                && (viewer_id == r.public_id || viewer_id == r.master_vk_hex);
+            let is_self =
+                !viewer_id.is_empty() && (viewer_id == r.public_id || viewer_id == r.master_vk_hex);
             let is_blocked = !is_self && acl_opt.map(|a| a.8 != 0).unwrap_or(false);
             let hide_ls = if is_self {
                 r.hide_last_seen != 0
@@ -1572,15 +1594,34 @@ pub async fn set_account_avatar(
             .optional()
             .map_err(Into::into)
         })?;
-        let (dev_pk, role, revoked) = dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+        let (dev_pk, role, revoked) =
+            dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
         if revoked != 0 {
             return Err(AppError::Forbidden("device_revoked".to_string()));
         }
-        if verify_device_ed25519_action(&dev_pk, "set_avatar", &public_id, req.nonce.trim(), &extra, ed_hex).is_err() {
+        if verify_device_ed25519_action(
+            &dev_pk,
+            "set_avatar",
+            &public_id,
+            req.nonce.trim(),
+            &extra,
+            ed_hex,
+        )
+        .is_err()
+        {
             if role == "master" {
-                verify_device_ed25519_action(&meta.master_ed25519_hex, "set_avatar", &public_id, req.nonce.trim(), &extra, ed_hex)?;
+                verify_device_ed25519_action(
+                    &meta.master_ed25519_hex,
+                    "set_avatar",
+                    &public_id,
+                    req.nonce.trim(),
+                    &extra,
+                    ed_hex,
+                )?;
             } else {
-                return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
+                return Err(AppError::Unauthorized(
+                    "invalid_device_signature".to_string(),
+                ));
             }
         }
     }
@@ -1592,7 +1633,9 @@ pub async fn set_account_avatar(
         .filter(|s| !s.is_empty())
         .unwrap_or(if spec.is_empty() { "[]" } else { "" });
     if avatars_json.len() > 4_194_304 {
-        return Err(AppError::PayloadTooLarge("avatars_json_too_large".to_string()));
+        return Err(AppError::PayloadTooLarge(
+            "avatars_json_too_large".to_string(),
+        ));
     }
 
     let hide_avatar: bool = state
@@ -1650,7 +1693,9 @@ pub async fn set_account_appearance(
     }
     let appearance = req.profile_appearance_json.trim();
     if appearance.len() > 4096 {
-        return Err(AppError::PayloadTooLarge("appearance_too_large".to_string()));
+        return Err(AppError::PayloadTooLarge(
+            "appearance_too_large".to_string(),
+        ));
     }
 
     let device_id = req
@@ -1671,7 +1716,11 @@ pub async fn set_account_appearance(
     }
 
     let now = now_unix();
-    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let actor_tag = if device_id.is_empty() {
+        "master"
+    } else {
+        device_id.as_str()
+    };
     let extra = format!("{}:{}", actor_tag, appearance.len());
 
     let meta = state
@@ -1710,15 +1759,34 @@ pub async fn set_account_appearance(
             .optional()
             .map_err(Into::into)
         })?;
-        let (dev_pk, role, revoked) = dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+        let (dev_pk, role, revoked) =
+            dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
         if revoked != 0 {
             return Err(AppError::Forbidden("device_revoked".to_string()));
         }
-        if verify_device_ed25519_action(&dev_pk, "set_appearance", &public_id, req.nonce.trim(), &extra, ed_hex).is_err() {
+        if verify_device_ed25519_action(
+            &dev_pk,
+            "set_appearance",
+            &public_id,
+            req.nonce.trim(),
+            &extra,
+            ed_hex,
+        )
+        .is_err()
+        {
             if role == "master" {
-                verify_device_ed25519_action(&meta.master_ed25519_hex, "set_appearance", &public_id, req.nonce.trim(), &extra, ed_hex)?;
+                verify_device_ed25519_action(
+                    &meta.master_ed25519_hex,
+                    "set_appearance",
+                    &public_id,
+                    req.nonce.trim(),
+                    &extra,
+                    ed_hex,
+                )?;
             } else {
-                return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
+                return Err(AppError::Unauthorized(
+                    "invalid_device_signature".to_string(),
+                ));
             }
         }
     }
@@ -1837,7 +1905,11 @@ pub async fn set_inactivity_ttl(
         .consume_challenge(req.nonce.trim(), &public_id, "set_inactivity_ttl", now)?;
 
     let device_id = normalize_hex_id(&req.device_id_hex);
-    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let actor_tag = if device_id.is_empty() {
+        "master"
+    } else {
+        device_id.as_str()
+    };
     let extra = format!("{}:{}", actor_tag, ttl_secs);
     let ed_hex = req.ed25519_hex.trim();
     let ml_b64 = req.mldsa_base64.trim();
@@ -1921,15 +1993,7 @@ fn verify_account_or_device_action(
     }
     if !ml_b64.is_empty() {
         let master_vk = decode_master_vk(&meta.master_ed25519_hex, &meta.master_mldsa_b64)?;
-        verify_hybrid_auth_signature(
-            &master_vk,
-            action,
-            public_id,
-            nonce,
-            extra,
-            ed_hex,
-            ml_b64,
-        )?;
+        verify_hybrid_auth_signature(&master_vk, action, public_id, nonce, extra, ed_hex, ml_b64)?;
         return Ok(if device_id.is_empty() {
             "master".to_string()
         } else {
@@ -1948,15 +2012,25 @@ fn verify_account_or_device_action(
         .optional()
         .map_err(Into::into)
     })?;
-    let (dev_pk, role, revoked) = dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
+    let (dev_pk, role, revoked) =
+        dev.ok_or_else(|| AppError::NotFound("device_not_found".to_string()))?;
     if revoked != 0 {
         return Err(AppError::Forbidden("device_revoked".to_string()));
     }
     if verify_device_ed25519_action(&dev_pk, action, public_id, nonce, extra, ed_hex).is_err() {
         if role == "master" {
-            verify_device_ed25519_action(&meta.master_ed25519_hex, action, public_id, nonce, extra, ed_hex)?;
+            verify_device_ed25519_action(
+                &meta.master_ed25519_hex,
+                action,
+                public_id,
+                nonce,
+                extra,
+                ed_hex,
+            )?;
         } else {
-            return Err(AppError::Unauthorized("invalid_device_signature".to_string()));
+            return Err(AppError::Unauthorized(
+                "invalid_device_signature".to_string(),
+            ));
         }
     }
     Ok(device_id.to_string())
@@ -1993,7 +2067,11 @@ pub async fn update_account_profile(
         return Err(AppError::Gone("account_burned".to_string()));
     }
     let now = now_unix();
-    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let actor_tag = if device_id.is_empty() {
+        "master"
+    } else {
+        device_id.as_str()
+    };
     state
         .db
         .consume_challenge(req.nonce.trim(), &public_id, "profile_sync", now)?;
@@ -2094,7 +2172,10 @@ pub async fn update_account_profile(
         if let Some(ref raw_h) = req.handle {
             let stripped = raw_h.trim().trim_start_matches('@').trim();
             if stripped.is_empty() {
-                conn.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+                conn.execute(
+                    "DELETE FROM handles WHERE public_id = ?1",
+                    params![public_id],
+                )?;
             } else if let Ok(norm_h) = validate_and_normalize_handle(stripped) {
                 let owner: Option<String> = conn
                     .query_row(
@@ -2109,7 +2190,10 @@ pub async fn update_account_profile(
                     }
                 }
                 if handle_accepted {
-                    conn.execute("DELETE FROM handles WHERE public_id = ?1", params![public_id])?;
+                    conn.execute(
+                        "DELETE FROM handles WHERE public_id = ?1",
+                        params![public_id],
+                    )?;
                     conn.execute(
                         "INSERT INTO handles(handle_norm, handle_display, public_id, updated_at)
                          VALUES(?1, ?2, ?3, ?4)",
@@ -2185,7 +2269,11 @@ pub async fn relay_send_http(
         return Err(AppError::Gone("account_burned".to_string()));
     }
     let now = now_unix();
-    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let actor_tag = if device_id.is_empty() {
+        "master"
+    } else {
+        device_id.as_str()
+    };
     state
         .db
         .consume_challenge(req.nonce.trim(), &public_id, "relay_send", now)?;
@@ -2201,15 +2289,19 @@ pub async fn relay_send_http(
         &meta,
     )?;
 
-    let (delivered_count, queued_count) =
-        crate::handlers::ws::deliver_multi_envelope(&state, &public_id, &sender_device_id, &req.envelope)
-            .map_err(|e| {
-                if e.starts_with("forbidden_") || e == "device_revoked" {
-                    AppError::Forbidden(e.to_string())
-                } else {
-                    AppError::BadRequest(e.to_string())
-                }
-            })?;
+    let (delivered_count, queued_count) = crate::handlers::ws::deliver_multi_envelope(
+        &state,
+        &public_id,
+        &sender_device_id,
+        &req.envelope,
+    )
+    .map_err(|e| {
+        if e.starts_with("forbidden_") || e == "device_revoked" {
+            AppError::Forbidden(e.to_string())
+        } else {
+            AppError::BadRequest(e.to_string())
+        }
+    })?;
 
     Ok(Json(json!({
         "status": "ok",
@@ -2267,7 +2359,11 @@ pub async fn relay_pull_http(
         return Err(AppError::Gone("account_burned".to_string()));
     }
     let now = now_unix();
-    let actor_tag = if device_id.is_empty() { "master" } else { device_id.as_str() };
+    let actor_tag = if device_id.is_empty() {
+        "master"
+    } else {
+        device_id.as_str()
+    };
     state
         .db
         .consume_challenge(req.nonce.trim(), &public_id, "relay_pull", now)?;
@@ -2366,10 +2462,7 @@ pub fn build_effective_device_policy(
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     let read_bool = |key: &str, fallback: bool| -> bool {
-        parsed
-            .get(key)
-            .and_then(Value::as_bool)
-            .unwrap_or(fallback)
+        parsed.get(key).and_then(Value::as_bool).unwrap_or(fallback)
     };
     let policy_version = parsed
         .get("policyVersion")
@@ -2617,9 +2710,8 @@ pub async fn qr_deep_link_trampoline(
         .map(|q| format!("?{q}"))
         .unwrap_or_default();
     let scheme_url = format!("anongram://{kind}{query_part}");
-    let intent_url = format!(
-        "intent://{kind}{query_part}#Intent;scheme=anongram;package=com.anongram.app;end"
-    );
+    let intent_url =
+        format!("intent://{kind}{query_part}#Intent;scheme=anongram;package=com.anongram.app;end");
     let escaped_scheme = scheme_url.replace('"', "&quot;").replace('<', "&lt;");
     let escaped_intent = intent_url.replace('"', "&quot;").replace('<', "&lt;");
     let html = format!(

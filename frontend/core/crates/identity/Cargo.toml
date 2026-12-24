@@ -13,3 +13,5 @@ hkdf = "0.12"
 rand = "0.8"
 zeroize = { version = "1", features = ["derive"] }
 thiserror = "1"
+base64 = "0.22"
+hex = "0.4"

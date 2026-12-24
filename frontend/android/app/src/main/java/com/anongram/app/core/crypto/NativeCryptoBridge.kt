@@ -124,6 +124,18 @@ object NativeCryptoBridge : ICryptoBridge {
         }.getOrNull()
     }
 
+    fun verifiedPrekey(expectedId: String, json: ByteArray): ByteArray? =
+        if (loaded) runCatching { nativeVerifiedPrekey(expectedId, json) }.getOrNull() else null
+
+    @Synchronized
+    fun argon2id(password: ByteArray, salt: ByteArray, database: Boolean): ByteArray {
+        check(loaded)
+        return checkNotNull(nativeArgon2id(password, salt, database))
+    }
+
+    private external fun nativeVerifiedPrekey(expectedId: String, json: ByteArray): ByteArray?
+    private external fun nativeArgon2id(password: ByteArray, salt: ByteArray, database: Boolean): ByteArray?
+
     fun signChallengeJson(phrase: String, passphrase: String, message: ByteArray): String? {
         if (!loaded) return null
         return runCatching { nativeSignChallengeJson(phrase, passphrase, message) }.getOrNull()

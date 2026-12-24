@@ -379,6 +379,7 @@ object MultiDeviceChatSyncManager {
                     kotlinx.coroutines.delay(90_000L)
                     if (isAppForeground && com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) {
                         pullOwnProfileFromServer(appCtx)
+                        publishHybridPrekeyIfNeeded(appCtx)
                     }
                 }
             }
@@ -1994,7 +1995,8 @@ object MultiDeviceChatSyncManager {
         val cleanRecipient = recipientPublicId.trim().lowercase()
         val aad = "$aadPrefix|$cleanRecipient".toByteArray(StandardCharsets.UTF_8)
         val plain = plainBytes ?: body.toString().toByteArray(StandardCharsets.UTF_8)
-        val hybridPk = appContext?.let { fetchHybridPrekeyBytes(it, cleanRecipient) }
+        val siblingSync = aadPrefix == "anongram/md-sync/v1"
+        val hybridPk = if (siblingSync) null else appContext?.let { fetchHybridPrekeyBytes(it, cleanRecipient) }
         val sealedHybrid = if (hybridPk != null) {
             MultiDeviceWsCipher.sealForHybridTargets(plain, aad, listOf(cleanRecipient to hybridPk))
         } else null
@@ -2006,6 +2008,8 @@ object MultiDeviceChatSyncManager {
                     MultiDeviceWsCipher.DeviceWrap(devId, sharedWrap)
                 }
             )
+        } else if (!siblingSync) {
+            return null
         } else if (targets.size > 1) {
             sealForDevicesParallel(plain, aad, targets)
         } else {
@@ -3377,24 +3381,18 @@ object MultiDeviceChatSyncManager {
                 )
             }
             else -> {
-                val hybridPair = KeystoreVault(context).getOrCreateHybridKemKeypair()
-                val openedV2 = if (hybridPair != null && wrappedCekB64.isNotBlank()) {
-                    MultiDeviceWsCipher.openWithHybridSecret(
-                        targetId = creds.publicId,
-                        hybridSkBytes = hybridPair.second,
-                        hybridPkBytes = hybridPair.first,
-                        wrappedCekB64 = wrappedCekB64,
-                        ciphertextB64 = ciphertextB64,
-                        aad = aad
-                    ) ?: MultiDeviceWsCipher.openWithHybridSecret(
-                        targetId = creds.deviceId,
-                        hybridSkBytes = hybridPair.second,
-                        hybridPkBytes = hybridPair.first,
-                        wrappedCekB64 = wrappedCekB64,
-                        ciphertextB64 = ciphertextB64,
-                        aad = aad
-                    )
-                } else null
+                val kemVault = KeystoreVault(context)
+                fun tryKey(pair: Pair<ByteArray, ByteArray>?): ByteArray? {
+                    if (pair == null) return null
+                    return try {
+                        MultiDeviceWsCipher.openWithHybridSecret(creds.publicId, pair.second, pair.first,
+                            wrappedCekB64, ciphertextB64, aad)
+                            ?: MultiDeviceWsCipher.openWithHybridSecret(creds.deviceId, pair.second, pair.first,
+                                wrappedCekB64, ciphertextB64, aad)
+                    } finally { pair.second.fill(0) }
+                }
+                val openedV2 = if (wrappedCekB64.isBlank()) null else
+                    tryKey(kemVault.getOrCreateHybridKemKeypair()) ?: tryKey(kemVault.previousKemKeypair())
                 openedV2 ?: MultiDeviceWsCipher.openForDevice(
                     myDeviceId = creds.deviceId,
                     myEd25519Seed32 = myEdSeed,
@@ -4513,22 +4511,28 @@ object MultiDeviceChatSyncManager {
         return out
     }
 
-    private val hybridPrekeyCache = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    // The cache index is SHA-256 of the canonical hybrid master VK (checked in JNI).
+    private data class VerifiedPrekey(val bytes: ByteArray, val until: Long)
+    private val hybridPrekeyCache = java.util.concurrent.ConcurrentHashMap<String, VerifiedPrekey>()
+    private val publishLock = Mutex()
 
     @Volatile
     private var publishedHybridPkForId: String? = null
 
     suspend fun publishHybridPrekeyIfNeeded(context: Context) {
+        publishLock.withLock { publishCurrentPrekey(context) }
+    }
+
+    private suspend fun publishCurrentPrekey(context: Context) {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return
         val vault = KeystoreVault(context)
         val creds = loadCredentials(context) ?: return
         if (!creds.isMaster) return
-        val phrase = vault.loadSeedPhrase() ?: return
-        val pair = vault.getOrCreateHybridKemKeypair() ?: return
-        val pk = pair.first
+        val (pk, expiry) = vault.publicationKey() ?: return
         if (pk.size != 1600) return
         val pkTag = "${creds.publicId}:${pk.copyOfRange(0, 8).joinToString("") { "%02x".format(it) }}"
         if (publishedHybridPkForId == pkTag) return
+        val phrase = vault.loadSeedPhrase() ?: return
 
         val x25519Hex = pk.copyOfRange(0, 32).joinToString("") { "%02x".format(it) }
         val mlkemB64 = Base64.getEncoder().encodeToString(pk.copyOfRange(32, 1600))
@@ -4540,13 +4544,21 @@ object MultiDeviceChatSyncManager {
                 action = "update_prekeys",
                 publicId = creds.publicId,
                 nonce = nonce,
-                extra = "$x25519Hex:$mlkemB64"
+                extra = "$x25519Hex:$mlkemB64:$expiry"
             )
-            val sig = com.anongram.app.features.auth.data.crypto.KeyGenerator.signHybridWithSeedPhrase(phrase, msg)
+            val sig = KeyGenerator.signHybridWithSeedPhrase(phrase, msg)
+            val signed = KeyGenerator.signHybridWithSeedPhrase(phrase,
+                "ANONGRAM_PREKEY_V1|${creds.publicId}|$x25519Hex|$mlkemB64|$expiry".toByteArray())
+            if (signed.mldsaBase64.isBlank() || sig.mldsaBase64.isBlank()) return
             val body = JSONObject().apply {
                 put("publicId", creds.publicId)
                 put("x25519Hex", x25519Hex)
                 put("mlkemBase64", mlkemB64)
+                put("expiresAt", expiry)
+                put("prekeySignature", JSONObject().apply {
+                    put("ed25519Hex", signed.ed25519Hex)
+                    put("mldsaBase64", signed.mldsaBase64)
+                })
                 put("nonce", nonce)
                 put("signature", JSONObject().apply {
                     put("ed25519Hex", sig.ed25519Hex)
@@ -4572,30 +4584,36 @@ object MultiDeviceChatSyncManager {
 
     private fun fetchHybridPrekeyBytes(context: Context, publicId: String): ByteArray? {
         val clean = publicId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
-        if (clean.isBlank() || clean == "self_owner") return null
-        hybridPrekeyCache[clean]?.let { return it }
+        if (!clean.matches(Regex("[0-9a-f]{64}"))) return null
+        val now = System.currentTimeMillis() / 1000L
+        hybridPrekeyCache[clean]?.takeIf { now < it.until }?.let { return it.bytes }
         return runCatching {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
-            val conn = (java.net.URL("$baseUrl/api/v1/prekeys/$clean").openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5_000
-                readTimeout = 5_000
-            }
-            val code = conn.responseCode
-            val raw = if (code in 200..299) conn.inputStream.bufferedReader().readText() else ""
-            conn.disconnect()
-            if (code !in 200..299 || raw.isBlank()) return@runCatching null
-            val obj = JSONObject(raw)
-            if (obj.optString("source") == "passport") return@runCatching null
-            val xHex = obj.optString("x25519Hex")
-            val mlB64 = obj.optString("mlkemBase64")
-            if (xHex.length != 64 || mlB64.isBlank()) return@runCatching null
-            val xBytes = com.anongram.app.features.auth.data.crypto.KeyGenerator.hexToBytes(xHex)
-            val mlBytes = Base64.getDecoder().decode(mlB64)
-            if (xBytes.size != 32 || mlBytes.size != 1568) return@runCatching null
-            val combined = xBytes + mlBytes
-            hybridPrekeyCache[clean] = combined
-            combined
+            val conn = java.net.URL("$baseUrl/api/v1/prekeys/$clean").openConnection() as javax.net.ssl.HttpsURLConnection
+            val raw = try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = 5000
+                conn.readTimeout = 5000
+                if (conn.responseCode != 200) return null
+                conn.inputStream.use { input ->
+                    val buf = ByteArray(16385)
+                    var size = 0
+                    while (size < buf.size) {
+                        val n = input.read(buf, size, buf.size - size)
+                        if (n < 0) break
+                        size += n
+                    }
+                    if (size == buf.size) return null
+                    buf.copyOf(size)
+                }
+            } finally { conn.disconnect() }
+            val result = com.anongram.app.core.crypto.NativeCryptoBridge.verifiedPrekey(clean, raw)
+                ?.takeIf { it.size == 1608 } ?: return null
+            val expiry = java.nio.ByteBuffer.wrap(result).long
+            val pk = result.copyOfRange(8, result.size)
+            if (hybridPrekeyCache.size >= 1024) hybridPrekeyCache.clear()
+            hybridPrekeyCache[clean] = VerifiedPrekey(pk, minOf(expiry, now + 300))
+            pk
         }.getOrNull()
     }
 
@@ -4717,7 +4735,7 @@ object MultiDeviceChatSyncManager {
                 val targets = memberIds.mapNotNull { pid ->
                     fetchHybridPrekeyBytes(appCtx, pid)?.let { pk -> pid to pk }
                 }
-                if (targets.isEmpty()) return@launch
+                if (targets.isEmpty() || targets.size != memberIds.size) return@launch
                 val sealed = MultiDeviceWsCipher.sealForHybridTargets(plain, aad, targets) ?: return@launch
                 val msgId = clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() }
                 val frame = JSONObject().apply {
@@ -4747,8 +4765,9 @@ object MultiDeviceChatSyncManager {
                     val targets = memberIds.mapNotNull { pid ->
                         fetchHybridPrekeyBytes(appCtx, pid)?.let { pk -> pid to pk }
                     }
-                    if (targets.isNotEmpty()) {
-                        MultiDeviceWsCipher.sealForHybridTargets(distPlain, aad, targets)?.let { distSealed ->
+                    if (targets.isEmpty() || targets.size != memberIds.size) return@launch
+                    val distSealed = MultiDeviceWsCipher.sealForHybridTargets(distPlain, aad, targets) ?: return@launch
+                    run {
                             client.enqueueJson(JSONObject().apply {
                                 put("type", "group_envelope")
                                 put("groupId", groupId)
@@ -4765,7 +4784,6 @@ object MultiDeviceChatSyncManager {
                                     }
                                 })
                             })
-                        }
                     }
                 }
                 val sealedSk = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher

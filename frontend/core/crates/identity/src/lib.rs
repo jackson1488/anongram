@@ -5,3 +5,4 @@ pub mod passport;
 pub mod seed;
 
 pub use error::IdentityError;
+pub mod prekey;

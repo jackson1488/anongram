@@ -347,6 +347,9 @@ fn build_signed_passport_bytes(
 }
 
 fn sign_challenge_json(phrase: &str, passphrase: &str, message: &[u8]) -> Result<String, ()> {
+    if !message.starts_with(b"ANONGRAM_AUTH_V1|") && !message.starts_with(b"ANONGRAM_PREKEY_V1|") {
+        return Err(());
+    }
     let (seed, _) = MasterSeed::from_phrase_24(phrase, passphrase).map_err(|_| ())?;
     let master_sk = seed.master_signing_key();
     let sig = master_sk.sign(message);
@@ -358,6 +361,9 @@ fn sign_challenge_json(phrase: &str, passphrase: &str, message: &[u8]) -> Result
 }
 
 fn sign_with_device_seed_hex(device_seed_hex: &str, message: &[u8]) -> Result<String, ()> {
+    if !message.starts_with(b"ANONGRAM_AUTH_V1|") {
+        return Err(());
+    }
     let raw = Zeroizing::new(hex::decode(device_seed_hex.trim()).map_err(|_| ())?);
     if raw.len() != 32 {
         return Err(());
@@ -527,6 +533,82 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     env.byte_array_from_slice(&blob)
         .map(|a| a.into_raw())
         .unwrap_or(std::ptr::null_mut())
+}
+
+fn verified_prekey(expected_id: &str, json: &[u8], now: i64) -> Option<Vec<u8>> {
+    let data: serde_json::Value = serde_json::from_slice(json).ok()?;
+    if data["publicId"].as_str()? != expected_id {
+        return None;
+    }
+    let master = HybridVerifyingKey {
+        ed25519: hex::decode(data["masterEd25519Hex"].as_str()?)
+            .ok()?
+            .try_into()
+            .ok()?,
+        mldsa: B64.decode(data["masterMldsaBase64"].as_str()?).ok()?,
+    };
+    let sig = crypto::sign::HybridSignature {
+        ed25519: hex::decode(data["signature"]["ed25519Hex"].as_str()?)
+            .ok()?
+            .try_into()
+            .ok()?,
+        mldsa: B64
+            .decode(data["signature"]["mldsaBase64"].as_str()?)
+            .ok()?,
+    };
+    let expiry = data["expiresAt"].as_i64()?;
+    let pk = identity::prekey::verify(
+        expected_id,
+        &master,
+        data["x25519Hex"].as_str()?,
+        data["mlkemBase64"].as_str()?,
+        expiry,
+        now,
+        &sig,
+    )
+    .ok()?;
+    let mut result = expiry.to_be_bytes().to_vec();
+    result.extend(pk.to_bytes());
+    Some(result)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifiedPrekey(
+    mut env: JNIEnv,
+    _class: JClass,
+    expected: JString,
+    json: JByteArray,
+) -> jbyteArray {
+    let result = (|| {
+        let id = get_jstring(&mut env, &expected)?;
+        let raw = env.convert_byte_array(json).ok()?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
+        let bytes = verified_prekey(&id, &raw, now)?;
+        Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeArgon2id(
+    env: JNIEnv,
+    _class: JClass,
+    password: JByteArray,
+    salt: JByteArray,
+    database: jboolean,
+) -> jbyteArray {
+    let result = (|| {
+        let pw = Zeroizing::new(env.convert_byte_array(password).ok()?);
+        let salt = env.convert_byte_array(salt).ok()?;
+        let purpose: &[u8] = if database == JNI_TRUE {
+            b"anongram/android/db/v2"
+        } else {
+            b"anongram/android/verify/v2"
+        };
+        let key = Zeroizing::new(security::PasswordKdf::derive_bytes(&pw, &salt, purpose).ok()?);
+        Some(env.byte_array_from_slice(key.as_ref()).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -739,8 +821,10 @@ mod tests {
             restored.master_device_id()
         );
 
+        assert!(sign_challenge_json(&phrase, "pass123", b"anongram/passport/v1").is_err());
         // Challenge signature verifies against master verifying key
-        let sig_json = sign_challenge_json(&phrase, "pass123", b"challenge-nonce").unwrap();
+        let sig_json =
+            sign_challenge_json(&phrase, "pass123", b"ANONGRAM_AUTH_V1|login|id|nonce|").unwrap();
         let sig_val: serde_json::Value = serde_json::from_str(&sig_json).unwrap();
         let ed_hex = sig_val["ed25519Hex"].as_str().unwrap();
         let ml_b64 = sig_val["mldsaBase64"].as_str().unwrap();
@@ -752,7 +836,7 @@ mod tests {
         assert!(restored
             .master_signing_key()
             .verifying_key()
-            .verify(b"challenge-nonce", &hybrid_sig)
+            .verify(b"ANONGRAM_AUTH_V1|login|id|nonce|", &hybrid_sig)
             .is_ok());
         let _ = seed;
     }
@@ -760,7 +844,11 @@ mod tests {
     #[test]
     fn jni_helpers_device_seed_link_kem_and_shred() {
         let dev_seed = [0x24u8; 32];
-        let sig_hex = sign_with_device_seed_hex(&hex::encode(dev_seed), b"auth-msg").unwrap();
+        let sig_hex = sign_with_device_seed_hex(
+            &hex::encode(dev_seed),
+            b"ANONGRAM_AUTH_V1|ws_auth|id|nonce|device",
+        )
+        .unwrap();
         assert_eq!(sig_hex.len(), 128);
 
         let kp_json = generate_link_kem_keypair_json().unwrap();

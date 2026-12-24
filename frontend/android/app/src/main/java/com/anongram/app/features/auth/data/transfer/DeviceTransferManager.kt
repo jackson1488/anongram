@@ -776,7 +776,7 @@ object DeviceLinkCoordinator {
             put("devices", devicesArr)
         }
         val bodyBytes = bodyJson.toString().toByteArray(StandardCharsets.UTF_8)
-        val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signWithSeedPhrase(seedPhrase, bodyBytes))
+        val sigHex = KeyGenerator.bytesToHex(KeyGenerator.signWithSeedPhrase(seedPhrase, "ANONGRAM_LEGACY_PASSPORT_V1|".toByteArray() + bodyBytes))
         val envelope = JSONObject().apply {
             put("body", bodyJson)
             put("signatureHex", sigHex)

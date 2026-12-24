@@ -17,7 +17,7 @@ use anongram_core::crypto::kem;
 use anongram_core::identity::manifest::{PadManifest, SecurityShieldLevel, TransferMethod};
 use anongram_core::identity::passport::{DeviceEntry, Passport, PassportBody};
 use anongram_core::identity::seed::MasterSeed;
-use anongram_core::media::{open_media, seal_media, MediaType};
+use anongram_core::media::{open_media, seal_media, MediaType as FileType};
 use anongram_core::otp::{OtpStorage, PadSide};
 use anongram_core::vpn::amnezia::AmneziaWgConfig;
 use anongram_core::vpn::shadowsocks::ShadowsocksConfig;
@@ -38,7 +38,7 @@ fn test_full_autonomous_core_machine() {
     let alice_master_key = alice_seed.master_signing_key();
     let bob_master_key = bob_seed.master_signing_key();
 
-    assert_eq!(alice_seed.entropy_bits(), 128);
+    assert_ne!(alice_seed.master_device_id(), bob_seed.master_device_id());
 
     println!("=== 2. SOVEREIGN PASSPORT ISSUANCE ===");
     let alice_prekey = kem::generate_keypair();
@@ -144,10 +144,10 @@ fn test_full_autonomous_core_machine() {
         b"\xFF\xD8\xFF\xE1\x00\x18Exif\x00\x00II*\x00GPS:LAT_LON_SERIAL_NUMBER\xFF\xD9";
     let media_key: [u8; KEY_LEN] = [0x99; KEY_LEN];
 
-    let sealed_media = seal_media(&media_key, MediaType::Photo, dirty_photo).expect("Seal media");
+    let sealed_media = seal_media(&media_key, FileType::Image, dirty_photo).expect("Seal media");
     let (opened_type, sanitized_photo) = open_media(&media_key, &sealed_media).expect("Open media");
 
-    assert_eq!(opened_type, MediaType::Photo);
+    assert_eq!(opened_type, FileType::Image);
     assert!(!sanitized_photo.windows(4).any(|w| w == b"Exif"));
     assert!(!sanitized_photo.windows(3).any(|w| w == b"GPS"));
 

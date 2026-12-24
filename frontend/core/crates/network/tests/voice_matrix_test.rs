@@ -227,20 +227,18 @@ fn test_blind_sfu_zero_knowledge() {
 #[test]
 fn test_turns_tls_443_fallback_simulation() {
     let ice = IceConfiguration::default();
-    assert_eq!(ice.ice_servers.len(), 2);
-
-    // Host P2P / STUN
-    assert_eq!(ice.ice_servers[0].urls[0], "stun:stun.l.google.com:19302");
-
-    // TURN UDP & Censorship-resistant TURNS over TLS 443 TCP
-    assert_eq!(
-        ice.ice_servers[1].urls[0],
-        "turn:cloud.neongram.space:3478?transport=udp"
-    );
-    assert_eq!(
-        ice.ice_servers[1].urls[1],
-        "turns:cloud.neongram.space:443?transport=tcp"
-    );
+    assert!(ice.ice_servers.is_empty());
+    assert_eq!(ice.transport_policy, IceTransportPolicy::RelayOnly);
+    let config = |now| {
+        IceConfiguration::with_turn(
+            "turns:relay.test:443".into(),
+            "300:alice".into(),
+            "test".into(),
+            now,
+        )
+    };
+    assert!(config(299).is_some());
+    assert!(config(300).is_none());
 
     // Privacy Relay-Only policy hides IP
     let privacy_ice = IceConfiguration::privacy_relay_only();
@@ -285,10 +283,7 @@ fn test_call_control_mute_pip_and_sas() {
         sas1, sas2,
         "SAS fingerprint must be deterministic for identical session"
     );
-    assert_eq!(
-        sas1.chars().filter(|c| !c.is_whitespace()).count() > 0,
-        true
-    );
+    assert_eq!(sas1.split_whitespace().count(), 12);
 
     // Hangup cleans memory and terminates
     call.hangup();

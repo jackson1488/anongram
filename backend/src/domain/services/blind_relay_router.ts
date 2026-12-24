@@ -1,4 +1,4 @@
-import type { CallSignalMessage, EncryptedEnvelope, IRelayRouter } from "../core/interfaces/i_relay_router.js";
+import type { CallSignalMessage, EncryptedEnvelope, IRelayRouter } from "../../core/interfaces/i_relay_router.js";
 
 interface ActiveSession {
   publicId: string;

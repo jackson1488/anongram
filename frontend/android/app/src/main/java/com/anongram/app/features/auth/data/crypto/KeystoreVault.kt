@@ -284,6 +284,10 @@ class KeystoreVault(private val context: Context) {
             prefs.getString(KEY_ENCRYPTED_DEVICE_SEED, null)?.let { put(KEY_ENCRYPTED_DEVICE_SEED, it) }
             prefs.getString(KEY_PENDING_OFFLINE_CERT, null)?.let { put(KEY_PENDING_OFFLINE_CERT, it) }
             prefs.getString(KEY_DELEGATION_CERT, null)?.let { put(KEY_DELEGATION_CERT, it) }
+            put(KEM_CREATED, prefs.getLong(KEM_CREATED, 0L))
+            put(PREVIOUS_UNTIL, prefs.getLong(PREVIOUS_UNTIL, 0L))
+            prefs.getString(PREVIOUS_PK, null)?.let { put(PREVIOUS_PK, it) }
+            prefs.getString(PREVIOUS_SK, null)?.let { put(PREVIOUS_SK, it) }
             prefs.getString(KEY_HYBRID_KEM_PK, null)?.let { put(KEY_HYBRID_KEM_PK, it) }
             prefs.getString(KEY_ENCRYPTED_HYBRID_KEM_SK, null)?.let { put(KEY_ENCRYPTED_HYBRID_KEM_SK, it) }
         }
@@ -318,6 +322,12 @@ class KeystoreVault(private val context: Context) {
                 ?.let { putString(KEY_PENDING_OFFLINE_CERT, it) }
             snap.optString(KEY_DELEGATION_CERT, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?.let { putString(KEY_DELEGATION_CERT, it) }
+            putLong(KEM_CREATED, snap.optLong(KEM_CREATED))
+            putLong(PREVIOUS_UNTIL, snap.optLong(PREVIOUS_UNTIL))
+            if (snap.optLong(PREVIOUS_UNTIL) > System.currentTimeMillis() / 1000) {
+                putString(PREVIOUS_PK, snap.optString(PREVIOUS_PK))
+                putString(PREVIOUS_SK, snap.optString(PREVIOUS_SK))
+            }
             snap.optString(KEY_HYBRID_KEM_PK, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
                 ?.let { putString(KEY_HYBRID_KEM_PK, it) }
             snap.optString(KEY_ENCRYPTED_HYBRID_KEM_SK, "").takeIf { it.isNotBlank() && !it.equals("null", true) }
@@ -331,18 +341,45 @@ class KeystoreVault(private val context: Context) {
      * Общий гибридный ключ аккаунта (`X25519 + ML-KEM-1024`) для приёма групповых и P2P конвертов v2
      * на всех связанных устройствах (без N*50 перегрузок при большом числе устройств).
      */
-    fun getOrCreateHybridKemKeypair(): Pair<ByteArray, ByteArray>? {
-        val existingPkB64 = prefs.getString(KEY_HYBRID_KEM_PK, null)
-        val existingEncSk = prefs.getString(KEY_ENCRYPTED_HYBRID_KEM_SK, null)
-        if (!existingPkB64.isNullOrBlank() && !existingEncSk.isNullOrBlank()) {
-            val pk = runCatching { Base64.decode(existingPkB64, Base64.NO_WRAP) }.getOrNull()
-            val sk = decryptString(existingEncSk)?.let { raw ->
-                runCatching { Base64.decode(raw, Base64.NO_WRAP) }.getOrNull()
-            }
-            if (pk != null && pk.size > 32 && sk != null && sk.size > 32) {
-                return pk to sk
-            }
+    fun getOrCreateHybridKemKeypair(): Pair<ByteArray, ByteArray>? = synchronized(kemLock) {
+        readPair(KEY_HYBRID_KEM_PK, KEY_ENCRYPTED_HYBRID_KEM_SK)
+            ?: if (!prefs.contains(KEY_ENCRYPTED_HYBRID_KEM_SK)) generatePair(nowSeconds()) else null
+    }
+
+    private fun nowSeconds() = System.currentTimeMillis() / 1000L
+
+    private fun readPair(publicKey: String, encryptedKey: String): Pair<ByteArray, ByteArray>? = runCatching {
+        val pk = Base64.decode(prefs.getString(publicKey, null) ?: return null, Base64.NO_WRAP)
+        if (pk.size != 1600) return null
+        val encrypted = prefs.getString(encryptedKey, null) ?: return null
+        val sk = Base64.decode(decryptString(encrypted) ?: return null, Base64.NO_WRAP)
+        pk to sk
+    }.getOrNull()
+
+    fun previousKemKeypair(): Pair<ByteArray, ByteArray>? = synchronized(kemLock) {
+        if (nowSeconds() < prefs.getLong(PREVIOUS_UNTIL, 0L)) readPair(PREVIOUS_PK, PREVIOUS_SK)
+        else {
+            if (prefs.contains(PREVIOUS_SK)) prefs.edit().remove(PREVIOUS_PK).remove(PREVIOUS_SK).remove(PREVIOUS_UNTIL).commit()
+            null
         }
+    }
+
+    fun publicationKey(): Pair<ByteArray, Long>? = synchronized(kemLock) {
+        val now = nowSeconds()
+        val created = prefs.getLong(KEM_CREATED, 0L)
+        if (prefs.contains(PREVIOUS_SK) && now >= prefs.getLong(PREVIOUS_UNTIL, 0L)) {
+            prefs.edit().remove(PREVIOUS_PK).remove(PREVIOUS_SK).remove(PREVIOUS_UNTIL).commit()
+        }
+        if (created > 0 && now in created until created + ROTATE_SECONDS) {
+            val pk = prefs.getString(KEY_HYBRID_KEM_PK, null) ?: return null
+            return Base64.decode(pk, Base64.NO_WRAP) to (created + ROTATE_SECONDS)
+        }
+        val fresh = generatePair(now) ?: return null
+        fresh.second.fill(0)
+        fresh.first to (now + ROTATE_SECONDS)
+    }
+
+    private fun generatePair(now: Long): Pair<ByteArray, ByteArray>? {
         val rawJson = com.anongram.app.core.crypto.NativeCryptoBridge.generateHybridKemKeypairJson() ?: return null
         val obj = runCatching { org.json.JSONObject(rawJson) }.getOrNull() ?: return null
         val pkB64 = obj.optString("publicKeyBase64", "").ifBlank { obj.optString("public_key_base64", "") }
@@ -350,20 +387,20 @@ class KeystoreVault(private val context: Context) {
         if (pkB64.isBlank() || skB64.isBlank()) return null
         val pk = runCatching { Base64.decode(pkB64, Base64.NO_WRAP) }.getOrNull() ?: return null
         val sk = runCatching { Base64.decode(skB64, Base64.NO_WRAP) }.getOrNull() ?: return null
+        if (pk.size != 1600 || sk.size <= 32) return null
         ensureMasterKeyExists()
-        prefs.edit()
-            .putString(KEY_HYBRID_KEM_PK, pkB64)
+        val editor = prefs.edit()
+        if (prefs.contains(KEY_ENCRYPTED_HYBRID_KEM_SK)) {
+            editor.putString(PREVIOUS_PK, prefs.getString(KEY_HYBRID_KEM_PK, null))
+                .putString(PREVIOUS_SK, prefs.getString(KEY_ENCRYPTED_HYBRID_KEM_SK, null))
+                .putLong(PREVIOUS_UNTIL, now + 2 * 86400L)
+        }
+        val stored = editor.putString(KEY_HYBRID_KEM_PK, pkB64)
             .putString(KEY_ENCRYPTED_HYBRID_KEM_SK, encryptString(skB64))
-            .apply()
+            .putLong(KEM_CREATED, now)
+            .commit()
+        if (!stored) { sk.fill(0); return null }
         return pk to sk
-    }
-
-    fun loadHybridKemPublicKeyB64(): String? =
-        prefs.getString(KEY_HYBRID_KEM_PK, null)?.takeIf { it.isNotBlank() }
-
-    fun rotateHybridKemKeypair(): Pair<ByteArray, ByteArray>? {
-        prefs.edit().remove(KEY_HYBRID_KEM_PK).remove(KEY_ENCRYPTED_HYBRID_KEM_SK).apply()
-        return getOrCreateHybridKemKeypair()
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -492,6 +529,12 @@ class KeystoreVault(private val context: Context) {
         private const val KEY_ENCRYPTED_DEVICE_SEED = "vault_encrypted_device_seed"
         private const val KEY_PENDING_OFFLINE_CERT = "vault_pending_offline_cert"
         private const val KEY_DELEGATION_CERT = "vault_delegation_cert"
+        private val kemLock = Any()
+        private const val ROTATE_SECONDS = 6 * 86400L
+        private const val KEM_CREATED = "kem_created"
+        private const val PREVIOUS_PK = "kem_prev_pk"
+        private const val PREVIOUS_SK = "kem_prev_enc_sk"
+        private const val PREVIOUS_UNTIL = "kem_prev_until"
         private const val KEY_HYBRID_KEM_PK = "vault_hybrid_kem_pk_b64"
         private const val KEY_ENCRYPTED_HYBRID_KEM_SK = "vault_encrypted_hybrid_kem_sk"
     }

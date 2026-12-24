@@ -3,6 +3,13 @@ package com.anongram.app.features.settings.security.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import com.anongram.app.core.crypto.NativeCryptoBridge
+import java.security.KeyStore
+import javax.crypto.KeyGenerator
+import javax.crypto.Mac
+import javax.crypto.SecretKey
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -27,6 +34,8 @@ object PasscodeStore {
     private const val KEY_PASSCODE_TYPE = "key_passcode_type"
     private const val KEY_PASSCODE_LENGTH = "key_passcode_length"
     private const val KEY_PASSCODE_ITERATIONS = "key_passcode_iterations"
+    private const val KEY_DB_V2 = "db_argon2id_v2"
+    private const val KEY_VERIFY_V2 = "verify_argon2id_v2"
     private const val KEY_DB_SALT = "key_db_salt"
 
     private const val KEY_BRUTEFORCE_ENABLED = "key_bruteforce_enabled"
@@ -58,6 +67,8 @@ object PasscodeStore {
                 if (legacy.getBoolean(KEY_PASSCODE_ENABLED, false)) {
                     p.edit().apply {
                         putBoolean(KEY_PASSCODE_ENABLED, true)
+                        putBoolean(KEY_DB_V2, legacy.getBoolean(KEY_DB_V2, false))
+                        putBoolean(KEY_VERIFY_V2, legacy.getBoolean(KEY_VERIFY_V2, false))
                         legacy.getString(KEY_PASSCODE_HASH, null)?.let { putString(KEY_PASSCODE_HASH, it) }
                         legacy.getString(KEY_PASSCODE_SALT, null)?.let { putString(KEY_PASSCODE_SALT, it) }
                         legacy.getString(KEY_PASSCODE_TYPE, null)?.let { putString(KEY_PASSCODE_TYPE, it) }
@@ -199,13 +210,15 @@ object PasscodeStore {
     ) {
         val salt = ByteArray(32)
         SecureRandom().nextBytes(salt)
-        val hash = deriveHash(rawPasscode.toCharArray(), salt, VERIFY_ITERATIONS)
+        val hash = deriveV2(rawPasscode, salt, false)
         pinPrefs(context, scope)
             .edit()
             .putBoolean(KEY_PASSCODE_ENABLED, true)
             .putString(KEY_PASSCODE_TYPE, type.name)
             .putInt(KEY_PASSCODE_LENGTH, rawPasscode.length)
-            .putInt(KEY_PASSCODE_ITERATIONS, VERIFY_ITERATIONS)
+            .putBoolean(KEY_VERIFY_V2, true)
+            .putBoolean(KEY_DB_V2, true)
+            .remove(KEY_PASSCODE_ITERATIONS)
             .putString(KEY_PASSCODE_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
             .putString(KEY_PASSCODE_HASH, Base64.encodeToString(hash, Base64.NO_WRAP))
             .commit()
@@ -229,9 +242,21 @@ object PasscodeStore {
 
         val chars = rawPasscode.toCharArray()
         return try {
-            val actual = deriveHash(chars, salt, storedIterations)
+            val legacy = !prefs.getBoolean(KEY_VERIFY_V2, false)
+            val actual = if (legacy) deriveHash(chars, salt, storedIterations)
+                else runCatching { deriveV2(rawPasscode, salt, false) }.getOrNull() ?: return false
             val matched = MessageDigest.isEqual(expected, actual)
             actual.fill(0)
+            // Upgrading the verifier must never change how an existing SQLCipher file opens.
+            if (matched && legacy) {
+                runCatching {
+                    val upgraded = deriveV2(rawPasscode, salt, false)
+                    try {
+                        prefs.edit().putString(KEY_PASSCODE_HASH, Base64.encodeToString(upgraded, Base64.NO_WRAP))
+                            .putBoolean(KEY_VERIFY_V2, true).remove(KEY_PASSCODE_ITERATIONS).commit()
+                    } finally { upgraded.fill(0) }
+                }
+            }
             if (matched && prefs.getInt(KEY_PASSCODE_LENGTH, 0) == 0) {
                 prefs.edit().putInt(KEY_PASSCODE_LENGTH, rawPasscode.length).apply()
             }
@@ -277,9 +302,10 @@ object PasscodeStore {
         } else {
             Base64.decode(existingSaltB64, Base64.NO_WRAP)
         }
-        val key = deriveHash(rawPasscode.toCharArray(), dbSalt, DB_KEY_ITERATIONS)
-        dbSalt.fill(0)
-        return key
+        return try {
+            if (prefs.getBoolean(KEY_DB_V2, false)) deriveV2(rawPasscode, dbSalt, true)
+            else deriveHash(rawPasscode.toCharArray(), dbSalt, DB_KEY_ITERATIONS)
+        } finally { dbSalt.fill(0) }
     }
 
     fun clearPasscode(
@@ -306,11 +332,31 @@ object PasscodeStore {
         resetFailedAttempts(context)
     }
 
+    // The non-exportable HMAC key binds both outputs to this Android installation.
+    @Synchronized
+    private fun deriveV2(raw: String, salt: ByteArray, database: Boolean): ByteArray {
+        val alias = "anongram_passcode_hmac_v2"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val deviceKey = store.getKey(alias, null) as? SecretKey ?: KeyGenerator
+            .getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").run {
+                init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                    .setDigests(KeyProperties.DIGEST_SHA256).build())
+                generateKey()
+            }
+        val password = raw.toByteArray()
+        val stretched = try { NativeCryptoBridge.argon2id(password, salt, database) }
+            finally { password.fill(0) }
+        return try {
+            Mac.getInstance("HmacSHA256").run { init(deviceKey); doFinal(stretched) }
+        } finally { stretched.fill(0) }
+    }
+
     private fun deriveHash(password: CharArray, salt: ByteArray, iterations: Int): ByteArray {
         val spec = PBEKeySpec(password, salt, iterations, KEY_LENGTH_BITS)
         return try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
         } finally {
+            password.fill('\u0000')
             spec.clearPassword()
         }
     }

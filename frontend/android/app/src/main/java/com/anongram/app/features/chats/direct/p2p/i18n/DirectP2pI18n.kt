@@ -7,6 +7,7 @@ import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 
 data class DirectP2pStrings(
+    val hybridEncryption: String,
     val badgeP2p: String,
     val subtitleWaiting: String,
     val subtitleListening: (String) -> String,
@@ -27,6 +28,7 @@ data class DirectP2pStrings(
 )
 
 private val DirectP2pStringsRu = DirectP2pStrings(
+    hybridEncryption = "X25519 · ML-KEM-1024",
     badgeP2p = "P2P",
     subtitleWaiting = "Ожидание прямого P2P…",
     subtitleListening = { ep -> "Без сервера • ждёт на $ep" },
@@ -47,6 +49,7 @@ private val DirectP2pStringsRu = DirectP2pStrings(
 )
 
 private val DirectP2pStringsEn = DirectP2pStrings(
+    hybridEncryption = "X25519 · ML-KEM-1024",
     badgeP2p = "P2P",
     subtitleWaiting = "Waiting for direct P2P…",
     subtitleListening = { ep -> "Serverless • listening on $ep" },
@@ -67,6 +70,9 @@ private val DirectP2pStringsEn = DirectP2pStrings(
 )
 
 object DirectP2pI18n {
+    val strings: DirectP2pStrings
+        get() = if (LanguageSettingsStore.language.value == AppLanguage.EN) DirectP2pStringsEn else DirectP2pStringsRu
+
     val current: DirectP2pStrings
         @Composable
         get() {

@@ -291,6 +291,7 @@ impl Db {
 
         // Idempotent column migrations for existing production databases
         let migrations = [
+            "ALTER TABLE prekeys ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE accounts ADD COLUMN session_auto_terminate_secs INTEGER NOT NULL DEFAULT 15552000",
             "ALTER TABLE accounts ADD COLUMN avatar_spec TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE accounts ADD COLUMN avatar_updated_at INTEGER NOT NULL DEFAULT 0",
@@ -407,9 +408,8 @@ impl Db {
             drop(stmt);
 
             let mut paths = Vec::new();
-            let mut chunk_stmt = conn.prepare(
-                "SELECT chunk_path FROM device_link_chunks WHERE expires_at < ?1",
-            )?;
+            let mut chunk_stmt =
+                conn.prepare("SELECT chunk_path FROM device_link_chunks WHERE expires_at < ?1")?;
             let expired_chunks: Vec<String> = chunk_stmt
                 .query_map(params![now], |row| row.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -453,9 +453,8 @@ impl Db {
                 params![now],
             );
 
-            let mut up_stmt = conn.prepare(
-                "SELECT part_path FROM media_upload_sessions WHERE expires_at < ?1",
-            )?;
+            let mut up_stmt =
+                conn.prepare("SELECT part_path FROM media_upload_sessions WHERE expires_at < ?1")?;
             let expired_parts: Vec<String> = up_stmt
                 .query_map(params![now], |row| row.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -536,7 +535,10 @@ impl Db {
                     params![pid],
                 );
                 let _ = conn.execute("DELETE FROM push_tokens WHERE public_id = ?1", params![pid]);
-                let _ = conn.execute("DELETE FROM auth_challenges WHERE public_id = ?1", params![pid]);
+                let _ = conn.execute(
+                    "DELETE FROM auth_challenges WHERE public_id = ?1",
+                    params![pid],
+                );
             }
 
             Ok((challenges, paths, envelopes))

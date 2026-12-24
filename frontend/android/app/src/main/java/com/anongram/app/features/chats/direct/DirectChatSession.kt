@@ -5,7 +5,7 @@ import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.common.SessionGlyph
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 
-/** Стратегия личного P2P-чата 1:1 (Double Ratchet между двумя устройствами). */
+/** Стратегия личного P2P-чата 1:1. */
 data class DirectChatSession(
     override val id: String,
     override val title: String,

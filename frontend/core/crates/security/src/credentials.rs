@@ -10,9 +10,7 @@
 //! with mixed alphabets and emojis never break across different mobile keyboards.
 
 use crypto::aead::KEY_LEN;
-use hkdf::Hkdf;
-use sha2::Sha256;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::error::SecurityError;
 
@@ -40,7 +38,7 @@ impl CredentialProcessor {
                     return Err(SecurityError::AuthFailed);
                 }
                 // Canonical UTF-8 byte representation preserving any language and emojis
-                Ok(trimmed.as_bytes().to_vec())
+                Ok([b"text:", trimmed.as_bytes()].concat())
             }
             AuthCredential::NumericPin(pin) => {
                 let trimmed = pin.trim();
@@ -78,16 +76,8 @@ impl CredentialProcessor {
         cred: &AuthCredential,
         salt: &[u8; 16],
     ) -> Result<[u8; KEY_LEN], SecurityError> {
-        let mut raw_bytes = Self::to_normalized_bytes(cred)?;
-
-        let hk = Hkdf::<Sha256>::new(Some(salt), &raw_bytes);
-        raw_bytes.zeroize();
-
-        let mut db_key = [0u8; KEY_LEN];
-        hk.expand(b"anongram/security/sqlite-page-key/v1", &mut db_key)
-            .map_err(|_| SecurityError::KdfFailed)?;
-
-        Ok(db_key)
+        let bytes = Zeroizing::new(Self::to_normalized_bytes(cred)?);
+        crate::PasswordKdf::derive_bytes(&bytes, salt, b"anongram/sqlite/v2")
     }
 }
 

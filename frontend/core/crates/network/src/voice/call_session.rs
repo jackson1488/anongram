@@ -121,12 +121,12 @@ impl CallSession {
         hasher.update(&self.session_key);
         let digest = hasher.finalize();
 
-        let e1 = SAS_EMOJI_ALPHABET[(digest[0] & 0x0F) as usize];
-        let e2 = SAS_EMOJI_ALPHABET[((digest[0] >> 4) & 0x0F) as usize];
-        let e3 = SAS_EMOJI_ALPHABET[(digest[1] & 0x0F) as usize];
-        let e4 = SAS_EMOJI_ALPHABET[((digest[1] >> 4) & 0x0F) as usize];
-
-        format!("{} {} {} {}", e1, e2, e3, e4)
+        digest[..6]
+            .iter()
+            .flat_map(|b| [b >> 4, b & 15])
+            .map(|n| SAS_EMOJI_ALPHABET[n as usize])
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Terminates call and sanitizes cryptographic memory.

@@ -1,5 +1,5 @@
 import Database from "better-sqlite3";
-import type { IPassportStorage, PassportRecord } from "../core/interfaces/i_passport_storage.js";
+import type { IPassportStorage, PassportRecord } from "../../core/interfaces/i_passport_storage.js";
 
 export class SqlitePassportStorage implements IPassportStorage {
   private db: Database.Database;

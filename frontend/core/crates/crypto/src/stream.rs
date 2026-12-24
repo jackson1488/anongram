@@ -23,6 +23,7 @@ use crate::aead::{KEY_LEN, NONCE_LEN, TAG_LEN};
 use crate::error::CryptoError;
 
 pub const DEFAULT_CHUNK_SIZE: usize = 1024 * 1024; // 1 MB chunking (fast & low RAM)
+const MAX_CHUNK_SIZE: usize = 8 * DEFAULT_CHUNK_SIZE;
 const STREAM_MAGIC: &[u8; 8] = b"AGSTREAM";
 const STREAM_VERSION: u8 = 1;
 
@@ -42,6 +43,9 @@ impl StreamingAead {
             chunk_size
         };
 
+        if chunk_size > MAX_CHUNK_SIZE {
+            return Err(CryptoError::Malformed);
+        }
         // 1. Generate base nonce (24 bytes)
         let mut base_nonce = [0u8; NONCE_LEN];
         OsRng.fill_bytes(&mut base_nonce);
@@ -209,7 +213,10 @@ impl StreamingAead {
         reader
             .read_exact(&mut chunk_size_bytes)
             .map_err(|_| CryptoError::Malformed)?;
-        let _chunk_size = u32::from_be_bytes(chunk_size_bytes) as usize;
+        let chunk_size = u32::from_be_bytes(chunk_size_bytes) as usize;
+        if !(1..=MAX_CHUNK_SIZE).contains(&chunk_size) {
+            return Err(CryptoError::Malformed);
+        }
 
         let mut base_nonce = [0u8; NONCE_LEN];
         reader
@@ -231,7 +238,7 @@ impl StreamingAead {
                 return Err(CryptoError::Malformed);
             }
             let ct_len = u32::from_be_bytes(ct_len_bytes) as usize;
-            if ct_len < TAG_LEN {
+            if ct_len < TAG_LEN || ct_len > chunk_size + TAG_LEN {
                 return Err(CryptoError::Malformed);
             }
 
@@ -239,6 +246,9 @@ impl StreamingAead {
             reader
                 .read_exact(&mut is_last_byte)
                 .map_err(|_| CryptoError::Malformed)?;
+            if is_last_byte[0] > 1 {
+                return Err(CryptoError::Malformed);
+            }
             let is_last = is_last_byte[0] == 1;
 
             // Read ciphertext + tag
@@ -390,5 +400,17 @@ mod tests {
         let res =
             StreamingAead::decrypt_stream(&TEST_KEY, Cursor::new(truncated), &mut decrypted_output);
         assert!(res.is_err(), "Truncated stream must be rejected");
+    }
+
+    #[test]
+    fn refuses_unbounded_lengths() {
+        let mut bytes = vec![];
+        let key = [1; KEY_LEN];
+        StreamingAead::encrypt_stream(&key, &b"x"[..], &mut bytes, 64).unwrap();
+        for offset in [9, 13 + NONCE_LEN] {
+            let mut bad = bytes.clone();
+            bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+            assert!(StreamingAead::decrypt_stream(&key, &bad[..], Vec::new()).is_err());
+        }
     }
 }

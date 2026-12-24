@@ -129,6 +129,9 @@ impl HybridSecretKey {
         let eph = XPublic::from(ct.x25519_ephemeral);
         let ss_x = self.x25519.diffie_hellman(&eph);
 
+        if !ss_x.was_contributory() {
+            return Err(CryptoError::Kem);
+        }
         let mlkem_ct: Ciphertext<MlKem1024> = ct
             .mlkem
             .as_slice()
@@ -155,6 +158,9 @@ pub fn encapsulate(pk: &HybridPublicKey) -> Result<(HybridCiphertext, SharedSecr
     let eph_public = XPublic::from(&eph_secret);
     let ss_x = eph_secret.diffie_hellman(&XPublic::from(pk.x25519));
 
+    if !ss_x.was_contributory() {
+        return Err(CryptoError::Kem);
+    }
     let encoded: Encoded<EncapsulationKey<MlKem1024Params>> = pk
         .mlkem
         .as_slice()

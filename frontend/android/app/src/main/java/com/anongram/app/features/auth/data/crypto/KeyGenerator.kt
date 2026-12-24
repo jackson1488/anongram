@@ -257,6 +257,7 @@ object KeyGenerator {
      * используя нативное Rust-ядро при доступности и JVM-фолбэк в unit-тестах.
      */
     fun signHybridWithSeedPhrase(seedPhrase: SeedPhrase, message: ByteArray): HybridSignatureData {
+        require(message.startsWithDomain("ANONGRAM_AUTH_V1|") || message.startsWithDomain("ANONGRAM_PREKEY_V1|"))
         val nativeSig = NativeAuthBridgeAdapter.signChallengeJson(
             phraseText = seedPhrase.text,
             message = message
@@ -281,7 +282,13 @@ object KeyGenerator {
     /**
      * Подписывает произвольное сообщение приватным мастер-ключом, полученным из 24-словной мнемоники.
      */
+    private fun ByteArray.startsWithDomain(domain: String): Boolean =
+        size >= domain.length && domain.indices.all { this[it] == domain[it].code.toByte() }
+
     fun signWithSeedPhrase(seedPhrase: SeedPhrase, message: ByteArray): ByteArray {
+        require(message.startsWithDomain("ANONGRAM_AUTH_V1|") ||
+            message.startsWithDomain("anongram/endpoint-rotate/v1|") ||
+            message.startsWithDomain("ANONGRAM_LEGACY_PASSPORT_V1|"))
         val nativeSig = NativeAuthBridgeAdapter.signChallengeJson(
             phraseText = seedPhrase.text,
             message = message
