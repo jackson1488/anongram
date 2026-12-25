@@ -628,7 +628,7 @@ class ChatStore {
 
       return {
         id,
-        chatId: asStr(m.chatId) ?? chatId,
+        chatId,
         isOutgoing,
         senderName,
         text,
@@ -640,6 +640,12 @@ class ChatStore {
         isEdited: Boolean(m.isEdited),
         isUnread: Boolean(m.isUnread),
       };
+    };
+
+    const localPeerId = (rawId: string): string => {
+      const clean = rawId.trim().toLowerCase().replace(/^0x/, '');
+      const stripped = clean.replace(/^dm_/, '').replace(/^p2p_/, '');
+      return /^[0-9a-f]{32,64}$/.test(stripped) ? stripped : clean;
     };
 
     const threadMap = new Map<string, ChatThread>();
@@ -668,8 +674,9 @@ class ChatStore {
     for (let i = 0; i < chats.length; i++) {
       const raw = asObj(chats[i]);
       if (!raw) continue;
-      const id = asStr(raw.id) ?? asStr(raw.chatId);
-      if (!id) continue;
+      const rawId = asStr(raw.id) ?? asStr(raw.chatId);
+      if (!rawId) continue;
+      const id = localPeerId(rawId);
 
       const title = asStr(raw.title) ?? asStr(raw.name) ?? id;
       const chatType = asStr(raw.chatType)?.toLowerCase() ?? '';
@@ -678,7 +685,11 @@ class ChatStore {
 
       const inlineMessages = Array.isArray(raw.messages) ? raw.messages : [];
       const externalMessages =
-        messagesByChat && Array.isArray(messagesByChat[id]) ? messagesByChat[id] : [];
+        messagesByChat && Array.isArray(messagesByChat[id])
+          ? messagesByChat[id]
+          : messagesByChat && Array.isArray(messagesByChat[rawId])
+            ? messagesByChat[rawId]
+            : [];
       if (inlineMessages.length > 0 || externalMessages.length > 0) {
         mergeMessages(id, [...inlineMessages, ...externalMessages], title);
       }
@@ -729,8 +740,9 @@ class ChatStore {
     }
 
     if (messagesByChat) {
-      for (const [chatId, rawList] of Object.entries(messagesByChat)) {
+      for (const [rawChatId, rawList] of Object.entries(messagesByChat)) {
         if (!Array.isArray(rawList) || rawList.length === 0) continue;
+        const chatId = localPeerId(rawChatId);
         const thread = threadMap.get(chatId);
         mergeMessages(chatId, rawList, thread?.title ?? chatId);
       }

@@ -111,11 +111,20 @@ export function signDeviceAuthHex(
   return NativeCryptoBridge.signWithDeviceSeedHex(seedHex, message);
 }
 
+export interface PassportDeviceEntry {
+  deviceIdHex: string;
+  ed25519VkHex: string;
+  mldsaVkBase64?: string;
+  addedAt?: number;
+  revoked?: boolean;
+}
+
 export async function buildSignedPassportBase64(
   seedPhrase: string[],
   version: number,
   displayName: string,
   handle?: string | null,
+  devices: PassportDeviceEntry[] = [],
 ): Promise<string> {
   const profilePlain = utf8ToBytes(
     JSON.stringify({
@@ -123,7 +132,23 @@ export async function buildSignedPassportBase64(
       handle: handle || null,
     }),
   );
-  const blob = NativeCryptoBridge.buildSignedPassport(seedPhrase.join(' '), version, '', profilePlain);
+  const devicesJson = devices.length
+    ? JSON.stringify(
+        devices.map((device) => ({
+          deviceIdHex: device.deviceIdHex.trim().toLowerCase(),
+          ed25519VkHex: device.ed25519VkHex.trim().toLowerCase(),
+          mldsaVkBase64: device.mldsaVkBase64 ?? '',
+          addedAt: device.addedAt ?? 0,
+          revoked: Boolean(device.revoked),
+        })),
+      )
+    : '';
+  const blob = NativeCryptoBridge.buildSignedPassport(
+    seedPhrase.join(' '),
+    version,
+    devicesJson,
+    profilePlain,
+  );
   return bytesToBase64(blob);
 }
 

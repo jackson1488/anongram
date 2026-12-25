@@ -191,6 +191,18 @@ export function createQrLoginScreen(opts: QrLoginScreenOptions): HTMLElement {
           const str = (v: unknown): string | undefined =>
             typeof v === 'string' && v.trim() ? v : undefined;
 
+          authStore.loginWithLinkedBundle({
+            publicId,
+            masterVkHex: str(credsRaw.masterVkHex),
+            pqMasterVkHex: str(credsRaw.pqMasterVkHex),
+            mldsaVkBase64: str(credsRaw.mldsaVkBase64),
+            handle: str(credsRaw.handle),
+            nickname: str(credsRaw.nickname) ?? str(profileRaw?.displayName) ?? str(credsRaw.displayName),
+            deviceIdHex: str(credsRaw.deviceIdHex),
+            deviceSeedHex: str(credsRaw.deviceSeedHex),
+            avatarUri: str(credsRaw.avatarUri),
+          });
+
           if (Array.isArray(parsed.contacts) && parsed.contacts.length > 0) {
             contactsStore.importTransferredContacts(parsed.contacts);
           }
@@ -210,19 +222,13 @@ export function createQrLoginScreen(opts: QrLoginScreenOptions): HTMLElement {
             chatStore.importTransferredChats(chatsList, messagesByChat);
           }
 
-          authStore.loginWithLinkedBundle({
-            publicId,
-            masterVkHex: str(credsRaw.masterVkHex),
-            pqMasterVkHex: str(credsRaw.pqMasterVkHex),
-            mldsaVkBase64: str(credsRaw.mldsaVkBase64),
-            handle: str(credsRaw.handle),
-            nickname: str(credsRaw.nickname) ?? str(profileRaw?.displayName) ?? str(credsRaw.displayName),
-            deviceIdHex: str(credsRaw.deviceIdHex),
-            deviceSeedHex: str(credsRaw.deviceSeedHex),
-            avatarUri: str(credsRaw.avatarUri),
-          });
-
           void AuthRemoteApi.ackDeviceLink(session.sessionId);
+          void import('../../../transfer/MultiDeviceChatSyncManager').then(
+            ({ publishCurrentPrekey, multiDeviceChatSyncManager }) => {
+              void publishCurrentPrekey().catch(() => undefined);
+              multiDeviceChatSyncManager.requestSync();
+            },
+          );
           setStatus(t.qrLoginStageDone);
           return;
         }

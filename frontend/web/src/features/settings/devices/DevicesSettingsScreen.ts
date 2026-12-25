@@ -3,8 +3,12 @@ import {
   bytesToBase64,
   generateDeviceKeypair,
   sealTransferArchiveAgdt,
+  signDeviceAuthHex,
   signHybridAuth,
+  type PassportDeviceEntry,
 } from '../../../core/crypto/identity';
+import { NativeCryptoBridge } from '../../../core/crypto/NativeCryptoBridge';
+import type { AnonIdentity } from '../../auth/authStore';
 import { i18nStore } from '../../../core/i18n/i18nStore';
 import { relayWsClient } from '../../../core/network/RelayWsClient';
 import { clear, el } from '../../../core/ui/dom';
@@ -70,6 +74,121 @@ interface DisplayDevice {
   lastActiveText?: string;
   isCurrent: boolean;
   isFromServer: boolean;
+}
+
+function hasMasterSeed(identity: AnonIdentity | null | undefined): boolean {
+  return Boolean(identity?.seedPhrase && identity.seedPhrase.length >= 12);
+}
+
+function masterDeviceIdOf(identity: AnonIdentity): string {
+  const stored = (identity.masterDeviceIdHex || '').trim().toLowerCase();
+  if (/^[0-9a-f]{32}$/.test(stored)) return stored;
+  if (hasMasterSeed(identity)) {
+    try {
+      return NativeCryptoBridge.deriveIdentity24(identity.seedPhrase.join(' ')).masterDeviceIdHex
+        .trim()
+        .toLowerCase();
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function currentDeviceIdOf(identity: AnonIdentity): string {
+  return (identity.deviceIdHex || masterDeviceIdOf(identity) || '').trim().toLowerCase();
+}
+
+async function buildDevicesReadHeaders(identity: AnonIdentity): Promise<Record<string, string> | undefined> {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const publicId = identity.publicId.trim().toLowerCase();
+  try {
+    if (hasMasterSeed(identity)) {
+      const sig = await signHybridAuth(identity.seedPhrase, 'devices_list', publicId, ts, publicId);
+      return {
+        'X-AnonGram-PublicId': publicId,
+        'X-AnonGram-DeviceId': currentDeviceIdOf(identity) || 'master',
+        'X-AnonGram-Ts': ts,
+        'X-AnonGram-Sig': sig.ed25519Hex,
+      };
+    }
+    if (identity.deviceSeedHex && identity.deviceIdHex) {
+      return {
+        'X-AnonGram-PublicId': publicId,
+        'X-AnonGram-DeviceId': identity.deviceIdHex.trim().toLowerCase(),
+        'X-AnonGram-Ts': ts,
+        'X-AnonGram-Sig': signDeviceAuthHex(identity.deviceSeedHex, 'devices_list', publicId, ts, publicId),
+      };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function passportEntriesFromServer(
+  identity: AnonIdentity,
+  devices: AccountDeviceDto[],
+  revoked: Array<{ deviceIdHex: string; addedAt?: number }> = [],
+): PassportDeviceEntry[] {
+  const now = Math.floor(Date.now() / 1000);
+  const masterId = masterDeviceIdOf(identity);
+  const masterVk = (identity.masterVkHex || identity.ed25519PublicKey || '').trim().toLowerCase();
+  const entries: PassportDeviceEntry[] = [];
+  const seen = new Set<string>();
+
+  const push = (entry: PassportDeviceEntry) => {
+    const id = entry.deviceIdHex.trim().toLowerCase();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    entries.push({ ...entry, deviceIdHex: id, ed25519VkHex: entry.ed25519VkHex.trim().toLowerCase() });
+  };
+
+  if (masterId && masterVk) {
+    push({
+      deviceIdHex: masterId,
+      ed25519VkHex: masterVk,
+      mldsaVkBase64: identity.mldsaVkBase64 ?? '',
+      addedAt: identity.createdAt ? Math.floor(identity.createdAt / 1000) : now,
+      revoked: false,
+    });
+  }
+
+  for (const device of devices) {
+    const id = device.deviceIdHex.trim().toLowerCase();
+    const isMaster = device.role === 'master' || id === masterId;
+    push({
+      deviceIdHex: id,
+      ed25519VkHex: (device.devicePkHex || (isMaster ? masterVk : '')).trim().toLowerCase(),
+      mldsaVkBase64: isMaster ? identity.mldsaVkBase64 ?? '' : '',
+      addedAt: device.addedAt ?? now,
+      revoked: Boolean(device.revoked),
+    });
+  }
+
+  for (const device of revoked) {
+    const id = device.deviceIdHex.trim().toLowerCase();
+    const existing = entries.find((item) => item.deviceIdHex === id);
+    if (existing) {
+      existing.revoked = true;
+    } else {
+      push({
+        deviceIdHex: id,
+        ed25519VkHex: id === masterId ? masterVk : id.padEnd(64, '0').slice(0, 64),
+        mldsaVkBase64: '',
+        addedAt: device.addedAt ?? now,
+        revoked: true,
+      });
+    }
+  }
+
+  return entries.filter((entry) => /^[0-9a-f]{32}$/.test(entry.deviceIdHex) && /^[0-9a-f]{64}$/.test(entry.ed25519VkHex));
+}
+
+async function loadPassportDevices(identity: AnonIdentity): Promise<PassportDeviceEntry[]> {
+  const headers = await buildDevicesReadHeaders(identity);
+  const listed = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
+  return passportEntriesFromServer(identity, listed.devices, listed.revokedDevices);
 }
 
 type WsStatus = 'connected' | 'connecting' | 'disconnected';
@@ -166,28 +285,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
     render();
 
     try {
-      let headers: Record<string, string> | undefined;
-      if (identity.seedPhrase && identity.seedPhrase.length > 0) {
-        try {
-          const ts = String(Math.floor(Date.now() / 1000));
-          const sig = await signHybridAuth(
-            identity.seedPhrase,
-            'devices_list',
-            identity.publicId,
-            ts,
-            identity.publicId,
-          );
-          headers = {
-            'X-AnonGram-PublicId': identity.publicId,
-            'X-AnonGram-DeviceId': 'master',
-            'X-AnonGram-Ts': ts,
-            'X-AnonGram-Sig': sig.ed25519Hex,
-          };
-        } catch {
-          headers = undefined;
-        }
-      }
-
+      const headers = await buildDevicesReadHeaders(identity);
       const res = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
       if (disposed) return;
       remoteDevices = res.devices.filter((d) => !d.revoked);
@@ -212,7 +310,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
   const handleRevokeDevice = async (deviceIdHex: string): Promise<void> => {
     const s = SettingsI18n.current;
     const identity = authStore.identity;
-    if (!identity?.publicId || !identity.seedPhrase?.length) {
+    if (!identity?.publicId || !hasMasterSeed(identity)) {
       showToast(s.devicesLiteNotice);
       return;
     }
@@ -226,12 +324,16 @@ export function createDevicesSettingsScreen(): HTMLElement {
       const currentVersion = typeof passport?.version === 'number' ? passport.version : 1;
       const nextVersion = Math.max(2, currentVersion + 1);
       const cleanHandle = identity.username ? identity.username.replace(/^@+/, '') : null;
+      const devices = (await loadPassportDevices(identity)).map((device) =>
+        device.deviceIdHex === deviceIdHex.trim().toLowerCase() ? { ...device, revoked: true } : device,
+      );
 
       const passportBlobBase64 = await buildSignedPassportBase64(
         identity.seedPhrase,
         nextVersion,
         identity.displayName,
         cleanHandle,
+        devices,
       );
       const sig = await signHybridAuth(
         identity.seedPhrase,
@@ -266,7 +368,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
   const handleRevokeOthers = async (keepDeviceIdHex: string): Promise<void> => {
     const s = SettingsI18n.current;
     const identity = authStore.identity;
-    if (!identity?.publicId || !identity.seedPhrase?.length) {
+    if (!identity?.publicId || !hasMasterSeed(identity)) {
       showToast(s.devicesLiteNotice);
       return;
     }
@@ -281,12 +383,20 @@ export function createDevicesSettingsScreen(): HTMLElement {
       const currentVersion = typeof passport?.version === 'number' ? passport.version : 1;
       const nextVersion = Math.max(2, currentVersion + 1);
       const cleanHandle = identity.username ? identity.username.replace(/^@+/, '') : null;
+      const keep = keepDeviceIdHex.trim().toLowerCase();
+      const masterId = masterDeviceIdOf(identity);
+      const devices = (await loadPassportDevices(identity)).map((device) =>
+        device.deviceIdHex === keep || device.deviceIdHex === masterId
+          ? device
+          : { ...device, revoked: true },
+      );
 
       const passportBlobBase64 = await buildSignedPassportBase64(
         identity.seedPhrase,
         nextVersion,
         identity.displayName,
         cleanHandle,
+        devices,
       );
       const sig = await signHybridAuth(
         identity.seedPhrase,
@@ -321,7 +431,9 @@ export function createDevicesSettingsScreen(): HTMLElement {
   const handleLinkDevice = async (rawUri = linkInputValue): Promise<void> => {
     const s = SettingsI18n.current;
     const identity = authStore.identity;
-    if (!identity?.publicId || !identity.seedPhrase?.length) {
+    const canApproveAsMaster = hasMasterSeed(identity);
+    const canApproveAsLinked = Boolean(identity?.deviceSeedHex && identity.deviceIdHex);
+    if (!identity?.publicId || (!canApproveAsMaster && !canApproveAsLinked)) {
       showToast(s.devicesLiteNotice);
       return;
     }
@@ -350,7 +462,9 @@ export function createDevicesSettingsScreen(): HTMLElement {
       }
 
       const { deviceIdHex, devicePkHex, deviceSeedHex } = generateDeviceKeypair();
+      const snapshot = chatStore.exportTransferSnapshot();
       const bootstrapPayload = {
+        formatVersion: 1,
         version: 1,
         credentials: {
           publicId: identity.publicId,
@@ -371,47 +485,96 @@ export function createDevicesSettingsScreen(): HTMLElement {
           avatarUrl: identity.avatarUrl,
         },
         contacts: contactsStore.getAll(),
-        chats: chatStore.threads,
+        chats: snapshot.threads.map((thread) => ({
+          ...thread,
+          chatId: thread.id === 'saved' || thread.isSavedMessages ? thread.id : `dm_${thread.id}`,
+          messages: snapshot.messagesByChat[thread.id] ?? [],
+        })),
+        messagesByChat: snapshot.messagesByChat,
       };
 
       const plainBytes = new TextEncoder().encode(JSON.stringify(bootstrapPayload));
       const encryptedArchive = sealTransferArchiveAgdt(session.ephemeralKemPkB64, plainBytes);
       const encryptedArchiveB64 = bytesToBase64(encryptedArchive);
 
-      const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'update_passport');
-      const passport = await AuthRemoteApi.fetchPassport(identity.publicId).catch(() => null);
-      const currentVersion = typeof passport?.version === 'number' ? passport.version : 1;
-      const nextVersion = Math.max(2, currentVersion + 1);
-      const cleanHandle = identity.username ? identity.username.replace(/^@+/, '') : null;
+      if (canApproveAsMaster) {
+        const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'update_passport');
+        const passport = await AuthRemoteApi.fetchPassport(identity.publicId).catch(() => null);
+        const currentVersion = typeof passport?.version === 'number' ? passport.version : 1;
+        const nextVersion = Math.max(2, currentVersion + 1);
+        const cleanHandle = identity.username ? identity.username.replace(/^@+/, '') : null;
+        const devices = await loadPassportDevices(identity).catch(() =>
+          passportEntriesFromServer(identity, [], []),
+        );
+        devices.push({
+          deviceIdHex: deviceIdHex.trim().toLowerCase(),
+          ed25519VkHex: devicePkHex.trim().toLowerCase(),
+          mldsaVkBase64: '',
+          addedAt: Math.floor(Date.now() / 1000),
+          revoked: false,
+        });
 
-      const passportBlobBase64 = await buildSignedPassportBase64(
-        identity.seedPhrase,
-        nextVersion,
-        identity.displayName,
-        cleanHandle,
-      );
-      const sig = await signHybridAuth(
-        identity.seedPhrase,
-        'update_passport',
-        identity.publicId,
-        nonce,
-        String(nextVersion),
-      );
+        const passportBlobBase64 = await buildSignedPassportBase64(
+          identity.seedPhrase,
+          nextVersion,
+          identity.displayName,
+          cleanHandle,
+          devices,
+        );
+        const sig = await signHybridAuth(
+          identity.seedPhrase,
+          'update_passport',
+          identity.publicId,
+          nonce,
+          String(nextVersion),
+        );
 
-      await AuthRemoteApi.approveDeviceLink({
-        sessionId: parsed.sid,
-        publicId: identity.publicId,
-        nonce,
-        ed25519Hex: sig.ed25519Hex,
-        mldsaBase64: sig.mldsaBase64,
-        passportBlobBase64,
-        newDeviceIdHex: deviceIdHex,
-        newDevicePkHex: devicePkHex,
-        newDeviceName: session.deviceName || undefined,
-        platform: session.platform || undefined,
-        appVersion: session.appVersion || undefined,
-        encryptedArchiveB64,
-      });
+        await AuthRemoteApi.approveDeviceLink({
+          sessionId: parsed.sid,
+          publicId: identity.publicId,
+          nonce,
+          ed25519Hex: sig.ed25519Hex,
+          mldsaBase64: sig.mldsaBase64,
+          passportBlobBase64,
+          newDeviceIdHex: deviceIdHex,
+          newDevicePkHex: devicePkHex,
+          newDeviceName: session.deviceName || undefined,
+          platform: session.platform || undefined,
+          appVersion: session.appVersion || undefined,
+          encryptedArchiveB64,
+        });
+      } else {
+        const headers = await buildDevicesReadHeaders(identity);
+        const listed = await AuthRemoteApi.getAccountDevices(identity.publicId, headers).catch(() => null);
+        const self = listed?.devices.find(
+          (device) => device.deviceIdHex.toLowerCase() === identity.deviceIdHex!.trim().toLowerCase(),
+        );
+        if (self && self.canManageDevices === false) {
+          throw new Error(s.devicesDelegatedDenied);
+        }
+        const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'approve_link_delegated');
+        const extra = `${parsed.sid.trim().toLowerCase()}|${deviceIdHex.trim().toLowerCase()}|${devicePkHex.trim().toLowerCase()}`;
+        const sigHex = signDeviceAuthHex(
+          identity.deviceSeedHex!,
+          'approve_link_delegated',
+          identity.publicId,
+          nonce,
+          extra,
+        );
+        await AuthRemoteApi.approveDeviceLinkDelegated({
+          sessionId: parsed.sid,
+          publicId: identity.publicId,
+          nonce,
+          approverDeviceIdHex: identity.deviceIdHex!.trim().toLowerCase(),
+          approverEd25519Hex: sigHex,
+          newDeviceIdHex: deviceIdHex,
+          newDevicePkHex: devicePkHex,
+          newDeviceName: session.deviceName || undefined,
+          platform: session.platform || undefined,
+          appVersion: session.appVersion || undefined,
+          encryptedArchiveB64,
+        });
+      }
 
       if (disposed) return;
       linkInputValue = '';
@@ -494,7 +657,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
   const handleUpdateSessionTtl = async (ttlSecs: number): Promise<void> => {
     const s = SettingsI18n.current;
     const identity = authStore.identity;
-    if (!identity?.publicId || !identity.seedPhrase?.length) {
+    if (!identity?.publicId || !hasMasterSeed(identity)) {
       showToast(s.devicesLiteNotice);
       return;
     }
@@ -580,13 +743,9 @@ export function createDevicesSettingsScreen(): HTMLElement {
     clear(root);
     const s = SettingsI18n.current;
     const identity = authStore.identity;
-    const hasMasterSeed = Boolean(identity?.seedPhrase && identity.seedPhrase.length > 0);
-    const currentDeviceId = (
-      identity?.deviceIdHex ||
-      identity?.masterDeviceIdHex ||
-      identity?.publicId.slice(0, 32) ||
-      ''
-    ).toLowerCase();
+    const masterSeed = hasMasterSeed(identity);
+    const canLink = masterSeed || Boolean(identity?.deviceSeedHex && identity.deviceIdHex);
+    const currentDeviceId = identity ? currentDeviceIdOf(identity) || identity.publicId.slice(0, 32) : '';
 
     // 0. Relay WebSocket / Connection Status Card
     const wsStatus = getRelayWsStatus(loading, offlineFallback);
@@ -630,7 +789,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
       ),
     );
 
-    if (!hasMasterSeed && identity?.publicId) {
+    if (!masterSeed && identity?.publicId) {
       root.appendChild(
         el(
           'div',
@@ -638,7 +797,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
             class: 'ag-card ag-settings-card',
             style: 'font-size:13px;color:var(--ag-text-secondary)',
           },
-          s.devicesLiteNotice,
+          s.devicesLinkedManageNotice,
         ),
       );
     }
@@ -656,7 +815,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
             id: matched.deviceIdHex,
             deviceName: matched.deviceName?.trim() || 'AnonGram Web',
             platform: matched.platform || 'web',
-            role: matched.role || (hasMasterSeed ? 'master' : 'linked'),
+            role: matched.role || (masterSeed ? 'master' : 'linked'),
             lastSeenAt: matched.lastSeenAt,
             isCurrent: true,
             isFromServer: true,
@@ -665,7 +824,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
             id: currentDeviceId || 'web-current',
             deviceName: 'AnonGram Web',
             platform: 'web',
-            role: hasMasterSeed ? 'master' : 'linked',
+            role: masterSeed ? 'master' : 'linked',
             isCurrent: true,
             isFromServer: true,
           };
@@ -688,7 +847,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
         id: cur?.id ?? 'web-current',
         deviceName: cur?.deviceName ?? 'AnonGram Web',
         platform: cur?.platform ?? 'web',
-        role: hasMasterSeed ? 'master' : 'linked',
+        role: masterSeed ? 'master' : 'linked',
         lastActiveText: cur?.lastActive,
         isCurrent: true,
         isFromServer: false,
@@ -735,13 +894,13 @@ export function createDevicesSettingsScreen(): HTMLElement {
       const list = el('div', { class: 'ag-settings-group', style: 'margin:0' });
       for (const dev of otherDevices) {
         const canRevoke =
-          dev.isFromServer ? hasMasterSeed && dev.role !== 'master' : true;
+          dev.isFromServer ? masterSeed && dev.role !== 'master' : true;
         list.appendChild(renderDeviceRow(dev, canRevoke));
       }
       othersCard.appendChild(list);
 
       const hasRevokable = otherDevices.some((d) =>
-        d.isFromServer ? hasMasterSeed && d.role !== 'master' : true,
+        d.isFromServer ? masterSeed && d.role !== 'master' : true,
       );
       if (hasRevokable) {
         othersCard.appendChild(
@@ -848,7 +1007,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
         {
           class: 'ag-pill-btn ag-pill-btn--primary',
           type: 'button',
-          disabled: linkingDevice || !hasMasterSeed ? 'true' : undefined,
+          disabled: linkingDevice || !canLink ? 'true' : undefined,
           onClick: () => void handleLinkDevice(),
         },
         linkingDevice ? s.linkDeviceLinkingBtn : s.linkDeviceBtn,
@@ -882,7 +1041,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
               {
                 class: `ag-chip ${isActive ? 'is-active' : ''}`,
                 type: 'button',
-                disabled: busyTtlSecs !== null || !hasMasterSeed ? 'true' : undefined,
+                disabled: busyTtlSecs !== null || !masterSeed ? 'true' : undefined,
                 onClick: () => void handleUpdateSessionTtl(opt.secs),
               },
               isBusy ? '…' : opt.label,

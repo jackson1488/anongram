@@ -1,13 +1,37 @@
 import { encryptedDb } from './encryptedDb';
 
+const SCOPED_PREFIXES = ['chats.', 'contacts.', 'drafts.', 'dr.', 'user_profile.'];
+let accountScope = '';
+
+export function setAccountScope(publicId: string): void {
+  accountScope = publicId.trim().toLowerCase();
+}
+
+function storageKey(key: string): string {
+  if (!accountScope) return key;
+  if (SCOPED_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+    return `acct.${accountScope}.${key}`;
+  }
+  return key;
+}
+
 export const kvStore = {
   getString(key: string, fallback = ''): string {
-    const val = encryptedDb.getSync(key);
-    return val !== null ? val : fallback;
+    const scoped = storageKey(key);
+    const val = encryptedDb.getSync(scoped);
+    if (val !== null) return val;
+    if (scoped !== key) {
+      const legacy = encryptedDb.getSync(key);
+      if (legacy !== null) {
+        encryptedDb.setSync(scoped, legacy);
+        return legacy;
+      }
+    }
+    return fallback;
   },
 
   setString(key: string, value: string): void {
-    encryptedDb.setSync(key, value);
+    encryptedDb.setSync(storageKey(key), value);
   },
 
   getNumber(key: string, fallback: number): number {
@@ -51,7 +75,7 @@ export const kvStore = {
   },
 
   remove(key: string): void {
-    encryptedDb.removeSync(key);
+    encryptedDb.removeSync(storageKey(key));
   },
 
   wipeAll(): Promise<void> {

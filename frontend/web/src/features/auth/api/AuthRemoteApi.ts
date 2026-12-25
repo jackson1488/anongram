@@ -506,6 +506,39 @@ export const AuthRemoteApi = {
     return postJson('/api/v1/device-link/approve', body);
   },
 
+  async approveDeviceLinkDelegated(params: {
+    sessionId: string;
+    publicId: string;
+    nonce: string;
+    approverDeviceIdHex: string;
+    approverEd25519Hex: string;
+    newDeviceIdHex: string;
+    newDevicePkHex: string;
+    newDeviceName?: string;
+    platform?: string;
+    appVersion?: string;
+    acceptSecretChats?: boolean;
+    acceptCalls?: boolean;
+    encryptedArchiveB64: string;
+  }): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = {
+      sessionId: params.sessionId,
+      publicId: params.publicId,
+      nonce: params.nonce,
+      approverDeviceIdHex: params.approverDeviceIdHex,
+      approverEd25519Hex: params.approverEd25519Hex,
+      newDeviceIdHex: params.newDeviceIdHex,
+      newDevicePkHex: params.newDevicePkHex,
+      encryptedArchiveB64: params.encryptedArchiveB64,
+      acceptSecretChats: params.acceptSecretChats ?? true,
+      acceptCalls: params.acceptCalls ?? true,
+    };
+    if (params.newDeviceName) body.newDeviceName = params.newDeviceName;
+    if (params.platform) body.platform = params.platform;
+    if (params.appVersion) body.appVersion = params.appVersion;
+    return postJson('/api/v1/device-link/approve', body);
+  },
+
   async updateSessionTtl(params: {
     publicId: string;
     ttlSecs: number;

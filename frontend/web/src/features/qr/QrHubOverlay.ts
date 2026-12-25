@@ -180,13 +180,6 @@ function openThreadInShell(chatId: string): void {
     searchInput.dispatchEvent(new Event('input', { bubbles: true }));
   }
 
-  const allChip = document.querySelector<HTMLButtonElement>(
-    '.ag-mm .ag-chips-row .ag-chip:first-child',
-  );
-  if (allChip && !allChip.classList.contains('is-active')) {
-    allChip.click();
-  }
-
   const visibleThreads = chatStore.threads.filter((t) => !t.isArchived);
   const idx = visibleThreads.findIndex((t) => t.id === chatId);
   const rows = document.querySelectorAll<HTMLElement>('.ag-mm .ag-scroll-list .ag-chat-row');

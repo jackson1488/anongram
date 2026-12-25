@@ -58,6 +58,8 @@ export interface SettingsStrings {
   devicesMasterRole: string;
   devicesLinkedRole: string;
   devicesLiteNotice: string;
+  devicesLinkedManageNotice: string;
+  devicesDelegatedDenied: string;
   devicesConnectionLabel: string;
   devicesWsConnected: string;
   devicesWsConnecting: string;
@@ -272,7 +274,9 @@ const RU: SettingsStrings = {
   noOtherSessions: 'Нет других активных сессий',
   devicesMasterRole: 'Master',
   devicesLinkedRole: 'Связанное',
-  devicesLiteNotice: 'Управление устройствами (отзыв сессий) доступно только с master seed-фразой.',
+  devicesLiteNotice: 'Отзыв сессий доступен только с master seed-фразой.',
+  devicesLinkedManageNotice: 'Это связанное устройство. Список сессий и привязка новых устройств доступны, отзыв — только с master.',
+  devicesDelegatedDenied: 'Это устройство не может привязывать новые сессии. Нужен master или разрешение canManageDevices.',
   devicesConnectionLabel: 'Соединение с релеем',
   devicesWsConnected: 'Подключено',
   devicesWsConnecting: 'Подключение…',
@@ -495,7 +499,9 @@ const EN: SettingsStrings = {
   noOtherSessions: 'No other active sessions',
   devicesMasterRole: 'Master',
   devicesLinkedRole: 'Linked',
-  devicesLiteNotice: 'Device management (revoking sessions) requires a master seed phrase.',
+  devicesLiteNotice: 'Revoking sessions requires a master seed phrase.',
+  devicesLinkedManageNotice: 'This is a linked device. You can view sessions and link new devices; revoking stays master-only.',
+  devicesDelegatedDenied: 'This device cannot link new sessions. Use the master device or grant canManageDevices.',
   devicesConnectionLabel: 'Relay connection',
   devicesWsConnected: 'Connected',
   devicesWsConnecting: 'Connecting…',

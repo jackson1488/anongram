@@ -5,14 +5,12 @@ import { openContactsOverlay } from '../../contacts/ContactsOverlay';
 import { draftsStore } from '../../drafts/draftsStore';
 import { chatStore } from '../chatStore';
 import { archiveSettingsStore } from '../archive/ArchiveSettingsStore';
-import type { ChatFolder } from '../models';
 import { renderGlobalSearchResults, renderRecentSearchesSection } from '../search/ChatSearchScreen';
 import { blockedUsersStore } from '../user_profile/data/BlockedUsersStore';
 import { createArchivePill } from './components/ArchivePill';
 import { createChatListItemCard } from './components/ChatListItemCard';
 import { createChatsFab } from './components/ChatsFab';
 import { createEmptyChatsState } from './components/EmptyChatsState';
-import { renderFolderChips } from './components/FolderChips';
 import { createOnionOfflineBanner } from './components/OnionOfflineBanner';
 import { createSearchRow } from './components/SearchRow';
 import { mainMenuT } from './i18n';
@@ -28,12 +26,11 @@ export interface ChatListCallbacks {
 
 /**
  * Chat list with a PERSISTENT skeleton: the search input is created once and never
- * re-created, so typing never loses focus. Only the list / chips / banner are redrawn.
+ * re-created, so typing never loses focus. Only the list and banner are redrawn.
  */
 export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLElement {
   const root = el('div', { class: 'ag-list-pane ag-mm', style: 'position:relative;' });
   let query = '';
-  let folder: ChatFolder = 'all';
   let inArchive = false;
   let searchFocused = false;
   let mobileSearchOpen = false;
@@ -99,7 +96,6 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
   });
 
   const bannerSlot = el('div');
-  const chipsRow = el('div', { class: 'ag-chips-row' });
   const listWrap = el('div', { class: 'ag-scroll-list' });
   const fab = createChatsFab(() =>
     openContactsOverlay((chatId) => {
@@ -107,7 +103,7 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
       callbacks.onSelectChat(chatId);
     }),
   );
-  mainScreen.append(topBar, search.root, bannerSlot, chipsRow, listWrap, fab);
+  mainScreen.append(topBar, search.root, bannerSlot, listWrap, fab);
 
   const archiveScreen = el('div', { class: 'ag-list-pane', style: 'display:none;min-height:0;flex:1;' });
   root.append(mainScreen, archiveScreen);
@@ -117,10 +113,9 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
     topBarTitle.textContent = i18nStore.t.chats.title;
     topBar.style.display = mobile ? 'flex' : 'none';
 
-    const showSearchAndChips = !mobile || mobileSearchOpen;
-    search.root.style.display = showSearchAndChips ? 'flex' : 'none';
+    const showSearch = !mobile || mobileSearchOpen;
+    search.root.style.display = showSearch ? 'flex' : 'none';
     search.root.style.paddingTop = mobile ? '2px' : '10px';
-    chipsRow.style.display = showSearchAndChips ? 'flex' : 'none';
 
     clear(topBarSearchBtn);
     topBarSearchBtn.appendChild(mobileSearchOpen ? icons.close(20) : icons.search(20));
@@ -146,10 +141,8 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
     search.input.value = '';
     search.refreshLabels();
     searchFocused = false;
-    folder = 'all';
     search.input.blur();
     syncTopBarAndSearch();
-    renderChips();
     renderList();
   }
 
@@ -169,17 +162,12 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
     if (!chatStore.onionOnline) bannerSlot.appendChild(createOnionOfflineBanner());
   };
 
-  const renderChips = () => {
+  const refreshChrome = () => {
     search.input.placeholder = i18nStore.t.chats.searchPlaceholder;
     search.refreshLabels();
     const fabLabel = mainMenuT().newMessage;
     fab.title = fabLabel;
     fab.setAttribute('aria-label', fabLabel);
-    renderFolderChips(chipsRow, folder, (f) => {
-      folder = f;
-      renderChips();
-      renderList();
-    });
   };
 
   const renderList = () => {
@@ -201,7 +189,7 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
     }
 
     const archived = chatStore.threads.filter((th) => th.isArchived);
-    if (archived.length > 0 && folder === 'all' && archiveSettingsStore.getState().showArchiveInMainList) {
+    if (archived.length > 0 && archiveSettingsStore.getState().showArchiveInMainList) {
       listWrap.appendChild(
         createArchivePill(archived, () => {
           inArchive = true;
@@ -210,17 +198,10 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
       );
     }
 
-    const threads = chatStore.threads.filter((thread) => {
-      if (thread.isArchived) return false;
-      if (folder === 'unread' && thread.unreadCount === 0) return false;
-      if (folder === 'pinned' && !thread.isPinned) return false;
-      return true;
-    });
+    const threads = chatStore.threads.filter((thread) => !thread.isArchived);
 
     if (threads.length === 0) {
-      listWrap.appendChild(
-        folder !== 'all' ? createEmptyChatsState(i18nStore.t.chats.emptySearch) : createEmptyChatsState(),
-      );
+      listWrap.appendChild(createEmptyChatsState());
       return;
     }
     for (const thread of threads) {
@@ -281,7 +262,7 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
 
   syncTopBarAndSearch();
   renderBanner();
-  renderChips();
+  refreshChrome();
   renderList();
   callbacks.focusSearchSignal?.(() => {
     if (isMobile() && !mobileSearchOpen) {
@@ -310,7 +291,7 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
   const u3 = i18nStore.subscribe(() => {
     syncTopBarAndSearch();
     renderBanner();
-    renderChips();
+    refreshChrome();
     renderList();
     if (inArchive) renderArchive();
   });

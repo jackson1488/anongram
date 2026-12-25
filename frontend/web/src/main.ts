@@ -15,6 +15,18 @@ appEl.appendChild(renderAuthShield());
 
 async function bootstrap(): Promise<void> {
   await encryptedDb.init();
+  const { setAccountScope } = await import('./core/storage/kvStore');
+  try {
+    const rawIdentity = encryptedDb.getSync('auth.identity');
+    if (rawIdentity) {
+      const parsed = JSON.parse(rawIdentity) as { publicId?: string };
+      if (typeof parsed.publicId === 'string' && parsed.publicId.trim()) {
+        setAccountScope(parsed.publicId);
+      }
+    }
+  } catch {
+    // Unscoped vault is still usable for a fresh session.
+  }
   const { initNativeCore } = await import('./core/crypto/NativeCryptoBridge');
   await initNativeCore();
 

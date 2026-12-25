@@ -12,7 +12,8 @@ import {
   signHybridAuth,
   type UserIdentity,
 } from '../../core/crypto/identity';
-import { kvStore } from '../../core/storage/kvStore';
+import { kvStore, setAccountScope } from '../../core/storage/kvStore';
+import { multiAccountStore } from './data/MultiAccountStore';
 import { AuthRemoteApi as ApiClient } from './api/AuthRemoteApi';
 import { AuthRemoteApi } from './data/AuthRemoteApi';
 
@@ -70,6 +71,8 @@ class AuthStore {
       if (isValidRealIdentity(saved)) {
         this.currentIdentity = saved;
         this.status = 'authenticated';
+        setAccountScope(saved.publicId);
+        multiAccountStore.remember(saved);
       } else {
         if (saved) {
           kvStore.remove(KEY_IDENTITY);
@@ -103,7 +106,9 @@ class AuthStore {
   confirmIdentity(identity: AnonIdentity): void {
     this.currentIdentity = identity;
     this.status = 'authenticated';
+    setAccountScope(identity.publicId);
     kvStore.setJson(KEY_IDENTITY, identity);
+    multiAccountStore.remember(identity);
     this.emit();
     if (!identity.avatarUrl && /^[0-9a-f]{64}$/i.test(identity.publicId)) {
       void this.fetchServerAvatarIfMissing(identity.publicId);
@@ -125,6 +130,7 @@ class AuthStore {
         if (this.currentIdentity?.publicId === publicId && !this.currentIdentity.avatarUrl) {
           this.currentIdentity = { ...this.currentIdentity, avatarUrl: dataUrl };
           kvStore.setJson(KEY_IDENTITY, this.currentIdentity);
+          multiAccountStore.remember(this.currentIdentity);
           this.emit();
         }
       }
@@ -280,6 +286,7 @@ class AuthStore {
       avatarUrl: nextAvatarUrl,
     };
     kvStore.setJson(KEY_IDENTITY, this.currentIdentity);
+    multiAccountStore.remember(this.currentIdentity);
     this.emit();
 
     const hasMasterSeed = this.currentIdentity.seedPhrase.length >= 12;
@@ -387,10 +394,33 @@ class AuthStore {
   }
 
   logout(): void {
+    const publicId = this.currentIdentity?.publicId;
+    if (publicId) {
+      const remaining = multiAccountStore.list().filter((item) => item.id !== publicId.trim().toLowerCase());
+      if (remaining.length > 0) {
+        multiAccountStore.logoutCurrent(publicId);
+        return;
+      }
+      multiAccountStore.logoutCurrent(publicId);
+    } else {
+      kvStore.remove(KEY_IDENTITY);
+      setAccountScope('');
+    }
     this.currentIdentity = null;
     this.status = 'unauthenticated';
-    kvStore.remove(KEY_IDENTITY);
     this.emit();
+  }
+
+  switchAccount(publicId: string): void {
+    if (this.currentIdentity) multiAccountStore.remember(this.currentIdentity);
+    multiAccountStore.switchTo(publicId);
+  }
+
+  addAccount(): void {
+    if (this.currentIdentity) multiAccountStore.remember(this.currentIdentity);
+    this.currentIdentity = null;
+    this.status = 'unauthenticated';
+    multiAccountStore.addAnother();
   }
 
   subscribe(fn: AuthListener): () => void {

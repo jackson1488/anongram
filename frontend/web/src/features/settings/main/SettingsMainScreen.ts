@@ -4,11 +4,13 @@ import { clear, el } from '../../../core/ui/dom';
 import { icons, tgIcons } from '../../../core/ui/icons';
 import { showToast } from '../../../core/ui/toast';
 import { authStore } from '../../auth/authStore';
+import { multiAccountStore } from '../../auth/data/MultiAccountStore';
 import type { SettingsRoute } from '../navigation/SettingsRoute';
 
 registerI18nModule('settingsMain', {
   ru: {
     accountsSection: 'Аккаунты',
+    addAccount: 'Добавить аккаунт',
     logoutShort: 'Выход',
     avatarUpdated: 'Фото профиля обновлено',
     accountTitle: 'Аккаунт',
@@ -38,6 +40,7 @@ registerI18nModule('settingsMain', {
   },
   en: {
     accountsSection: 'Accounts',
+    addAccount: 'Add account',
     logoutShort: 'Log Out',
     avatarUpdated: 'Profile photo updated',
     accountTitle: 'Account',
@@ -317,33 +320,59 @@ export function createSettingsListPane(
         ),
       );
 
-      // Аккаунты Card
-      const miniAvatarMedia = identity.avatarUrl
-        ? el('img', {
-            class: 'ag-settings-account-row__avatar-img',
-            src: identity.avatarUrl,
-            alt: identity.displayName,
-          })
-        : el('span', null, initial);
-
-      scroll.appendChild(
-        el(
-          'div',
-          { class: 'ag-card ag-settings-accounts-card' },
-          el('div', { class: 'ag-settings-accounts-card__title' }, tr('settingsMain:accountsSection')),
+      const accountsCard = el(
+        'div',
+        { class: 'ag-card ag-settings-accounts-card' },
+        el('div', { class: 'ag-settings-accounts-card__title' }, tr('settingsMain:accountsSection')),
+      );
+      const accounts = multiAccountStore.list();
+      const rows = accounts.length > 0 ? accounts : [{
+        id: identity.publicId,
+        displayName: identity.displayName,
+        handle: identity.username,
+        avatarUrl: identity.avatarUrl,
+        identity,
+      }];
+      for (const account of rows) {
+        const isCurrent = account.id === identity.publicId.trim().toLowerCase();
+        const letter = (account.displayName.trim().slice(0, 1) || 'G').toUpperCase();
+        const avatarMedia = account.avatarUrl
+          ? el('img', {
+              class: 'ag-settings-account-row__avatar-img',
+              src: account.avatarUrl,
+              alt: account.displayName,
+            })
+          : el('span', null, letter);
+        accountsCard.appendChild(
           el(
             'button',
             {
               type: 'button',
               class: 'ag-settings-account-row',
-              onClick: () => onNavigate('account'),
+              onClick: () => {
+                if (isCurrent) onNavigate('account');
+                else authStore.switchAccount(account.id);
+              },
             },
-            el('div', { class: 'ag-settings-account-row__avatar' }, miniAvatarMedia),
-            el('span', { class: 'ag-settings-account-row__name' }, identity.displayName),
-            el('span', { class: 'ag-settings-account-row__check' }, icons.check(18)),
+            el('div', { class: 'ag-settings-account-row__avatar' }, avatarMedia),
+            el('span', { class: 'ag-settings-account-row__name' }, account.displayName),
+            isCurrent ? el('span', { class: 'ag-settings-account-row__check' }, icons.check(18)) : null,
           ),
+        );
+      }
+      accountsCard.appendChild(
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'ag-settings-account-row',
+            onClick: () => authStore.addAccount(),
+          },
+          el('div', { class: 'ag-settings-account-row__avatar' }, el('span', null, '+')),
+          el('span', { class: 'ag-settings-account-row__name' }, tr('settingsMain:addAccount')),
         ),
       );
+      scroll.appendChild(accountsCard);
     }
 
     // Main Settings Group Card with Colored Rounded-Square Icon Badges (38x38px, border-radius: 11px)
