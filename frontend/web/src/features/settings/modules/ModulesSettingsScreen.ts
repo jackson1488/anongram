@@ -163,6 +163,18 @@ export function createModulesSettingsScreen(
         title: s.modulesFontsTitle,
         subtitle: fontSub,
       },
+      {
+        route: 'moduleLocalAi',
+        icon: moduleIcons.sparkles(24),
+        title: i18nStore.language === 'ru' ? 'Локальный ИИ' : 'Local AI',
+        subtitle: prefs.localAiModule
+          ? i18nStore.language === 'ru'
+            ? 'Модели отмечены локально'
+            : 'Models marked locally'
+          : i18nStore.language === 'ru'
+            ? 'Файлы моделей в браузере не скачиваются'
+            : 'Model files are not downloaded in the browser',
+      },
     ];
 
     const list = el('div', { class: 'ag-mod-hub' });

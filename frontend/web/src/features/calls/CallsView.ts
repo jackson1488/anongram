@@ -2,12 +2,12 @@ import { i18nStore } from '../../core/i18n/i18nStore';
 import { clear, el } from '../../core/ui/dom';
 import { icons } from '../../core/ui/icons';
 import { showToast } from '../../core/ui/toast';
-import { openActiveCallModal } from './ActiveCallOverlay';
+import { startOutgoingCall } from './CallSession';
 import { callsStore, formatDuration } from './CallsStore';
 import { callsT } from './i18n';
 import './calls.css';
 
-export { openActiveCallModal };
+export { openActiveCallModal } from './ActiveCallOverlay';
 
 function formatCallTime(timestampMs: number): string {
   const s = callsT();
@@ -102,7 +102,9 @@ export function createCallsView(): HTMLElement {
             {
               class: 'ag-icon-btn',
               title: item.isVideo ? s.startVideoCall : s.startAudioCall,
-              onClick: () => openActiveCallModal(item.peerName, item.avatarEmoji, item.isVideo),
+              onClick: () => {
+                if (item.peerId) void startOutgoingCall(item.peerId, item.peerName, item.avatarEmoji, item.isVideo);
+              },
             },
             item.isVideo ? icons.video(18) : icons.phone(18),
           ),

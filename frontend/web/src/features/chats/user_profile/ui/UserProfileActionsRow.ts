@@ -2,7 +2,7 @@ import { i18nStore } from '../../../../core/i18n/i18nStore';
 import { el } from '../../../../core/ui/dom';
 import { icons, tgIcons } from '../../../../core/ui/icons';
 import { showToast } from '../../../../core/ui/toast';
-import { openActiveCallModal } from '../../../calls/CallsView';
+import { startOutgoingCall } from '../../../calls/CallSession';
 import { blockedUsersStore } from '../data/BlockedUsersStore';
 import type { UserProfileStrings } from '../i18n/UserProfileI18n';
 
@@ -151,14 +151,20 @@ export function createUserProfileActionsRow(props: UserProfileActionsProps): HTM
       if (onCall) {
         onCall();
       } else if (peerName) {
-        openActiveCallModal(peerName, avatarEmoji ?? '👤', false);
+        void import('../../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+          if (denyIf('acceptCalls', devicePolicy().acceptCalls)) return;
+          void startOutgoingCall(chatId ?? '', peerName, avatarEmoji ?? '👤', false);
+        });
       }
     }),
     buildActionTile(icons.video(20), strings.actionVideo, false, false, () => {
       if (onVideo) {
         onVideo();
       } else if (peerName) {
-        openActiveCallModal(peerName, avatarEmoji ?? '👤', true);
+        void import('../../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+          if (denyIf('acceptCalls', devicePolicy().acceptCalls)) return;
+          void startOutgoingCall(chatId ?? '', peerName, avatarEmoji ?? '👤', true);
+        });
       }
     }),
     buildActionTile(icons.search(20), strings.actionSearch, false, false, (anchor) =>

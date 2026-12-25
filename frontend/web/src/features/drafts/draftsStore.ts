@@ -129,6 +129,18 @@ class DraftsStore {
     }
     this.map[chatId] = nextDraft;
     this.persist();
+    if (!chatId.startsWith('otp_')) {
+      void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+        publishSiblingControl({
+          kind: 'chat_draft_sync',
+          chatId: chatId.startsWith('group_') ? chatId : `dm_${chatId}`,
+          text,
+          replyToMessageId,
+          replySnippet,
+          updatedAtMs: nextDraft.updatedAtEpochMs,
+        }),
+      );
+    }
   }
 
   /** Removes a stale reply reference from a draft (e.g. after clearing chat history). */
@@ -147,6 +159,16 @@ class DraftsStore {
       this.map[chatId] = updated;
     }
     this.persist();
+  }
+
+  applyRemoteDraft(chatId: string, text: string, replyToMessageId?: string): void {
+    if (!text.trim()) {
+      delete this.map[chatId];
+    } else {
+      this.map[chatId] = { chatId, text, replyToMessageId, updatedAtEpochMs: Date.now() };
+    }
+    kvStore.setJson(KEY_DRAFTS, this.map);
+    for (const fn of this.listeners) fn();
   }
 
   clearDraft(chatId: string): void {

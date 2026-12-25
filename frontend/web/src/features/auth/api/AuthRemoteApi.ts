@@ -47,6 +47,8 @@ export interface AccountDeviceDto {
   canManageDevices?: boolean;
   addedByDeviceId?: string;
   revokedAt?: number;
+  policy?: Record<string, unknown>;
+  policyJson?: string;
 }
 
 export interface RevokedDeviceDto {
@@ -537,6 +539,58 @@ export const AuthRemoteApi = {
     if (params.platform) body.platform = params.platform;
     if (params.appVersion) body.appVersion = params.appVersion;
     return postJson('/api/v1/device-link/approve', body);
+  },
+
+  async setDevicePermissions(params: {
+    publicId: string;
+    targetDeviceId: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+    policy: Record<string, unknown>;
+  }): Promise<Record<string, unknown>> {
+    return postJson('/api/v1/devices/permissions', {
+      publicId: params.publicId,
+      targetDeviceId: params.targetDeviceId,
+      canSend: params.policy.canSend,
+      canDeleteEveryone: params.policy.canDeleteMessages,
+      canManageDevices: params.policy.canManageDevices,
+      acceptCalls: params.policy.acceptCalls,
+      canDeleteMessages: params.policy.canDeleteMessages,
+      canClearHistory: params.policy.canClearHistory,
+      canForwardMessages: params.policy.canForwardMessages,
+      canDeleteContacts: params.policy.canDeleteContacts,
+      canEditContacts: params.policy.canEditContacts,
+      canEditPrivacy: params.policy.canEditPrivacy,
+      canEditProfile: params.policy.canEditProfile,
+      canEditAvatars: params.policy.canEditAvatars,
+      canSyncDrafts: params.policy.canSyncDrafts,
+      sessionExpiresAtSec: params.policy.sessionExpiresAtSec,
+      policyJson: JSON.stringify(params.policy),
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    });
+  },
+
+  async deleteSessionHistory(params: {
+    publicId: string;
+    deviceIds: string[];
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<Record<string, unknown>> {
+    return postJson('/api/v1/device/history/delete', {
+      publicId: params.publicId,
+      deviceIds: params.deviceIds,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    });
   },
 
   async updateSessionTtl(params: {

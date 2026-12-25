@@ -14,6 +14,7 @@ import {
 } from '../../core/crypto/identity';
 import { kvStore, setAccountScope } from '../../core/storage/kvStore';
 import { multiAccountStore } from './data/MultiAccountStore';
+import { denyIf, devicePolicy } from '../settings/devices/remote/data/devicePolicy';
 import { AuthRemoteApi as ApiClient } from './api/AuthRemoteApi';
 import { AuthRemoteApi } from './data/AuthRemoteApi';
 
@@ -256,10 +257,25 @@ class AuthStore {
 
   updateProfile(patchOrName: ProfilePatch | string, legacyUsername?: string): void {
     if (!this.currentIdentity) return;
-    const patch: ProfilePatch =
+    const patchPreview: ProfilePatch =
       typeof patchOrName === 'string'
         ? { displayName: patchOrName, username: legacyUsername }
         : patchOrName;
+    const policy = devicePolicy();
+    if (patchPreview.avatarUrl !== undefined && denyIf('canEditAvatars', policy.canEditAvatars)) return;
+    if (
+      (patchPreview.displayName !== undefined ||
+        patchPreview.username !== undefined ||
+        patchPreview.bio !== undefined) &&
+      denyIf('canEditProfile', policy.canEditProfile)
+    ) {
+      return;
+    }
+    this.applyProfilePatch(patchPreview);
+  }
+
+  private applyProfilePatch(patch: ProfilePatch): void {
+    if (!this.currentIdentity) return;
 
     const nextDisplayName =
       patch.displayName !== undefined

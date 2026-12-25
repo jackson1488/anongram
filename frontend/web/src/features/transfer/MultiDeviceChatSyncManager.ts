@@ -5,6 +5,7 @@ import { relayWsClient, type RelayWsEvent } from '../../core/network/RelayWsClie
 import { AuthRemoteApi } from '../auth/api/AuthRemoteApi';
 import { authStore, type AnonIdentity } from '../auth/authStore';
 import { chatStore } from '../chats/chatStore';
+import { devicePolicy } from '../settings/devices/remote/data/devicePolicy';
 import type { ChatMessage, MessageAttachment } from '../chats/models';
 import {
   fromHex,
@@ -468,6 +469,121 @@ export async function sendDeleteForAll(recipientId: string, messageIds: string[]
   return ok;
 }
 
+export async function publishSiblingControl(body: Record<string, unknown>): Promise<boolean> {
+  const identity = authStore.identity;
+  if (!identity) return false;
+  if (body.kind === 'chat_draft_sync' && !devicePolicy().canSyncDrafts && !isMaster(identity)) {
+    return false;
+  }
+  const siblings = await fetchSiblingTargets(identity);
+  if (siblings.length === 0) return false;
+  return sendEncryptedBody(identity.publicId.toLowerCase(), body, 'anongram/md-sync/v1', siblings);
+}
+
+function applySyncBody(body: Record<string, unknown>, isSelfSync: boolean, senderId: string): void {
+  const kind = typeof body.kind === 'string' ? body.kind : '';
+  const chatId =
+    typeof body.chatId === 'string' && body.chatId
+      ? localChatId(body.chatId)
+      : isSelfSync
+        ? ''
+        : senderId;
+  if (kind === 'chat_read_sync' && chatId) {
+    chatStore.applyRemoteRead(chatId);
+    return;
+  }
+  if (kind === 'chat_pin_sync' && chatId) {
+    const ids = Array.isArray(body.pinnedIds) ? body.pinnedIds.filter((id): id is string => typeof id === 'string') : [];
+    void import('../chats/ui/components/PinnedMessageBar').then(({ pinnedMessageStore }) => {
+      pinnedMessageStore.applyRemotePin(chatId, ids[0] ?? null);
+    });
+    return;
+  }
+  if (kind === 'chat_msg_delete' && chatId && Array.isArray(body.messageIds)) {
+    chatStore.applyRemoteDelete(
+      chatId,
+      body.messageIds.filter((id): id is string => typeof id === 'string'),
+    );
+    return;
+  }
+  if ((kind === 'chat_clear_history' || kind === 'chat_history_clear') && chatId) {
+    chatStore.applyRemoteClear(chatId);
+    return;
+  }
+  if (kind === 'history_gap_request' && isSelfSync) {
+    const identity = authStore.identity;
+    if (identity && Array.isArray(identity.seedPhrase) && identity.seedPhrase.length >= 12) {
+      const snap = chatStore.exportTransferSnapshot();
+      void publishSiblingControl({
+        kind: 'history_page_v1',
+        items: snap.threads
+          .filter((t) => !t.id.startsWith('otp_'))
+          .map((t) => ({ chat: t, messages: snap.messagesByChat[t.id] ?? [] })),
+      });
+    }
+    return;
+  }
+  if (kind === 'chat_archive_sync') {
+    const archived = Boolean(body.isArchived);
+    const ids = new Set<string>();
+    if (chatId) ids.add(chatId);
+    if (Array.isArray(body.chatIds)) {
+      for (const id of body.chatIds) {
+        if (typeof id === 'string' && id.trim()) ids.add(localChatId(id));
+      }
+    }
+    for (const id of ids) chatStore.applyRemoteArchive(id, archived);
+    return;
+  }
+  if (kind === 'chat_draft_sync' && isSelfSync && chatId && devicePolicy().canSyncDrafts) {
+    void import('../drafts/draftsStore').then(({ draftsStore }) => {
+      const text = typeof body.text === 'string' ? body.text : '';
+      draftsStore.applyRemoteDraft(
+        chatId,
+        text,
+        typeof body.replyToMessageId === 'string' ? body.replyToMessageId : undefined,
+      );
+    });
+    return;
+  }
+  if (kind === 'contact_upsert' && isSelfSync && body.contact && typeof body.contact === 'object') {
+    void import('../contacts/ContactsStore').then(({ contactsStore }) => {
+      contactsStore.importTransferredContacts([body.contact]);
+    });
+    return;
+  }
+  if (kind === 'contact_delete' && isSelfSync && Array.isArray(body.ids)) {
+    void import('../contacts/ContactsStore').then(({ contactsStore }) => {
+      for (const id of body.ids as unknown[]) {
+        if (typeof id === 'string') contactsStore.applyRemoteDelete(id);
+      }
+    });
+    return;
+  }
+  if (kind === 'blacklist_sync' && isSelfSync) {
+    const peerId = typeof body.peerId === 'string' ? body.peerId : '';
+    if (!peerId) return;
+    void import('../chats/user_profile/data/BlockedUsersStore').then(({ blockedUsersStore }) => {
+      blockedUsersStore.applyFromSync(peerId, body.action === 'block');
+    });
+    return;
+  }
+  if (kind === 'history_page_v1' && isSelfSync && Array.isArray(body.items)) {
+    const chats: unknown[] = [];
+    const messagesByChat: Record<string, unknown[]> = {};
+    for (const item of body.items) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const chat = rec.chat && typeof rec.chat === 'object' ? (rec.chat as Record<string, unknown>) : rec;
+      const id = typeof chat.id === 'string' ? chat.id : typeof rec.chatId === 'string' ? rec.chatId : '';
+      if (!id) continue;
+      chats.push(chat);
+      messagesByChat[id] = Array.isArray(rec.messages) ? rec.messages : [];
+    }
+    chatStore.importTransferredChats(chats, messagesByChat);
+  }
+}
+
 function decodeIncomingAttachment(
   payloadRaw: string,
   mediaBlobs: unknown,
@@ -567,7 +683,22 @@ async function handleEnvelope(event: RelayWsEvent): Promise<void> {
     return;
   }
 
-  if (body.kind === 'chat_msg_delete_everyone' && typeof body.messageId === 'string') {
+  if (
+    body.kind === 'chat_read_sync' ||
+    body.kind === 'chat_pin_sync' ||
+    body.kind === 'chat_archive_sync' ||
+    body.kind === 'chat_draft_sync' ||
+    body.kind === 'contact_upsert' ||
+    body.kind === 'contact_delete' ||
+    body.kind === 'blacklist_sync' ||
+    body.kind === 'history_page_v1' ||
+    body.kind === 'chat_msg_delete' ||
+    body.kind === 'chat_clear_history' ||
+    body.kind === 'chat_history_clear' ||
+    body.kind === 'history_gap_request'
+  ) {
+    applySyncBody(body, isSelfSync, senderId);
+  } else if (body.kind === 'chat_msg_delete_everyone' && typeof body.messageId === 'string') {
     chatStore.applyRemoteDelete(
       isSelfSync && typeof body.chatId === 'string' ? localChatId(body.chatId) : senderId,
       [body.messageId],
@@ -611,8 +742,11 @@ class MultiDeviceChatSyncManager {
   init(): void {
     if (this.unsubscribe) return;
     this.unsubscribe = relayWsClient.subscribe((status, event) => {
-      if (event?.type === 'envelope' || event?.type === 'relay_envelope') {
+      if ((event?.type === 'envelope' || event?.type === 'relay_envelope') && typeof event.groupId !== 'string') {
         void handleEnvelope(event);
+      }
+      if (event?.type === 'session_history_deleted') {
+        void import('../settings/devices/DevicesSettingsScreen');
       }
       if (event?.type === 'sync_complete' && event.hasMore === true) {
         this.requestSync();
@@ -620,6 +754,40 @@ class MultiDeviceChatSyncManager {
       if (status === 'connected' && event && (event.type === 'auth_ack' || event.type === 'auth_ok')) {
         void publishCurrentPrekey().catch(() => undefined);
         this.requestSync();
+        void import('../settings/devices/remote/ui/DeviceRemoteControlScreen').then(({ flushPendingDevicePolicies }) =>
+          flushPendingDevicePolicies(),
+        );
+        const identity = authStore.identity;
+        if (identity && !(Array.isArray(identity.seedPhrase) && identity.seedPhrase.length >= 12)) {
+          void publishSiblingControl({ kind: 'history_gap_request', sinceEpochMs: 0 });
+        }
+        void import('../settings/devices/remote/data/LocalDevicePermissionsStore').then(
+          ({ localDevicePermissionsStore }) => {
+            if (event.policy) {
+              localDevicePermissionsStore.applyRemotePolicy(
+                authStore.identity?.publicId ?? '',
+                event.policy,
+              );
+            } else {
+              localDevicePermissionsStore.refreshForActiveAccount();
+            }
+          },
+        );
+      }
+      if (event?.type === 'device_permissions_updated' && event.policy) {
+        void import('../settings/devices/remote/data/LocalDevicePermissionsStore').then(
+          ({ localDevicePermissionsStore }) => {
+            const target = typeof event.deviceId === 'string' ? event.deviceId.trim().toLowerCase() : '';
+            const identity = authStore.identity;
+            const mine = (identity?.deviceIdHex || identity?.masterDeviceIdHex || '').trim().toLowerCase();
+            if (!target || !mine || target === mine) {
+              localDevicePermissionsStore.applyRemotePolicy(
+                typeof event.publicId === 'string' ? event.publicId : identity?.publicId ?? '',
+                event.policy,
+              );
+            }
+          },
+        );
       }
     });
   }

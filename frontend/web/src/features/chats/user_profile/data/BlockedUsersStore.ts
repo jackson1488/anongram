@@ -23,6 +23,13 @@ class BlockedUsersStoreImpl {
     return this.blockedIds;
   }
 
+  applyFromSync(peerId: string, blocked: boolean): void {
+    if (blocked) this.blockedIds.add(peerId);
+    else this.blockedIds.delete(peerId);
+    this.persistBlocked();
+    this.emit();
+  }
+
   isBlocked(peerId: string): boolean {
     return this.blockedIds.has(peerId);
   }
@@ -32,6 +39,9 @@ class BlockedUsersStoreImpl {
     this.blockedIds.add(peerId);
     this.persistBlocked();
     this.emit();
+    void import('../../../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'blacklist_sync', action: 'block', peerId, updatedAtMs: Date.now() }),
+    );
   }
 
   unblock(peerId: string): void {
@@ -39,6 +49,9 @@ class BlockedUsersStoreImpl {
     this.blockedIds.delete(peerId);
     this.persistBlocked();
     this.emit();
+    void import('../../../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'blacklist_sync', action: 'unblock', peerId, updatedAtMs: Date.now() }),
+    );
   }
 
   toggle(peerId: string): boolean {

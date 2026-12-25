@@ -2,6 +2,7 @@ import { i18nStore } from '../../../core/i18n/i18nStore';
 import { clear, el } from '../../../core/ui/dom';
 import { icons } from '../../../core/ui/icons';
 import { openContactsOverlay } from '../../contacts/ContactsOverlay';
+import { openGroupCreateOverlay } from '../group/ui/GroupCreateOverlay';
 import { draftsStore } from '../../drafts/draftsStore';
 import { chatStore } from '../chatStore';
 import { archiveSettingsStore } from '../archive/ArchiveSettingsStore';
@@ -97,12 +98,47 @@ export function createChatsMainMenuScreen(callbacks: ChatListCallbacks): HTMLEle
 
   const bannerSlot = el('div');
   const listWrap = el('div', { class: 'ag-scroll-list' });
-  const fab = createChatsFab(() =>
-    openContactsOverlay((chatId) => {
-      chatStore.markRead(chatId);
-      callbacks.onSelectChat(chatId);
-    }),
-  );
+  const fab = createChatsFab(() => {
+    const ru = i18nStore.language === 'ru';
+    const sheet = el('div', { class: 'ag-modal-overlay' });
+    sheet.appendChild(
+      el(
+        'div',
+        { class: 'ag-card ag-settings-card', style: 'width:min(360px,92vw);' },
+        el(
+          'button',
+          {
+            class: 'ag-pill-btn ag-pill-btn--primary',
+            type: 'button',
+            onClick: () => {
+              sheet.remove();
+              openContactsOverlay((chatId) => {
+                chatStore.markRead(chatId);
+                callbacks.onSelectChat(chatId);
+              });
+            },
+          },
+          ru ? 'Контакты' : 'Contacts',
+        ),
+        el(
+          'button',
+          {
+            class: 'ag-pill-btn ag-pill-btn--secondary',
+            type: 'button',
+            onClick: () => {
+              sheet.remove();
+              openGroupCreateOverlay((chatId) => callbacks.onSelectChat(chatId));
+            },
+          },
+          ru ? 'Новая группа' : 'New group',
+        ),
+      ),
+    );
+    sheet.addEventListener('click', (e) => {
+      if (e.target === sheet) sheet.remove();
+    });
+    document.body.appendChild(sheet);
+  });
   mainScreen.append(topBar, search.root, bannerSlot, listWrap, fab);
 
   const archiveScreen = el('div', { class: 'ag-list-pane', style: 'display:none;min-height:0;flex:1;' });

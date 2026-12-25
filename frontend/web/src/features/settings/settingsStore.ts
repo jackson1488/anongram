@@ -231,15 +231,7 @@ function detectCurrentSession(): DeviceSession {
   };
 }
 
-const DEFAULT_OTHER_SESSIONS: DeviceSession[] = [
-  {
-    id: 'android-primary',
-    deviceName: 'AnonGram Android',
-    platform: 'Android 14 • PQC X25519',
-    location: 'Trusted Device',
-    lastActive: '2h',
-  },
-];
+const DEFAULT_OTHER_SESSIONS: DeviceSession[] = [];
 
 function simpleHash(pin: string): string {
   let h = 0x811c9dc5;
@@ -261,6 +253,8 @@ function applyRuntimePrefs(prefs: SettingsPrefs): void {
   const animActive = prefs.animationsEnabled && !prefs.reduceMotion;
   root.setProperty('--ag-anim-scale', animActive ? (SPEED_SCALES[prefs.animationSpeed] ?? '1') : '0');
   document.documentElement.classList.toggle('ag-reduce-motion', !animActive);
+  document.documentElement.classList.toggle('ag-msg-anim', prefs.messageAnimations && animActive);
+  document.documentElement.classList.toggle('ag-power-saving', prefs.powerSavingMode);
 }
 
 class SettingsStore {
@@ -394,34 +388,11 @@ class SettingsStore {
   }
 
   downloadAiModel(modelId: string): void {
-    if (this.downloadingAiModelId) return;
     const spec = LOCAL_AI_MODEL_SPECS.find((m) => m.id === modelId);
     if (!spec || this.prefs.installedAiModels.includes(modelId)) return;
-
-    this.downloadingAiModelId = modelId;
-    this.aiDownloadPct = 5;
+    this.downloadingAiModelId = null;
+    this.aiDownloadPct = 0;
     this.emit();
-
-    this.aiTimer = window.setInterval(() => {
-      this.aiDownloadPct = Math.min(100, this.aiDownloadPct + 10);
-      if (this.aiDownloadPct >= 100) {
-        if (this.aiTimer !== null) window.clearInterval(this.aiTimer);
-        this.aiTimer = null;
-        this.downloadingAiModelId = null;
-        this.aiDownloadPct = 0;
-
-        const nextInstalled = Array.from(new Set([...this.prefs.installedAiModels, modelId]));
-        this.prefs = {
-          ...this.prefs,
-          installedAiModels: nextInstalled,
-          activeAiModelId: modelId,
-          localAiModule: true,
-        };
-        this.saveAndEmit();
-      } else {
-        this.emit();
-      }
-    }, 100);
   }
 
   cancelAiDownload(): void {

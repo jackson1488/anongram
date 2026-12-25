@@ -15,7 +15,10 @@ const TRANSITIONS: TransitionType[] = [
   'INSTANT',
 ];
 
-export function createAnimationsSettingsScreen(): HTMLElement {
+export function createAnimationsSettingsScreen(
+  section: 'all' | 'messages' | 'transitions' = 'all',
+  onNavigate?: (route: 'animationsMessages' | 'animationsTransitions') => void,
+): HTMLElement {
   const root = el('div', { class: 'ag-settings-content' });
 
   const render = () => {
@@ -23,16 +26,49 @@ export function createAnimationsSettingsScreen(): HTMLElement {
     const s = SettingsI18n.current;
     const prefs = settingsStore.all;
 
-    root.appendChild(
-      createSettingsToggleGroup([
-        [s.animationsEnabled, 'animationsEnabled'],
-        [s.messageAnimations, 'messageAnimations'],
+    const toggles: Array<[string, 'animationsEnabled' | 'messageAnimations' | 'screenTransitionsEnabled' | 'springPhysicsEnabled' | 'reduceMotion']> = [];
+    if (section !== 'transitions') {
+      toggles.push([s.animationsEnabled, 'animationsEnabled'], [s.messageAnimations, 'messageAnimations']);
+    }
+    if (section !== 'messages') {
+      toggles.push(
         [s.screenTransitionsEnabled, 'screenTransitionsEnabled'],
         [s.springPhysicsEnabled, 'springPhysicsEnabled'],
         [s.reduceMotion, 'reduceMotion'],
-      ]),
-    );
+      );
+    }
+    root.appendChild(createSettingsToggleGroup(toggles as Array<[string, import('../common/SettingsToggleRow').BooleanPrefKey]>));
 
+    if (section === 'all' && onNavigate) {
+      root.appendChild(
+        el(
+          'div',
+          { class: 'ag-settings-group' },
+          el(
+            'button',
+            {
+              class: 'ag-settings-row',
+              type: 'button',
+              onClick: () => onNavigate('animationsMessages'),
+            },
+            el('span', { class: 'ag-settings-row__label' }, s.messageAnimations),
+          ),
+          el(
+            'button',
+            {
+              class: 'ag-settings-row',
+              type: 'button',
+              onClick: () => onNavigate('animationsTransitions'),
+            },
+            el('span', { class: 'ag-settings-row__label' }, s.screenTransitionsEnabled),
+          ),
+        ),
+      );
+    }
+
+    if (section === 'messages') {
+      return;
+    }
     root.appendChild(
       el(
         'div',

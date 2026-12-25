@@ -198,6 +198,11 @@ class RelayWsClient {
       return;
     }
 
+    if (event.type === 'device_permissions_updated') {
+      this.emit(event);
+      return;
+    }
+
     const authErrorCode =
       event.type === 'auth_error' && typeof event.error === 'string' ? event.error : '';
     const isTerminalAuthError =

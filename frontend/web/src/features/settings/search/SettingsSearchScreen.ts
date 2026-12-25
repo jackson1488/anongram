@@ -24,6 +24,13 @@ export function createSettingsSearchScreen(onNavigate: (r: SettingsRoute) => voi
     { route: 'language', label: t.settings.language },
     { route: 'modules', label: t.settings.modules },
     { route: 'myQr', label: t.settings.myQr },
+    { route: 'chatTheme', label: t.settings.chatAppearance },
+    { route: 'chatWallpapers', label: i18nStore.language === 'ru' ? 'Обои чата' : 'Chat wallpaper' },
+    { route: 'blockedUsers', label: i18nStore.language === 'ru' ? 'Заблокированные' : 'Blocked users' },
+    { route: 'animationsMessages', label: i18nStore.language === 'ru' ? 'Анимации сообщений' : 'Message animations' },
+    { route: 'animationsTransitions', label: i18nStore.language === 'ru' ? 'Переходы экранов' : 'Screen transitions' },
+    { route: 'moduleLocalAi', label: i18nStore.language === 'ru' ? 'Локальный ИИ' : 'Local AI' },
+    { route: 'deleteAccount', label: i18nStore.language === 'ru' ? 'Удаление аккаунта' : 'Delete account' },
   ];
   const renderResults = () => {
     clear(resBox);

@@ -31,6 +31,8 @@ import { closeMessageContextMenu, showMessageContextMenu } from './components/Me
 import { createPinnedMessageBar } from './components/PinnedMessageBar';
 import { createReplyBar } from './components/ReplyBar';
 import { createSelectionTopBar } from './components/SelectionTopBar';
+import { devicePolicy, denyIf } from '../../settings/devices/remote/data/devicePolicy';
+import { localDevicePermissionsStore } from '../../settings/devices/remote/data/LocalDevicePermissionsStore';
 
 type ChatStoreExtra = typeof chatStore & {
   clearHistory?: (chatId: string) => void;
@@ -79,6 +81,9 @@ export function createChatRoomView(
 ): HTMLElement {
   chatStore.purgeExpiredAutoDelete(chatId);
   chatStore.markRead(chatId);
+  if (chatId.startsWith('otp_')) {
+    void import('../otp/OtpBurnChatSession').then(({ ensureOtpPad }) => ensureOtpPad(chatId));
+  }
 
   const initialDraft = draftsStore.getDraft(chatId);
   let replyTarget: ReplyPreview | null = null;
@@ -165,6 +170,7 @@ export function createChatRoomView(
     previewUrl?: string,
   ) => {
     if (blockedUsersStore.isBlocked(chatId)) return;
+    if (denyIf('canSend', devicePolicy().canSend)) return;
     if (editingMessage) {
       editingMessage = null;
       composer.clearEditing();
@@ -188,6 +194,7 @@ export function createChatRoomView(
 
   const confirmDeleteMessages = (msgs: ChatMessage[], afterDelete?: () => void) => {
     if (!msgs.length) return;
+    if (denyIf('canDeleteMessages', devicePolicy().canDeleteMessages)) return;
     const thread = chatStore.getThread(chatId);
     const isGroupOrChannel = Boolean(
       thread?.statusText && /\b(\d+\s+(участник|member)|канал|channel)\b/i.test(thread.statusText),
@@ -219,6 +226,7 @@ export function createChatRoomView(
     },
     onSend: (text) => {
       if (blockedUsersStore.isBlocked(chatId)) return;
+      if (denyIf('canSend', devicePolicy().canSend)) return;
       if (editingMessage) {
         const target = editingMessage;
         editingMessage = null;
@@ -651,11 +659,28 @@ export function createChatRoomView(
 
   const renderBlockedDock = () => {
     const blocked = blockedUsersStore.isBlocked(chatId);
-    composer.root.style.display = blocked ? 'none' : '';
-    replySlot.style.display = blocked ? 'none' : '';
-    drawerSlot.style.display = blocked ? 'none' : '';
+    const sendDenied = !devicePolicy().canSend;
+    const hideComposer = blocked || sendDenied;
+    composer.root.style.display = hideComposer ? 'none' : '';
+    replySlot.style.display = hideComposer ? 'none' : '';
+    drawerSlot.style.display = hideComposer ? 'none' : '';
     clear(blockedSlot);
-    if (!blocked) return;
+    if (!hideComposer) return;
+    if (sendDenied && !blocked) {
+      const s = chatScreenT();
+      blockedSlot.appendChild(
+        el(
+          'div',
+          {
+            class: 'ag-cs-blocked-banner',
+            style:
+              'display:flex;align-items:center;padding:10px 16px;background:var(--ag-island-bg);border-top:1px solid var(--ag-divider);font-size:14px;color:var(--ag-text-secondary);',
+          },
+          s.sendDeniedBanner,
+        ),
+      );
+      return;
+    }
     if (openPanel !== 'none') {
       openPanel = 'none';
       renderDrawer();
@@ -737,6 +762,10 @@ export function createChatRoomView(
     autoTranslateIncomingMessages();
   });
 
+  const unsubPolicy = localDevicePermissionsStore.subscribe(() => {
+    renderBlockedDock();
+  });
+
   const unsubBlocked = blockedUsersStore.subscribe(() => {
     chatStore.purgeExpiredAutoDelete(chatId);
     if (blockedUsersStore.isBlocked(chatId)) {
@@ -792,6 +821,7 @@ export function createChatRoomView(
   (root as unknown as { __cleanup?: () => void }).__cleanup = () => {
     unsubChats();
     unsubBlocked();
+    unsubPolicy();
     unsubAudio();
     unsubI18n();
     unsubTranslator();

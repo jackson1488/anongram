@@ -2,7 +2,7 @@ import '../user_profile.css';
 import { i18nStore } from '../../../../core/i18n/i18nStore';
 import { clear, el } from '../../../../core/ui/dom';
 import { showToast } from '../../../../core/ui/toast';
-import { openActiveCallModal } from '../../../calls/CallsView';
+import { startOutgoingCall } from '../../../calls/CallSession';
 import { chatStore } from '../../chatStore';
 import { blockedUsersStore } from '../data/BlockedUsersStore';
 import { userProfileT } from '../i18n/UserProfileI18n';
@@ -135,8 +135,18 @@ export function createUserProfileScreen(
         isBlocked,
         strings,
         onToggleMute: handleToggleMute,
-        onCall: () => openActiveCallModal(thread.title, thread.avatarEmoji, false),
-        onVideo: () => openActiveCallModal(thread.title, thread.avatarEmoji, true),
+        onCall: () => {
+          void import('../../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+            if (denyIf('acceptCalls', devicePolicy().acceptCalls)) return;
+            void startOutgoingCall(thread.id, thread.title, thread.avatarEmoji, false);
+          });
+        },
+        onVideo: () => {
+          void import('../../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+            if (denyIf('acceptCalls', devicePolicy().acceptCalls)) return;
+            void startOutgoingCall(thread.id, thread.title, thread.avatarEmoji, true);
+          });
+        },
         onSearch: () => showToast(strings.searchSoonToast),
         onMoreOrBlock: () => handleToggleBlock(),
       }),

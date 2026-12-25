@@ -4,9 +4,10 @@ import { el } from '../../../core/ui/dom';
 import { icons, tgIcons } from '../../../core/ui/icons';
 import { openMenu, type MenuItem } from '../../../core/ui/Menu';
 import { showToast } from '../../../core/ui/toast';
-import { openActiveCallModal } from '../../calls/CallsView';
+import { startOutgoingCall } from '../../calls/CallSession';
 import { openWallpaperPicker } from '../../wallpapers';
 import { chatStore } from '../chatStore';
+import { settingsStore } from '../../settings/settingsStore';
 import { chatScreenT } from '../i18n';
 import type { ChatThread } from '../models';
 import { blockedUsersStore } from '../user_profile/data/BlockedUsersStore';
@@ -35,8 +36,10 @@ function createAvatar(thread: ChatThread, onOpenProfile?: () => void): HTMLEleme
 
 function createMeta(thread: ChatThread, showLock: boolean, onOpenProfile?: () => void): HTMLElement {
   const t = i18nStore.t;
+  const hideOnline = settingsStore.all.hideOnlineStatus;
   const statusText =
-    thread.statusText || (thread.isOnline ? t.chats.online : t.chats.lastSeenRecently);
+    thread.statusText ||
+    (!hideOnline && thread.isOnline ? t.chats.online : t.chats.lastSeenRecently);
 
   const titleEl = showLock
     ? el(
@@ -224,7 +227,10 @@ function handleVideoCall(thread: ChatThread): void {
     confirmLabel: isRu ? 'Позвонить' : 'Start Call',
     cancelLabel: i18nStore.t.common.cancel,
     onConfirm: () => {
-      openActiveCallModal(thread.title, thread.avatarEmoji, true);
+      void import('../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+        if (denyIf('acceptCalls', devicePolicy().acceptCalls)) return;
+        void startOutgoingCall(thread.id, thread.title, thread.avatarEmoji, true);
+      });
     },
   });
 }
@@ -241,14 +247,15 @@ function handleClearHistory(thread: ChatThread, actions?: ChatTopBarActions): vo
     cancelLabel: i18nStore.t.common.cancel,
     danger: true,
     onConfirm: () => {
-      if (actions?.onClearHistory) {
-        actions.onClearHistory();
-        return;
-      }
-      for (const m of [...chatStore.getMessages(thread.id)]) {
-        chatStore.deleteMessage(thread.id, m.id);
-      }
-      showToast(ups.clearedHistoryToast);
+      void import('../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+        if (denyIf('canClearHistory', devicePolicy().canClearHistory)) return;
+        if (actions?.onClearHistory) {
+          actions.onClearHistory();
+          return;
+        }
+        chatStore.clearHistory(thread.id);
+        showToast(ups.clearedHistoryToast);
+      });
     },
   });
 }
@@ -351,7 +358,12 @@ export function createChatTopBar(
       class: 'ag-icon-btn',
       title: t.calls.startAudioCall,
       'aria-label': t.calls.startAudioCall,
-      onClick: () => openActiveCallModal(thread.title, thread.avatarEmoji, false),
+      onClick: () => {
+        void import('../../settings/devices/remote/data/devicePolicy').then(({ denyIf, devicePolicy }) => {
+          if (denyIf('acceptCalls', devicePolicy().acceptCalls)) return;
+          void startOutgoingCall(thread.id, thread.title, thread.avatarEmoji, false);
+        });
+      },
     },
     icons.phone(19),
   );

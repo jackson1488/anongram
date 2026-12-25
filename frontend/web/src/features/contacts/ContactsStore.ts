@@ -1,4 +1,5 @@
 import { kvStore } from '../../core/storage/kvStore';
+import { denyIf, devicePolicy } from '../settings/devices/remote/data/devicePolicy';
 
 export interface Contact {
   id: string;
@@ -24,65 +25,6 @@ export interface AddContactInput {
 }
 
 const KEY_CONTACTS = 'contacts.list.v1';
-
-const INITIAL_CONTACTS: Contact[] = [
-  {
-    id: 'ghost_node',
-    name: 'Ghost Node #42',
-    firstName: 'Ghost Node',
-    lastName: '#42',
-    handle: '@ghost42',
-    fingerprint: '0x4D9F…88E1',
-    emoji: '🕶️',
-    color: '#8B5CF6',
-    isOnline: true,
-    isSasVerified: true,
-    sharePhone: false,
-    note: '',
-  },
-  {
-    id: 'maya_cipher',
-    name: 'Maya Cipher',
-    firstName: 'Maya',
-    lastName: 'Cipher',
-    handle: '@maya_e2ee',
-    fingerprint: '0x1B77…D3A0',
-    emoji: '⚡',
-    color: '#EC4899',
-    isOnline: false,
-    isSasVerified: true,
-    sharePhone: false,
-    note: '',
-  },
-  {
-    id: 'zero_lab',
-    name: 'Zero-Knowledge Lab',
-    firstName: 'Zero-Knowledge',
-    lastName: 'Lab',
-    handle: '@zklab',
-    fingerprint: '0xA50C…12F7',
-    emoji: '🔐',
-    color: '#10B981',
-    isOnline: true,
-    isSasVerified: false,
-    sharePhone: false,
-    note: '',
-  },
-  {
-    id: 'relay_alpha',
-    name: 'Onion Relay Alpha',
-    firstName: 'Onion Relay',
-    lastName: 'Alpha',
-    handle: '@relay_v3',
-    fingerprint: '0x77E0…B4A9',
-    emoji: '🧅',
-    color: '#F59E0B',
-    isOnline: false,
-    isSasVerified: false,
-    sharePhone: false,
-    note: '',
-  },
-];
 
 export function contactMonogram(name: string): string {
   const parts = name
@@ -111,7 +53,7 @@ class ContactsStore {
 
   constructor() {
     const saved = kvStore.getJson<Contact[] | null>(KEY_CONTACTS, null);
-    this.items = saved && Array.isArray(saved) && saved.length > 0 ? saved : [...INITIAL_CONTACTS];
+    this.items = saved && Array.isArray(saved) ? saved : [];
   }
 
   private persist(): void {
@@ -172,6 +114,7 @@ class ContactsStore {
   }
 
   updateContact(id: string, input: AddContactInput): Contact | undefined {
+    if (denyIf('canEditContacts', devicePolicy().canEditContacts)) return undefined;
     const existing = this.getById(id);
     if (!existing) return undefined;
     const first = input.firstName.trim();
@@ -189,6 +132,9 @@ class ContactsStore {
     };
     this.items = this.items.map((c) => (c.id === id ? updated : c));
     this.persist();
+    void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'contact_upsert', contact: updated }),
+    );
     return updated;
   }
 
@@ -199,9 +145,18 @@ class ContactsStore {
     this.persist();
   }
 
-  deleteContact(id: string): void {
+  applyRemoteDelete(id: string): void {
     this.items = this.items.filter((c) => c.id !== id);
     this.persist();
+  }
+
+  deleteContact(id: string): void {
+    if (denyIf('canDeleteContacts', devicePolicy().canDeleteContacts)) return;
+    this.items = this.items.filter((c) => c.id !== id);
+    this.persist();
+    void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'contact_delete', ids: [id] }),
+    );
   }
 
   /**

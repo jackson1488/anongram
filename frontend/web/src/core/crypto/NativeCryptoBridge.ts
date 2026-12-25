@@ -53,6 +53,9 @@ interface WasmCore {
   open_transfer_archive: (skB64: string, sealed: Uint8Array) => Uint8Array;
   verified_prekey: (expectedId: string, json: Uint8Array) => Uint8Array;
   verified_devices: (publicId: string, blob: Uint8Array) => string;
+  verified_group: (sender: string, group: string, level: string, raw: Uint8Array) => Uint8Array;
+  hybrid_kem_encapsulate: (hybridPk: Uint8Array) => Uint8Array;
+  hybrid_kem_decapsulate: (hybridSk: Uint8Array, hybridCt: Uint8Array) => Uint8Array;
   ratchet: (
     sending: boolean,
     state: Uint8Array,
@@ -183,6 +186,18 @@ export const NativeCryptoBridge = {
 
   verifiedDevices(publicId: string, blob: Uint8Array): string {
     return core().verified_devices(publicId, blob);
+  },
+
+  verifiedGroup(sender: string, group: string, level: string, raw: Uint8Array): Uint8Array {
+    return core().verified_group(sender, group, level, raw);
+  },
+
+  hybridKemEncapsulate(hybridPk: Uint8Array): Uint8Array {
+    return core().hybrid_kem_encapsulate(hybridPk);
+  },
+
+  hybridKemDecapsulate(hybridSk: Uint8Array, hybridCt: Uint8Array): Uint8Array {
+    return core().hybrid_kem_decapsulate(hybridSk, hybridCt);
   },
 
   ratchet(

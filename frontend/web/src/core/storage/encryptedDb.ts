@@ -58,6 +58,10 @@ class EncryptedDb {
     return this.ready;
   }
 
+  listEntries(): Array<[string, string]> {
+    return [...this.cache.entries()];
+  }
+
   getSync(key: string): string | null {
     if (this.cache.has(key)) {
       return this.cache.get(key) ?? null;
@@ -284,3 +288,16 @@ class EncryptedDb {
 }
 
 export const encryptedDb = new EncryptedDb();
+
+export function estimateVaultBytes(): { messages: number; media: number; total: number } {
+  let messages = 0;
+  let media = 0;
+  let total = 0;
+  for (const [key, value] of encryptedDb.listEntries()) {
+    const bytes = (key.length + value.length) * 2;
+    total += bytes;
+    if (key.includes('chats.') || key.includes('messages')) messages += bytes;
+    if (value.includes('data:image') || value.includes('data:audio') || value.includes('data:video')) media += bytes;
+  }
+  return { messages, media, total };
+}

@@ -3,6 +3,7 @@ import { icons, tgIcons } from '../../../../core/ui/icons';
 import { chatActionsT } from '../../i18n/ChatActionsI18n';
 import type { ChatMessage } from '../../models';
 import { pinnedMessageStore } from './PinnedMessageBar';
+import { devicePolicy } from '../../../settings/devices/remote/data/devicePolicy';
 
 export const QUICK_REACTIONS = ['👍', '❤️', '🔥', '😂', '😮', '😢', '🛡️'];
 
@@ -84,18 +85,22 @@ export function showMessageContextMenu(msg: ChatMessage, x: number, y: number, a
       a.onPin?.();
     },
   );
-  addItem(icons.forward(18), ca.forward, a.onForward);
+  if (devicePolicy().canForwardMessages) {
+    addItem(icons.forward(18), ca.forward, a.onForward);
+  }
   if (a.onSelect) {
     addItem(tgIcons.select(18), ca.select, a.onSelect);
   }
 
-  list.appendChild(
-    el('div', {
-      role: 'separator',
-      style: 'height:1px;margin:4px 8px;background:var(--ag-divider);',
-    }),
-  );
-  addItem(icons.trash(18), ca.delete, a.onDelete, true);
+  if (devicePolicy().canDeleteMessages) {
+    list.appendChild(
+      el('div', {
+        role: 'separator',
+        style: 'height:1px;margin:4px 8px;background:var(--ag-divider);',
+      }),
+    );
+    addItem(icons.trash(18), ca.delete, a.onDelete, true);
+  }
 
   const reactions = el(
     'div',

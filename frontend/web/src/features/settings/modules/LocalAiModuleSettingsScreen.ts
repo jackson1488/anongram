@@ -223,7 +223,11 @@ export function createLocalAiModuleSettingsScreen(): HTMLElement {
                   class: 'ag-mod-btn ag-mod-btn--primary',
                   disabled: Boolean(dl.downloadingId),
                   onClick: () => {
-                    settingsStore.downloadAiModel(model.id);
+                    showToast(
+                      i18nStore.language === 'ru'
+                        ? 'Файл модели недоступен в браузере'
+                        : 'Model file is not available in the browser',
+                    );
                   },
                 },
                 s.downloadBtn,

@@ -20,11 +20,31 @@ import { settingsStore, type FontFamilyOption } from '../../settingsStore';
 
 const FONT_FAMILIES: FontFamilyOption[] = ['system', 'inter', 'mono', 'serif', 'rounded'];
 
-export function createChatAppearanceSettingsScreen(): HTMLElement {
+export function createChatAppearanceSettingsScreen(
+  onNavigate?: (route: 'chatTheme' | 'chatWallpapers') => void,
+): HTMLElement {
   const root = el('div', { class: 'ag-settings-content' });
 
   const render = () => {
     clear(root);
+    if (onNavigate) {
+      root.appendChild(
+        el(
+          'div',
+          { class: 'ag-card ag-settings-card' },
+          el(
+            'button',
+            { class: 'ag-settings-row', type: 'button', onClick: () => onNavigate('chatTheme') },
+            el('span', { class: 'ag-settings-row__label' }, i18nStore.language === 'ru' ? 'Тема чата' : 'Chat theme'),
+          ),
+          el(
+            'button',
+            { class: 'ag-settings-row', type: 'button', onClick: () => onNavigate('chatWallpapers') },
+            el('span', { class: 'ag-settings-row__label' }, SettingsI18n.current.wallpaperTitle),
+          ),
+        ),
+      );
+    }
     const t = i18nStore.t;
     const ap = t.settings.appearance;
     const scheme = themeStore.scheme;

@@ -88,6 +88,14 @@ async function bootstrap(): Promise<void> {
   mountRoot();
   relayWsClient.init();
   relayMessagingBridge.init();
+  const { bindGroupRelay } = await import('./features/chats/group/GroupChatSession');
+  const { bindCallRelay } = await import('./features/calls/CallSession');
+  bindGroupRelay();
+  bindCallRelay();
+  const { localDevicePermissionsStore } = await import(
+    './features/settings/devices/remote/data/LocalDevicePermissionsStore'
+  );
+  localDevicePermissionsStore.bindAuth(authStore);
 }
 
 void bootstrap().catch((err) => {

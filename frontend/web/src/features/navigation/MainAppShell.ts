@@ -25,6 +25,7 @@ import { createProfileView } from '../profile/ProfileView';
 import { openQrHubOverlay } from '../qr/QrHubOverlay';
 import { createServicesView } from '../services/ServicesView';
 import { settingsStore } from '../settings/settingsStore';
+import { mountPasscodeLock } from '../settings/security/PasscodeLockOverlay';
 import {
   createSettingsDetailView,
   createSettingsListPane,
@@ -91,7 +92,13 @@ export function createAppShell(): HTMLElement {
     route === 'moduleVoice' ||
     route === 'moduleTranslation' ||
     route === 'moduleLocalAi' ||
-    route === 'moduleFonts';
+    route === 'moduleFonts' ||
+    route === 'deleteAccount' ||
+    route === 'chatTheme' ||
+    route === 'chatWallpapers' ||
+    route === 'blockedUsers' ||
+    route === 'animationsMessages' ||
+    route === 'animationsTransitions';
 
   const getNavConfig = (): NavigationTransitionConfig => {
     const prefs = settingsStore.all;
@@ -153,7 +160,11 @@ export function createAppShell(): HTMLElement {
     detailScreen = screen;
 
     detailSwipeCleanup = swipeBackGesture(screen.el, {
-      enabled: () => !isDesktop() && !isClosingDetail && detailScreen === screen,
+      enabled: () =>
+        !isDesktop() &&
+        !isClosingDetail &&
+        detailScreen === screen &&
+        !detailScreen.el.querySelector('.ag-device-remote'),
       onDragStart: () => {
         screen.setExiting(true);
       },
@@ -183,7 +194,19 @@ export function createAppShell(): HTMLElement {
   };
 
   const stepBackDesktopSettings = () => {
-    if (isModuleSubRoute(settingsRoute)) {
+    if (settingsRoute === 'deleteAccount') {
+      settingsRoute = 'account';
+      desktopSettingsSubOpen = true;
+    } else if (settingsRoute === 'chatTheme' || settingsRoute === 'chatWallpapers') {
+      settingsRoute = 'chatAppearance';
+      desktopSettingsSubOpen = true;
+    } else if (settingsRoute === 'blockedUsers') {
+      settingsRoute = 'privacy';
+      desktopSettingsSubOpen = true;
+    } else if (settingsRoute === 'animationsMessages' || settingsRoute === 'animationsTransitions') {
+      settingsRoute = 'animations';
+      desktopSettingsSubOpen = true;
+    } else if (isModuleSubRoute(settingsRoute)) {
       settingsRoute = 'modules';
       desktopSettingsSubOpen = true;
     } else {
@@ -662,8 +685,10 @@ export function createAppShell(): HTMLElement {
   const unsubChats = chatStore.subscribe(() => {});
 
   render();
+  const unlockPasscode = mountPasscodeLock(root);
 
   (root as unknown as { __cleanup?: () => void }).__cleanup = () => {
+    unlockPasscode();
     window.removeEventListener('keydown', onKeyDownCapture, true);
     window.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('resize', onResize);

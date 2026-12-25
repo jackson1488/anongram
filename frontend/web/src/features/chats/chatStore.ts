@@ -2,6 +2,7 @@ import { i18nStore } from '../../core/i18n/i18nStore';
 import { isHexPublicId, relayMessagingBridge } from '../../core/network/RelayMessagingBridge';
 import { kvStore } from '../../core/storage/kvStore';
 import { draftsStore } from '../drafts/draftsStore';
+import { denyIf, devicePolicy } from '../settings/devices/remote/data/devicePolicy';
 import { blockedUsersStore } from './user_profile/data/BlockedUsersStore';
 import {
   type ChatMessage,
@@ -15,6 +16,33 @@ import {
   isProtocolPreviewText,
   resolveMessagePreview,
 } from './models';
+import { chatScreenT } from './i18n';
+
+function settingsNeedSound(): boolean {
+  try {
+    const raw = kvStore.getJson<{ inAppSounds?: boolean }>('settings.prefs.v1', {});
+    return raw.inAppSounds !== false;
+  } catch {
+    return true;
+  }
+}
+
+function playIncomingSound(): void {
+  try {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = 880;
+    gain.gain.value = 0.04;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.12);
+    osc.onended = () => void ctx.close();
+  } catch {
+    // Audio is optional in this tab.
+  }
+}
 
 export {
   filterProtocolPreviewText,
@@ -178,6 +206,36 @@ class ChatStore {
     }
     this.persist();
     this.emit();
+    if (!chatId.startsWith('otp_')) {
+      void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+        publishSiblingControl({
+          kind: 'chat_read_sync',
+          chatId: chatId.startsWith('group_') ? chatId : `dm_${chatId}`,
+          readUpToMs: Date.now(),
+        }),
+      );
+    }
+  }
+
+  applyRemoteRead(chatId: string): void {
+    const idx = this.threadList.findIndex((t) => t.id === chatId);
+    const list = this.messagesMap[chatId];
+    if (idx !== -1) this.threadList[idx] = { ...this.threadList[idx], unreadCount: 0 };
+    if (list) {
+      this.messagesMap = {
+        ...this.messagesMap,
+        [chatId]: list.map((m) => (m.isUnread ? { ...m, isUnread: false } : m)),
+      };
+    }
+    this.persist();
+    this.emit();
+  }
+
+  applyRemoteClear(chatId: string): void {
+    this.messagesMap = { ...this.messagesMap, [chatId]: [] };
+    this.threadList = this.threadList.map((t) => (t.id === chatId ? { ...t, unreadCount: 0 } : t));
+    this.persist();
+    this.emit();
   }
 
   togglePin(chatId: string): void {
@@ -192,14 +250,30 @@ class ChatStore {
     );
     this.persist();
     this.emit();
+    const pinned = this.threadList.find((t) => t.id === chatId)?.isPinned ?? false;
+    void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'chat_pin_sync', chatId: `dm_${chatId}`, pinnedIds: pinned ? [chatId] : [] }),
+    );
   }
 
-  toggleArchive(chatId: string): void {
+  applyRemoteArchive(chatId: string, archived: boolean): void {
     this.threadList = this.threadList.map((t) =>
-      t.id === chatId ? { ...t, isArchived: !t.isArchived, isPinned: false } : t,
+      t.id === chatId ? { ...t, isArchived: archived, isPinned: archived ? false : t.isPinned } : t,
     );
     this.persist();
     this.emit();
+  }
+
+  toggleArchive(chatId: string): void {
+    const next = !(this.threadList.find((t) => t.id === chatId)?.isArchived ?? false);
+    this.threadList = this.threadList.map((t) =>
+      t.id === chatId ? { ...t, isArchived: next, isPinned: false } : t,
+    );
+    this.persist();
+    this.emit();
+    void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'chat_archive_sync', chatId: `dm_${chatId}`, isArchived: next }),
+    );
   }
 
   ensureChat(
@@ -247,6 +321,18 @@ class ChatStore {
     attachment?: MessageAttachment,
   ): ChatMessage {
     const createdAt = Date.now();
+    if (!devicePolicy().canSend) {
+      denyIf('canSend', false);
+      return {
+        id: `denied_${createdAt}`,
+        chatId,
+        isOutgoing: true,
+        senderName: i18nStore.language === 'ru' ? 'Вы' : 'You',
+        text: text.trim(),
+        timestamp: formatTime(new Date(createdAt)),
+        createdAt,
+      };
+    }
     const senderName = i18nStore.language === 'ru' ? 'Вы' : 'You';
     const msg: ChatMessage = {
       id: `m_${createdAt}_${Math.random().toString(36).slice(2, 6)}`,
@@ -271,7 +357,19 @@ class ChatStore {
     );
     this.persist();
     this.emit();
-    if (isHexPublicId(chatId)) {
+    if (chatId.startsWith('otp_')) {
+      void import('./otp/OtpBurnChatSession').then(({ consumeOtpPage, pagesLeft }) => {
+        consumeOtpPage(chatId);
+        const left = pagesLeft(chatId);
+        const s = chatScreenT();
+        this.threadList = this.threadList.map((t) =>
+          t.id === chatId ? { ...t, statusText: left > 0 ? s.otpPagesLeft(left) : s.otpPadBurned } : t,
+        );
+        this.emit();
+      });
+    } else if (chatId.startsWith('group_') || chatId.startsWith('group-')) {
+      void import('./group/GroupChatSession').then(({ sendGroupMessage }) => sendGroupMessage(chatId, msg));
+    } else if (isHexPublicId(chatId)) {
       relayMessagingBridge.sendChatMessage(chatId, msg);
     }
     return msg;
@@ -359,6 +457,9 @@ class ChatStore {
     );
     this.persist();
     this.emit();
+    if (!isOutgoing && settingsNeedSound()) {
+      playIncomingSound();
+    }
     return msg;
   }
 
@@ -392,6 +493,9 @@ class ChatStore {
    * Strips any original author/chat metadata completely.
    */
   forwardAnonymously(targetChatId: string, sourceMessage: ChatMessage): ChatMessage {
+    if (denyIf('canForwardMessages', devicePolicy().canForwardMessages)) {
+      return sourceMessage;
+    }
     return this.sendMessage(
       targetChatId,
       sourceMessage.text,
@@ -406,6 +510,7 @@ class ChatStore {
 
   deleteMessages(chatId: string, messageIds: string[], forEveryone = false): void {
     if (messageIds.length === 0) return;
+    if (denyIf('canDeleteMessages', devicePolicy().canDeleteMessages)) return;
     const list = this.messagesMap[chatId] ?? [];
     const idSet = new Set(messageIds);
     const nextList = list.filter((m) => !idSet.has(m.id));
@@ -426,6 +531,15 @@ class ChatStore {
 
     if (forEveryone && isHexPublicId(chatId)) {
       relayMessagingBridge.sendDeleteForAll(chatId, messageIds);
+    }
+    if (!chatId.startsWith('otp_')) {
+      void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+        publishSiblingControl({
+          kind: 'chat_msg_delete',
+          chatId: chatId.startsWith('group_') ? chatId : `dm_${chatId}`,
+          messageIds,
+        }),
+      );
     }
   }
 
@@ -517,6 +631,7 @@ class ChatStore {
 
   /** Clears all messages in a chat and resets unread state while preserving the thread. */
   clearHistory(chatId: string): void {
+    if (denyIf('canClearHistory', devicePolicy().canClearHistory)) return;
     const hadKey = chatId in this.messagesMap;
     const hadMessages = (this.messagesMap[chatId]?.length ?? 0) > 0;
     const thread = this.threadList.find((t) => t.id === chatId);
@@ -540,6 +655,15 @@ class ChatStore {
     if (hadMessages || hadUnread || !hadKey) {
       this.persist();
       this.emit();
+    }
+    if (!chatId.startsWith('otp_')) {
+      void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+        publishSiblingControl({
+          kind: 'chat_clear_history',
+          chatId: chatId.startsWith('group_') ? chatId : `dm_${chatId}`,
+          beforeEpochMs: Date.now(),
+        }),
+      );
     }
   }
 

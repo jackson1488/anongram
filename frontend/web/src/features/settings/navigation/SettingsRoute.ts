@@ -16,4 +16,10 @@ export type SettingsRoute =
   | 'moduleVoice'
   | 'moduleTranslation'
   | 'moduleLocalAi'
-  | 'moduleFonts';
+  | 'moduleFonts'
+  | 'deleteAccount'
+  | 'chatTheme'
+  | 'chatWallpapers'
+  | 'blockedUsers'
+  | 'animationsMessages'
+  | 'animationsTransitions';

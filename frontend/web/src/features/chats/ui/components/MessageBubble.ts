@@ -10,6 +10,7 @@ import type { ChatMessage, MessageAttachment } from '../../models';
 import { localTranslator } from '../../tools/translate/LocalMessageTranslator';
 import '../../tools/translate/translate.css';
 import { openDocumentViewer, openMediaViewer } from '../../viewer/MediaViewerOverlay';
+import { settingsStore } from '../../../settings/settingsStore';
 
 export interface BubbleContext {
   chatId: string;
@@ -375,6 +376,11 @@ function renderAttachment(
   }
 
   const isAudio = att.type === 'voice' || att.type === 'music';
+  if (isAudio && att.type === 'voice' && !(settingsStore.all.autoDownloadMedia && settingsStore.all.autoDownloadVoice)) {
+    return {
+      node: el('div', { class: 'ag-att-card' }, att.title || 'Voice'),
+    };
+  }
   if (isAudio) {
     const durSec = att.durationSec ?? (att.type === 'voice' ? 9 : 24);
 
@@ -689,7 +695,9 @@ function renderAttachment(
     return { node: wrap, syncVoice };
   }
 
-  if (att.previewUrl && (att.type === 'photo' || att.type === 'album')) {
+  const prefs = settingsStore.all;
+  const allowPhoto = prefs.autoDownloadMedia && prefs.autoDownloadPhotos;
+  if (att.previewUrl && (att.type === 'photo' || att.type === 'album') && allowPhoto) {
     return {
       node: el(
         'div',

@@ -333,6 +333,72 @@ pub fn verified_prekey(expected_id: &str, json: &[u8]) -> Result<Vec<u8>, JsErro
 }
 
 #[wasm_bindgen]
+pub fn hybrid_kem_encapsulate(hybrid_pk: &[u8]) -> Result<Vec<u8>, JsError> {
+    let pk = HybridPublicKey::from_bytes(hybrid_pk).map_err(|_| js_err("invalid_hybrid_pk"))?;
+    let (ct, ss) = kem::encapsulate(&pk).map_err(|_| js_err("kem_encapsulate_failed"))?;
+    let mut out = Vec::with_capacity(32 + 32 + ct.mlkem.len());
+    out.extend_from_slice(&*ss);
+    out.extend_from_slice(&ct.x25519_ephemeral);
+    out.extend_from_slice(&ct.mlkem);
+    Ok(out)
+}
+
+#[wasm_bindgen]
+pub fn hybrid_kem_decapsulate(hybrid_sk: &[u8], hybrid_ct: &[u8]) -> Result<Vec<u8>, JsError> {
+    let sk = HybridSecretKey::from_bytes(hybrid_sk).map_err(|_| js_err("invalid_hybrid_sk"))?;
+    if hybrid_ct.len() <= 32 {
+        return Err(js_err("invalid_hybrid_ct"));
+    }
+    let mut x_eph = [0u8; 32];
+    x_eph.copy_from_slice(&hybrid_ct[..32]);
+    let ct = kem::HybridCiphertext {
+        x25519_ephemeral: x_eph,
+        mlkem: hybrid_ct[32..].to_vec(),
+    };
+    let ss = sk.decapsulate(&ct).map_err(|_| js_err("kem_decapsulate_failed"))?;
+    Ok(ss.to_vec())
+}
+
+#[wasm_bindgen]
+pub fn verified_group(sender: &str, group: &str, level: &str, raw: &[u8]) -> Result<Vec<u8>, JsError> {
+    let data: serde_json::Value = serde_json::from_slice(raw).map_err(|_| js_err("invalid_group_json"))?;
+    let master = HybridVerifyingKey {
+        ed25519: hex::decode(data["ed"].as_str().ok_or_else(|| js_err("missing_ed"))?)
+            .map_err(|_| js_err("invalid_ed"))?
+            .try_into()
+            .map_err(|_| js_err("invalid_ed_len"))?,
+        mldsa: B64
+            .decode(data["ml"].as_str().ok_or_else(|| js_err("missing_ml"))?)
+            .map_err(|_| js_err("invalid_ml"))?,
+    };
+    if public_id_of(&master) != sender
+        || group.contains('|')
+        || !matches!(level, "pq_v2_pairwise" | "pq_v2_sender_key")
+    {
+        return Err(js_err("group_sender_mismatch"));
+    }
+    let sig = crypto::sign::HybridSignature {
+        ed25519: hex::decode(data["sigEd"].as_str().ok_or_else(|| js_err("missing_sig_ed"))?)
+            .map_err(|_| js_err("invalid_sig_ed"))?
+            .try_into()
+            .map_err(|_| js_err("invalid_sig_ed_len"))?,
+        mldsa: B64
+            .decode(data["sigMl"].as_str().ok_or_else(|| js_err("missing_sig_ml"))?)
+            .map_err(|_| js_err("invalid_sig_ml"))?,
+    };
+    let epoch = i32::try_from(data["epoch"].as_i64().ok_or_else(|| js_err("missing_epoch"))?)
+        .map_err(|_| js_err("invalid_epoch"))?;
+    let ct = data["ct"].as_str().ok_or_else(|| js_err("missing_ct"))?;
+    let message = format!("ANONGRAM_GROUP_V1|{group}|{sender}|{epoch}|{level}|{ct}");
+    master
+        .verify(message.as_bytes(), &sig)
+        .map_err(|_| js_err("group_sig_invalid"))?;
+    let mut bytes = epoch.to_be_bytes().to_vec();
+    bytes.extend(B64.decode(ct).map_err(|_| js_err("invalid_ct"))?);
+    Ok(bytes)
+}
+
+#[wasm_bindgen]
 pub fn verified_devices(public_id: &str, blob: &[u8]) -> Result<String, JsError> {
     let passport = Passport::from_bytes(blob).map_err(|_| js_err("invalid_passport"))?;
     if passport.public_id() != public_id {

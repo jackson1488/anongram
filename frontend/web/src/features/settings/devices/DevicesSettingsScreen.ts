@@ -10,6 +10,19 @@ import {
 import { NativeCryptoBridge } from '../../../core/crypto/NativeCryptoBridge';
 import type { AnonIdentity } from '../../auth/authStore';
 import { i18nStore } from '../../../core/i18n/i18nStore';
+import {
+  closeOverlay,
+  createTransitionScreen,
+  openOverlay,
+  snapBackOverlay,
+  swipeBackGesture,
+  type TransitionScreen,
+} from '../../../core/navigation/AnimationEngine';
+import { backHistory } from '../../../core/navigation/BackHistory';
+import {
+  defaultNavigationConfig,
+  type NavigationTransitionConfig,
+} from '../../../core/navigation/TransitionModels';
 import { relayWsClient } from '../../../core/network/RelayWsClient';
 import { clear, el } from '../../../core/ui/dom';
 import { icons } from '../../../core/ui/icons';
@@ -23,7 +36,10 @@ import { authStore } from '../../auth/authStore';
 import { chatStore } from '../../chats/chatStore';
 import { contactsStore } from '../../contacts/ContactsStore';
 import { SettingsI18n } from '../i18n';
+import { createDeviceRemoteControlScreen } from './remote/ui/DeviceRemoteControlScreen';
+import { policyFromUnknown, DEFAULT_LINKED } from './remote/domain/RemoteDevicePolicyModels';
 import { settingsStore, type DeviceSession } from '../settingsStore';
+import { devicePolicy } from './remote/data/devicePolicy';
 
 type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
   detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
@@ -226,6 +242,11 @@ export function createDevicesSettingsScreen(): HTMLElement {
   const root = el('div', { class: 'ag-settings-content' });
 
   let remoteDevices: AccountDeviceDto[] | null = null;
+  let revokedDevices: Array<{ deviceIdHex: string; deviceName?: string; platform?: string; revokedAt?: number; addedAt?: number }> = [];
+  let remoteControlId: string | null = null;
+  let remoteScreen: TransitionScreen | null = null;
+  let remoteSwipeCleanup: (() => void) | null = null;
+  let closingRemote = false;
   let sessionTtlSecs: number | undefined;
   let loading = false;
   let offlineFallback = false;
@@ -289,6 +310,13 @@ export function createDevicesSettingsScreen(): HTMLElement {
       const res = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
       if (disposed) return;
       remoteDevices = res.devices.filter((d) => !d.revoked);
+      revokedDevices = res.revokedDevices ?? [];
+      const selfId = currentDeviceIdOf(identity);
+      const self = remoteDevices.find((d) => d.deviceIdHex.toLowerCase() === selfId);
+      if (self?.policy) {
+        const { localDevicePermissionsStore } = await import('./remote/data/LocalDevicePermissionsStore');
+        localDevicePermissionsStore.applyRemotePolicy(identity.publicId, self.policy);
+      }
       if (typeof res.sessionAutoTerminateSecs === 'number') {
         sessionTtlSecs = res.sessionAutoTerminateSecs;
       }
@@ -433,6 +461,10 @@ export function createDevicesSettingsScreen(): HTMLElement {
     const identity = authStore.identity;
     const canApproveAsMaster = hasMasterSeed(identity);
     const canApproveAsLinked = Boolean(identity?.deviceSeedHex && identity.deviceIdHex);
+    if (!canApproveAsMaster) {
+      const { devicePolicy, denyIf } = await import('./remote/data/devicePolicy');
+      if (denyIf('canManageDevices', devicePolicy().canManageDevices)) return;
+    }
     if (!identity?.publicId || (!canApproveAsMaster && !canApproveAsLinked)) {
       showToast(s.devicesLiteNotice);
       return;
@@ -739,12 +771,103 @@ export function createDevicesSettingsScreen(): HTMLElement {
     );
   };
 
+  const getNavConfig = (): NavigationTransitionConfig => {
+    const prefs = settingsStore.all;
+    const animationsOn = prefs.animationsEnabled && prefs.screenTransitionsEnabled && !prefs.reduceMotion;
+    const speedMap: Record<string, number> = { '0.5x': 0.5, '1.0x': 1, '1.5x': 1.5, '2.0x': 2 };
+    return {
+      ...defaultNavigationConfig,
+      transitionType: animationsOn ? prefs.transitionType : 'INSTANT',
+      speedMultiplier: speedMap[prefs.animationSpeed] ?? 1,
+    };
+  };
+
+  const teardownRemote = () => {
+    remoteSwipeCleanup?.();
+    remoteSwipeCleanup = null;
+    remoteScreen?.el.remove();
+    remoteScreen = null;
+    closingRemote = false;
+    backHistory.remove('devices:remote-control');
+  };
+
+  const closeRemoteControl = () => {
+    if (!remoteControlId || closingRemote) return;
+    const screen = remoteScreen;
+    closingRemote = true;
+    backHistory.remove('devices:remote-control');
+    const finish = () => {
+      remoteControlId = null;
+      teardownRemote();
+      render();
+    };
+    if (!screen) {
+      finish();
+      return;
+    }
+    void closeOverlay(screen, finish);
+  };
+
+  const openRemoteControl = (deviceId: string) => {
+    remoteControlId = deviceId;
+    render();
+  };
+
   const render = () => {
+    if (remoteControlId) {
+      const device = remoteDevices?.find((d) => d.deviceIdHex === remoteControlId);
+      if (device) {
+        const policy = policyFromUnknown(device.policy ?? device, DEFAULT_LINKED);
+        const content = createDeviceRemoteControlScreen({
+          deviceName: device.deviceName?.trim() || device.deviceIdHex.slice(0, 8),
+          deviceId: device.deviceIdHex,
+          devicePkHex: device.devicePkHex,
+          policy,
+          canEdit: hasMasterSeed(authStore.identity),
+          onBack: () => closeRemoteControl(),
+          onPolicy: (next) => {
+            device.policy = { ...next };
+          },
+        });
+        if (!remoteScreen) {
+          clear(root);
+          remoteScreen = createTransitionScreen(content, getNavConfig, 'ag-device-remote');
+          remoteSwipeCleanup = swipeBackGesture(remoteScreen.el, {
+            enabled: () => Boolean(remoteControlId) && !closingRemote,
+            onDragStart: () => remoteScreen?.setExiting(true),
+            onDragProgress: (p) => remoteScreen?.setProgress(p),
+            onDragEnd: (shouldClose) => {
+              if (!remoteScreen) return;
+              if (shouldClose) closeRemoteControl();
+              else {
+                void snapBackOverlay(remoteScreen, () => remoteScreen?.setExiting(false));
+              }
+            },
+          });
+          backHistory.push({
+            id: 'devices:remote-control',
+            tag: 'overlay',
+            onBack: () => closeRemoteControl(),
+          });
+          void openOverlay(remoteScreen, () => {
+            root.appendChild(remoteScreen!.el);
+          });
+        } else {
+          remoteScreen.el.replaceChildren(content);
+        }
+        return;
+      }
+      remoteControlId = null;
+      teardownRemote();
+    }
+    teardownRemote();
     clear(root);
     const s = SettingsI18n.current;
     const identity = authStore.identity;
     const masterSeed = hasMasterSeed(identity);
-    const canLink = masterSeed || Boolean(identity?.deviceSeedHex && identity.deviceIdHex);
+    const canLink =
+      masterSeed ||
+      (Boolean(identity?.deviceSeedHex && identity.deviceIdHex) && devicePolicy().canManageDevices);
     const currentDeviceId = identity ? currentDeviceIdOf(identity) || identity.publicId.slice(0, 32) : '';
 
     // 0. Relay WebSocket / Connection Status Card
@@ -871,7 +994,16 @@ export function createDevicesSettingsScreen(): HTMLElement {
         'div',
         { class: 'ag-card ag-settings-card' },
         el('div', { class: 'ag-section-label' }, s.currentSession),
-        renderDeviceRow(currentDevice, false),
+        (() => {
+          const row = renderDeviceRow(currentDevice, false);
+          row.addEventListener('click', (event) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('button')) return;
+            if (!currentDevice.isFromServer) return;
+            openRemoteControl(currentDevice.id);
+          });
+          return row;
+        })(),
       ),
     );
 
@@ -895,7 +1027,14 @@ export function createDevicesSettingsScreen(): HTMLElement {
       for (const dev of otherDevices) {
         const canRevoke =
           dev.isFromServer ? masterSeed && dev.role !== 'master' : true;
-        list.appendChild(renderDeviceRow(dev, canRevoke));
+        const row = renderDeviceRow(dev, canRevoke);
+        row.addEventListener('click', (event) => {
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('button')) return;
+          if (!dev.isFromServer) return;
+          openRemoteControl(dev.id);
+        });
+        list.appendChild(row);
       }
       othersCard.appendChild(list);
 
@@ -926,7 +1065,83 @@ export function createDevicesSettingsScreen(): HTMLElement {
 
     root.appendChild(othersCard);
 
+    if (revokedDevices.length > 0) {
+      const history = el(
+        'div',
+        { class: 'ag-card ag-settings-card' },
+        el(
+          'div',
+          { class: 'ag-section-label' },
+          i18nStore.language === 'ru' ? 'История сеансов' : 'Session history',
+        ),
+      );
+      for (const item of revokedDevices) {
+        history.appendChild(
+          el(
+            'div',
+            { class: 'ag-session-row' },
+            el(
+              'div',
+              { class: 'ag-session-row__info' },
+              el('div', { class: 'ag-session-row__title' }, item.deviceName?.trim() || item.deviceIdHex.slice(0, 8)),
+              el(
+                'div',
+                { class: 'ag-session-row__meta' },
+                i18nStore.language === 'ru' ? 'Отозвано' : 'Revoked',
+              ),
+            ),
+            masterSeed
+              ? el(
+                  'button',
+                  {
+                    class: 'ag-chip ag-danger-btn',
+                    type: 'button',
+                    onClick: () => {
+                      void (async () => {
+                        const identity = authStore.identity;
+                        if (!identity?.seedPhrase?.length) return;
+                        const ids = [item.deviceIdHex.trim().toLowerCase()].sort();
+                        const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'delete_session_history');
+                        const sig = await signHybridAuth(
+                          identity.seedPhrase,
+                          'delete_session_history',
+                          identity.publicId,
+                          nonce,
+                          ids.join(','),
+                        );
+                        await AuthRemoteApi.deleteSessionHistory({
+                          publicId: identity.publicId,
+                          deviceIds: ids,
+                          nonce,
+                          ed25519Hex: sig.ed25519Hex,
+                          mldsaBase64: sig.mldsaBase64,
+                        });
+                        revokedDevices = revokedDevices.filter((row) => row.deviceIdHex !== item.deviceIdHex);
+                        render();
+                      })();
+                    },
+                  },
+                  i18nStore.language === 'ru' ? 'Удалить' : 'Delete',
+                )
+              : null,
+          ),
+        );
+      }
+      root.appendChild(history);
+    }
+
     // 3. Link a Device (AGDT v1)
+    if (!canLink) {
+      root.appendChild(
+        el(
+          'div',
+          { class: 'ag-card ag-settings-card', style: 'font-size:14px;color:var(--ag-text-secondary);' },
+          i18nStore.language === 'ru'
+            ? 'Привязка устройств запрещена на этом устройстве'
+            : 'Linking devices is disabled on this device',
+        ),
+      );
+    }
     const linkInput = el('input', {
       class: 'ag-input',
       type: 'text',
@@ -1014,7 +1229,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
       ),
     );
 
-    root.appendChild(linkCard);
+    if (canLink) root.appendChild(linkCard);
 
     // 4. Session Auto-Terminate TTL
     const ttlOptions: Array<{ secs: number; label: string }> = [
@@ -1065,6 +1280,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
   (root as unknown as { __cleanup?: () => void }).__cleanup = () => {
     disposed = true;
     stopQrScanner(false);
+    teardownRemote();
     u1();
     u2();
     u3();

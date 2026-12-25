@@ -8,40 +8,10 @@ export interface CallLogItem {
   isVideo: boolean;
   timestampMs: number;
   durationSec: number;
+  peerId?: string;
 }
 
 const KEY_CALL_LOGS = 'calls.history.v1';
-
-const now = Date.now();
-const INITIAL_CALL_LOGS: CallLogItem[] = [
-  {
-    id: 'c1',
-    peerName: 'Ghost Node #42',
-    avatarEmoji: '🕶️',
-    direction: 'outgoing',
-    isVideo: false,
-    timestampMs: now - 2 * 3600_000,
-    durationSec: 252,
-  },
-  {
-    id: 'c2',
-    peerName: 'Maya Cipher',
-    avatarEmoji: '⚡',
-    direction: 'missed',
-    isVideo: true,
-    timestampMs: now - 26 * 3600_000,
-    durationSec: 0,
-  },
-  {
-    id: 'c3',
-    peerName: 'AnonGram Core',
-    avatarEmoji: '🛡️',
-    direction: 'incoming',
-    isVideo: false,
-    timestampMs: now - 72 * 3600_000,
-    durationSec: 665,
-  },
-];
 
 export function formatDuration(sec: number): string {
   if (sec <= 0) return '';
@@ -56,7 +26,7 @@ class CallsStore {
 
   constructor() {
     const saved = kvStore.getJson<CallLogItem[] | null>(KEY_CALL_LOGS, null);
-    this.logs = saved && Array.isArray(saved) ? saved : [...INITIAL_CALL_LOGS];
+    this.logs = saved && Array.isArray(saved) ? saved.filter((item) => item && typeof item.id === 'string') : [];
   }
 
   private persist(): void {

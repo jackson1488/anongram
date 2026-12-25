@@ -33,11 +33,27 @@ class PinnedMessageStore {
     return this.pinnedMap[chatId] === messageId;
   }
 
+  applyRemotePin(chatId: string, messageId: string | null): void {
+    if (!messageId) {
+      if (!(chatId in this.pinnedMap)) return;
+      const next = { ...this.pinnedMap };
+      delete next[chatId];
+      this.pinnedMap = next;
+    } else {
+      this.pinnedMap = { ...this.pinnedMap, [chatId]: messageId };
+    }
+    this.persist();
+    this.emit();
+  }
+
   pin(chatId: string, messageId: string): void {
     if (this.pinnedMap[chatId] === messageId) return;
     this.pinnedMap = { ...this.pinnedMap, [chatId]: messageId };
     this.persist();
     this.emit();
+    void import('../../../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'chat_pin_sync', chatId, pinnedIds: [messageId] }),
+    );
   }
 
   unpin(chatId: string): void {
@@ -47,6 +63,9 @@ class PinnedMessageStore {
     this.pinnedMap = next;
     this.persist();
     this.emit();
+    void import('../../../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
+      publishSiblingControl({ kind: 'chat_pin_sync', chatId, pinnedIds: [] }),
+    );
   }
 
   /** Toggles pin state for the given message; returns true if pinned, false if unpinned. */

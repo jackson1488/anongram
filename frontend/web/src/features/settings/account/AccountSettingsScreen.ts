@@ -25,7 +25,7 @@ registerI18nModule('accountSettings', {
   },
 });
 
-export function createAccountSettingsScreen(): HTMLElement {
+export function createAccountSettingsScreen(onNavigate?: (route: 'deleteAccount') => void): HTMLElement {
   const root = el('div', { class: 'ag-settings-content' });
 
   const render = () => {
@@ -131,6 +131,20 @@ export function createAccountSettingsScreen(): HTMLElement {
         ),
       ),
     );
+
+    if (id?.seedPhrase && id.seedPhrase.length >= 12) {
+      root.appendChild(
+        el(
+          'button',
+          {
+            class: 'ag-pill-btn ag-pill-btn--secondary ag-danger-btn',
+            type: 'button',
+            onClick: () => onNavigate?.('deleteAccount'),
+          },
+          i18nStore.language === 'ru' ? 'Удалить аккаунт' : 'Delete account',
+        ),
+      );
+    }
   };
 
   const u1 = authStore.subscribe(render);

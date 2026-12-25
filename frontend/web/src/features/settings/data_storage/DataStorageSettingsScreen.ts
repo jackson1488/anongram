@@ -4,6 +4,7 @@ import { showToast } from '../../../core/ui/toast';
 import { createSettingsToggleGroup } from '../common/SettingsToggleRow';
 import { SettingsI18n } from '../i18n';
 import { settingsStore } from '../settingsStore';
+import { estimateVaultBytes } from '../../../core/storage/encryptedDb';
 
 function measureLocalStorageMb(): number {
   try {
@@ -25,12 +26,12 @@ export function createDataStorageSettingsScreen(): HTMLElement {
   const render = () => {
     clear(root);
     const s = SettingsI18n.current;
-    const prefs = settingsStore.all;
 
-    const mediaMb = prefs.mediaCacheMb;
-    const messagesMb = measureLocalStorageMb();
-    const modelsMb = prefs.localAiModule ? 48.0 : prefs.voiceModule ? 12.5 : 1.5;
-    const appCacheMb = mediaMb > 0 ? Number((mediaMb * 0.22).toFixed(1)) : 0;
+    const usage = estimateVaultBytes();
+    const mediaMb = Number((usage.media / (1024 * 1024)).toFixed(1));
+    const messagesMb = Number((usage.messages / (1024 * 1024)).toFixed(1)) || measureLocalStorageMb();
+    const modelsMb = 0;
+    const appCacheMb = Number((Math.max(0, usage.total - usage.messages - usage.media) / (1024 * 1024)).toFixed(1));
     const totalMb = Number((mediaMb + messagesMb + modelsMb + appCacheMb).toFixed(1));
     const denom = Math.max(1, totalMb);
 

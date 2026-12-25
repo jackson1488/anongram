@@ -2,9 +2,11 @@ import { i18nStore } from '../../core/i18n/i18nStore';
 import { clear, el } from '../../core/ui/dom';
 import { icons } from '../../core/ui/icons';
 import { createAccountSettingsScreen } from './account/AccountSettingsScreen';
+import { createDeleteAccountBySeedScreen } from './account/DeleteAccountBySeedScreen';
 import { createAnimationsSettingsScreen } from './animations/AnimationsSettingsScreen';
 import { createBatterySettingsScreen } from './battery/BatterySettingsScreen';
 import { createChatAppearanceSettingsScreen } from './chat_settings/ui/ChatAppearanceSettingsScreen';
+import { createChatWallpapersSettingsScreen } from './chat_settings/ui/ChatWallpapersSettingsScreen';
 import { createDataStorageSettingsScreen } from './data_storage/DataStorageSettingsScreen';
 import { createDevicesSettingsScreen } from './devices/DevicesSettingsScreen';
 import { createLanguageSettingsScreen } from './language/LanguageSettingsScreen';
@@ -13,9 +15,11 @@ import { createFontsModuleSettingsScreen } from './modules/FontsModuleSettingsSc
 import { createModulesSettingsScreen } from './modules/ModulesSettingsScreen';
 import { createTranslationModuleSettingsScreen } from './modules/TranslationModuleSettingsScreen';
 import { createVoiceModuleSettingsScreen } from './modules/VoiceModuleSettingsScreen';
+import { createLocalAiModuleSettingsScreen } from './modules/LocalAiModuleSettingsScreen';
 import type { SettingsRoute } from './navigation/SettingsRoute';
 import { createNotificationsSettingsScreen } from './notifications/NotificationsSettingsScreen';
 import { createPrivacySecuritySettingsScreen } from './privacy/PrivacySecuritySettingsScreen';
+import { createBlockedUsersScreen } from './privacy/BlockedUsersScreen';
 import { createMyQrCodeScreen } from './qr/MyQrCodeScreen';
 import { createSettingsSearchScreen } from './search/SettingsSearchScreen';
 import { createSecuritySettingsScreen } from './security/SecuritySettingsScreen';
@@ -35,21 +39,28 @@ export function createSettingsDetailView(
 
   const build = (): HTMLElement | null => {
     switch (route) {
-      case 'chatAppearance': return createChatAppearanceSettingsScreen();
+      case 'chatAppearance': return createChatAppearanceSettingsScreen(onNavigate);
       case 'myQr': return createMyQrCodeScreen();
       case 'search': return createSettingsSearchScreen(onNavigate);
-      case 'account': return createAccountSettingsScreen();
+      case 'account': return createAccountSettingsScreen(onNavigate);
+      case 'deleteAccount': return createDeleteAccountBySeedScreen();
+      case 'chatTheme': return createChatAppearanceSettingsScreen();
+      case 'chatWallpapers': return createChatWallpapersSettingsScreen();
+      case 'blockedUsers': return createBlockedUsersScreen();
+      case 'animationsMessages': return createAnimationsSettingsScreen('messages');
+      case 'animationsTransitions': return createAnimationsSettingsScreen('transitions');
       case 'language': return createLanguageSettingsScreen();
-      case 'privacy': return createPrivacySecuritySettingsScreen();
+      case 'privacy': return createPrivacySecuritySettingsScreen(onNavigate);
       case 'security': return createSecuritySettingsScreen();
       case 'notifications': return createNotificationsSettingsScreen();
       case 'dataStorage': return createDataStorageSettingsScreen();
-      case 'animations': return createAnimationsSettingsScreen();
+      case 'animations': return createAnimationsSettingsScreen('all', onNavigate);
       case 'battery': return createBatterySettingsScreen();
       case 'modules': return createModulesSettingsScreen(onNavigate);
       case 'moduleVoice': return createVoiceModuleSettingsScreen();
       case 'moduleTranslation': return createTranslationModuleSettingsScreen();
       case 'moduleFonts': return createFontsModuleSettingsScreen();
+      case 'moduleLocalAi': return createLocalAiModuleSettingsScreen();
       case 'devices': return createDevicesSettingsScreen();
       default: return null;
     }
@@ -67,6 +78,12 @@ export function createSettingsDetailView(
       myQr: t.settings.myQr,
       account: t.settings.account,
       chatAppearance: t.settings.chatAppearance,
+      chatTheme: t.settings.chatAppearance,
+      chatWallpapers: s.wallpaperTitle,
+      deleteAccount: i18nStore.language === 'ru' ? 'Удаление аккаунта' : 'Delete account',
+      blockedUsers: i18nStore.language === 'ru' ? 'Заблокированные' : 'Blocked users',
+      animationsMessages: s.messageAnimations,
+      animationsTransitions: s.transitionStyleTitle,
       privacy: t.settings.privacy,
       security: t.settings.security,
       notifications: t.settings.notifications,
@@ -85,11 +102,20 @@ export function createSettingsDetailView(
     const isModuleSubRoute =
       route === 'moduleVoice' ||
       route === 'moduleTranslation' ||
-      route === 'moduleFonts';
+      route === 'moduleFonts' ||
+      route === 'moduleLocalAi';
 
     const handleBack = () => {
       if (isModuleSubRoute) {
         onNavigate('modules');
+      } else if (route === 'deleteAccount') {
+        onNavigate('account');
+      } else if (route === 'chatTheme' || route === 'chatWallpapers') {
+        onNavigate('chatAppearance');
+      } else if (route === 'blockedUsers') {
+        onNavigate('privacy');
+      } else if (route === 'animationsMessages' || route === 'animationsTransitions') {
+        onNavigate('animations');
       } else if (window.innerWidth >= 840) {
         onNavigate('chatAppearance');
       } else {
