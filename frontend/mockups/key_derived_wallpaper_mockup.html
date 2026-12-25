@@ -1,0 +1,1478 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram — Обои чата из публичных ключей (Alice + Bob E2EE Wallpaper)</title>
+  <style>
+    :root {
+      --bg-page: #06080e;
+      --bg-panel: #0d121d;
+      --bg-card: #131a2b;
+      --border-subtle: rgba(255, 255, 255, 0.08);
+      --border-active: rgba(93, 224, 230, 0.55);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #5de0e6;
+      --purple: #8f5bff;
+      --danger: #fb7185;
+      --success: #34d399;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background:
+        radial-gradient(circle at 12% 0%, rgba(143, 91, 255, 0.13), transparent 44%),
+        radial-gradient(circle at 88% 12%, rgba(93, 224, 230, 0.11), transparent 42%),
+        var(--bg-page);
+      color: var(--text-primary);
+      min-height: 100vh;
+      line-height: 1.5;
+      padding: 28px 20px 64px;
+    }
+
+    .container {
+      max-width: 1360px;
+      margin: 0 auto;
+    }
+
+    .header {
+      text-align: center;
+      margin-bottom: 30px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(93, 224, 230, 0.1);
+      border: 1px solid rgba(93, 224, 230, 0.3);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      margin-bottom: 12px;
+    }
+
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--success);
+      box-shadow: 0 0 8px var(--success);
+    }
+
+    .header h1 {
+      font-size: clamp(24px, 3.4vw, 38px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      background: linear-gradient(90deg, #5de0e6 0%, #8f5bff 55%, #ff8a5b 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      margin-bottom: 8px;
+    }
+
+    .header p {
+      color: var(--text-secondary);
+      font-size: 14.5px;
+      max-width: 780px;
+      margin: 0 auto;
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: 1fr 390px;
+      gap: 28px;
+      align-items: start;
+      margin-bottom: 42px;
+    }
+
+    @media (max-width: 1060px) {
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+      .phone-column {
+        order: -1;
+        display: flex;
+        justify-content: center;
+      }
+    }
+
+    .panel {
+      background: var(--bg-panel);
+      border: 1px solid var(--border-subtle);
+      border-radius: 24px;
+      padding: 22px;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.5);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .section-title {
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    /* Key Cards */
+    .keys-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+
+    @media (max-width: 680px) {
+      .keys-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .key-card {
+      background: var(--bg-card);
+      border: 1.5px solid var(--border-subtle);
+      border-radius: 18px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .key-card.compromised {
+      border-color: rgba(251, 113, 133, 0.55);
+      box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.12);
+    }
+
+    .key-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .key-user {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      font-weight: 700;
+      font-size: 14px;
+    }
+
+    .user-dot {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .key-input {
+      width: 100%;
+      background: rgba(6, 9, 15, 0.75);
+      border: 1px solid var(--border-subtle);
+      border-radius: 12px;
+      padding: 9px 11px;
+      color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    .key-input:focus {
+      border-color: var(--accent);
+    }
+
+    .key-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .mini-btn {
+      padding: 6px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(255, 255, 255, 0.04);
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+
+    .mini-btn:hover {
+      border-color: rgba(255, 255, 255, 0.25);
+      color: var(--text-primary);
+    }
+
+    .mini-btn.danger {
+      border-color: rgba(251, 113, 133, 0.35);
+      color: #fda4af;
+      background: rgba(251, 113, 133, 0.08);
+    }
+
+    .mini-btn.danger:hover {
+      background: rgba(251, 113, 133, 0.18);
+    }
+
+    /* Pipeline Box */
+    .pipeline-box {
+      background: rgba(255, 255, 255, 0.025);
+      border: 1px solid var(--border-subtle);
+      border-radius: 18px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .pipeline-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+    }
+
+    .hash-pill {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.5px;
+      padding: 6px 11px;
+      border-radius: 10px;
+      background: rgba(6, 9, 15, 0.8);
+      border: 1px solid var(--border-subtle);
+      color: #cbd5e1;
+      word-break: break-all;
+      width: 100%;
+    }
+
+    /* Controls */
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-card);
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+
+    .pill-btn:hover {
+      border-color: rgba(255, 255, 255, 0.24);
+      color: var(--text-primary);
+    }
+
+    .pill-btn.active {
+      background: rgba(93, 224, 230, 0.14);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* DNA Stops */
+    .dna-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+
+    @media (max-width: 760px) {
+      .dna-grid {
+        grid-template-columns: repeat(2, 1fr);
+      }
+    }
+
+    .dna-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: 15px;
+      padding: 11px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .dna-swatch {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+    }
+
+    .dna-label {
+      font-size: 10.5px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+
+    .dna-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+
+    /* Code Box */
+    .code-box {
+      background: #080b13;
+      border: 1px solid var(--border-subtle);
+      border-radius: 18px;
+      overflow: hidden;
+    }
+
+    .code-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid var(--border-subtle);
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .code-tabs {
+      display: flex;
+      gap: 6px;
+    }
+
+    .code-tab {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .code-tab.active {
+      background: rgba(143, 91, 255, 0.18);
+      border-color: rgba(143, 91, 255, 0.45);
+      color: #ddd6fe;
+    }
+
+    .copy-btn {
+      padding: 5px 12px;
+      border-radius: 999px;
+      border: 1px solid rgba(93, 224, 230, 0.35);
+      background: rgba(93, 224, 230, 0.1);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    pre {
+      padding: 14px 16px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11.8px;
+      line-height: 1.55;
+      color: #cbd5e1;
+      max-height: 280px;
+    }
+
+    /* Phone Frame */
+    .phone-frame {
+      width: 376px;
+      height: 750px;
+      border-radius: 46px;
+      background: #0a0c12;
+      padding: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.78),
+                  0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .phone-screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 36px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #06090e;
+    }
+
+    .wallpaper-canvas,
+    .wallpaper-static,
+    .wallpaper-overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .wallpaper-canvas {
+      z-index: 0;
+      display: block;
+    }
+
+    .wallpaper-static {
+      z-index: 0;
+      display: none;
+    }
+
+    .wallpaper-overlay {
+      z-index: 1;
+      transition: background-color 0.2s ease;
+    }
+
+    .phone-content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+
+    .status-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 22px 6px;
+      font-size: 12px;
+      font-weight: 700;
+    }
+
+    .notch {
+      width: 96px;
+      height: 22px;
+      background: #05070b;
+      border-radius: 999px;
+      margin: 0 auto;
+    }
+
+    .chat-topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+    }
+
+    .phone-screen.theme-dark .chat-topbar {
+      background: rgba(10, 14, 22, 0.60);
+      color: #f8fafc;
+    }
+
+    .phone-screen.theme-light .chat-topbar {
+      background: rgba(255, 255, 255, 0.72);
+      color: #0f172a;
+      border-bottom-color: rgba(15, 23, 42, 0.08);
+    }
+
+    .avatar {
+      width: 38px;
+      height: 38px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 14px;
+      color: #fff;
+      flex-shrink: 0;
+    }
+
+    .chat-peer {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .chat-peer-name {
+      font-size: 14.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .chat-peer-sub {
+      font-size: 11px;
+      opacity: 0.78;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .sas-badge {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: rgba(255, 255, 255, 0.10);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      letter-spacing: 1px;
+    }
+
+    .chat-messages {
+      flex: 1;
+      padding: 14px 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .key-banner {
+      align-self: center;
+      max-width: 92%;
+      text-align: center;
+      font-size: 11px;
+      line-height: 1.4;
+      padding: 8px 12px;
+      border-radius: 14px;
+      backdrop-filter: blur(12px);
+    }
+
+    .phone-screen.theme-dark .key-banner {
+      background: rgba(8, 12, 20, 0.56);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      color: rgba(241, 245, 249, 0.88);
+    }
+
+    .phone-screen.theme-light .key-banner {
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid rgba(15, 23, 42, 0.10);
+      color: #0f172a;
+    }
+
+    .bubble {
+      max-width: 82%;
+      padding: 10px 13px;
+      border-radius: 18px;
+      font-size: 13px;
+      line-height: 1.42;
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+    }
+
+    .bubble.incoming {
+      align-self: flex-start;
+      border-bottom-left-radius: 6px;
+    }
+
+    .bubble.outgoing {
+      align-self: flex-end;
+      border-bottom-right-radius: 6px;
+    }
+
+    .phone-screen.theme-dark .bubble.incoming {
+      background: rgba(14, 20, 34, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      color: #f1f5f9;
+    }
+
+    .phone-screen.theme-dark .bubble.outgoing {
+      background: rgba(124, 92, 255, 0.42);
+      border: 1px solid rgba(167, 139, 250, 0.35);
+      color: #ffffff;
+    }
+
+    .phone-screen.theme-light .bubble.incoming {
+      background: rgba(255, 255, 255, 0.86);
+      border: 1px solid rgba(15, 23, 42, 0.08);
+      color: #0f172a;
+    }
+
+    .phone-screen.theme-light .bubble.outgoing {
+      background: rgba(15, 23, 42, 0.86);
+      color: #f8fafc;
+    }
+
+    .bubble-time {
+      display: block;
+      text-align: right;
+      font-size: 10px;
+      opacity: 0.65;
+      margin-top: 3px;
+    }
+
+    .chat-input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .phone-screen.theme-dark .chat-input-bar {
+      background: rgba(10, 14, 22, 0.62);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .phone-screen.theme-light .chat-input-bar {
+      background: rgba(255, 255, 255, 0.72);
+      border-top: 1px solid rgba(15, 23, 42, 0.08);
+    }
+
+    .input-capsule {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      padding: 0 14px;
+      font-size: 13px;
+      outline: none;
+      font-family: inherit;
+    }
+
+    .phone-screen.theme-dark .input-capsule {
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+    }
+
+    .phone-screen.theme-light .input-capsule {
+      background: rgba(15, 23, 42, 0.06);
+      border-color: rgba(15, 23, 42, 0.12);
+      color: #0f172a;
+    }
+
+    .send-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: linear-gradient(135deg, #5de0e6, #8f5bff);
+      color: #06090e;
+      font-weight: 800;
+      font-size: 16px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    /* Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 16px;
+    }
+
+    .pair-card {
+      border-radius: 20px;
+      overflow: hidden;
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-panel);
+      cursor: pointer;
+      transition: transform 0.16s ease, border-color 0.16s ease;
+    }
+
+    .pair-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+    }
+
+    .pair-preview {
+      height: 120px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      position: relative;
+    }
+
+    .pair-preview::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: rgba(6, 9, 14, 0.22);
+      pointer-events: none;
+    }
+
+    .pair-preview > * {
+      position: relative;
+      z-index: 1;
+    }
+
+    .pair-meta {
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="badge">
+        <span class="badge-dot"></span>
+        <span>AnonGram • Key-Derived Live Wallpaper</span>
+      </div>
+      <h1>Уникальные обои чата из публичных ключей (Алиса + Боб)</h1>
+      <p>
+        Каноничная сортировка <code>sort(pubKeyA, pubKeyB)</code> + <code>SHA-256</code> даёт один и тот же 256-битный seed обоим собеседникам.
+        Из него строятся цвета, углы, волны WebGL-шейдера и 4-эмодзи отпечаток — обои уникальны для каждой пары и сразу меняются при подмене ключа.
+      </p>
+    </header>
+
+    <div class="workspace">
+      <div class="panel">
+        <!-- Keys Input -->
+        <div>
+          <div class="section-title">
+            <span>1. Публичные ключи собеседников (X25519 / Ed25519)</span>
+            <button class="mini-btn" onclick="swapKeys()">⇄ Поменять Алису и Боба местами</button>
+          </div>
+          <div class="keys-grid">
+            <div class="key-card" id="cardAlice">
+              <div class="key-card-head">
+                <div class="key-user">
+                  <div class="user-dot" style="background: linear-gradient(135deg,#5de0e6,#004aad); color:#041018;">А</div>
+                  <span>Алиса (myPubKey)</span>
+                </div>
+                <button class="mini-btn" onclick="randomizeKey('alice')">🎲 Новый</button>
+              </div>
+              <input class="key-input" id="inputAlice" spellcheck="false" oninput="onKeyEdit()" />
+            </div>
+
+            <div class="key-card" id="cardBob">
+              <div class="key-card-head">
+                <div class="key-user">
+                  <div class="user-dot" style="background: linear-gradient(135deg,#ff8a5b,#8f5bff); color:#fff;">Б</div>
+                  <span id="bobTitle">Боб (peerPubKey)</span>
+                </div>
+                <div class="key-actions">
+                  <button class="mini-btn" onclick="randomizeKey('bob')">🎲 Новый</button>
+                  <button class="mini-btn danger" onclick="simulateMitm()">⚠️ Подменить 1 байт</button>
+                </div>
+              </div>
+              <input class="key-input" id="inputBob" spellcheck="false" oninput="onKeyEdit()" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Seed Pipeline -->
+        <div class="pipeline-box">
+          <div class="pipeline-row">
+            <strong>2. Каноничный Seed: <code>SHA-256("AnonGram-Wallpaper-v1|" + minKey + "|" + maxKey)</code></strong>
+            <span id="symmetryStatus" style="color: var(--success); font-weight: 700; font-size: 12px;">
+              ✓ Одинаков у Алисы и Боба
+            </span>
+          </div>
+          <div class="hash-pill" id="seedOutput">...</div>
+        </div>
+
+        <!-- Mode Controls -->
+        <div>
+          <div class="section-title">
+            <span>3. Режим обоев и анимация</span>
+            <span id="shaderArchLabel">Режим из ключа</span>
+          </div>
+          <div class="controls-row">
+            <button class="pill-btn active" id="btnLive" onclick="setRenderMode('live')">✨ Живой WebGL-шейдер</button>
+            <button class="pill-btn" id="btnStatic" onclick="setRenderMode('static')">🔋 Статичный градиент</button>
+            <button class="pill-btn active" id="btnDark" onclick="setTheme(true)">🌙 Оверлей 0x3806090E (22%)</button>
+            <button class="pill-btn" id="btnLight" onclick="setTheme(false)">☀️ Оверлей 0x38FFFFFF (22%)</button>
+          </div>
+          <div class="controls-row" style="margin-top: 8px;">
+            <button class="pill-btn active" data-style="auto" onclick="setShaderStyle('auto', this)">🧬 Авто (из ключа)</button>
+            <button class="pill-btn" data-style="0" onclick="setShaderStyle(0, this)">🌌 Aurora Silk</button>
+            <button class="pill-btn" data-style="1" onclick="setShaderStyle(1, this)">🪐 Crypto Nebula</button>
+            <button class="pill-btn" data-style="2" onclick="setShaderStyle(2, this)">〰️ Interference Waves</button>
+            <button class="pill-btn" data-style="3" onclick="setShaderStyle(3, this)">🫧 Dual Flow (Алиса + Боб)</button>
+          </div>
+        </div>
+
+        <!-- DNA Breakdown -->
+        <div>
+          <div class="section-title">
+            <span>4. Извлечённая визуальная ДНК из 256-битного хэша</span>
+            <span id="sasEmojiTop" style="font-size: 15px;">🦊 🛡️ 🌊 ⚡</span>
+          </div>
+          <div class="dna-grid" id="dnaGrid"></div>
+        </div>
+
+        <!-- Code Export -->
+        <div class="code-box">
+          <div class="code-header">
+            <div class="code-tabs">
+              <button class="code-tab active" onclick="setCodeTab('kotlin', this)">Kotlin (Seed + Compose)</button>
+              <button class="code-tab" onclick="setCodeTab('agsl', this)">Android AGSL Shader</button>
+            </div>
+            <button class="copy-btn" id="copyBtn" onclick="copyCode()">Копировать код</button>
+          </div>
+          <pre id="codeOutput"></pre>
+        </div>
+      </div>
+
+      <!-- Right Column: Phone Preview -->
+      <div class="phone-column">
+        <div class="phone-frame">
+          <div class="phone-screen theme-dark" id="phoneScreen">
+            <canvas class="wallpaper-canvas" id="bgCanvas"></canvas>
+            <div class="wallpaper-static" id="bgStatic"></div>
+            <div class="wallpaper-overlay" id="bgOverlay"></div>
+
+            <div class="phone-content">
+              <div class="status-bar">
+                <span>13:27</span>
+                <div class="notch"></div>
+                <span>5G • 98%</span>
+              </div>
+
+              <div class="chat-topbar">
+                <span style="font-size: 18px; opacity: 0.85;">‹</span>
+                <div class="avatar" id="phoneAvatar">АБ</div>
+                <div class="chat-peer">
+                  <div class="chat-peer-name">
+                    <span id="phonePeerName">Боб</span>
+                    <span class="sas-badge" id="phoneSas">🦊🛡️🌊⚡</span>
+                  </div>
+                  <div class="chat-peer-sub">
+                    <span>🔒 E2EE • Обои привязаны к ключам</span>
+                  </div>
+                </div>
+                <span style="font-size: 16px; opacity: 0.8;">⋮</span>
+              </div>
+
+              <div class="chat-messages" id="chatMessages">
+                <div class="key-banner" id="keyBanner">
+                  Фон этого чата сгенерирован из публичных ключей Алисы и Боба. У обоих собеседников он полностью совпадает.
+                </div>
+                <div class="bubble incoming">
+                  Смотри, наш фон чата переливается одинаково и у тебя, и у меня — без передачи настроек на сервер!
+                  <span class="bubble-time">13:25</span>
+                </div>
+                <div class="bubble outgoing">
+                  А если кто-то подменит твой ключ (MITM), даже на 1 байт — вся цветовая схема и волны фона сразу изменятся.
+                  <span class="bubble-time">13:26 ✓✓</span>
+                </div>
+              </div>
+
+              <form class="chat-input-bar" onsubmit="sendTestMessage(event)">
+                <input
+                  type="text"
+                  class="input-capsule"
+                  id="msgInput"
+                  placeholder="Проверить читаемость текста..."
+                  autocomplete="off"
+                />
+                <button type="submit" class="send-btn" title="Отправить">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Gallery -->
+    <section>
+      <div class="section-title">
+        <span>Примеры разных пар ключей (кликните, чтобы примерить на чат)</span>
+        <span>Каждая пара = свой уникальный шейдер</span>
+      </div>
+      <div class="gallery-grid" id="galleryGrid"></div>
+    </section>
+  </div>
+
+  <script>
+    const PRESET_PAIRS = [
+      {
+        title: "Алиса ↔ Боб (базовая пара)",
+        alice: "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47",
+        bob:   "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59"
+      },
+      {
+        title: "Боб ↔ Алиса (обратный порядок)",
+        alice: "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59",
+        bob:   "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47"
+      },
+      {
+        title: "Алиса ↔ Чарли (неон-изумруд)",
+        alice: "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47",
+        bob:   "8814e09b2d7a4c61f302b9e5178a04d26c9e31f0a54b82d7193e60c4b2a8f51d"
+      },
+      {
+        title: "Алиса ↔ Дэвид (закатная плазма)",
+        alice: "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47",
+        bob:   "d409a81e7f23b650c194e28d50a7f319b6c408e271d95a3f04b826c1e97d30a2"
+      },
+      {
+        title: "Секретный чат Евы (индиго-волны)",
+        alice: "19e4b70c82a5d316f0489c2e71b5a034d86f29c1e047b385a6d290f4c17e83b2",
+        bob:   "f072c5819a3e4d60b815e902c47a3f68d10b59e4a27c83f615d049b2e83a71c4"
+      }
+    ];
+
+    const EMOJIS = ["🦊", "🛡️", "🌊", "⚡", "🔮", "🦉", "🌌", "💎", "🔥", "❄️", "🦋", "🗝️", "🛰️", "🌙", "🐉", "⚛️"];
+    const STYLE_NAMES = ["Aurora Silk", "Crypto Nebula", "Interference Waves", "Dual Flow"];
+
+    let state = {
+      alice: PRESET_PAIRS[0].alice,
+      bob: PRESET_PAIRS[0].bob,
+      mitmFlag: false,
+      renderMode: "live",
+      isDark: true,
+      styleOverride: "auto",
+      codeTab: "kotlin",
+      dna: null
+    };
+
+    // Pure-JS SHA-256 (works reliably on file:// and https:// alike)
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([
+        0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+      ]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8);
+      buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15], 7) ^ rotr(W[t-15], 18) ^ (W[t-15] >>> 3);
+          const s1 = rotr(W[t-2], 17) ^ rotr(W[t-2], 19) ^ (W[t-2] >>> 10);
+          W[t] = (W[t-16] + s0 + W[t-7] + s1) >>> 0;
+        }
+        let [a, b, c, d, e, f, g, h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+          const ch = (e & f) ^ ((~e) & g);
+          const temp1 = (h + S1 + ch + K[t] + W[t]) >>> 0;
+          const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0;
+          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        H[0] = (H[0]+a)>>>0; H[1] = (H[1]+b)>>>0; H[2] = (H[2]+c)>>>0; H[3] = (H[3]+d)>>>0;
+        H[4] = (H[4]+e)>>>0; H[5] = (H[5]+f)>>>0; H[6] = (H[6]+g)>>>0; H[7] = (H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i * 4, H[i], false);
+      return out;
+    }
+
+    function hslToRgb(h, s, l) {
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = l - c / 2;
+      let r = 0, g = 0, b = 0;
+      if (h < 60) [r, g, b] = [c, x, 0];
+      else if (h < 120) [r, g, b] = [x, c, 0];
+      else if (h < 180) [r, g, b] = [0, c, x];
+      else if (h < 240) [r, g, b] = [0, x, c];
+      else if (h < 300) [r, g, b] = [x, 0, c];
+      else [r, g, b] = [c, 0, x];
+      return [r + m, g + m, b + m];
+    }
+
+    function rgbToHex([r, g, b]) {
+      const toHex = v => Math.round(Math.max(0, Math.min(1, v)) * 255).toString(16).padStart(2, "0");
+      return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
+    }
+
+    function deriveDna(pubA, pubB) {
+      const normA = pubA.trim().toLowerCase();
+      const normB = pubB.trim().toLowerCase();
+      const [minKey, maxKey] = normA <= normB ? [normA, normB] : [normB, normA];
+      const seed = sha256Bytes(`AnonGram-Wallpaper-v1|${minKey}|${maxKey}`);
+      const seedHex = Array.from(seed).map(b => b.toString(16).padStart(2, "0")).join("");
+
+      // 3 harmonic yet distinct dark-theme-friendly hues
+      const baseHue = ((seed[0] << 8) | seed[1]) % 360;
+      const offset1 = 35 + (seed[2] % 95);
+      const offset2 = 140 + (seed[3] % 110);
+
+      const h1 = baseHue;
+      const h2 = (baseHue + offset1) % 360;
+      const h3 = (baseHue + offset2) % 360;
+
+      const c1 = hslToRgb(h1, 0.78 + (seed[4] % 18) / 100, 0.48 + (seed[5] % 14) / 100);
+      const c2 = hslToRgb(h2, 0.72 + (seed[6] % 20) / 100, 0.34 + (seed[7] % 14) / 100);
+      const c3 = hslToRgb(h3, 0.76 + (seed[8] % 18) / 100, 0.42 + (seed[9] % 14) / 100);
+
+      const styleIdx = seed[10] % 4;
+      const angleDeg = Math.round((seed[11] / 255) * 360);
+      const freq = 2.0 + (seed[12] / 255) * 3.0;
+      const warp = 0.6 + (seed[13] / 255) * 0.9;
+      const phase = (seed[14] / 255) * Math.PI * 2;
+      const twist = (seed[15] / 255 - 0.5) * 1.4;
+
+      const sas = [
+        EMOJIS[seed[28] % EMOJIS.length],
+        EMOJIS[seed[29] % EMOJIS.length],
+        EMOJIS[seed[30] % EMOJIS.length],
+        EMOJIS[seed[31] % EMOJIS.length]
+      ].join("");
+
+      return {
+        minKey, maxKey, seedHex,
+        c1, c2, c3,
+        hex1: rgbToHex(c1),
+        hex2: rgbToHex(c2),
+        hex3: rgbToHex(c3),
+        styleIdx,
+        angleDeg,
+        freq,
+        warp,
+        phase,
+        twist,
+        sas
+      };
+    }
+
+    // WebGL Shader Setup
+    const canvas = document.getElementById("bgCanvas");
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: true });
+    let uniforms = {};
+
+    const vsSrc = `
+      attribute vec2 a_pos;
+      void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+    `;
+
+    const fsSrc = `
+      precision highp float;
+      uniform vec2 u_res;
+      uniform float u_time;
+      uniform vec3 u_c1;
+      uniform vec3 u_c2;
+      uniform vec3 u_c3;
+      uniform vec4 u_params; // x: angleRad, y: freq, z: warp, w: phase
+      uniform float u_twist;
+      uniform float u_style; // 0..3
+
+      mat2 rot(float a) {
+        float s = sin(a), c = cos(a);
+        return mat2(c, -s, s, c);
+      }
+
+      float hash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+      }
+
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      float fbm(vec2 p) {
+        float v = 0.0, a = 0.52;
+        for (int i = 0; i < 4; i++) {
+          v += a * noise(p);
+          p = rot(0.76) * p * 2.04 + 6.13;
+          a *= 0.5;
+        }
+        return v;
+      }
+
+      void main() {
+        vec2 uv = gl_FragCoord.xy / u_res;
+        vec2 p = uv * 2.0 - 1.0;
+        p.x *= u_res.x / u_res.y;
+
+        float t = u_time;
+        float angle = u_params.x;
+        float freq  = u_params.y;
+        float warp  = u_params.z;
+        float phase = u_params.w;
+
+        vec2 rp = rot(angle) * p;
+        vec2 flow = vec2(
+          fbm(rp * freq * 0.55 + vec2(t * 0.14, phase)),
+          fbm(rp * freq * 0.55 + vec2(phase, -t * 0.12))
+        ) - 0.5;
+
+        vec2 q = rp + flow * warp * 0.55;
+        float n1 = fbm(q * freq * 0.75 + vec2(t * 0.10, -t * 0.08));
+        float n2 = fbm(rot(u_twist + sin(t * 0.25) * 0.2) * q * freq * 1.1 - vec2(t * 0.09, t * 0.11));
+
+        vec3 base = vec3(0.04, 0.055, 0.10);
+        vec3 col = base;
+
+        if (u_style < 0.5) {
+          // 0: Aurora Silk
+          float ribbon1 = exp(-3.2 * abs(q.y + 0.35 * sin(q.x * freq * 0.7 + t * 0.5 + phase) + (n1 - 0.5) * 0.45));
+          float ribbon2 = exp(-2.8 * abs(q.y - 0.25 + 0.38 * cos(q.x * freq * 0.6 - t * 0.4 + phase) + (n2 - 0.5) * 0.4));
+          col = mix(base, u_c2 * 0.55, 0.45 + 0.35 * n1);
+          col += u_c1 * ribbon1 * 0.68;
+          col += u_c3 * ribbon2 * 0.62;
+        } else if (u_style < 1.5) {
+          // 1: Crypto Nebula
+          float cMask1 = smoothstep(0.25, 0.85, n1);
+          float cMask2 = smoothstep(0.30, 0.88, n2);
+          float glow = exp(-1.6 * length(p - flow * 0.8));
+          col = mix(u_c2 * 0.38, u_c1 * 0.72, cMask1);
+          col = mix(col, u_c3 * 0.78, cMask2 * 0.65);
+          col += mix(u_c1, u_c3, 0.5) * glow * 0.28;
+        } else if (u_style < 2.5) {
+          // 2: Interference Waves (key harmonic rings)
+          float r1 = length(p - vec2(0.32 * sin(phase), 0.32 * cos(phase)));
+          float r2 = length(p + vec2(0.32 * cos(phase), 0.32 * sin(phase)));
+          float w = 0.5 + 0.5 * sin(r1 * freq * 4.2 - t * 0.9 + n1 * 2.0) * cos(r2 * freq * 4.0 + t * 0.7);
+          col = mix(u_c2 * 0.35, u_c1 * 0.65, smoothstep(0.15, 0.9, w));
+          col += u_c3 * pow(max(w, 0.0), 3.0) * 0.52;
+        } else {
+          // 3: Dual Flow (Alice + Bob merging orbs)
+          vec2 cA = vec2(0.42 * cos(t * 0.35 + phase), 0.42 * sin(t * 0.28 + phase));
+          vec2 cB = -cA;
+          float dA = exp(-2.0 * length(p - cA + flow * 0.35));
+          float dB = exp(-2.0 * length(p - cB - flow * 0.35));
+          col = mix(base, u_c2 * 0.42, n1 * 0.65);
+          col += u_c1 * dA * 0.78;
+          col += u_c3 * dB * 0.78;
+          col += mix(u_c1, u_c3, 0.5) * (dA * dB) * 1.4;
+        }
+
+        float vig = smoothstep(1.55, 0.25, length(p));
+        col *= 0.72 + 0.32 * vig;
+        gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+      }
+    `;
+
+    function initGl() {
+      if (!gl) return;
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
+      gl.linkProgram(prog);
+      gl.useProgram(prog);
+
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, -1,1, 1,-1, 1,1]), gl.STATIC_DRAW);
+      const pos = gl.getAttribLocation(prog, "a_pos");
+      gl.enableVertexAttribArray(pos);
+      gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0);
+
+      uniforms = {
+        res: gl.getUniformLocation(prog, "u_res"),
+        time: gl.getUniformLocation(prog, "u_time"),
+        c1: gl.getUniformLocation(prog, "u_c1"),
+        c2: gl.getUniformLocation(prog, "u_c2"),
+        c3: gl.getUniformLocation(prog, "u_c3"),
+        params: gl.getUniformLocation(prog, "u_params"),
+        twist: gl.getUniformLocation(prog, "u_twist"),
+        style: gl.getUniformLocation(prog, "u_style")
+      };
+
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(352 * dpr);
+      canvas.height = Math.round(726 * dpr);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(uniforms.res, canvas.width, canvas.height);
+    }
+
+    function renderLoop(now) {
+      if (gl && state.dna && state.renderMode === "live") {
+        const d = state.dna;
+        const style = state.styleOverride === "auto" ? d.styleIdx : state.styleOverride;
+        gl.uniform1f(uniforms.time, now * 0.001);
+        gl.uniform3fv(uniforms.c1, d.c1);
+        gl.uniform3fv(uniforms.c2, d.c2);
+        gl.uniform3fv(uniforms.c3, d.c3);
+        gl.uniform4f(uniforms.params, (d.angleDeg * Math.PI) / 180, d.freq, d.warp, d.phase);
+        gl.uniform1f(uniforms.twist, d.twist);
+        gl.uniform1f(uniforms.style, style);
+        gl.drawArrays(gl.TRIANGLES, 0, 6);
+      }
+      requestAnimationFrame(renderLoop);
+    }
+
+    function randomHex64() {
+      const arr = new Uint8Array(32);
+      crypto.getRandomValues(arr);
+      return Array.from(arr).map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function randomizeKey(who) {
+      state.mitmFlag = false;
+      state[who] = randomHex64();
+      syncInputs();
+      recompute();
+    }
+
+    function swapKeys() {
+      const tmp = state.alice;
+      state.alice = state.bob;
+      state.bob = tmp;
+      syncInputs();
+      recompute();
+    }
+
+    function simulateMitm() {
+      const chars = state.bob.split("");
+      const idx = 8;
+      chars[idx] = chars[idx] === "f" ? "0" : "f";
+      state.bob = chars.join("");
+      state.mitmFlag = true;
+      syncInputs();
+      recompute();
+    }
+
+    function onKeyEdit() {
+      state.mitmFlag = false;
+      state.alice = document.getElementById("inputAlice").value;
+      state.bob = document.getElementById("inputBob").value;
+      recompute();
+    }
+
+    function setRenderMode(mode) {
+      state.renderMode = mode;
+      document.getElementById("btnLive").classList.toggle("active", mode === "live");
+      document.getElementById("btnStatic").classList.toggle("active", mode === "static");
+      canvas.style.display = mode === "live" ? "block" : "none";
+      document.getElementById("bgStatic").style.display = mode === "static" ? "block" : "none";
+    }
+
+    function setTheme(dark) {
+      state.isDark = dark;
+      document.getElementById("btnDark").classList.toggle("active", dark);
+      document.getElementById("btnLight").classList.toggle("active", !dark);
+      document.getElementById("phoneScreen").className = `phone-screen ${dark ? "theme-dark" : "theme-light"}`;
+      document.getElementById("bgOverlay").style.backgroundColor = dark ? "rgba(6, 9, 14, 0.22)" : "rgba(255, 255, 255, 0.22)";
+    }
+
+    function setShaderStyle(style, btn) {
+      state.styleOverride = style;
+      document.querySelectorAll("[data-style]").forEach(el => el.classList.remove("active"));
+      btn.classList.add("active");
+      updateCode();
+    }
+
+    function setCodeTab(tab, btn) {
+      state.codeTab = tab;
+      document.querySelectorAll(".code-tab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      updateCode();
+    }
+
+    function copyCode() {
+      navigator.clipboard.writeText(document.getElementById("codeOutput").textContent).then(() => {
+        const btn = document.getElementById("copyBtn");
+        btn.textContent = "Скопировано ✓";
+        setTimeout(() => { btn.textContent = "Копировать код"; }, 1400);
+      });
+    }
+
+    function sendTestMessage(e) {
+      e.preventDefault();
+      const input = document.getElementById("msgInput");
+      const val = input.value.trim();
+      if (!val) return;
+      const box = document.getElementById("chatMessages");
+      const div = document.createElement("div");
+      div.className = "bubble outgoing";
+      const now = new Date();
+      const tm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+      div.innerHTML = `${val.replace(/</g, "&lt;")}<span class="bubble-time">${tm} ✓✓</span>`;
+      box.appendChild(div);
+      input.value = "";
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function syncInputs() {
+      document.getElementById("inputAlice").value = state.alice;
+      document.getElementById("inputBob").value = state.bob;
+      document.getElementById("cardBob").classList.toggle("compromised", state.mitmFlag);
+      document.getElementById("bobTitle").textContent = state.mitmFlag ? "Боб (ключ изменён! ⚠️)" : "Боб (peerPubKey)";
+    }
+
+    function updateCode() {
+      const d = state.dna;
+      if (!d) return;
+      const style = state.styleOverride === "auto" ? d.styleIdx : state.styleOverride;
+      const out = document.getElementById("codeOutput");
+
+      if (state.codeTab === "kotlin") {
+        out.textContent = `// 1. Детерминированный seed для обоих собеседников (порядок ключей не важен)
+fun deriveChatWallpaperSeed(myPubKey: ByteArray, peerPubKey: ByteArray): ByteArray {
+    val cmp = myPubKey.zip(peerPubKey).firstOrNull { (a, b) -> a != b }
+        ?.let { (a, b) -> (a.toInt() and 0xFF) - (b.toInt() and 0xFF) } ?: 0
+    val (minKey, maxKey) = if (cmp <= 0) myPubKey to peerPubKey else peerPubKey to myPubKey
+
+    return MessageDigest.getInstance("SHA-256").apply {
+        update("AnonGram-Wallpaper-v1|".toByteArray())
+        update(minKey)
+        update("|".toByteArray())
+        update(maxKey)
+    }.digest()
+}
+
+// Текущая пара: ${d.sas} (${STYLE_NAMES[style]})
+val palette = listOf(
+    Color(0xEB${d.hex1.slice(1)}),
+    Color(0xE6${d.hex2.slice(1)}),
+    Color(0xE0${d.hex3.slice(1)})
+)
+// + обязательный оверлей 22% (0x3806090E в тёмной теме)`;
+      } else {
+        out.textContent = `// Android 13+ (API 33) Jetpack Compose RuntimeShader (AGSL)
+@Language("AGSL")
+const val KEY_WALLPAPER_AGSL = """
+uniform float2 uRes;
+uniform float uTime;
+uniform float3 uC1, uC2, uC3;
+uniform float4 uParams; // angle=${d.angleDeg}deg, freq=${d.freq.toFixed(2)}, warp=${d.warp.toFixed(2)}, phase=${d.phase.toFixed(2)}
+uniform float uStyle;   // ${style} (${STYLE_NAMES[style]})
+
+half4 main(float2 fragCoord) {
+    float2 p = (fragCoord / uRes) * 2.0 - 1.0;
+    p.x *= uRes.x / uRes.y;
+    // ... fbm/aurora по uParams и палитре [uC1, uC2, uC3] ...
+    return half4(mix(uC2, uC1, 0.5 + 0.5 * sin(p.x * uParams.y + uTime)), 1.0);
+}
+""";`;
+      }
+    }
+
+    function renderGallery() {
+      const grid = document.getElementById("galleryGrid");
+      grid.innerHTML = "";
+      PRESET_PAIRS.forEach((pair, idx) => {
+        const d = deriveDna(pair.alice, pair.bob);
+        const card = document.createElement("div");
+        card.className = "pair-card";
+        card.onclick = () => {
+          state.alice = pair.alice;
+          state.bob = pair.bob;
+          state.mitmFlag = false;
+          syncInputs();
+          recompute();
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        };
+        card.innerHTML = `
+          <div class="pair-preview" style="background: linear-gradient(${d.angleDeg}deg, ${d.hex1}, ${d.hex2}, ${d.hex3});">
+            <div style="display:flex; justify-content:space-between; font-size:12px;">
+              <span style="background:rgba(0,0,0,0.45); padding:2px 8px; border-radius:999px;">${STYLE_NAMES[d.styleIdx]}</span>
+              <span>${d.sas}</span>
+            </div>
+            <div style="font-family:monospace; font-size:10.5px; opacity:0.85;">seed: ${d.seedHex.slice(0, 14)}…</div>
+          </div>
+          <div class="pair-meta">
+            <span>${pair.title}</span>
+            <span style="color:var(--accent); font-size:11px;">#${idx + 1}</span>
+          </div>
+        `;
+        grid.appendChild(card);
+      });
+    }
+
+    function recompute() {
+      const d = deriveDna(state.alice, state.bob);
+      state.dna = d;
+
+      document.getElementById("seedOutput").textContent = d.seedHex;
+      document.getElementById("sasEmojiTop").textContent = d.sas;
+      document.getElementById("phoneSas").textContent = d.sas;
+      document.getElementById("phoneAvatar").style.background = `linear-gradient(135deg, ${d.hex1}, ${d.hex3})`;
+      document.getElementById("bgStatic").style.background = `linear-gradient(${d.angleDeg}deg, ${d.hex1} 0%, ${d.hex2} 50%, ${d.hex3} 100%)`;
+      document.getElementById("shaderArchLabel").textContent = `Стиль из ключа: ${STYLE_NAMES[d.styleIdx]}`;
+
+      document.getElementById("dnaGrid").innerHTML = `
+        <div class="dna-card">
+          <div class="dna-swatch" style="background:${d.hex1};"></div>
+          <div><div class="dna-label">Color 1 (bytes 0..5)</div><div class="dna-val">${d.hex1}</div></div>
+        </div>
+        <div class="dna-card">
+          <div class="dna-swatch" style="background:${d.hex2};"></div>
+          <div><div class="dna-label">Color 2 (bytes 6..7)</div><div class="dna-val">${d.hex2}</div></div>
+        </div>
+        <div class="dna-card">
+          <div class="dna-swatch" style="background:${d.hex3};"></div>
+          <div><div class="dna-label">Color 3 (bytes 8..9)</div><div class="dna-val">${d.hex3}</div></div>
+        </div>
+        <div class="dna-card">
+          <div class="dna-swatch" style="background: linear-gradient(${d.angleDeg}deg, ${d.hex1}, ${d.hex3});"></div>
+          <div><div class="dna-label">Угол &amp; Частота</div><div class="dna-val">${d.angleDeg}° • f=${d.freq.toFixed(1)}</div></div>
+        </div>
+      `;
+
+      updateCode();
+    }
+
+    initGl();
+    syncInputs();
+    setTheme(true);
+    setRenderMode("live");
+    recompute();
+    renderGallery();
+    requestAnimationFrame(renderLoop);
+  </script>
+</body>
+</html>

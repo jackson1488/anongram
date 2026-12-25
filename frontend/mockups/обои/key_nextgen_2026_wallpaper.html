@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram Обои 2026 — Ferrofluid, Crypto-Topography &amp; Spatial Glass</title>
+  <style>
+    :root {
+      --bg: #030408;
+      --panel: #0a0d16;
+      --card: #101524;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #5de0e6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background:
+        radial-gradient(circle at 20% 0%, rgba(93, 224, 230, 0.08), transparent 40%),
+        radial-gradient(circle at 80% 0%, rgba(168, 85, 247, 0.09), transparent 40%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 20px 56px;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; }
+    .head { text-align: center; margin-bottom: 26px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    h1 {
+      font-size: clamp(24px, 3.4vw, 36px);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      margin-bottom: 6px;
+    }
+    .head p { color: var(--muted); font-size: 14px; max-width: 720px; margin: 0 auto; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 384px;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone-col { display: flex; justify-content: center; order: -1; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: #64748b;
+      margin-bottom: 9px;
+    }
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 680px) {
+      .mode-grid { grid-template-columns: 1fr; }
+    }
+    .mode-card {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 14px;
+      text-align: left;
+      color: inherit;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.16s ease;
+    }
+    .mode-card:hover { border-color: rgba(255, 255, 255, 0.25); transform: translateY(-1px); }
+    .mode-card.active {
+      border-color: var(--accent);
+      background: rgba(93, 224, 230, 0.08);
+      box-shadow: 0 0 0 3px rgba(93, 224, 230, 0.12);
+    }
+    .mode-title { font-weight: 700; font-size: 13.5px; margin-bottom: 4px; }
+    .mode-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary {
+      background: linear-gradient(135deg, rgba(93, 224, 230, 0.2), rgba(168, 85, 247, 0.2));
+      border-color: var(--accent);
+      color: #e0f2fe;
+    }
+
+    .key-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 13px 15px;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+      word-break: break-all;
+    }
+
+    /* Phone Frame */
+    .phone {
+      width: 384px;
+      height: 760px;
+      border-radius: 48px;
+      background: #080a10;
+      padding: 12px;
+      border: 1.5px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.85);
+    }
+    .screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 38px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #030408;
+    }
+    canvas#nextCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 36px 15px 11px;
+      background: rgba(6, 8, 14, 0.48);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+    .msgs {
+      flex: 1;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .pill-info {
+      align-self: center;
+      font-size: 11px;
+      color: rgba(241, 245, 249, 0.82);
+      background: rgba(6, 8, 14, 0.52);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      backdrop-filter: blur(14px);
+      padding: 6px 12px;
+      border-radius: 999px;
+    }
+    .bubble {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      line-height: 1.44;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+    .bubble.in {
+      align-self: flex-start;
+      background: rgba(10, 14, 24, 0.68);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-bottom-left-radius: 6px;
+    }
+    .bubble.out {
+      align-self: flex-end;
+      background: rgba(255, 255, 255, 0.11);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      border-bottom-right-radius: 6px;
+    }
+    .input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      gap: 8px;
+      background: rgba(6, 8, 14, 0.50);
+      backdrop-filter: blur(22px);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .input-bar input {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.07);
+      color: #fff;
+      padding: 0 14px;
+      outline: none;
+      font-family: inherit;
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: #f8fafc;
+      color: #030408;
+      font-weight: 900;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="badge">Next-Gen 2026 • Spatial / Normal-Mapped WebGL</div>
+      <h1>Современные E2EE-обои нового поколения</h1>
+      <p>
+        Никаких плоских градиентов и иконок из 2020 года: 3D-освещённая феррожидкость,
+        антиалиасная крипто-топография и пространственное преломляющее стекло из ключей Алисы и Боба.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="panel">
+        <div>
+          <div class="label">1. Стиль 2026 года</div>
+          <div class="mode-grid">
+            <button class="mode-card active" data-mode="0" onclick="setMode(0, this)">
+              <div class="mode-title">🫧 Ferrofluid Silk</div>
+              <div class="mode-desc">3D жидкий металл + тонкоплёночная радужность и хроматическая волна при отправке.</div>
+            </button>
+            <button class="mode-card" data-mode="1" onclick="setMode(1, this)">
+              <div class="mode-title">🏔️ Crypto Topography</div>
+              <div class="mode-desc">Чёткие светящиеся изолинии уникального 3D-рельефа, вылепленного из пары ключей.</div>
+            </button>
+            <button class="mode-card" data-mode="2" onclick="setMode(2, this)">
+              <div class="mode-title">🔮 Spatial Glass</div>
+              <div class="mode-desc">Преломляющие слои тёмного стекла с RGB-дисперсией и 3D-параллаксом от курсора.</div>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="label">2. Ключи и реакция чата</div>
+          <div class="btn-row">
+            <button class="btn primary" onclick="triggerRipple()">🌊 Хроматическая волна (отправка)</button>
+            <button class="btn" onclick="swapKeys()">⇄ Поменять A ↔ B</button>
+            <button class="btn" onclick="newPair()">🎲 Новая пара ключей</button>
+            <button class="btn" onclick="mitmBob()">⚠️ Подменить 1 байт (MITM)</button>
+          </div>
+        </div>
+
+        <div class="key-card">
+          <div><strong>Алиса (myPubKey):</strong> <span class="mono" id="aliceOut"></span></div>
+          <div><strong>Боб (peerPubKey):</strong> <span class="mono" id="bobOut"></span></div>
+          <div><strong>SHA-256(min | max):</strong> <span class="mono" id="seedOut"></span></div>
+        </div>
+
+        <div class="key-card" style="color:#cbd5e1; line-height:1.55;">
+          <strong>Почему это уровень 2026:</strong>
+          <div>• <b>Нормальное 3D-освещение (Phong/Fresnel)</b> прямо во фрагментном шейдере — поверхность выглядит объёмной и дорогой на AMOLED.</div>
+          <div>• <b>RGB-дисперсия и микро-зерно (dithering)</b> — никаких ступенек цвета, только гладкий киношный тон.</div>
+          <div>• <b>Точный антиалиасинг изолиний</b> и 3D-параллакс — поводи мышью по экрану телефона (или привяжи к гироскопу Android).</div>
+        </div>
+      </div>
+
+      <div class="phone-col">
+        <div class="phone">
+          <div class="screen" id="screenEl">
+            <canvas id="nextCanvas"></canvas>
+            <div class="content">
+              <div class="topbar">
+                <div class="avatar" id="avatarEl">АБ</div>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">Боб • <span id="sasEl"></span></div>
+                  <div style="font-size:11px; color:rgba(241,245,249,0.72);" id="subEl">Ferrofluid Silk • E2EE</div>
+                </div>
+              </div>
+              <div class="msgs" id="msgs">
+                <div class="pill-info" id="pillInfo">Уникальная топология ключей • 🦊🛡️🌊⚡</div>
+                <div class="bubble in">Вот это уже выглядит как 2026: живой объём, блики Френеля и хроматическая волна вместо плоских картинок.</div>
+                <div class="bubble out">И каждый миллиметр поверхности вычисляется из наших с тобой публичных ключей.</div>
+              </div>
+              <form class="input-bar" onsubmit="sendMsg(event)">
+                <input id="msgIn" placeholder="Написать (пустит волну)..." autocomplete="off" />
+                <button class="send" type="submit">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const EMOJIS = ["🦊","🛡️","🌊","⚡","🔮","🦉","🌌","💎","🔥","❄️","🦋","🗝️","🛰️","🌙","🐉","⚛️"];
+    const MODE_NAMES = ["Ferrofluid Silk", "Crypto Topography", "Spatial Glass"];
+    let pubA = "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47";
+    let pubB = "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59";
+    let mode = 0;
+    let dna = null;
+    let ripple = 0;
+    let pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8); buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15],7)^rotr(W[t-15],18)^(W[t-15]>>>3);
+          const s1 = rotr(W[t-2],17)^rotr(W[t-2],19)^(W[t-2]>>>10);
+          W[t] = (W[t-16]+s0+W[t-7]+s1)>>>0;
+        }
+        let [a,b,c,d,e,f,g,h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+          const ch = (e&f)^((~e)&g);
+          const temp1 = (h+S1+ch+K[t]+W[t])>>>0;
+          const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+          const maj = (a&b)^(a&c)^(b&c);
+          const temp2 = (S0+maj)>>>0;
+          h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;
+        }
+        H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+        H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i*4, H[i], false);
+      return out;
+    }
+
+    function hslToRgb(h, s, l) {
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = l - c / 2;
+      let r=0, g=0, b=0;
+      if (h<60)[r,g,b]=[c,x,0]; else if (h<120)[r,g,b]=[x,c,0]; else if (h<180)[r,g,b]=[0,c,x];
+      else if (h<240)[r,g,b]=[0,x,c]; else if (h<300)[r,g,b]=[x,0,c]; else [r,g,b]=[c,0,x];
+      return [r+m, g+m, b+m];
+    }
+
+    function recompute() {
+      const [minK, maxK] = pubA <= pubB ? [pubA, pubB] : [pubB, pubA];
+      const seed = sha256Bytes(`AnonGram-2026-v1|${minK}|${maxK}`);
+      const h1 = ((seed[0] << 8) | seed[1]) % 360;
+      const h2 = (h1 + 55 + (seed[2] % 95)) % 360;
+      const h3 = (h1 + 165 + (seed[3] % 90)) % 360;
+
+      const c1 = hslToRgb(h1, 0.90, 0.56);
+      const c2 = hslToRgb(h2, 0.86, 0.50);
+      const c3 = hslToRgb(h3, 0.92, 0.58);
+      const sas = [28,29,30,31].map(i => EMOJIS[seed[i] % EMOJIS.length]).join("");
+
+      dna = {
+        c1, c2, c3,
+        angle: (seed[4] / 255) * Math.PI * 2,
+        scale: 1.6 + (seed[5] / 255) * 1.4,
+        phase: (seed[6] / 255) * 6.28,
+        irid: 1.2 + (seed[7] / 255) * 1.8,
+        sas
+      };
+
+      document.getElementById("aliceOut").textContent = pubA;
+      document.getElementById("bobOut").textContent = pubB;
+      document.getElementById("seedOut").textContent = Array.from(seed).map(b=>b.toString(16).padStart(2,"0")).join("");
+      document.getElementById("sasEl").textContent = sas;
+      document.getElementById("pillInfo").textContent = `Уникальная топология ключей • ${sas}`;
+      document.getElementById("avatarEl").style.background = `linear-gradient(135deg, hsl(${h1},85%,55%), hsl(${h3},85%,50%))`;
+    }
+
+    function setMode(m, btn) {
+      mode = m;
+      document.querySelectorAll(".mode-card").forEach(c => c.classList.remove("active"));
+      btn.classList.add("active");
+      document.getElementById("subEl").textContent = `${MODE_NAMES[m]} • E2EE`;
+    }
+    function triggerRipple() { ripple = 1.0; }
+    function swapKeys() { [pubA, pubB] = [pubB, pubA]; recompute(); }
+    function newPair() {
+      const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b=>b.toString(16).padStart(2,"0")).join("");
+      pubA = rnd(); pubB = rnd(); recompute(); triggerRipple();
+    }
+    function mitmBob() {
+      const a = pubB.split(""); a[12] = a[12] === "f" ? "0" : "f"; pubB = a.join("");
+      recompute(); triggerRipple();
+    }
+    function sendMsg(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgIn");
+      const v = inp.value.trim();
+      if (!v) return;
+      const d = document.createElement("div");
+      d.className = "bubble out";
+      d.textContent = v;
+      document.getElementById("msgs").appendChild(d);
+      inp.value = "";
+      triggerRipple();
+    }
+
+    const screenEl = document.getElementById("screenEl");
+    screenEl.addEventListener("mousemove", e => {
+      const r = screenEl.getBoundingClientRect();
+      pointer.tx = ((e.clientX - r.left) / r.width - 0.5) * 2.0;
+      pointer.ty = -((e.clientY - r.top) / r.height - 0.5) * 2.0;
+    });
+    screenEl.addEventListener("mouseleave", () => { pointer.tx = 0; pointer.ty = 0; });
+
+    const canvas = document.getElementById("nextCanvas");
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: true });
+    if (gl) {
+      const vs = "attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }";
+      const fs = `
+        precision highp float;
+        uniform vec2 u_res;
+        uniform float u_time;
+        uniform float u_mode;
+        uniform float u_ripple;
+        uniform vec2 u_ptr;
+        uniform vec3 u_c1, u_c2, u_c3;
+        uniform vec4 u_params; // angle, scale, phase, irid
+
+        mat2 rot(float a){ float s=sin(a), c=cos(a); return mat2(c,-s,s,c); }
+
+        float hash(vec2 p){
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 41.23);
+          return fract(p.x * p.y);
+        }
+
+        // Smooth value noise
+        float noise(vec2 p){
+          vec2 i = floor(p), f = fract(p);
+          vec2 u = f*f*(3.0-2.0*f);
+          return mix(
+            mix(hash(i), hash(i+vec2(1,0)), u.x),
+            mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), u.x),
+            u.y
+          );
+        }
+
+        float fbm(vec2 p){
+          float v=0.0, a=0.52;
+          for(int i=0;i<5;i++){
+            v += a*noise(p);
+            p = rot(0.73)*p*2.02 + 5.71;
+            a *= 0.49;
+          }
+          return v;
+        }
+
+        // Heightfield sculpted from key seed + ripple
+        float heightField(vec2 p, float t){
+          vec2 q = rot(u_params.x) * p * u_params.y + u_ptr * 0.18;
+          vec2 w = vec2(
+            fbm(q*0.85 + vec2(t*0.11, u_params.z)),
+            fbm(q*0.85 + vec2(u_params.z, -t*0.09))
+          );
+          float h = fbm(q*1.05 + (w - 0.5)*1.4 + vec2(t*0.06, -t*0.05));
+          float rDist = length(p - vec2(0.0, -0.55));
+          float wave = sin(rDist * 18.0 - (1.0 - u_ripple) * 16.0) * exp(-rDist * 1.6) * u_ripple * 0.22;
+          return h + wave;
+        }
+
+        vec3 thinFilm(float x){
+          // Spectral iridescence mixing the 3 key-derived colors
+          vec3 a = mix(u_c1, u_c2, 0.5 + 0.5*sin(x * 3.14159));
+          return mix(a, u_c3, 0.5 + 0.5*cos(x * 2.1 + 1.2));
+        }
+
+        void main(){
+          vec2 uv = gl_FragCoord.xy / u_res;
+          vec2 p = uv * 2.0 - 1.0;
+          p.x *= u_res.x / u_res.y;
+          float t = u_time;
+
+          vec3 col = vec3(0.015, 0.02, 0.038);
+
+          if (u_mode < 0.5) {
+            // MODE 0: 3D Ferrofluid Silk + Chromatic Fresnel Specular
+            float e = 0.012;
+            float hC = heightField(p, t);
+            float hX = heightField(p + vec2(e, 0.0), t);
+            float hY = heightField(p + vec2(0.0, e), t);
+            vec3 n = normalize(vec3((hC - hX) / e * 0.38, (hC - hY) / e * 0.38, 1.0));
+            vec3 viewDir = normalize(vec3(-p * 0.35, 1.0));
+            vec3 lightDir = normalize(vec3(0.55 * sin(t*0.25) + u_ptr.x*0.5, 0.65 + u_ptr.y*0.4, 0.85));
+
+            float fresnel = pow(1.0 - max(dot(n, viewDir), 0.0), 2.8);
+            vec3 halfVec = normalize(lightDir + viewDir);
+            float spec = pow(max(dot(n, halfVec), 0.0), 36.0);
+
+            // Chromatic thin-film dispersion
+            float filmArg = dot(n, viewDir) * u_params.w + hC * 2.4 + t * 0.15;
+            vec3 iridCol = vec3(
+              thinFilm(filmArg + 0.12).r,
+              thinFilm(filmArg).g,
+              thinFilm(filmArg - 0.12).b
+            );
+
+            col = mix(vec3(0.015, 0.02, 0.04), iridCol * 0.36, smoothstep(0.32, 0.82, hC));
+            col += iridCol * fresnel * 0.88;
+            col += mix(vec3(1.0), u_c3, 0.35) * spec * 0.55;
+            col += u_c1 * u_ripple * fresnel * 0.45;
+          } else if (u_mode < 1.5) {
+            // MODE 1: Crypto Topography (Razor-sharp glowing isolines)
+            float e = 0.004;
+            float h = heightField(p, t * 0.55);
+            float hx = heightField(p + vec2(e, 0.0), t * 0.55);
+            float hy = heightField(p + vec2(0.0, e), t * 0.55);
+            float grad = length(vec2(hx - h, hy - h)) / e;
+
+            float levels = 14.0;
+            float f = fract(h * levels);
+            float distToLine = min(f, 1.0 - f) / max(grad * levels, 0.001);
+            float line = 1.0 - smoothstep(0.002, 0.012, distToLine);
+            float major = 1.0 - smoothstep(0.004, 0.022, min(fract(h * 3.5), 1.0 - fract(h * 3.5)) / max(grad * 3.5, 0.001));
+
+            vec3 topoCol = mix(u_c2, u_c1, smoothstep(0.25, 0.78, h));
+            topoCol = mix(topoCol, u_c3, major * 0.65);
+
+            col = vec3(0.014, 0.018, 0.032);
+            col += topoCol * h * 0.22;
+            col += topoCol * line * 0.52;
+            col += mix(u_c3, vec3(1.0), 0.35) * major * (0.45 + u_ripple * 0.5);
+          } else {
+            // MODE 2: Spatial Glass (Refractive ribbons + RGB aberration)
+            vec2 pr = p + u_ptr * 0.14;
+            float h1 = heightField(pr * 0.9, t * 0.8);
+            float h2 = heightField(rot(1.05) * pr * 1.15, -t * 0.7);
+            float glassMask = smoothstep(0.08, 0.0, abs(h1 - 0.52));
+            float prismR = exp(-5.0 * abs(pr.y + 0.35*sin(pr.x*2.2 + t*0.5 + u_params.z) + (h1-0.5)*0.6));
+            float prismG = exp(-5.0 * abs(pr.y + 0.35*sin(pr.x*2.2 + t*0.5 + u_params.z + 0.06) + (h1-0.5)*0.6));
+            float prismB = exp(-5.0 * abs(pr.y + 0.35*sin(pr.x*2.2 + t*0.5 + u_params.z + 0.12) + (h1-0.5)*0.6));
+            vec3 prism = vec3(prismR, prismG, prismB);
+
+            col = vec3(0.016, 0.02, 0.038);
+            col += u_c2 * h2 * 0.24;
+            col += mix(u_c1, u_c3, h1) * prism * 0.72;
+            col += vec3(0.8, 0.92, 1.0) * glassMask * (0.28 + u_ripple * 0.35);
+          }
+
+          // Subtle vignette + micro film-grain dithering (anti-banding)
+          float vig = smoothstep(1.65, 0.25, length(p));
+          col *= 0.72 + 0.32 * vig;
+          col += (hash(gl_FragCoord.xy + fract(t) * 100.0) - 0.5) * 0.018;
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }
+      `;
+      const cs = (tp, sr) => { const s = gl.createShader(tp); gl.shaderSource(s,sr); gl.compileShader(s); return s; };
+      const pr = gl.createProgram();
+      gl.attachShader(pr, cs(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, cs(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(pr); gl.useProgram(pr);
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+      const pl = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(pl); gl.vertexAttribPointer(pl, 2, gl.FLOAT, false, 0, 0);
+
+      const uRes = gl.getUniformLocation(pr, "u_res");
+      const uTime = gl.getUniformLocation(pr, "u_time");
+      const uMode = gl.getUniformLocation(pr, "u_mode");
+      const uRip = gl.getUniformLocation(pr, "u_ripple");
+      const uPtr = gl.getUniformLocation(pr, "u_ptr");
+      const uC1 = gl.getUniformLocation(pr, "u_c1");
+      const uC2 = gl.getUniformLocation(pr, "u_c2");
+      const uC3 = gl.getUniformLocation(pr, "u_c3");
+      const uPar = gl.getUniformLocation(pr, "u_params");
+
+      const resize = () => {
+        const r = canvas.getBoundingClientRect();
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        canvas.width = Math.max(2, Math.round(r.width * dpr));
+        canvas.height = Math.max(2, Math.round(r.height * dpr));
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.uniform2f(uRes, canvas.width, canvas.height);
+      };
+      addEventListener("resize", resize);
+      recompute();
+      resize();
+
+      const loop = now => {
+        ripple = Math.max(0, ripple - 0.015);
+        pointer.x += (pointer.tx - pointer.x) * 0.08;
+        pointer.y += (pointer.ty - pointer.y) * 0.08;
+        if (dna) {
+          gl.uniform1f(uTime, now * 0.001);
+          gl.uniform1f(uMode, mode);
+          gl.uniform1f(uRip, ripple);
+          gl.uniform2f(uPtr, pointer.x, pointer.y);
+          gl.uniform3fv(uC1, dna.c1);
+          gl.uniform3fv(uC2, dna.c2);
+          gl.uniform3fv(uC3, dna.c3);
+          gl.uniform4f(uPar, dna.angle, dna.scale, dna.phase, dna.irid);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram Обои — Динамичная Шёлковая Волна (Faza Dynamic • Алиса ↔ Боб)</title>
+  <style>
+    :root {
+      --bg: #05060b;
+      --panel: #0c0f18;
+      --card: #121726;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #fbcd9e;
+      --cyan: #5de0e6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background:
+        radial-gradient(circle at 20% 0%, rgba(251, 205, 158, 0.08), transparent 42%),
+        radial-gradient(circle at 80% 0%, rgba(167, 139, 250, 0.09), transparent 42%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 20px 56px;
+    }
+    .wrap { max-width: 1260px; margin: 0 auto; }
+    .head { text-align: center; margin-bottom: 24px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      background: rgba(251, 205, 158, 0.12);
+      border: 1px solid rgba(251, 205, 158, 0.35);
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    h1 { font-size: clamp(23px, 3.2vw, 35px); font-weight: 800; margin-bottom: 6px; }
+    .head p { color: var(--muted); font-size: 14px; max-width: 750px; margin: 0 auto; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 384px;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone-col { display: flex; justify-content: center; order: -1; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.active {
+      background: rgba(251, 205, 158, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .pal-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+    }
+    .pal-card {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 16px;
+      padding: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      color: inherit;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .pal-card.active {
+      border-color: var(--accent);
+      background: rgba(251, 205, 158, 0.08);
+    }
+    .dots { display: flex; gap: 4px; }
+    .dots i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+
+    .info-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.55;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+      word-break: break-all;
+    }
+    .slider-wrap {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .slider-wrap input { flex: 1; accent-color: var(--accent); }
+
+    /* Phone */
+    .phone {
+      width: 384px;
+      height: 750px;
+      border-radius: 48px;
+      background: #07090e;
+      padding: 12px;
+      border: 1.5px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.85);
+    }
+    .screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 38px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #0b0a10;
+    }
+    canvas#waveCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 36px 14px 11px;
+      background: rgba(12, 10, 18, 0.52);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .peer-left { display: flex; align-items: center; gap: 10px; }
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 12px;
+      color: #0b0a10;
+    }
+    .msgs {
+      flex: 1;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .bubble {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      line-height: 1.44;
+      backdrop-filter: blur(14px);
+    }
+    .bubble.in {
+      align-self: flex-start;
+      background: rgba(16, 14, 24, 0.74);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-bottom-left-radius: 6px;
+    }
+    .bubble.out {
+      align-self: flex-end;
+      background: rgba(251, 205, 158, 0.16);
+      border: 1px solid rgba(251, 205, 158, 0.32);
+      border-bottom-right-radius: 6px;
+    }
+    .input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      gap: 8px;
+      background: rgba(12, 10, 18, 0.60);
+      backdrop-filter: blur(18px);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .input-bar input {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.07);
+      color: #fff;
+      padding: 0 14px;
+      outline: none;
+      font-family: inherit;
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: var(--accent);
+      color: #121018;
+      font-weight: 900;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="badge">🌊 Faza Dynamic • Шёлковые волны из 140 нитей</div>
+      <h1>Живые шёлковые волны (как faza-lite, но в динамике)</h1>
+      <p>
+        Две переплетённые шёлковые ленты (Алиса + Боб) из светящихся нитей. В отличие от статичного сдвига в <code>faza-lite</code>,
+        здесь в реальном времени крутится сама 3D-спираль нитей, бегут световые волны и включается отклик на печать.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="panel">
+        <div>
+          <div class="label">1. Палитра ключа (как в Фазе + выбор вручную)</div>
+          <div class="pal-grid" id="palGrid"></div>
+        </div>
+
+        <div>
+          <div class="label">2. Режим динамики и энергосбережение</div>
+          <div class="btn-row">
+            <button class="btn active" id="btnFlow" onclick="setAnimMode('flow')">🌊 Постоянная динамика (шёлковый поток)</button>
+            <button class="btn" id="btnEco" onclick="setAnimMode('eco')">🔋 Eco Sleep (0 FPS в покое → всплеск на печать)</button>
+            <button class="btn" onclick="triggerSurge()">⚡ Волна-резонанс</button>
+          </div>
+          <div class="slider-wrap" style="margin-top:12px;">
+            <span>Скорость течения:</span>
+            <input type="range" id="speedRange" min="0.2" max="2.5" step="0.1" value="1.0" />
+            <span id="speedLabel" style="font-variant-numeric:tabular-nums; color:#fff;">1.0×</span>
+          </div>
+        </div>
+
+        <div>
+          <div class="label">3. Ключи Алисы и Боба (SHA-256)</div>
+          <div class="btn-row" style="margin-bottom:10px;">
+            <button class="btn" onclick="swapKeys()">⇄ Поменять A ↔ B</button>
+            <button class="btn" onclick="newPair()">🎲 Новая пара ключей</button>
+            <button class="btn" onclick="mitmBob()">⚠️ Подменить 1 байт</button>
+          </div>
+          <div class="info-box">
+            <div><strong>Сцена:</strong> <span id="sceneMeta"></span></div>
+            <div class="mono" id="seedOut" style="margin-top:5px;"></div>
+          </div>
+        </div>
+
+        <div class="info-box">
+          <strong>Что улучшено по сравнению с <code>faza-lite.html</code>:</strong><br>
+          • <b>Живое 3D-кручение нитей</b> — узлы <code>roll</code>, <code>center</code> и <code>ripple</code> пересчитываются в потоке, поэтому шёлк по-настоящему переливается и дышит, а не просто сдвигается картинкой.<br>
+          • <b>Световая волна вдоль ленты</b> — по 72 нитям каждой волны плавно скользит блик, усиливаясь при наборе сообщения.<br>
+          • <b>Быстрый 60 FPS рендер без лагов</b> — кэшированные градиенты без пересоздания на каждую нить + поддержка режима <b>Eco Sleep</b>.
+        </div>
+      </div>
+
+      <div class="phone-col">
+        <div class="phone">
+          <div class="screen" id="screenEl">
+            <canvas id="waveCanvas"></canvas>
+            <div class="content">
+              <div class="topbar">
+                <div class="peer-left">
+                  <div class="avatar" id="avatarEl">АБ</div>
+                  <div>
+                    <div style="font-weight:700; font-size:14px;">Боб • <span id="sasEl"></span></div>
+                    <div style="font-size:11px; color:var(--muted);" id="subEl">Шёлковый резонанс</div>
+                  </div>
+                </div>
+                <span id="fpsTag" style="font-size:11px; font-family:monospace; color:var(--accent);">🌊 FLOW</span>
+              </div>
+              <div class="msgs" id="msgs">
+                <div class="bubble in">Две волны переплетаются как Double Ratchet — одна задаётся твоим ключом, вторая моим.</div>
+                <div class="bubble out">А при наборе текста по шёлковым нитям бежит яркий резонанс!</div>
+              </div>
+              <form class="input-bar" onsubmit="sendMsg(event)">
+                <input id="msgIn" placeholder="Печатай здесь (резонанс волн)..." autocomplete="off" oninput="triggerSurge(0.75)" />
+                <button class="send" type="submit">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const PALETTES = [
+      { name: "Шёлковый резонанс", hues: [18, 32, 286, 255], glow: [21, 282] },
+      { name: "Лунная орбита",     hues: [191, 165, 243, 272], glow: [185, 250] },
+      { name: "Янтарный прилив",   hues: [36, 49, 350, 326], glow: [37, 344] },
+      { name: "Полярный ток",      hues: [159, 189, 250, 292], glow: [172, 260] }
+    ];
+    const EMOJIS = ["🦊","🛡️","🌊","⚡","🔮","🦉","🌌","💎","🔥","❄️","🦋","🗝️","🛰️","🌙","🐉","⚛️"];
+
+    let pubA = "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a";
+    let pubB = "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f";
+    let paletteOverride = null;
+    let animMode = "flow"; // 'flow' | 'eco'
+    let speed = 1.0;
+    let surge = 0;
+    let phaseTime = 0;
+    let pointer = { x: 0, y: 0, tx: 0, ty: 0 };
+    let scene = null;
+    let needsDraw = true;
+    let prevNow = performance.now();
+
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8); buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15],7)^rotr(W[t-15],18)^(W[t-15]>>>3);
+          const s1 = rotr(W[t-2],17)^rotr(W[t-2],19)^(W[t-2]>>>10);
+          W[t] = (W[t-16]+s0+W[t-7]+s1)>>>0;
+        }
+        let [a,b,c,d,e,f,g,h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+          const ch = (e&f)^((~e)&g);
+          const temp1 = (h+S1+ch+K[t]+W[t])>>>0;
+          const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+          const maj = (a&b)^(a&c)^(b&c);
+          const temp2 = (S0+maj)>>>0;
+          h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;
+        }
+        H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+        H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i*4, H[i], false);
+      return out;
+    }
+
+    function buildScene() {
+      const [minK, maxK] = pubA <= pubB ? [pubA, pubB] : [pubB, pubA];
+      const digest = sha256Bytes(`AnonGram-Faza-v1|${minK}|${maxK}`);
+      const unit = i => digest[i] / 255;
+      const palIdx = paletteOverride !== null ? paletteOverride : (digest[0] % PALETTES.length);
+      const palette = PALETTES[palIdx];
+      let seed = new DataView(digest.buffer).getUint32(24);
+      const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+
+      const hex = Array.from(digest).map(b => b.toString(16).padStart(2, "0")).join("");
+      const sas = [28,29,30,31].map(i => EMOJIS[digest[i] % EMOJIS.length]).join("");
+
+      scene = {
+        hex, palIdx, palette, sas,
+        hueShift: (unit(1) - 0.5) * 14,
+        phases: [unit(2) * 3.1, unit(3) * 3.1],
+        folds: [1.0 + unit(4) * 0.45, 0.85 + unit(5) * 0.35],
+        heights: [0.13 + unit(6) * 0.11, 0.15 + unit(7) * 0.10],
+        twist: [0.75 + unit(8) * 0.55, 0.72 + unit(9) * 0.55],
+        dust: Array.from({ length: 160 }, () => [rnd(), rnd(), rnd(), rnd()])
+      };
+
+      document.getElementById("sceneMeta").textContent = `${palette.name} • ${sas}`;
+      document.getElementById("subEl").textContent = palette.name;
+      document.getElementById("sasEl").textContent = sas;
+      document.getElementById("seedOut").textContent = `seed: ${hex}`;
+      document.getElementById("avatarEl").style.background =
+        `linear-gradient(135deg, hsl(${palette.hues[0]},80%,68%), hsl(${palette.hues[2]},80%,68%))`;
+
+      renderPalettes();
+      needsDraw = true;
+    }
+
+    function renderPalettes() {
+      const grid = document.getElementById("palGrid");
+      grid.innerHTML = PALETTES.map((p, idx) => `
+        <button class="pal-card ${scene.palIdx === idx ? "active" : ""}" onclick="pickPalette(${idx})">
+          <span>${p.name}</span>
+          <span class="dots">${p.hues.map(h => `<i style="background:hsl(${h},75%,70%)"></i>`).join("")}</span>
+        </button>
+      `).join("");
+    }
+
+    function pickPalette(idx) { paletteOverride = idx; buildScene(); triggerSurge(0.7); }
+    function setAnimMode(m) {
+      animMode = m;
+      document.getElementById("btnFlow").classList.toggle("active", m === "flow");
+      document.getElementById("btnEco").classList.toggle("active", m === "eco");
+      needsDraw = true;
+    }
+    function triggerSurge(amt = 1.0) { surge = Math.min(1.4, Math.max(surge, amt)); needsDraw = true; }
+    function swapKeys() { [pubA, pubB] = [pubB, pubA]; buildScene(); triggerSurge(0.6); }
+    function newPair() {
+      paletteOverride = null;
+      const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b=>b.toString(16).padStart(2,"0")).join("");
+      pubA = rnd(); pubB = rnd(); buildScene(); triggerSurge(1.1);
+    }
+    function mitmBob() {
+      const a = pubB.split(""); a[6] = a[6] === "f" ? "0" : "f"; pubB = a.join("");
+      buildScene(); triggerSurge(1.2);
+    }
+    function sendMsg(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgIn");
+      const v = inp.value.trim();
+      if (!v) return;
+      const d = document.createElement("div");
+      d.className = "bubble out";
+      d.textContent = v;
+      document.getElementById("msgs").appendChild(d);
+      inp.value = "";
+      triggerSurge(1.3);
+    }
+
+    document.getElementById("speedRange").oninput = e => {
+      speed = parseFloat(e.target.value);
+      document.getElementById("speedLabel").textContent = `${speed.toFixed(1)}×`;
+    };
+
+    const screenEl = document.getElementById("screenEl");
+    screenEl.addEventListener("mousemove", e => {
+      const r = screenEl.getBoundingClientRect();
+      pointer.tx = ((e.clientX - r.left) / r.width - 0.5) * 2;
+      pointer.ty = ((e.clientY - r.top) / r.height - 0.5) * 2;
+    });
+    screenEl.addEventListener("mouseleave", () => { pointer.tx = 0; pointer.ty = 0; });
+
+    const canvas = document.getElementById("waveCanvas");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    function resize() {
+      const r = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      needsDraw = true;
+    }
+    addEventListener("resize", resize);
+
+    function drawDynamicBand(w, h, band, t) {
+      const { palette, hueShift } = scene;
+      const lines = 64;
+      const samples = 88;
+      const dir = band ? -1 : 1;
+      const nodes = [];
+
+      for (let j = 0; j <= samples; j++) {
+        const x = -0.15 + 1.30 * j / samples;
+        const drift = t * (0.48 + band * 0.14) * dir;
+        const a = 2 * Math.PI * x * scene.folds[band] + scene.phases[band] + drift;
+        const center = (band ? 0.54 : 0.48)
+          + 0.18 * Math.cos(a + band * 3.1)
+          + 0.045 * Math.sin(1.8 * a + t * 0.8)
+          + pointer.y * (band ? -0.025 : 0.025);
+        const roll = a * scene.twist[band] + t * 0.72 * dir + 0.45 * Math.sin(band * 2.0);
+        nodes.push({
+          x: x + pointer.x * (band ? -0.02 : 0.02),
+          center,
+          roll,
+          bend: scene.heights[band] * (1.05 + 0.25 * Math.sin(a + t * 0.6) + surge * 0.38),
+          shear: 0.045 * Math.cos(a + band),
+          ripple: (0.012 + surge * 0.026) * Math.sin(a * 2.2 - t * 2.4 * dir)
+        });
+      }
+
+      const hueA = palette.hues[2 * band] + hueShift;
+      const hueB = palette.hues[2 * band + 1] + hueShift;
+      const grad = ctx.createLinearGradient(0, 0, w, 0);
+      const shimmerStop = 0.5 + 0.35 * Math.sin(t * 0.65 * dir);
+      grad.addColorStop(0, `hsl(${hueA}, 82%, 67%)`);
+      grad.addColorStop(Math.max(0.1, Math.min(0.9, shimmerStop)), `hsl(${hueB}, 92%, 74%)`);
+      grad.addColorStop(1, `hsl(${hueA}, 76%, 68%)`);
+      ctx.strokeStyle = grad;
+
+      for (let i = 0; i < lines; i++) {
+        const u = i / (lines - 1);
+        const v = 2 * u - 1;
+        const edge = Math.abs(v);
+        const travel = 0.5 + 0.5 * Math.cos(u * 12.0 - t * 1.9 * dir + band);
+        const lamp = (0.14 + 0.24 * travel * travel + 0.28 * Math.pow(edge, 3) + surge * 0.24) * (band ? 0.85 : 1.0);
+
+        ctx.globalAlpha = Math.min(0.95, lamp);
+        ctx.lineWidth = (i % 12 === 0 ? 1.35 : 0.75);
+        ctx.beginPath();
+        for (let j = 0; j < nodes.length; j++) {
+          const n = nodes[j];
+          const px = (n.x + v * n.shear) * w;
+          const py = (n.center + n.bend * (
+            v * Math.sin(n.roll) +
+            0.78 * (1 - v * v) * Math.cos(n.roll) +
+            0.22 * Math.sin(3.9 * u + n.roll)
+          ) + v * v * n.ripple) * h;
+          if (j === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawFrame() {
+      if (!scene) return;
+      const w = canvas.clientWidth, h = canvas.clientHeight;
+      ctx.fillStyle = "#0b0910";
+      ctx.fillRect(0, 0, w, h);
+
+      // Soft ambient glows
+      [[0.25, 0.52, scene.palette.glow[0], 0.20 + surge * 0.14],
+       [0.78, 0.46, scene.palette.glow[1], 0.22 + surge * 0.14]].forEach(([gx, gy, hue, int]) => {
+        const g = ctx.createRadialGradient(gx * w, gy * h, 0, gx * w, gy * h, w * 0.75);
+        g.addColorStop(0, `hsla(${hue}, 68%, 48%, ${int})`);
+        g.addColorStop(1, "transparent");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+      });
+
+      // Subtle drifting dust
+      for (const [dx, dy, sz, dep] of scene.dust) {
+        const y = ((dy + phaseTime * 0.008 * (0.3 + dep)) % 1.0) * h;
+        ctx.fillStyle = `rgba(244, 224, 210, ${0.08 + 0.30 * dep * dep})`;
+        const r = 0.6 + sz * 1.1;
+        ctx.fillRect(dx * w, y, r, r);
+      }
+
+      drawDynamicBand(w, h, 1, phaseTime);
+      drawDynamicBand(w, h, 0, phaseTime);
+    }
+
+    const fpsTag = document.getElementById("fpsTag");
+    function loop(now) {
+      const dt = Math.min((now - prevNow) / 1000, 0.05);
+      prevNow = now;
+      pointer.x += (pointer.tx - pointer.x) * 0.08;
+      pointer.y += (pointer.ty - pointer.y) * 0.08;
+
+      if (animMode === "flow" || surge > 0.01) {
+        surge *= Math.pow(0.09, dt);
+        phaseTime += dt * speed * (1.0 + surge * 1.6);
+        drawFrame();
+        fpsTag.textContent = surge > 0.05 ? "⚡ РЕЗОНАНС" : (animMode === "flow" ? "🌊 FLOW 60 FPS" : "⚡ 60 FPS");
+      } else {
+        surge = 0;
+        if (needsDraw) { needsDraw = false; drawFrame(); }
+        fpsTag.textContent = "💤 0 FPS";
+      }
+      requestAnimationFrame(loop);
+    }
+
+    buildScene();
+    resize();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

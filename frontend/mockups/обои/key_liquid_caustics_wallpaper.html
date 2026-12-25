@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram Обои — Вариант: Жидкая Призма и Каустика (WebGL)</title>
+  <style>
+    :root {
+      --bg: #05070c;
+      --panel: #0c111c;
+      --card: #121929;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #5de0e6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 20px 56px;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; }
+    .head { text-align: center; margin-bottom: 26px; }
+    .badge {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.38);
+      color: #7dd3fc;
+      margin-bottom: 10px;
+    }
+    h1 { font-size: clamp(22px, 3vw, 32px); font-weight: 800; margin-bottom: 6px; }
+    .head p { color: var(--muted); font-size: 14px; max-width: 700px; margin: 0 auto; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 376px;
+      gap: 26px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone-col { display: flex; justify-content: center; order: -1; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .info-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 13px 15px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.55;
+    }
+    .phone {
+      width: 376px;
+      height: 740px;
+      border-radius: 46px;
+      background: #090b10;
+      padding: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.75);
+    }
+    .screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 36px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #03050a;
+    }
+    canvas#causticCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 34px 14px 10px;
+      background: rgba(6, 9, 15, 0.58);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: #030712;
+    }
+    .msgs {
+      flex: 1;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .bubble {
+      max-width: 82%;
+      padding: 10px 13px;
+      border-radius: 18px;
+      font-size: 13px;
+      line-height: 1.42;
+      backdrop-filter: blur(12px);
+    }
+    .bubble.in {
+      align-self: flex-start;
+      background: rgba(12, 18, 30, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-bottom-left-radius: 6px;
+    }
+    .bubble.out {
+      align-self: flex-end;
+      background: rgba(93, 224, 230, 0.22);
+      border: 1px solid rgba(93, 224, 230, 0.35);
+      border-bottom-right-radius: 6px;
+    }
+    .input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      gap: 8px;
+      background: rgba(6, 9, 15, 0.62);
+      backdrop-filter: blur(14px);
+    }
+    .input-bar input {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      padding: 0 14px;
+      outline: none;
+      font-family: inherit;
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: #5de0e6;
+      color: #041018;
+      font-weight: 800;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="badge">Вариант 4 • Жидкая Призма и Световые Каустики</div>
+      <h1>Преломляющее стекло и каустики из ключей (WebGL)</h1>
+      <p>
+        Темная глянцевая поверхность с переливающимися световыми каустиками, где угол преломления
+        и оттенки полностью задаются хэшем <code>SHA-256(minKey | maxKey)</code>.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="panel">
+        <div>
+          <div class="label">Управление ключами</div>
+          <div class="btn-row">
+            <button class="btn" onclick="swapKeys()">⇄ Поменять A ↔ B</button>
+            <button class="btn" onclick="newPair()">🎲 Случайная пара ключей</button>
+            <button class="btn" onclick="mitmBob()">⚠️ Подменить 1 байт</button>
+          </div>
+        </div>
+        <div class="info-card" id="seedInfo"></div>
+        <div class="info-card">
+          <strong>Особенности этого стиля:</strong><br>
+          • Эффект «тёмного жидкого стекла» — блики и каустики тонкие, поэтому пузыри сообщений остаются максимально контрастными.<br>
+          • Очень плавная бесконечная анимация без резких скачков — идеально для фонового режима.
+        </div>
+      </div>
+
+      <div class="phone-col">
+        <div class="phone">
+          <div class="screen">
+            <canvas id="causticCanvas"></canvas>
+            <div class="content">
+              <div class="topbar">
+                <div class="avatar" id="avatarEl">АБ</div>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">Боб • <span id="sasEl"></span></div>
+                  <div style="font-size:11px; color:#94a3b8;">🔒 Жидкая призма ключей</div>
+                </div>
+              </div>
+              <div class="msgs" id="msgs">
+                <div class="bubble in">Тёмные каустические блики перетекают сквозь фон и не отвлекают от переписки.</div>
+                <div class="bubble out">Смотрится как флагманские живые обои, и при этом уникально для нашей пары ключей.</div>
+              </div>
+              <form class="input-bar" onsubmit="sendMsg(event)">
+                <input id="msgIn" placeholder="Написать сообщение..." autocomplete="off" />
+                <button class="send" type="submit">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const EMOJIS = ["🦊","🛡️","🌊","⚡","🔮","🦉","🌌","💎","🔥","❄️","🦋","🗝️","🛰️","🌙","🐉","⚛️"];
+    let pubA = "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47";
+    let pubB = "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59";
+    let dna = null;
+
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8); buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15],7)^rotr(W[t-15],18)^(W[t-15]>>>3);
+          const s1 = rotr(W[t-2],17)^rotr(W[t-2],19)^(W[t-2]>>>10);
+          W[t] = (W[t-16]+s0+W[t-7]+s1)>>>0;
+        }
+        let [a,b,c,d,e,f,g,h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+          const ch = (e&f)^((~e)&g);
+          const temp1 = (h+S1+ch+K[t]+W[t])>>>0;
+          const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+          const maj = (a&b)^(a&c)^(b&c);
+          const temp2 = (S0+maj)>>>0;
+          h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;
+        }
+        H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+        H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i*4, H[i], false);
+      return out;
+    }
+
+    function hslToRgb(h, s, l) {
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = l - c / 2;
+      let r=0, g=0, b=0;
+      if (h<60)[r,g,b]=[c,x,0]; else if (h<120)[r,g,b]=[x,c,0]; else if (h<180)[r,g,b]=[0,c,x];
+      else if (h<240)[r,g,b]=[0,x,c]; else if (h<300)[r,g,b]=[x,0,c]; else [r,g,b]=[c,0,x];
+      return [r+m, g+m, b+m];
+    }
+
+    function recompute() {
+      const [minK, maxK] = pubA <= pubB ? [pubA, pubB] : [pubB, pubA];
+      const seed = sha256Bytes(`AnonGram-Caustic-v1|${minK}|${maxK}`);
+      const h1 = ((seed[0] << 8) | seed[1]) % 360;
+      const h2 = (h1 + 85 + (seed[2] % 90)) % 360;
+      const c1 = hslToRgb(h1, 0.85, 0.52);
+      const c2 = hslToRgb(h2, 0.85, 0.48);
+      const sas = [28,29,30,31].map(i => EMOJIS[seed[i] % EMOJIS.length]).join("");
+
+      dna = {
+        c1, c2,
+        angle: (seed[3] / 255) * Math.PI * 2,
+        scale: 2.2 + (seed[4] / 255) * 1.8,
+        speed: 0.35 + (seed[5] / 255) * 0.35,
+        sas
+      };
+
+      document.getElementById("sasEl").textContent = sas;
+      document.getElementById("avatarEl").style.background = `linear-gradient(135deg, hsl(${h1},85%,60%), hsl(${h2},85%,55%))`;
+      document.getElementById("seedInfo").innerHTML =
+        `<strong>Отпечаток пары:</strong> ${sas} &nbsp;|&nbsp; <strong>Оттенки:</strong> ${h1}° / ${h2}°<br>` +
+        `<span style="font-family:monospace; font-size:11px; color:#94a3b8;">seed: ${Array.from(seed).map(b=>b.toString(16).padStart(2,"0")).join("")}</span>`;
+    }
+
+    function swapKeys() { [pubA, pubB] = [pubB, pubA]; recompute(); }
+    function newPair() {
+      const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b=>b.toString(16).padStart(2,"0")).join("");
+      pubA = rnd(); pubB = rnd(); recompute();
+    }
+    function mitmBob() {
+      const a = pubB.split(""); a[14] = a[14] === "f" ? "0" : "f"; pubB = a.join("");
+      recompute();
+    }
+    function sendMsg(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgIn");
+      const v = inp.value.trim();
+      if (!v) return;
+      const d = document.createElement("div");
+      d.className = "bubble out";
+      d.textContent = v;
+      document.getElementById("msgs").appendChild(d);
+      inp.value = "";
+    }
+
+    const canvas = document.getElementById("causticCanvas");
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: true });
+    if (gl) {
+      const vs = "attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }";
+      const fs = `
+        precision highp float;
+        uniform vec2 u_res;
+        uniform float u_time;
+        uniform vec3 u_c1, u_c2;
+        uniform vec3 u_params; // angle, scale, speed
+        mat2 rot(float a){ float s=sin(a), c=cos(a); return mat2(c,-s,s,c); }
+        void main(){
+          vec2 uv = gl_FragCoord.xy / u_res;
+          vec2 p = uv*2.0-1.0;
+          p.x *= u_res.x / u_res.y;
+          p = rot(u_params.x) * p * u_params.y;
+          float t = u_time * u_params.z;
+
+          vec2 q = p;
+          for(int i=0; i<4; i++){
+            q += vec2(sin(q.y * 1.7 + t + float(i)), cos(q.x * 1.6 - t * 0.9 + float(i))) * 0.55;
+            q = rot(0.45) * q;
+          }
+
+          float caustic1 = pow(1.0 - abs(sin(q.x + q.y)), 6.0);
+          float caustic2 = pow(1.0 - abs(cos(q.x * 1.3 - q.y * 1.1)), 7.0);
+
+          vec3 col = vec3(0.025, 0.035, 0.065);
+          col += u_c1 * caustic1 * 0.52;
+          col += u_c2 * caustic2 * 0.48;
+          col += mix(u_c1, u_c2, 0.5) * (caustic1 * caustic2) * 0.65;
+          col *= smoothstep(1.8, 0.2, length(uv * 2.0 - 1.0)) * 0.85 + 0.2;
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }
+      `;
+      const cSh = (tp, sr) => { const s = gl.createShader(tp); gl.shaderSource(s, sr); gl.compileShader(s); return s; };
+      const pr = gl.createProgram();
+      gl.attachShader(pr, cSh(gl.VERTEX_SHADER, vs));
+      gl.attachShader(pr, cSh(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(pr);
+      gl.useProgram(pr);
+      const bf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, bf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+      const pLoc = gl.getAttribLocation(pr, "p");
+      gl.enableVertexAttribArray(pLoc);
+      gl.vertexAttribPointer(pLoc, 2, gl.FLOAT, false, 0, 0);
+
+      const uRes = gl.getUniformLocation(pr, "u_res");
+      const uTime = gl.getUniformLocation(pr, "u_time");
+      const uC1 = gl.getUniformLocation(pr, "u_c1");
+      const uC2 = gl.getUniformLocation(pr, "u_c2");
+      const uPar = gl.getUniformLocation(pr, "u_params");
+
+      const resize = () => {
+        const r = canvas.getBoundingClientRect();
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        canvas.width = Math.round(r.width * dpr);
+        canvas.height = Math.round(r.height * dpr);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.uniform2f(uRes, canvas.width, canvas.height);
+      };
+      addEventListener("resize", resize);
+      recompute();
+      resize();
+
+      const loop = now => {
+        if (dna) {
+          gl.uniform1f(uTime, now * 0.001);
+          gl.uniform3fv(uC1, dna.c1);
+          gl.uniform3fv(uC2, dna.c2);
+          gl.uniform3f(uPar, dna.angle, dna.scale, dna.speed);
+          gl.drawArrays(gl.TRIANGLES, 0, 6);
+        }
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>

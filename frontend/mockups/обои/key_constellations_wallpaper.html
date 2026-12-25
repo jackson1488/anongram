@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram Обои — Вариант: Крипто-Созвездия (Алиса ↔ Боб)</title>
+  <style>
+    :root {
+      --bg: #05070c;
+      --panel: #0c111c;
+      --card: #121929;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #5de0e6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 20px 56px;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; }
+    .head { text-align: center; margin-bottom: 26px; }
+    .badge {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: rgba(93, 224, 230, 0.12);
+      border: 1px solid rgba(93, 224, 230, 0.35);
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+    h1 { font-size: clamp(22px, 3vw, 32px); font-weight: 800; margin-bottom: 6px; }
+    .head p { color: var(--muted); font-size: 14px; max-width: 680px; margin: 0 auto; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 376px;
+      gap: 26px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone-col { display: flex; justify-content: center; order: -1; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary {
+      background: rgba(93, 224, 230, 0.14);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .key-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px;
+      color: var(--muted);
+      word-break: break-all;
+    }
+    .key-box strong { color: var(--text); display: block; margin-bottom: 4px; font-family: inherit; font-size: 12.5px; }
+
+    .phone {
+      width: 376px;
+      height: 740px;
+      border-radius: 46px;
+      background: #090b10;
+      padding: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.75);
+    }
+    .screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 36px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #03050a;
+    }
+    canvas#constCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 34px 14px 10px;
+      background: rgba(6, 9, 15, 0.62);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: #030712;
+    }
+    .msgs {
+      flex: 1;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .bubble {
+      max-width: 82%;
+      padding: 10px 13px;
+      border-radius: 18px;
+      font-size: 13px;
+      line-height: 1.42;
+      backdrop-filter: blur(10px);
+    }
+    .bubble.in {
+      align-self: flex-start;
+      background: rgba(12, 18, 30, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-bottom-left-radius: 6px;
+    }
+    .bubble.out {
+      align-self: flex-end;
+      background: rgba(93, 224, 230, 0.22);
+      border: 1px solid rgba(93, 224, 230, 0.35);
+      border-bottom-right-radius: 6px;
+    }
+    .input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      gap: 8px;
+      background: rgba(6, 9, 15, 0.65);
+      backdrop-filter: blur(14px);
+    }
+    .input-bar input {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.07);
+      color: #fff;
+      padding: 0 14px;
+      outline: none;
+      font-family: inherit;
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: #5de0e6;
+      color: #041018;
+      font-weight: 800;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="badge">Вариант 2 • Крипто-Созвездия и Орбиты Лиссажу</div>
+      <h1>Созвездие пары ключей (AMOLED-экономичный фон)</h1>
+      <p>
+        Узлы графа и сакральные кривые Лиссажу строятся напрямую из байтов <code>SHA-256(minKey | maxKey)</code>.
+        При отправке сообщения по E2EE-нитям пробегает световой импульс.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="panel">
+        <div>
+          <div class="label">Управление ключами и эффектами</div>
+          <div class="btn-row">
+            <button class="btn primary" onclick="triggerPulse()">⚡ Импульс шифрования</button>
+            <button class="btn" onclick="swapKeys()">⇄ Поменять A ↔ B</button>
+            <button class="btn" onclick="newPair()">🎲 Случайная пара ключей</button>
+            <button class="btn" onclick="mitmBob()">⚠️ Подменить 1 байт Боба</button>
+          </div>
+        </div>
+
+        <div class="key-box">
+          <strong>Алиса (myPubKey):</strong>
+          <span id="aliceText"></span>
+        </div>
+        <div class="key-box">
+          <strong>Боб (peerPubKey):</strong>
+          <span id="bobText"></span>
+        </div>
+        <div class="key-box">
+          <strong>Общий Seed + геометрия (SHA-256):</strong>
+          <span id="seedText"></span>
+        </div>
+
+        <div class="key-box" style="color:#cbd5e1; font-family:inherit; line-height:1.55;">
+          <strong>Почему этот вариант крут для AnonGram:</strong>
+          • Почти полностью чёрный AMOLED-фон — минимум расхода батареи и идеальная читаемость.<br>
+          • Очень лёгкий для Android Compose <code>Canvas</code> (рисуются только точки, кривая и линии — не нужен тяжёлый фрагментный шейдер).<br>
+          • Наведи/поводи курсором по экрану телефона — созвездие реагирует лёгким 3D-параллаксом (на телефоне можно привязать к гироскопу).
+        </div>
+      </div>
+
+      <div class="phone-col">
+        <div class="phone">
+          <div class="screen" id="phoneScreen">
+            <canvas id="constCanvas"></canvas>
+            <div class="content">
+              <div class="topbar">
+                <div class="avatar" id="avatarEl">АБ</div>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">Боб • <span id="sasEl"></span></div>
+                  <div style="font-size:11px; color:#94a3b8;">🔒 Крипто-созвездие пары</div>
+                </div>
+              </div>
+              <div class="msgs" id="msgs">
+                <div class="bubble in">Наше уникальное созвездие из 16 звёзд и орбитальной кривой вычислено из публичных ключей.</div>
+                <div class="bubble out">Отправь сообщение ниже — по нитям созвездия пробежит импульс шифрования ⚡</div>
+              </div>
+              <form class="input-bar" onsubmit="sendMsg(event)">
+                <input id="msgIn" placeholder="Написать сообщение..." autocomplete="off" />
+                <button class="send" type="submit">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const EMOJIS = ["🦊","🛡️","🌊","⚡","🔮","🦉","🌌","💎","🔥","❄️","🦋","🗝️","🛰️","🌙","🐉","⚛️"];
+    let pubA = "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47";
+    let pubB = "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59";
+    let graph = null;
+    let pulseWave = 0;
+    let pointer = { x: 0, y: 0 };
+
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8); buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15],7)^rotr(W[t-15],18)^(W[t-15]>>>3);
+          const s1 = rotr(W[t-2],17)^rotr(W[t-2],19)^(W[t-2]>>>10);
+          W[t] = (W[t-16]+s0+W[t-7]+s1)>>>0;
+        }
+        let [a,b,c,d,e,f,g,h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+          const ch = (e&f)^((~e)&g);
+          const temp1 = (h+S1+ch+K[t]+W[t])>>>0;
+          const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+          const maj = (a&b)^(a&c)^(b&c);
+          const temp2 = (S0+maj)>>>0;
+          h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;
+        }
+        H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+        H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i*4, H[i], false);
+      return out;
+    }
+
+    function buildGraph() {
+      const [minK, maxK] = pubA <= pubB ? [pubA, pubB] : [pubB, pubA];
+      const seed = sha256Bytes(`AnonGram-Constellation-v1|${minK}|${maxK}`);
+      const hue1 = ((seed[0] << 8) | seed[1]) % 360;
+      const hue2 = (hue1 + 55 + (seed[2] % 120)) % 360;
+
+      const nodes = [];
+      for (let i = 0; i < 16; i++) {
+        const b1 = seed[(i * 2) % 32];
+        const b2 = seed[(i * 2 + 1) % 32];
+        nodes.push({
+          x: 0.12 + (b1 / 255) * 0.76,
+          y: 0.14 + (b2 / 255) * 0.72,
+          r: 2.2 + (b1 % 4) * 0.9,
+          phase: (b2 / 255) * Math.PI * 2,
+          depth: 0.4 + (i % 4) * 0.25,
+          hue: i % 2 === 0 ? hue1 : hue2
+        });
+      }
+
+      const lissA = 2 + (seed[20] % 4);
+      const lissB = 3 + (seed[21] % 5);
+      const lissDelta = (seed[22] / 255) * Math.PI;
+
+      const sas = [28,29,30,31].map(i => EMOJIS[seed[i] % EMOJIS.length]).join("");
+      graph = { seed, hue1, hue2, nodes, lissA, lissB, lissDelta, sas };
+
+      document.getElementById("aliceText").textContent = pubA;
+      document.getElementById("bobText").textContent = pubB;
+      document.getElementById("seedText").textContent =
+        Array.from(seed).map(b => b.toString(16).padStart(2, "0")).join("") +
+        `  (Лиссажу ${lissA}:${lissB}, оттенки ${hue1}° / ${hue2}°)`;
+      document.getElementById("sasEl").textContent = sas;
+      document.getElementById("avatarEl").style.background =
+        `linear-gradient(135deg, hsl(${hue1}, 85%, 60%), hsl(${hue2}, 85%, 55%))`;
+    }
+
+    function triggerPulse() { pulseWave = 1.0; }
+    function swapKeys() { [pubA, pubB] = [pubB, pubA]; buildGraph(); }
+    function newPair() {
+      const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b => b.toString(16).padStart(2, "0")).join("");
+      pubA = rnd(); pubB = rnd(); buildGraph(); triggerPulse();
+    }
+    function mitmBob() {
+      const a = pubB.split(""); a[6] = a[6] === "f" ? "0" : "f"; pubB = a.join("");
+      buildGraph(); triggerPulse();
+    }
+    function sendMsg(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgIn");
+      const v = inp.value.trim();
+      if (!v) return;
+      const d = document.createElement("div");
+      d.className = "bubble out";
+      d.textContent = v;
+      document.getElementById("msgs").appendChild(d);
+      inp.value = "";
+      triggerPulse();
+    }
+
+    const canvas = document.getElementById("constCanvas");
+    const ctx = canvas.getContext("2d");
+    const screenEl = document.getElementById("phoneScreen");
+    screenEl.addEventListener("mousemove", e => {
+      const r = screenEl.getBoundingClientRect();
+      pointer.x = ((e.clientX - r.left) / r.width - 0.5) * 2;
+      pointer.y = ((e.clientY - r.top) / r.height - 0.5) * 2;
+    });
+
+    function resize() {
+      const r = canvas.getBoundingClientRect();
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    addEventListener("resize", resize);
+
+    function draw(now) {
+      const t = now * 0.001;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      pulseWave = Math.max(0, pulseWave - 0.016);
+
+      ctx.fillStyle = "#03050a";
+      ctx.fillRect(0, 0, w, h);
+
+      if (graph) {
+        // Ambient radial glow from key pair
+        const g1 = ctx.createRadialGradient(w * 0.3, h * 0.28, 10, w * 0.3, h * 0.28, w * 0.9);
+        g1.addColorStop(0, `hsla(${graph.hue1}, 85%, 45%, ${0.22 + pulseWave * 0.14})`);
+        g1.addColorStop(1, "transparent");
+        ctx.fillStyle = g1;
+        ctx.fillRect(0, 0, w, h);
+
+        const g2 = ctx.createRadialGradient(w * 0.75, h * 0.75, 10, w * 0.75, h * 0.75, w * 0.85);
+        g2.addColorStop(0, `hsla(${graph.hue2}, 85%, 45%, ${0.20 + pulseWave * 0.14})`);
+        g2.addColorStop(1, "transparent");
+        ctx.fillStyle = g2;
+        ctx.fillRect(0, 0, w, h);
+
+        // Sacred Lissajous key curve
+        ctx.beginPath();
+        for (let i = 0; i <= 220; i++) {
+          const a = (i / 220) * Math.PI * 2;
+          const x = w * 0.5 + Math.sin(graph.lissA * a + graph.lissDelta + t * 0.15) * w * 0.36;
+          const y = h * 0.5 + Math.sin(graph.lissB * a + t * 0.12) * h * 0.28;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = `hsla(${graph.hue1}, 80%, 65%, ${0.12 + pulseWave * 0.22})`;
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+
+        const pts = graph.nodes.map(n => ({
+          x: n.x * w + Math.sin(t * 0.45 + n.phase) * 9 + pointer.x * 14 * n.depth,
+          y: n.y * h + Math.cos(t * 0.38 + n.phase) * 9 + pointer.y * 14 * n.depth,
+          ...n
+        }));
+
+        // Constellation edges
+        for (let i = 0; i < pts.length; i++) {
+          for (let j = i + 1; j < pts.length; j++) {
+            const dx = pts[i].x - pts[j].x;
+            const dy = pts[i].y - pts[j].y;
+            const dist = Math.hypot(dx, dy);
+            if (dist < 155) {
+              const alpha = (1 - dist / 155) * (0.28 + pulseWave * 0.45);
+              ctx.beginPath();
+              ctx.moveTo(pts[i].x, pts[i].y);
+              ctx.lineTo(pts[j].x, pts[j].y);
+              ctx.strokeStyle = `hsla(${pts[i].hue}, 85%, 68%, ${alpha})`;
+              ctx.lineWidth = 1 + pulseWave * 1.1;
+              ctx.stroke();
+            }
+          }
+        }
+
+        // Stars / nodes
+        for (const p of pts) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.r * (1 + pulseWave * 0.55), 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${p.hue}, 95%, 76%, 0.9)`;
+          ctx.shadowColor = `hsl(${p.hue}, 95%, 65%)`;
+          ctx.shadowBlur = 10 + pulseWave * 14;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+        }
+      }
+
+      requestAnimationFrame(draw);
+    }
+
+    buildGraph();
+    resize();
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>

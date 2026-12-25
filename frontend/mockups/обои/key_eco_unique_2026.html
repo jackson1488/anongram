@@ -1,0 +1,670 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram Обои — Eco-Reactive 2026 (0 FPS Сон + Отклик на печать)</title>
+  <style>
+    :root {
+      --bg: #020306;
+      --panel: #0a0d15;
+      --card: #101522;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #5de0e6;
+      --green: #34d399;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 20px 56px;
+    }
+    .wrap { max-width: 1260px; margin: 0 auto; }
+    .head { text-align: center; margin-bottom: 24px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      background: rgba(52, 211, 153, 0.12);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      color: var(--green);
+      margin-bottom: 10px;
+    }
+    h1 { font-size: clamp(23px, 3.2vw, 35px); font-weight: 800; margin-bottom: 6px; }
+    .head p { color: var(--muted); font-size: 14px; max-width: 750px; margin: 0 auto; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 384px;
+      gap: 28px;
+      align-items: start;
+    }
+    @media (max-width: 980px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone-col { display: flex; justify-content: center; order: -1; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 680px) { .mode-grid { grid-template-columns: 1fr; } }
+    .mode-card {
+      background: var(--card);
+      border: 1.5px solid var(--border);
+      border-radius: 18px;
+      padding: 13px;
+      text-align: left;
+      color: inherit;
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+    .mode-card:hover { border-color: rgba(255,255,255,0.24); }
+    .mode-card.active {
+      border-color: var(--accent);
+      background: rgba(93, 224, 230, 0.08);
+    }
+    .mode-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+    .mode-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary {
+      background: rgba(93, 224, 230, 0.14);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .tel-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 12px;
+    }
+    .tel-k { font-size: 11px; color: var(--muted); }
+    .tel-v { font-size: 15.5px; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    .info-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.55;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--accent);
+      word-break: break-all;
+    }
+
+    /* Phone */
+    .phone {
+      width: 384px;
+      height: 750px;
+      border-radius: 48px;
+      background: #07090e;
+      padding: 12px;
+      border: 1.5px solid rgba(255, 255, 255, 0.15);
+      box-shadow: 0 32px 90px rgba(0, 0, 0, 0.85);
+    }
+    .screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 38px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #020306;
+    }
+    canvas#ecoGl {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 36px 14px 11px;
+      background: rgba(2, 3, 6, 0.56);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .peer-left { display: flex; align-items: center; gap: 10px; }
+    .avatar {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 12px;
+      color: #020306;
+    }
+    .pwr-pill {
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: rgba(52, 211, 153, 0.14);
+      border: 1px solid rgba(52, 211, 153, 0.35);
+      color: var(--green);
+      font-variant-numeric: tabular-nums;
+    }
+    .pwr-pill.burst {
+      background: rgba(93, 224, 230, 0.18);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .msgs {
+      flex: 1;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .bubble {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 20px;
+      font-size: 13px;
+      line-height: 1.44;
+      backdrop-filter: blur(14px);
+    }
+    .bubble.in {
+      align-self: flex-start;
+      background: rgba(10, 14, 24, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      border-bottom-left-radius: 6px;
+    }
+    .bubble.out {
+      align-self: flex-end;
+      background: rgba(255, 255, 255, 0.11);
+      border: 1px solid rgba(255, 255, 255, 0.20);
+      border-bottom-right-radius: 6px;
+    }
+    .input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      gap: 8px;
+      background: rgba(2, 3, 6, 0.62);
+      backdrop-filter: blur(18px);
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .input-bar input {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.07);
+      color: #fff;
+      padding: 0 14px;
+      outline: none;
+      font-family: inherit;
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: #f8fafc;
+      color: #020306;
+      font-weight: 900;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="badge">⚡ Шейдер 2026 + Eco Sleep (0 FPS в покое → живой отклик на печать)</div>
+      <h1>Реактивные E2EE-обои с минимальным энергопотреблением</h1>
+      <p>
+        Пока чат спокоен — <b>0 FPS и ~0% GPU</b> на глубоком AMOLED-фоне. На каждое нажатие клавиши или отправку сообщения
+        WebGL-шейдер просыпается и пускает живую хроматическую волну по уникальному узору пары Алиса + Боб.
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="panel">
+        <div>
+          <div class="label">1. WebGL-шейдер 2026 (откликается на набор текста)</div>
+          <div class="mode-grid">
+            <button class="mode-card active" onclick="setMode(0, this)">
+              <div class="mode-title">🫧 Kinetic Silk 3D</div>
+              <div class="mode-desc">3D ферро-шёлк с Френелем. Каждая буква пускает радужную волну снизу вверх.</div>
+            </button>
+            <button class="mode-card" onclick="setMode(1, this)">
+              <div class="mode-title">🌑 Plasma Eclipse</div>
+              <div class="mode-desc">Объёмная корона затмения с частотами из SHA-256 — вспыхивает в ритм печати.</div>
+            </button>
+            <button class="mode-card" onclick="setMode(2, this)">
+              <div class="mode-title">🏔️ Key Topography</div>
+              <div class="mode-desc">Светящиеся 3D-изолинии рельефа ключей, по которым бежит импульс от клавиш.</div>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="label">2. Тест реакции и ключи</div>
+          <div class="btn-row">
+            <button class="btn primary" onclick="pulseTyping(1.0)">⌨️ Имитация печати</button>
+            <button class="btn primary" onclick="pulseSend()">🚀 Отправка сообщения</button>
+            <button class="btn" onclick="swapKeys()">⇄ Поменять A ↔ B</button>
+            <button class="btn" onclick="newPair()">🎲 Новые ключи</button>
+            <button class="btn" onclick="mitmBob()">⚠️ Подменить 1 байт</button>
+          </div>
+        </div>
+
+        <div class="telemetry">
+          <div class="tel-card">
+            <div class="tel-k">Рендер сейчас</div>
+            <div class="tel-v" id="fpsVal" style="color: var(--green);">0 FPS (Сон)</div>
+          </div>
+          <div class="tel-card">
+            <div class="tel-k">Чёрный AMOLED</div>
+            <div class="tel-v">~86%</div>
+          </div>
+          <div class="tel-card">
+            <div class="tel-k">Энергия в покое</div>
+            <div class="tel-v" style="color: var(--green);">~0% GPU</div>
+          </div>
+        </div>
+
+        <div class="info-box">
+          <div><strong>Отпечаток пары:</strong> <span id="sasBox"></span></div>
+          <div class="mono" id="seedBox" style="margin-top:4px;"></div>
+        </div>
+      </div>
+
+      <div class="phone-col">
+        <div class="phone">
+          <div class="screen">
+            <canvas id="ecoGl"></canvas>
+            <div class="content">
+              <div class="topbar">
+                <div class="peer-left">
+                  <div class="avatar" id="avatarEl">АБ</div>
+                  <div>
+                    <div style="font-weight:700; font-size:14px;">Боб • <span id="sasTop"></span></div>
+                    <div style="font-size:11px; color:var(--muted);">Eco-Reactive Shader 2026</div>
+                  </div>
+                </div>
+                <div class="pwr-pill" id="pwrPill">💤 0 FPS</div>
+              </div>
+              <div class="msgs" id="msgs">
+                <div class="bubble in">Пока ты не печатаешь — 0 кадров в секунду и ноль расхода GPU.</div>
+                <div class="bubble out">Начни набирать текст внизу — 3D-шейдер мгновенно проснётся и начнёт дышать под каждую клавишу!</div>
+              </div>
+              <form class="input-bar" onsubmit="sendMsg(event)">
+                <input id="msgIn" placeholder="Печатай здесь (живой отклик)..." autocomplete="off" oninput="pulseTyping(0.85)" />
+                <button class="send" type="submit">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const EMOJIS = ["🦊","🛡️","🌊","⚡","🔮","🦉","🌌","💎","🔥","❄️","🦋","🗝️","🛰️","🌙","🐉","⚛️"];
+    let pubA = "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47";
+    let pubB = "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59";
+    let mode = 0, dna = null;
+    let energy = 0;       // smooth envelope (0..1)
+    let waveAge = 99;     // seconds since last keystroke/send ripple
+    let shaderTime = 1.4; // advances ONLY while awake -> zero jump, zero idle cost
+    let needsRender = true;
+    let prevNow = performance.now();
+
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8); buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15],7)^rotr(W[t-15],18)^(W[t-15]>>>3);
+          const s1 = rotr(W[t-2],17)^rotr(W[t-2],19)^(W[t-2]>>>10);
+          W[t] = (W[t-16]+s0+W[t-7]+s1)>>>0;
+        }
+        let [a,b,c,d,e,f,g,h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+          const ch = (e&f)^((~e)&g);
+          const temp1 = (h+S1+ch+K[t]+W[t])>>>0;
+          const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+          const maj = (a&b)^(a&c)^(b&c);
+          const temp2 = (S0+maj)>>>0;
+          h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;
+        }
+        H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+        H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i*4, H[i], false);
+      return out;
+    }
+
+    function hslRgb(h, s, l) {
+      const c = (1 - Math.abs(2*l - 1)) * s, x = c * (1 - Math.abs(((h/60)%2) - 1)), m = l - c/2;
+      let r=0,g=0,b=0;
+      if(h<60)[r,g,b]=[c,x,0]; else if(h<120)[r,g,b]=[x,c,0]; else if(h<180)[r,g,b]=[0,c,x];
+      else if(h<240)[r,g,b]=[0,x,c]; else if(h<300)[r,g,b]=[x,0,c]; else [r,g,b]=[c,0,x];
+      return [r+m, g+m, b+m];
+    }
+
+    function recompute() {
+      const [minK, maxK] = pubA <= pubB ? [pubA, pubB] : [pubB, pubA];
+      const seed = sha256Bytes(`AnonGram-EcoReactive-v1|${minK}|${maxK}`);
+      const h1 = ((seed[0] << 8) | seed[1]) % 360;
+      const h2 = (h1 + 60 + (seed[2] % 95)) % 360;
+      const h3 = (h1 + 165 + (seed[3] % 95)) % 360;
+      const sas = [28,29,30,31].map(i => EMOJIS[seed[i] % EMOJIS.length]).join("");
+      const seedHex = Array.from(seed).map(b=>b.toString(16).padStart(2,"0")).join("");
+
+      dna = {
+        c1: hslRgb(h1, 0.92, 0.56),
+        c2: hslRgb(h2, 0.88, 0.48),
+        c3: hslRgb(h3, 0.94, 0.58),
+        angle: (seed[4]/255) * 6.28,
+        scale: 1.7 + (seed[5]/255) * 1.2,
+        phase: (seed[6]/255) * 6.28,
+        harm: 3.0 + (seed[7] % 5)
+      };
+
+      document.getElementById("sasBox").textContent = sas;
+      document.getElementById("sasTop").textContent = sas;
+      document.getElementById("seedBox").textContent = `seed: ${seedHex}`;
+      document.getElementById("avatarEl").style.background = `linear-gradient(135deg, hsl(${h1},90%,58%), hsl(${h3},90%,54%))`;
+      needsRender = true;
+    }
+
+    function pulseTyping(amt = 0.85) {
+      energy = Math.min(1.3, Math.max(energy, amt));
+      waveAge = 0;
+      needsRender = true;
+    }
+    function pulseSend() {
+      energy = 1.35;
+      waveAge = 0;
+      needsRender = true;
+    }
+    function setMode(m, btn) {
+      mode = m;
+      document.querySelectorAll(".mode-card").forEach(c => c.classList.remove("active"));
+      btn.classList.add("active");
+      pulseTyping(0.95);
+    }
+    function swapKeys() { [pubA, pubB] = [pubB, pubA]; recompute(); pulseTyping(0.6); }
+    function newPair() {
+      const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b=>b.toString(16).padStart(2,"0")).join("");
+      pubA = rnd(); pubB = rnd(); recompute(); pulseSend();
+    }
+    function mitmBob() {
+      const a = pubB.split(""); a[6] = a[6] === "f" ? "0" : "f"; pubB = a.join("");
+      recompute(); pulseSend();
+    }
+    function sendMsg(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgIn");
+      const v = inp.value.trim();
+      if (!v) return;
+      const d = document.createElement("div");
+      d.className = "bubble out";
+      d.textContent = v;
+      document.getElementById("msgs").appendChild(d);
+      inp.value = "";
+      pulseSend();
+    }
+
+    const canvas = document.getElementById("ecoGl");
+    const gl = canvas.getContext("webgl", { alpha: false, antialias: true });
+    let u = {};
+    if (gl) {
+      const vs = "attribute vec2 p; void main(){ gl_Position=vec4(p,0.0,1.0); }";
+      const fs = `
+        precision highp float;
+        uniform vec2 u_res;
+        uniform float u_time, u_mode, u_energy, u_waveAge;
+        uniform vec3 u_c1, u_c2, u_c3;
+        uniform vec4 u_params; // angle, scale, phase, harm
+
+        mat2 rot(float a){ float s=sin(a), c=cos(a); return mat2(c,-s,s,c); }
+        float hash(vec2 p){ p=fract(p*vec2(127.1,311.7)); p+=dot(p,p+41.23); return fract(p.x*p.y); }
+        float noise(vec2 p){
+          vec2 i=floor(p), f=fract(p), u=f*f*(3.0-2.0*f);
+          return mix(mix(hash(i),hash(i+vec2(1,0)),u.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),u.x), u.y);
+        }
+        float fbm(vec2 p){
+          float v=0.0, a=0.52;
+          for(int i=0;i<4;i++){ v+=a*noise(p); p=rot(0.75)*p*2.02+5.71; a*=0.5; }
+          return v;
+        }
+        float field(vec2 p, float t, float rip){
+          vec2 q = rot(u_params.x)*p*u_params.y;
+          vec2 w = vec2(fbm(q*0.85+vec2(t*0.22, u_params.z)), fbm(q*0.85+vec2(u_params.z, -t*0.18)));
+          return fbm(q*1.05 + (w-0.5)*1.35 + vec2(t*0.1, -t*0.08)) + rip * 0.28;
+        }
+        vec3 irid(float x){
+          return mix(mix(u_c1, u_c2, 0.5+0.5*sin(x*3.14159)), u_c3, 0.5+0.5*cos(x*2.1+1.2));
+        }
+
+        void main(){
+          vec2 uv = gl_FragCoord.xy / u_res;
+          vec2 p = uv*2.0-1.0; p.x *= u_res.x/u_res.y;
+
+          // Upward chromatic shockwave from the typing bar (bottom)
+          float distFromInput = length(p - vec2(0.0, -0.82));
+          float ringRadius = u_waveAge * 2.15;
+          float ripple = exp(-14.0 * pow(distFromInput - ringRadius, 2.0)) * exp(-u_waveAge * 1.4) * u_energy;
+          float t = u_time;
+
+          vec3 col = vec3(0.008, 0.011, 0.022); // true deep AMOLED black
+
+          if (u_mode < 0.5) {
+            // MODE 0: Kinetic Silk 3D (AMOLED ribbon + keystroke shockwave)
+            float e = 0.012;
+            float hC = field(p, t, ripple);
+            float hX = field(p+vec2(e,0.0), t, ripple);
+            float hY = field(p+vec2(0.0,e), t, ripple);
+            vec3 n = normalize(vec3((hC-hX)/e*0.42, (hC-hY)/e*0.42, 1.0));
+            vec3 vDir = normalize(vec3(-p*0.3, 1.0));
+            float fresnel = pow(1.0 - max(dot(n, vDir), 0.0), 3.0);
+            float ribbonMask = smoothstep(0.42, 0.78, hC);
+            float arg = dot(n, vDir)*2.0 + hC*2.5 + t*0.35;
+            vec3 ic = vec3(irid(arg+0.15).r, irid(arg).g, irid(arg-0.15).b);
+
+            col += ic * ribbonMask * (0.14 + u_energy * 0.22);
+            col += ic * fresnel * (0.45 + u_energy * 0.65);
+            col += mix(u_c1, u_c3, 0.5) * ripple * 0.85;
+          } else if (u_mode < 1.5) {
+            // MODE 1: Plasma Eclipse (3D Key-Harmonic Corona)
+            float r = length(p * vec2(1.0, 0.92));
+            float ang = atan(p.y, p.x);
+            float keyMod = 0.06 * sin(ang * u_params.w + t * 1.5 + u_params.z)
+                         + 0.04 * cos(ang * (u_params.w + 3.0) - t * 2.1);
+            float n = fbm(vec2(cos(ang)*2.2 + t*0.25, sin(ang)*2.2 - t*0.2)) - 0.5;
+            float ringDist = abs(r - (0.48 + keyMod + n*0.14 + ripple*0.09));
+            float corona = exp(-ringDist * (14.0 - u_energy * 5.0));
+            float coreDark = smoothstep(0.36, 0.50, r);
+            vec3 cRing = mix(u_c1, u_c3, 0.5 + 0.5*sin(ang*2.0 + t*0.8));
+            col += cRing * corona * (0.55 + u_energy * 0.75) * coreDark;
+            col += u_c2 * exp(-r * 2.4) * (0.12 + u_energy * 0.18) * coreDark;
+            col += u_c3 * ripple * 0.65;
+          } else {
+            // MODE 2: Key Topography (3D Isolines + Kinetic Wave)
+            float e = 0.004;
+            float h = field(p, t*0.6, ripple*0.7);
+            float hx = field(p+vec2(e,0.0), t*0.6, ripple*0.7);
+            float hy = field(p+vec2(0.0,e), t*0.6, ripple*0.7);
+            float grad = length(vec2(hx-h, hy-h))/e;
+            float lv = 13.0, f = fract(h*lv);
+            float line = 1.0 - smoothstep(0.002, 0.013, min(f,1.0-f)/max(grad*lv,0.001));
+            float maj = 1.0 - smoothstep(0.004, 0.022, min(fract(h*3.2),1.0-fract(h*3.2))/max(grad*3.2,0.001));
+            vec3 tc = mix(u_c2, u_c1, smoothstep(0.3, 0.78, h));
+            col += tc * line * (0.28 + u_energy * 0.42);
+            col += mix(u_c3, vec3(1.0), 0.35) * maj * (0.38 + ripple * 0.9);
+          }
+
+          col *= 0.75 + 0.30 * smoothstep(1.6, 0.25, length(p));
+          col += (hash(gl_FragCoord.xy + fract(t)*100.0) - 0.5) * 0.015;
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }
+      `;
+      const cs = (t,s)=>{ const x=gl.createShader(t); gl.shaderSource(x,s); gl.compileShader(x); return x; };
+      const pr = gl.createProgram();
+      gl.attachShader(pr, cs(gl.VERTEX_SHADER, vs)); gl.attachShader(pr, cs(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(pr); gl.useProgram(pr);
+      const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]), gl.STATIC_DRAW);
+      const pl = gl.getAttribLocation(pr, "p"); gl.enableVertexAttribArray(pl); gl.vertexAttribPointer(pl, 2, gl.FLOAT, false, 0, 0);
+      u = {
+        res: gl.getUniformLocation(pr, "u_res"),
+        time: gl.getUniformLocation(pr, "u_time"),
+        mode: gl.getUniformLocation(pr, "u_mode"),
+        energy: gl.getUniformLocation(pr, "u_energy"),
+        waveAge: gl.getUniformLocation(pr, "u_waveAge"),
+        c1: gl.getUniformLocation(pr, "u_c1"),
+        c2: gl.getUniformLocation(pr, "u_c2"),
+        c3: gl.getUniformLocation(pr, "u_c3"),
+        params: gl.getUniformLocation(pr, "u_params")
+      };
+
+      const resize = () => {
+        const r = canvas.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
+        canvas.width = Math.max(2, Math.round(r.width * dpr));
+        canvas.height = Math.max(2, Math.round(r.height * dpr));
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.uniform2f(u.res, canvas.width, canvas.height);
+        needsRender = true;
+      };
+      addEventListener("resize", resize);
+      recompute();
+      resize();
+    }
+
+    function drawFrame() {
+      if (!gl || !dna) return;
+      gl.uniform1f(u.time, shaderTime);
+      gl.uniform1f(u.mode, mode);
+      gl.uniform1f(u.energy, energy);
+      gl.uniform1f(u.waveAge, waveAge);
+      gl.uniform3fv(u.c1, dna.c1);
+      gl.uniform3fv(u.c2, dna.c2);
+      gl.uniform3fv(u.c3, dna.c3);
+      gl.uniform4f(u.params, dna.angle, dna.scale, dna.phase, dna.harm);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    function setTelemetry(awake) {
+      const fpsEl = document.getElementById("fpsVal");
+      const pill = document.getElementById("pwrPill");
+      fpsEl.textContent = awake ? "60 FPS (Отклик)" : "0 FPS (Сон)";
+      fpsEl.style.color = awake ? "var(--accent)" : "var(--green)";
+      pill.textContent = awake ? "⚡ 60 FPS" : "💤 0 FPS";
+      pill.classList.toggle("burst", awake);
+    }
+
+    function loop(now) {
+      const dt = Math.min((now - prevNow) / 1000, 0.05);
+      prevNow = now;
+      if (energy > 0.006 || waveAge < 1.35) {
+        energy *= Math.pow(0.08, dt);
+        waveAge += dt;
+        shaderTime += dt * (0.4 + energy * 1.4);
+        drawFrame();
+        setTelemetry(true);
+      } else {
+        energy = 0;
+        if (needsRender) {
+          needsRender = false;
+          drawFrame();
+        }
+        setTelemetry(false);
+      }
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

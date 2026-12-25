@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram — Папка макетов обоев (Key-Derived &amp; Presets)</title>
+  <style>
+    :root {
+      --bg: #06080e;
+      --panel: #0e131f;
+      --border: rgba(255, 255, 255, 0.09);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #5de0e6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background:
+        radial-gradient(circle at 15% 0%, rgba(143, 91, 255, 0.14), transparent 45%),
+        radial-gradient(circle at 85% 10%, rgba(93, 224, 230, 0.11), transparent 40%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 36px 20px 64px;
+    }
+    .wrap { max-width: 1100px; margin: 0 auto; }
+    h1 {
+      font-size: clamp(26px, 3.6vw, 38px);
+      font-weight: 800;
+      margin-bottom: 10px;
+      background: linear-gradient(90deg, #5de0e6, #8f5bff, #ff8a5b);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    p.lead { color: var(--muted); font-size: 15px; margin-bottom: 28px; max-width: 760px; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    a.card {
+      text-decoration: none;
+      color: inherit;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 22px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: transform 0.16s ease, border-color 0.16s ease;
+    }
+    a.card:hover {
+      transform: translateY(-3px);
+      border-color: var(--accent);
+    }
+    .tag {
+      align-self: flex-start;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(93, 224, 230, 0.12);
+      color: var(--accent);
+      border: 1px solid rgba(93, 224, 230, 0.3);
+    }
+    .card h2 { font-size: 17px; font-weight: 700; }
+    .card p { font-size: 13.5px; color: var(--muted); line-height: 1.5; }
+    .foot { margin-top: 12px; font-size: 12px; color: var(--accent); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Коллекция макетов обоев AnonGram</h1>
+    <p class="lead">
+      Все варианты обоев для переноса в клиент: базовые пресеты и 4 подхода к генерации уникальных живых обоев
+      из пары публичных ключей собеседников <code>SHA-256(sort(pubKeyA, pubKeyB))</code>.
+    </p>
+
+    <div class="grid">
+      <a class="card" href="./key_faza_wave_dynamic.html" style="border-color: rgba(251, 205, 158, 0.55);">
+        <span class="tag" style="color:#fbcd9e; border-color:rgba(251,205,158,0.4); background:rgba(251,205,158,0.12);">🌊 Faza Dynamic • 128 нитей</span>
+        <h2>Динамичная шёлковая волна</h2>
+        <p>Две переплетённые 3D-ленты из светящихся нитей (как в Фазе, но с живым кручением спирали и резонансом на печать).</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="./faza-lite.html">
+        <span class="tag">Референс • Фаза Lite</span>
+        <h2>Фаза — оригинальный макет</h2>
+        <p>Оригинальная студия живых обоев по публичному ключу X25519/SHA-256 (две волны с CSS-движением).</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="./key_eco_unique_2026.html" style="border-color: rgba(52, 211, 153, 0.55);">
+        <span class="tag" style="color:#34d399; border-color:rgba(52,211,153,0.4); background:rgba(52,211,153,0.12);">🔋 Eco-AMOLED • 0 FPS Сон</span>
+        <h2>Уникальный Eco-сигил (Key-Eclipse)</h2>
+        <p>~90% чистого AMOLED чёрного, 0 FPS / 0% GPU в покое и плавный отклик при наборе/отправке сообщения.</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="./key_nextgen_2026_wallpaper.html" style="border-color: rgba(93, 224, 230, 0.45);">
+        <span class="tag">Next-Gen 2026 • 3D Normal-Map</span>
+        <h2>Ferrofluid, Topography &amp; Spatial Glass</h2>
+        <p>3D ферромагнитная жидкость с Френелем, светящиеся изолинии крипто-топографии и пространственное стекло с RGB-дисперсией.</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="../key_derived_wallpaper_mockup.html">
+        <span class="tag">Вариант 1 • Базовый WebGL</span>
+        <h2>Шейдерные волны и плазма (4 режима)</h2>
+        <p>Aurora Silk, Crypto Nebula, Interference Waves и Dual Flow из ключей Алисы и Боба + инспектор ДНК и Kotlin/AGSL код.</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="./key_constellations_wallpaper.html">
+        <span class="tag">Вариант 2 • AMOLED + Импульс</span>
+        <h2>Крипто-Созвездия и орбиты Лиссажу</h2>
+        <p>16 звёзд и кривая Лиссажу на глубоком чёрном AMOLED-фоне, 3D-параллакс и световой импульс по нитям при отправке.</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="./key_pattern_gradient_wallpaper.html">
+        <span class="tag">Вариант 3 • Telegram-стиль</span>
+        <h2>Крипто-Паттерн + сдвиг градиента</h2>
+        <p>4-цветный меш-градиент + узор из щитов, ключей и самолётиков. Проворачивается при отправке сообщения (минимум нагрузки).</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="./key_liquid_caustics_wallpaper.html">
+        <span class="tag">Вариант 4 • Liquid Glass</span>
+        <h2>Жидкая призма и световые каустики</h2>
+        <p>Тёмная глянцевая поверхность с переливающимися каустическими бликами, настроенная под палитру пары ключей.</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+
+      <a class="card" href="../chat_wallpaper_presets_mockup.html">
+        <span class="tag">Пресеты • Compose + XML</span>
+        <h2>8 градиентных пресетов (Aurora..AI)</h2>
+        <p>Базовые пресеты (Aurora, Sunset, Forest, Graphite, Default) и AI-режимы (Учёба, Психолог, Кодинг) с 22% оверлеем.</p>
+        <span class="foot">Открыть макет →</span>
+      </a>
+    </div>
+  </div>
+</body>
+</html>

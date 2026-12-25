@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AnonGram Обои — Вариант: Крипто-Паттерн + Сдвиг Градиента (Telegram Style)</title>
+  <style>
+    :root {
+      --bg: #05070c;
+      --panel: #0c111c;
+      --card: #121929;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #5de0e6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 20px 56px;
+    }
+    .wrap { max-width: 1220px; margin: 0 auto; }
+    .head { text-align: center; margin-bottom: 26px; }
+    .badge {
+      display: inline-block;
+      padding: 5px 14px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      background: rgba(143, 91, 255, 0.14);
+      border: 1px solid rgba(143, 91, 255, 0.4);
+      color: #c4b5fd;
+      margin-bottom: 10px;
+    }
+    h1 { font-size: clamp(22px, 3vw, 32px); font-weight: 800; margin-bottom: 6px; }
+    .head p { color: var(--muted); font-size: 14px; max-width: 700px; margin: 0 auto; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 376px;
+      gap: 26px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone-col { display: flex; justify-content: center; order: -1; }
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .label {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #64748b;
+      margin-bottom: 8px;
+    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .btn {
+      padding: 8px 14px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .btn:hover { border-color: var(--accent); }
+    .btn.primary {
+      background: rgba(143, 91, 255, 0.18);
+      border-color: #8f5bff;
+      color: #ddd6fe;
+    }
+    .info-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 13px 15px;
+      font-size: 12.5px;
+      color: #cbd5e1;
+      line-height: 1.55;
+    }
+    .swatches {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 10px;
+    }
+    .sw {
+      height: 48px;
+      border-radius: 14px;
+      border: 1px solid rgba(255,255,255,0.14);
+      display: flex;
+      align-items: flex-end;
+      padding: 6px 8px;
+      font-family: ui-monospace, monospace;
+      font-size: 10.5px;
+      font-weight: 700;
+      color: rgba(255,255,255,0.9);
+      text-shadow: 0 1px 4px rgba(0,0,0,0.8);
+    }
+
+    .phone {
+      width: 376px;
+      height: 740px;
+      border-radius: 46px;
+      background: #090b10;
+      padding: 12px;
+      border: 2px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.75);
+    }
+    .screen {
+      width: 100%;
+      height: 100%;
+      border-radius: 36px;
+      overflow: hidden;
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: #05070e;
+    }
+    canvas#patCanvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+    }
+    .content {
+      position: relative;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 34px 14px 10px;
+      background: rgba(8, 12, 20, 0.58);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 13px;
+      color: #fff;
+    }
+    .msgs {
+      flex: 1;
+      padding: 14px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .bubble {
+      max-width: 82%;
+      padding: 10px 13px;
+      border-radius: 18px;
+      font-size: 13px;
+      line-height: 1.42;
+      backdrop-filter: blur(12px);
+    }
+    .bubble.in {
+      align-self: flex-start;
+      background: rgba(14, 19, 32, 0.76);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-bottom-left-radius: 6px;
+    }
+    .bubble.out {
+      align-self: flex-end;
+      background: rgba(124, 92, 255, 0.44);
+      border: 1px solid rgba(167, 139, 250, 0.35);
+      border-bottom-right-radius: 6px;
+    }
+    .input-bar {
+      padding: 10px 12px 18px;
+      display: flex;
+      gap: 8px;
+      background: rgba(8, 12, 20, 0.62);
+      backdrop-filter: blur(14px);
+    }
+    .input-bar input {
+      flex: 1;
+      height: 40px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.08);
+      color: #fff;
+      padding: 0 14px;
+      outline: none;
+      font-family: inherit;
+    }
+    .send {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: none;
+      background: linear-gradient(135deg, #5de0e6, #8f5bff);
+      color: #041018;
+      font-weight: 800;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="head">
+      <div class="badge">Вариант 3 • Паттерн-тайлинг + 4-цветный сдвиг (Telegram-стиль)</div>
+      <h1>Крипто-Паттерн из ключей Алисы и Боба</h1>
+      <p>
+        4 цвета меш-градиента + набор крипто-иконок паттерна (щиты, ключи, стелс-самолёты, орбиты)
+        вычисляются из <code>SHA-256(minKey | maxKey)</code>. При отправке сообщения градиент плавно проворачивается на 1 шаг!
+      </p>
+    </header>
+
+    <div class="grid">
+      <div class="panel">
+        <div>
+          <div class="label">Действия</div>
+          <div class="btn-row">
+            <button class="btn primary" onclick="stepGradient()">🌀 Сдвинуть градиент (как при отправке)</button>
+            <button class="btn" onclick="swapKeys()">⇄ Поменять A ↔ B</button>
+            <button class="btn" onclick="newPair()">🎲 Новая пара ключей</button>
+            <button class="btn" onclick="mitmBob()">⚠️ Подменить 1 байт</button>
+          </div>
+        </div>
+
+        <div>
+          <div class="label">4 цвета меш-градиента из SHA-256</div>
+          <div class="swatches" id="swatches"></div>
+        </div>
+
+        <div class="info-card" id="patternMeta"></div>
+
+        <div class="info-card">
+          <strong>Почему этот вариант идеален для Android Jetpack Compose:</strong><br>
+          • Работает без 60 FPS постоянной отрисовки — градиент перекатывается только в момент отправки/получения сообщения (или раз в пару секунд), почти 0% нагрузки на GPU.<br>
+          • Узор паттерна выглядит фирменно для AnonGram (щит, замок, стелс-самолёт, ключ, крипто-сфера) и при этом уникально подбирается под пару ключей.
+        </div>
+      </div>
+
+      <div class="phone-col">
+        <div class="phone">
+          <div class="screen">
+            <canvas id="patCanvas"></canvas>
+            <div class="content">
+              <div class="topbar">
+                <div class="avatar" id="avatarEl">АБ</div>
+                <div>
+                  <div style="font-weight:700; font-size:14px;">Боб • <span id="sasEl"></span></div>
+                  <div style="font-size:11px; color:#94a3b8;">🔒 Паттерн + 4-точечный меш</div>
+                </div>
+              </div>
+              <div class="msgs" id="msgs">
+                <div class="bubble in">Напиши сообщение или нажми «Сдвинуть градиент» — фон плавно провернётся на 45°, подсвечивая крипто-узор.</div>
+                <div class="bubble out">Читаемость идеальная, а батарея вообще не садится!</div>
+              </div>
+              <form class="input-bar" onsubmit="sendMsg(event)">
+                <input id="msgIn" placeholder="Написать сообщение..." autocomplete="off" />
+                <button class="send" type="submit">↑</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const EMOJIS = ["🦊","🛡️","🌊","⚡","🔮","🦉","🌌","💎","🔥","❄️","🦋","🗝️","🛰️","🌙","🐉","⚛️"];
+    const GLYPHS = ["🛡️", "🔑", "✈️", "🔒", "◈", "✦", "⬡", "⚛"];
+    let pubA = "a7c9f20e4b118d63e0917a54c2b83e109f4d62a18c0e7351b4d9206f8a1e3c47";
+    let pubB = "3f82d14a9c05e721b6048d39a1f2c580e79b43d6120a5f84c9e31720b6d48a59";
+    let data = null;
+    let phaseTarget = 0;
+    let phaseCurrent = 0;
+    let patternTile = null;
+
+    function sha256Bytes(str) {
+      const utf8 = new TextEncoder().encode(str);
+      const K = new Uint32Array([
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ]);
+      const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+      const bitLen = utf8.length * 8;
+      const paddedLen = Math.ceil((utf8.length + 9) / 64) * 64;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(utf8); buf[utf8.length] = 0x80;
+      const dv = new DataView(buf.buffer);
+      dv.setUint32(paddedLen - 4, bitLen >>> 0, false);
+      dv.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+      const W = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let t = 0; t < 16; t++) W[t] = dv.getUint32(i + t * 4, false);
+        for (let t = 16; t < 64; t++) {
+          const s0 = rotr(W[t-15],7)^rotr(W[t-15],18)^(W[t-15]>>>3);
+          const s1 = rotr(W[t-2],17)^rotr(W[t-2],19)^(W[t-2]>>>10);
+          W[t] = (W[t-16]+s0+W[t-7]+s1)>>>0;
+        }
+        let [a,b,c,d,e,f,g,h] = H;
+        for (let t = 0; t < 64; t++) {
+          const S1 = rotr(e,6)^rotr(e,11)^rotr(e,25);
+          const ch = (e&f)^((~e)&g);
+          const temp1 = (h+S1+ch+K[t]+W[t])>>>0;
+          const S0 = rotr(a,2)^rotr(a,13)^rotr(a,22);
+          const maj = (a&b)^(a&c)^(b&c);
+          const temp2 = (S0+maj)>>>0;
+          h=g; g=f; f=e; e=(d+temp1)>>>0; d=c; c=b; b=a; a=(temp1+temp2)>>>0;
+        }
+        H[0]=(H[0]+a)>>>0; H[1]=(H[1]+b)>>>0; H[2]=(H[2]+c)>>>0; H[3]=(H[3]+d)>>>0;
+        H[4]=(H[4]+e)>>>0; H[5]=(H[5]+f)>>>0; H[6]=(H[6]+g)>>>0; H[7]=(H[7]+h)>>>0;
+      }
+      const out = new Uint8Array(32);
+      const outDv = new DataView(out.buffer);
+      for (let i = 0; i < 8; i++) outDv.setUint32(i*4, H[i], false);
+      return out;
+    }
+
+    function buildPatternTile(seed) {
+      const tile = document.createElement("canvas");
+      tile.width = 160;
+      tile.height = 160;
+      const c = tile.getContext("2d");
+      c.clearRect(0, 0, 160, 160);
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+
+      const chosen = [
+        GLYPHS[seed[12] % GLYPHS.length],
+        GLYPHS[(seed[13] + 1) % GLYPHS.length],
+        GLYPHS[(seed[14] + 2) % GLYPHS.length],
+        GLYPHS[(seed[15] + 3) % GLYPHS.length]
+      ];
+
+      const spots = [
+        [28, 28, 18, -0.25], [108, 24, 15, 0.3],
+        [68, 72, 20, 0.15],  [140, 82, 16, -0.35],
+        [32, 122, 16, 0.25], [108, 128, 19, -0.2]
+      ];
+
+      spots.forEach(([x, y, sz, rot], idx) => {
+        c.save();
+        c.translate(x, y);
+        c.rotate(rot + (seed[16 + idx] / 255) * 0.6);
+        c.font = `${sz}px sans-serif`;
+        c.fillStyle = "rgba(255, 255, 255, 0.14)";
+        c.fillText(chosen[idx % chosen.length], 0, 0);
+        c.restore();
+      });
+      return { tile, chosen };
+    }
+
+    function rebuild() {
+      const [minK, maxK] = pubA <= pubB ? [pubA, pubB] : [pubB, pubA];
+      const seed = sha256Bytes(`AnonGram-Pattern-v1|${minK}|${maxK}`);
+      const h0 = ((seed[0] << 8) | seed[1]) % 360;
+      const colors = [
+        `hsl(${h0}, 78%, 24%)`,
+        `hsl(${(h0 + 40 + (seed[2] % 60)) % 360}, 82%, 30%)`,
+        `hsl(${(h0 + 130 + (seed[3] % 70)) % 360}, 75%, 22%)`,
+        `hsl(${(h0 + 210 + (seed[4] % 60)) % 360}, 80%, 28%)`
+      ];
+      const { tile, chosen } = buildPatternTile(seed);
+      patternTile = tile;
+      const sas = [28,29,30,31].map(i => EMOJIS[seed[i] % EMOJIS.length]).join("");
+      data = { seed, colors, chosen, sas };
+
+      document.getElementById("swatches").innerHTML = colors
+        .map((col, idx) => `<div class="sw" style="background:${col};">C${idx + 1}</div>`)
+        .join("");
+      document.getElementById("patternMeta").innerHTML =
+        `<strong>Символы паттерна из ключа:</strong> ${chosen.join("  ")} • <strong>Отпечаток:</strong> ${sas}<br>` +
+        `<span style="font-family:monospace; font-size:11px; color:#94a3b8;">seed: ${Array.from(seed).map(b=>b.toString(16).padStart(2,"0")).join("").slice(0,32)}…</span>`;
+      document.getElementById("sasEl").textContent = sas;
+      document.getElementById("avatarEl").style.background = `linear-gradient(135deg, ${colors[1]}, ${colors[3]})`;
+    }
+
+    function stepGradient() { phaseTarget += Math.PI / 4; }
+    function swapKeys() { [pubA, pubB] = [pubB, pubA]; rebuild(); }
+    function newPair() {
+      const rnd = () => Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b=>b.toString(16).padStart(2,"0")).join("");
+      pubA = rnd(); pubB = rnd(); rebuild(); stepGradient();
+    }
+    function mitmBob() {
+      const a = pubB.split(""); a[10] = a[10] === "f" ? "0" : "f"; pubB = a.join("");
+      rebuild(); stepGradient();
+    }
+    function sendMsg(e) {
+      e.preventDefault();
+      const inp = document.getElementById("msgIn");
+      const v = inp.value.trim();
+      if (!v) return;
+      const d = document.createElement("div");
+      d.className = "bubble out";
+      d.textContent = v;
+      document.getElementById("msgs").appendChild(d);
+      inp.value = "";
+      stepGradient();
+    }
+
+    const canvas = document.getElementById("patCanvas");
+    const ctx = canvas.getContext("2d");
+    function resize() {
+      const r = canvas.getBoundingClientRect();
+      const dpr = Math.min(devicePixelRatio || 1, 2);
+      canvas.width = Math.round(r.width * dpr);
+      canvas.height = Math.round(r.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    addEventListener("resize", resize);
+
+    function draw(now) {
+      phaseCurrent += (phaseTarget - phaseCurrent) * 0.08;
+      const t = now * 0.00025 + phaseCurrent;
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+
+      if (data) {
+        ctx.fillStyle = "#05070e";
+        ctx.fillRect(0, 0, w, h);
+
+        // 4 rotating radial gradient blobs (Telegram mesh style)
+        const pts = [
+          [0.5 + 0.38 * Math.cos(t), 0.35 + 0.28 * Math.sin(t)],
+          [0.5 + 0.38 * Math.cos(t + 1.57), 0.5 + 0.34 * Math.sin(t + 1.57)],
+          [0.5 + 0.36 * Math.cos(t + 3.14), 0.65 + 0.28 * Math.sin(t + 3.14)],
+          [0.5 + 0.36 * Math.cos(t + 4.71), 0.5 + 0.34 * Math.sin(t + 4.71)]
+        ];
+        pts.forEach(([px, py], i) => {
+          const g = ctx.createRadialGradient(px * w, py * h, 10, px * w, py * h, w * 0.95);
+          g.addColorStop(0, data.colors[i]);
+          g.addColorStop(1, "transparent");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, w, h);
+        });
+
+        // Tiled cryptographic pattern overlay
+        if (patternTile) {
+          ctx.save();
+          ctx.globalCompositeOperation = "screen";
+          const pat = ctx.createPattern(patternTile, "repeat");
+          ctx.fillStyle = pat;
+          ctx.fillRect(0, 0, w, h);
+          ctx.restore();
+        }
+
+        // 22% dark readability overlay
+        ctx.fillStyle = "rgba(6, 9, 14, 0.22)";
+        ctx.fillRect(0, 0, w, h);
+      }
+
+      requestAnimationFrame(draw);
+    }
+
+    rebuild();
+    resize();
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>
