@@ -324,6 +324,7 @@
   }
 
   .ag-left-pane {
+    position: relative;
     width: 380px;
     flex-shrink: 0;
     margin: 10px 0 10px 10px;

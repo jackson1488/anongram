@@ -219,6 +219,9 @@
   flex-direction: column;
   align-items: center;
   gap: 12px;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 6px 4px 12px;
 }
 
@@ -234,10 +237,12 @@
 }
 
 .ag-dev-sheet__name {
+  max-width: 100%;
   font-size: 18px;
   font-weight: 700;
   color: var(--ag-text-primary);
   text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .ag-dev-sheet__when {
@@ -247,6 +252,8 @@
 
 .ag-dev-sheet__card {
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   border-radius: 20px;
   background: var(--ag-card);
   border: 1px solid var(--ag-card-border);

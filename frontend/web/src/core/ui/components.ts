@@ -40,6 +40,21 @@ export function switchControl(initial: boolean, onChange: (v: boolean) => void):
 }
 
 export interface ModalHandle { close(): void; root: HTMLElement; body: HTMLElement }
+
+function overlayHost(kind: 'dialog' | 'sheet'): HTMLElement {
+  if (window.innerWidth < 840) return document.body;
+  const left = document.querySelector<HTMLElement>('.ag-left-pane');
+  const right = document.querySelector<HTMLElement>('.ag-right-pane');
+  const active = document.activeElement;
+  if (active instanceof Element) {
+    if (left?.contains(active)) return left;
+    if (right?.contains(active)) return right;
+  }
+  if (kind === 'sheet' && left) return left;
+  if (kind === 'dialog' && right) return right;
+  return document.body;
+}
+
 function mountOverlay(kind: 'dialog' | 'sheet', content: HTMLElement, onClose?: () => void): ModalHandle {
   const overlay = el('div', { class: `ag-overlay ag-overlay--${kind}` });
   overlay.appendChild(el('div', { class: `ag-${kind}` }, content));
@@ -55,7 +70,7 @@ function mountOverlay(kind: 'dialog' | 'sheet', content: HTMLElement, onClose?: 
   }
   overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(); });
   document.addEventListener('keydown', onKey);
-  document.body.appendChild(overlay);
+  overlayHost(kind).appendChild(overlay);
   requestAnimationFrame(() => overlay.classList.add('is-open'));
   return { close, root: overlay, body: content };
 }
