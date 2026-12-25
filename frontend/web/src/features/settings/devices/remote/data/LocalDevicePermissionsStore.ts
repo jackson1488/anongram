@@ -22,7 +22,7 @@ interface AuthAccess {
 let authAccess: AuthAccess | null = null;
 
 function isMaster(identity: AnonIdentity | null): boolean {
-  return Boolean(identity && Array.isArray(identity.seedPhrase) && identity.seedPhrase.length >= 12);
+  return Boolean(identity && Array.isArray(identity.seedPhrase) && identity.seedPhrase.length === 24);
 }
 
 function scopeOf(publicId: string): string {

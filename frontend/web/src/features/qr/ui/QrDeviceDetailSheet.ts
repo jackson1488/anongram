@@ -105,7 +105,7 @@ export function openQrDeviceDetailSheet(opts: {
           durationEl,
         ),
       ),
-      !device.isMaster
+      !device.isMaster && opts.canManage
         ? el(
             'div',
             null,
@@ -116,7 +116,6 @@ export function openQrDeviceDetailSheet(opts: {
                 type: 'button',
                 class: 'ag-dev-toggle',
                 onClick: () => {
-                  if (!opts.canManage) return;
                   policy = { ...policy, canManageDevices: !policy.canManageDevices };
                   manageSwitch.classList.toggle('is-on', policy.canManageDevices);
                   opts.onToggleManageDevices(policy.canManageDevices);
@@ -137,7 +136,6 @@ export function openQrDeviceDetailSheet(opts: {
                 type: 'button',
                 class: 'ag-dev-toggle',
                 onClick: () => {
-                  if (!opts.canManage) return;
                   policy = { ...policy, acceptCalls: !policy.acceptCalls };
                   callsSwitch.classList.toggle('is-on', policy.acceptCalls);
                   opts.onToggleAcceptCalls(policy.acceptCalls);
@@ -172,7 +170,9 @@ export function openQrDeviceDetailSheet(opts: {
               icons.chevronRight(18),
             ),
           )
-        : null,
+        : !device.isMaster
+          ? el('div', { class: 'ag-dev-sheet__notice' }, s.devicesMasterOnlyManage)
+          : null,
     ),
     opts.canManage && !device.isMaster && !device.isCurrent
       ? el(

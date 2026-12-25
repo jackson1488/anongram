@@ -73,7 +73,7 @@ interface DisplayDevice {
 }
 
 function hasMasterSeed(identity: AnonIdentity | null | undefined): boolean {
-  return Boolean(identity?.seedPhrase && identity.seedPhrase.length >= 12);
+  return Boolean(identity?.seedPhrase && identity.seedPhrase.length === 24);
 }
 
 function masterDeviceIdOf(identity: AnonIdentity): string {
@@ -704,11 +704,19 @@ export function createDevicesSettingsScreen(): HTMLElement {
   };
 
   const openRemoteControl = (deviceId: string) => {
+    if (!hasMasterSeed(authStore.identity)) {
+      showToast(SettingsI18n.current.devicesMasterOnlyManage);
+      return;
+    }
     remoteControlId = deviceId;
     render();
   };
 
   const applySheetPolicy = (deviceId: string, patch: Partial<DeviceRemotePolicy>) => {
+    if (!hasMasterSeed(authStore.identity)) {
+      showToast(SettingsI18n.current.devicesMasterOnlyManage);
+      return;
+    }
     const device = remoteDevices?.find((d) => d.deviceIdHex === deviceId);
     if (!device) return;
     const next = { ...policyFromUnknown(device.policy ?? device, DEFAULT_LINKED), ...patch };
@@ -829,6 +837,10 @@ export function createDevicesSettingsScreen(): HTMLElement {
   };
 
   const render = () => {
+    if (remoteControlId && !hasMasterSeed(authStore.identity)) {
+      remoteControlId = null;
+      teardownRemote();
+    }
     if (remoteControlId) {
       const device = remoteDevices?.find((d) => d.deviceIdHex === remoteControlId);
       if (device) {
@@ -1116,7 +1128,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
                     onClick: () => {
                       void (async () => {
                         const identity = authStore.identity;
-                        if (!identity?.seedPhrase?.length) return;
+                        if (!identity || !hasMasterSeed(identity)) return;
                         const ids = [item.deviceIdHex.trim().toLowerCase()].sort();
                         const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'delete_session_history');
                         const sig = await signHybridAuth(

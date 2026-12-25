@@ -75,7 +75,7 @@ export async function pushDevicePolicy(
 ): Promise<void> {
   const identity = authStore.identity;
   const s = strings();
-  if (!identity?.seedPhrase || identity.seedPhrase.length < 12) {
+  if (!identity?.seedPhrase || identity.seedPhrase.length !== 24) {
     showToast(s.masterOnly);
     return;
   }
@@ -115,7 +115,7 @@ export async function pushDevicePolicy(
 
 export async function flushPendingDevicePolicies(): Promise<void> {
   const identity = authStore.identity;
-  if (!identity?.seedPhrase || identity.seedPhrase.length < 12) return;
+  if (!identity?.seedPhrase || identity.seedPhrase.length !== 24) return;
   for (const entry of pendingDevicePolicyQueue.list(identity.publicId)) {
     await pushDevicePolicy(entry.targetDeviceIdHex, entry.targetDevicePkHex, entry.policy);
   }

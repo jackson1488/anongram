@@ -279,6 +279,15 @@
   color: var(--ag-accent);
 }
 
+.ag-dev-sheet__notice {
+  width: 100%;
+  padding: 10px 4px 2px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ag-text-secondary);
+  text-align: center;
+}
+
 .ag-dev-toggle {
   display: flex;
   align-items: center;
