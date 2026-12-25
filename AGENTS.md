@@ -40,3 +40,6 @@
 - **Запрещено** переключать новые экраны и подэкраны голым `when (route)` без анимаций перехода.
 - Для всех новых подэкранов обязательно использовать переиспользуемый контейнер [`AnonGramSubScreenTransitionHost`](file:///home/jackson/anongram/frontend/android/app/src/main/java/com/anongram/app/core/navigation/AnonGramSubScreenTransitionHost.kt) (или единый движок `SettingsNavHost`), который автоматически подключает `PredictiveBackHandler` и все выбранные пользователем стили переходов из `AnimationsSettingsStore` (Spring Swipe, Cupertino Parallax, Scale/Fade, Instant).
 - Если подэкран имеет собственный вложенный экран (например, `SecuritySettingsScreen -> PASSCODE_SETTINGS`), обязательно пробрасывать `onInnerScreenActiveChange: (Boolean) -> Unit` в родительский `NavHost`, чтобы жест «Назад» возвращал на предыдущий подэкран, а не в корень настроек.
+
+## 8. Веб-клиент
+- Правила веб-клиента живут отдельно: [`frontend/web/AGENTS.md`](frontend/web/AGENTS.md). При работе над `frontend/web/` читать и соблюдать этот файл.
