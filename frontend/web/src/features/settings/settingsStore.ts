@@ -203,7 +203,7 @@ const DEFAULT_PREFS: SettingsPrefs = {
   activeAiModelId: null,
   fontFamily: 'system',
   fontApplyScope: 'all',
-  mediaCacheMb: 38.4,
+  mediaCacheMb: 0,
 };
 
 function detectCurrentSession(): DeviceSession {
@@ -250,11 +250,21 @@ function applyRuntimePrefs(prefs: SettingsPrefs): void {
   root.setProperty('--ag-msg-font-family', prefs.fontApplyScope === 'ui' ? FONT_STACKS.system : stack);
   document.body.style.fontFamily = prefs.fontApplyScope === 'messages' ? FONT_STACKS.system : stack;
 
-  const animActive = prefs.animationsEnabled && !prefs.reduceMotion;
+  const animActive = prefs.animationsEnabled && !prefs.reduceMotion && !prefs.powerSavingMode;
   root.setProperty('--ag-anim-scale', animActive ? (SPEED_SCALES[prefs.animationSpeed] ?? '1') : '0');
   document.documentElement.classList.toggle('ag-reduce-motion', !animActive);
   document.documentElement.classList.toggle('ag-msg-anim', prefs.messageAnimations && animActive);
   document.documentElement.classList.toggle('ag-power-saving', prefs.powerSavingMode);
+  document.documentElement.classList.toggle('ag-block-screenshots', prefs.blockScreenshots);
+}
+
+function bindVisibilityState(): void {
+  if (typeof document === 'undefined') return;
+  const sync = () => {
+    document.documentElement.classList.toggle('ag-app-hidden', document.hidden);
+  };
+  document.addEventListener('visibilitychange', sync);
+  sync();
 }
 
 class SettingsStore {
@@ -281,6 +291,7 @@ class SettingsStore {
     const savedSessions = kvStore.getJson<DeviceSession[] | null>(KEY_SESSIONS, null);
     this.sessionList = savedSessions ?? [detectCurrentSession(), ...DEFAULT_OTHER_SESSIONS];
     applyRuntimePrefs(this.prefs);
+    bindVisibilityState();
   }
 
   get all(): SettingsPrefs {
@@ -340,35 +351,11 @@ class SettingsStore {
   }
 
   downloadVoicePack(packId: string): void {
-    if (this.downloadingVoicePackId) return;
     const spec = VOICE_PACK_SPECS.find((p) => p.id === packId);
     if (!spec || this.prefs.installedVoicePacks.includes(packId)) return;
-
-    this.downloadingVoicePackId = packId;
-    this.voiceDownloadPct = 4;
+    this.downloadingVoicePackId = null;
+    this.voiceDownloadPct = 0;
     this.emit();
-
-    this.voiceTimer = window.setInterval(() => {
-      this.voiceDownloadPct = Math.min(100, this.voiceDownloadPct + 12);
-      if (this.voiceDownloadPct >= 100) {
-        if (this.voiceTimer !== null) window.clearInterval(this.voiceTimer);
-        this.voiceTimer = null;
-        this.downloadingVoicePackId = null;
-        this.voiceDownloadPct = 0;
-
-        const nextInstalled = Array.from(new Set([...this.prefs.installedVoicePacks, packId]));
-        const nextPrefs: SettingsPrefs = { ...this.prefs, installedVoicePacks: nextInstalled };
-        if (spec.engine === 'whisper' && (packId === 'whisper_tiny_q5' || packId === 'whisper_base_q5')) {
-          nextPrefs.voiceWhisperModel = packId;
-        } else if (spec.engine === 'vosk' && (packId === 'vosk_ru' || packId === 'vosk_en')) {
-          nextPrefs.voiceVoskPack = packId;
-        }
-        this.prefs = nextPrefs;
-        this.saveAndEmit();
-      } else {
-        this.emit();
-      }
-    }, 90);
   }
 
   cancelVoiceDownload(): void {
@@ -453,7 +440,6 @@ class SettingsStore {
     } catch {
       // ignore sandbox cache restrictions
     }
-    this.prefs = { ...this.prefs, mediaCacheMb: 0 };
     this.saveAndEmit();
   }
 

@@ -21,6 +21,8 @@ export interface ChatScreenStrings {
   emojiGestures: string;
   emojiHearts: string;
   emojiStickers: string;
+  retrySend: string;
+  sendFailed: string;
   blockedBannerText: string;
   sendDeniedBanner: string;
   otpPagesLeft: (n: number) => string;
@@ -63,6 +65,8 @@ const RU: ChatScreenStrings = {
   emojiGestures: 'Жесты',
   emojiHearts: 'Сердца',
   emojiStickers: 'Стикеры и каомодзи',
+  retrySend: 'Повторить',
+  sendFailed: 'Не отправлено',
   blockedBannerText: 'Вы заблокировали этого пользователя',
   sendDeniedBanner: 'Отправка сообщений запрещена на этом устройстве',
   otpPagesLeft: (n) => `${n} стр.`,
@@ -105,6 +109,8 @@ const EN: ChatScreenStrings = {
   emojiGestures: 'Gestures',
   emojiHearts: 'Hearts',
   emojiStickers: 'Stickers & Kaomoji',
+  retrySend: 'Retry',
+  sendFailed: 'Not sent',
   blockedBannerText: 'You blocked this user',
   sendDeniedBanner: 'Sending is disabled on this device',
   otpPagesLeft: (n) => `${n} pages`,

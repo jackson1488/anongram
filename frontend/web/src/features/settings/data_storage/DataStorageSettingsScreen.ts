@@ -16,7 +16,7 @@ function measureLocalStorageMb(): number {
     }
     return Math.max(0.2, Number((bytes / (1024 * 1024)).toFixed(1)));
   } catch {
-    return 1.2;
+    return 0;
   }
 }
 

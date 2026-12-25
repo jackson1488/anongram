@@ -3,7 +3,7 @@ import './core/ui/components.css';
 import './core/ui/menu.css';
 import { encryptedDb } from './core/storage/encryptedDb';
 import { clear } from './core/ui/dom';
-import { renderAuthShield } from './features/auth/AuthFlow';
+import { renderAuthShield } from './features/auth/ui/welcome/WelcomeScreen';
 
 const appEl = document.getElementById('app');
 if (!appEl) {
@@ -57,6 +57,8 @@ async function bootstrap(): Promise<void> {
   void i18nStore.language;
   void settingsStore.all;
   applyWallpaper();
+  authStore.hydrateFromVault();
+  void encryptedDb.flush();
 
   let activeCleanup: (() => void) | null = null;
   let renderedStatus: string | null = null;

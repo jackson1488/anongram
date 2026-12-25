@@ -43,6 +43,7 @@ export interface ChatMessage {
   reactions?: Record<string, number>;
   isEdited?: boolean;
   isUnread?: boolean;
+  sendStatus?: 'pending' | 'sent' | 'failed';
 }
 
 export interface ChatThread {

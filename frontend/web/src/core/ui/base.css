@@ -191,3 +191,12 @@ button {
     bottom: 28px;
   }
 }
+
+html.ag-block-screenshots.ag-app-hidden #app {
+  filter: blur(22px);
+}
+
+html.ag-power-saving .ag-cs-wallpaper,
+html.ag-power-saving .ag-welcome-hero canvas {
+  animation: none !important;
+}

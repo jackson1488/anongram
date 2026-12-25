@@ -152,12 +152,13 @@ export function createSecuritySettingsScreen(): HTMLElement {
     root.appendChild(passcodeCard);
 
     // 2. Biometrics, Screenshot Protection, 2FA
+    root.appendChild(createSettingsToggleGroup([[s.blockScreenshots, 'blockScreenshots']]));
     root.appendChild(
-      createSettingsToggleGroup([
-        [s.biometricLock, 'biometricLock'],
-        [s.blockScreenshots, 'blockScreenshots'],
-        [s.twoFactorEnabled, 'twoFactorEnabled'],
-      ]),
+      el(
+        'div',
+        { class: 'ag-card ag-settings-card', style: 'font-size:13px;color:var(--ag-text-secondary);line-height:1.45' },
+        s.screenshotProtectHint,
+      ),
     );
 
     // 3. Post-Quantum / E2EE Crypto Status Card

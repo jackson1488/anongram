@@ -20,10 +20,9 @@ class RelayMessagingBridge {
     // Sync manager stays bound to the relay client for the page lifetime.
   }
 
-  sendChatMessage(recipientId: string, msg: ChatMessage): boolean {
-    if (!isHexPublicId(recipientId)) return false;
-    void sendChatMessage(recipientId, msg);
-    return true;
+  sendChatMessage(recipientId: string, msg: ChatMessage): Promise<boolean> {
+    if (!isHexPublicId(recipientId)) return Promise.resolve(false);
+    return sendChatMessage(recipientId, msg);
   }
 
   sendDeleteForAll(recipientId: string, messageIds: string[]): boolean {

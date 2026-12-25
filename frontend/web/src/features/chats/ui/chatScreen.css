@@ -1,5 +1,10 @@
 /* ChatScreen styles — strictly uses --ag-* CSS variables (ZERO hardcoded hex or rgb/rgba). */
 
+.ag-cs-main {
+  position: relative;
+  isolation: isolate;
+}
+
 .ag-cs-stage {
   position: relative;
   flex: 1;
@@ -7,6 +12,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  z-index: 1;
 }
 
 .ag-cs-wallpaper {
@@ -378,14 +384,15 @@ html.ag-msg-anim .ag-cs-row {
   }
 }
 
-/* Bottom Dock (ReplyBar + Composer + Drawers) */
+/* Bottom Dock (ReplyBar + Composer + Drawers) floats over the chat wallpaper */
 .ag-cs-dock {
   position: relative;
-  z-index: 5;
+  z-index: 6;
   display: flex;
   flex-direction: column;
   border-top: none;
   background: transparent;
+  padding: 0 8px max(8px, env(safe-area-inset-bottom, 0px));
 }
 
 .ag-cs-dock .ag-tgpop-wrap {
@@ -449,6 +456,18 @@ html.ag-msg-anim .ag-cs-row {
     right: 24px;
     bottom: 18px;
   }
+}
+
+.ag-cs-retry {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--ag-accent-soft);
+  color: var(--ag-accent);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 /* Message Context Menu (Unified compact Telegram popup on desktop & mobile) */

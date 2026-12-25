@@ -7,19 +7,18 @@ import { AuthRemoteApi } from '../auth/data/AuthRemoteApi';
 import { chatStore } from '../chats/chatStore';
 import { contactMonogram, contactsStore } from '../contacts/ContactsStore';
 import { openContactsOverlay } from '../contacts/ContactsOverlay';
+import {
+  buildContactQrPayload,
+  isHandle,
+  isHexPublicId,
+  isStealthId,
+  parseContactQr,
+  parseDeviceLinkUri,
+} from './contactQr';
 import { qrT } from './i18n';
 import { createThemedQrCard } from './qrcode';
+import { startQrScanLoop } from './qrScan';
 import './qr.css';
-
-interface BarcodeDetectorLike {
-  detect(source: HTMLVideoElement): Promise<Array<{ rawValue?: string }>>;
-}
-
-declare global {
-  interface Window {
-    BarcodeDetector?: new (opts?: { formats?: string[] }) => BarcodeDetectorLike;
-  }
-}
 
 export interface QrHubOptions {
   initialTab?: 'my' | 'scan';
@@ -45,8 +44,11 @@ function qrExtraT() {
     openChatBtn: ru ? 'Открыть чат' : 'Open Chat',
     chatOpenedToast: (name: string) => (ru ? `Чат открыт: ${name}` : `Chat opened: ${name}`),
     invalidStealthId: ru
-      ? 'Введите корректный Stealth ID (ag_...) или @username'
-      : 'Enter a valid Stealth ID (ag_...) or @username',
+      ? 'Введите Public ID, @username или QR AnonGram'
+      : 'Enter a Public ID, @username, or AnonGram QR',
+    deviceLinkScanned: ru
+      ? 'Это QR привязки устройства. Откройте Настройки → Устройства.'
+      : 'This is a device-link QR. Open Settings → Devices.',
     readyToOpenHint: (name: string) =>
       ru ? `Готово к переписке: ${name}` : `Ready to message: ${name}`,
     scannedReady: ru ? 'QR-код распознан' : 'QR code detected',
@@ -55,16 +57,6 @@ function qrExtraT() {
     userNotFound: (q: string) => (ru ? `Пользователь не найден: ${q}` : `User not found: ${q}`),
     accountBurned: ru ? 'Аккаунт удалён (сожжён)' : 'Account was burned',
   };
-}
-
-function normalizeRawPeer(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^anongram:\/\/id\//i, '')
-    .replace(/^ag:\/\/id\//i, '')
-    .replace(/^ag:\/\//i, '')
-    .split(/[?#]/)[0]
-    .trim();
 }
 
 function pickColor(seed: string): string {
@@ -76,27 +68,27 @@ function pickColor(seed: string): string {
 }
 
 function parseStealthPeer(raw: string): ParsedStealthPeer | null {
-  const cleaned = normalizeRawPeer(raw);
-  if (!cleaned || /\s/.test(cleaned) || /:\/\//.test(cleaned)) {
-    return null;
-  }
+  if (parseDeviceLinkUri(raw)) return null;
+  const parsed = parseContactQr(raw);
+  if (!parsed) return null;
 
-  const isStealthId = /^ag_[a-z0-9_-]{3,64}$/i.test(cleaned);
-  const isHandle =
-    /^@?[a-z0-9а-яё_.-]{3,48}$/i.test(cleaned) && /[a-z0-9а-яё]/i.test(cleaned);
-  if (!isStealthId && !isHandle) {
+  const cleaned = parsed.publicId;
+  const stealth = isStealthId(cleaned);
+  const hex = isHexPublicId(cleaned);
+  const handle = parsed.handle || (!hex && !stealth && isHandle(cleaned) ? cleaned : '');
+  if (!stealth && !hex && !handle) {
     return null;
   }
 
   const lower = cleaned.toLowerCase();
-  const handleNormalized = `@${cleaned.replace(/^@+/, '').toLowerCase()}`;
+  const handleNormalized = handle ? `@${handle.replace(/^@+/, '').toLowerCase()}` : '';
   const matchedContact = contactsStore
     .getAll()
     .find(
       (c) =>
         c.id.toLowerCase() === lower ||
         c.fingerprint.toLowerCase() === lower ||
-        c.handle.toLowerCase() === handleNormalized,
+        (handleNormalized && c.handle.toLowerCase() === handleNormalized),
     );
 
   if (matchedContact) {
@@ -107,13 +99,13 @@ function parseStealthPeer(raw: string): ParsedStealthPeer | null {
       emoji: matchedContact.emoji || contactMonogram(matchedContact.name),
       color: matchedContact.color,
       fingerprint: matchedContact.fingerprint,
-      isStealthId,
+      isStealthId: stealth || hex,
       matchedLocal: true,
     };
   }
 
-  const slug = cleaned.replace(/^@+/, '').toLowerCase();
-  const candidateChatId = isStealthId ? cleaned : `peer_${slug}`;
+  const slug = (handle || cleaned).replace(/^@+/, '').toLowerCase();
+  const candidateChatId = hex || stealth ? cleaned : `peer_${slug}`;
   const matchedThread = chatStore.threads.find(
     (t) =>
       t.id.toLowerCase() === lower ||
@@ -130,24 +122,26 @@ function parseStealthPeer(raw: string): ParsedStealthPeer | null {
       emoji: matchedThread.avatarEmoji,
       color: matchedThread.avatarColor,
       fingerprint: matchedThread.fingerprint ?? cleaned,
-      isStealthId,
+      isStealthId: stealth || hex,
       matchedLocal: true,
     };
   }
 
   const title =
-    isStealthId && cleaned.length > 16
+    parsed.displayName ||
+    (handle ? `@${handle.replace(/^@+/, '')}` : '') ||
+    ((hex || stealth) && cleaned.length > 16
       ? `${cleaned.slice(0, 8)}…${cleaned.slice(-4)}`
-      : cleaned;
+      : cleaned);
 
   return {
     rawCleaned: cleaned,
     chatId: candidateChatId,
     title,
-    emoji: isStealthId ? '🕶️' : contactMonogram(title),
+    emoji: hex || stealth ? '🕶️' : contactMonogram(title),
     color: pickColor(cleaned),
     fingerprint: cleaned,
-    isStealthId,
+    isStealthId: stealth || hex,
     matchedLocal: false,
   };
 }
@@ -201,7 +195,7 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
   let activeTab: 'my' | 'scan' = options?.initialTab ?? 'my';
   let activeStream: MediaStream | null = null;
-  let scanTimer: number | null = null;
+  let stopScanLoop: (() => void) | null = null;
   let unsubI18n: (() => void) | null = null;
   let peerInputValue = '';
   let scannedValue: string | null = null;
@@ -223,9 +217,9 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
   };
 
   const stopCamera = () => {
-    if (scanTimer !== null) {
-      window.clearInterval(scanTimer);
-      scanTimer = null;
+    if (stopScanLoop) {
+      stopScanLoop();
+      stopScanLoop = null;
     }
     if (activeStream) {
       for (const track of activeStream.getTracks()) {
@@ -293,8 +287,12 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
   const handleAddPeer = async (raw: string) => {
     if (isSubmitting) return;
-    const parsed = parseStealthPeer(raw);
     const extra = qrExtraT();
+    if (parseDeviceLinkUri(raw)) {
+      showToast(extra.deviceLinkScanned);
+      return;
+    }
+    const parsed = parseStealthPeer(raw);
     if (!parsed) {
       showToast(extra.invalidStealthId);
       return;
@@ -329,8 +327,12 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
   const handleOpenChat = async (raw: string) => {
     if (isSubmitting) return;
-    const parsed = parseStealthPeer(raw);
     const extra = qrExtraT();
+    if (parseDeviceLinkUri(raw)) {
+      showToast(extra.deviceLinkScanned);
+      return;
+    }
+    const parsed = parseStealthPeer(raw);
     if (!parsed) {
       showToast(extra.invalidStealthId);
       return;
@@ -450,29 +452,18 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
       container.append(video, el('div', { class: 'ag-qr-reticle' }));
 
-      if (window.BarcodeDetector) {
-        const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-        scanTimer = window.setInterval(async () => {
-          if (!activeStream || video.readyState < 2) return;
-          try {
-            const codes = await detector.detect(video);
-            const val = codes.find((c) => c.rawValue)?.rawValue;
-            if (val) {
-              const cleaned = normalizeRawPeer(val) || val.trim();
-              peerInputValue = cleaned;
-              scannedValue = cleaned;
-              stopCamera();
-              const inputEl = box.querySelector<HTMLInputElement>('.ag-qr-manual-row .ag-input');
-              if (inputEl) inputEl.value = cleaned;
-              syncPeerActionUi?.(cleaned);
-              showToast(s.scanDetectedToast(cleaned));
-              renderScannedState(container, cleaned);
-            }
-          } catch {
-            // ignore transient frame decode error
-          }
-        }, 450);
-      }
+      stopScanLoop = startQrScanLoop(video, (val) => {
+        const raw = val.trim();
+        if (!raw) return;
+        peerInputValue = raw;
+        scannedValue = raw;
+        stopCamera();
+        const inputEl = box.querySelector<HTMLInputElement>('.ag-qr-manual-row .ag-input');
+        if (inputEl) inputEl.value = raw;
+        syncPeerActionUi?.(raw);
+        showToast(s.scanDetectedToast(raw));
+        renderScannedState(container, raw);
+      });
     } catch {
       clear(container);
       container.appendChild(
@@ -504,8 +495,8 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
     const s = qrT();
     const extra = qrExtraT();
     const id = authStore.identity;
-    const publicId = id?.publicId ?? 'ag_anonymous';
-    const qrPayload = `anongram://id/${publicId}`;
+    const publicId = id?.publicId ?? '';
+    const qrPayload = id ? buildContactQrPayload(id) : '';
 
     const peerInput = el('input', {
       type: 'text',
@@ -667,8 +658,10 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
     if (activeTab === 'my') {
       box.append(
-        createThemedQrCard(qrPayload, { size: 196, showCenterShield: true }),
-        el('code', { class: 'ag-ag1-code', style: 'width:100%;text-align:center;' }, publicId),
+        qrPayload
+          ? createThemedQrCard(qrPayload, { size: 196, showCenterShield: true })
+          : el('div', { class: 'ag-qr-fallback' }, s.cameraUnavailable),
+        el('code', { class: 'ag-ag1-code', style: 'width:100%;text-align:center;' }, publicId || '—'),
         el('span', { style: 'font-size:12px;color:var(--ag-text-secondary);' }, s.showCodeHint),
         el(
           'button',

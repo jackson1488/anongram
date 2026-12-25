@@ -3,7 +3,7 @@ import { clear, el } from '../../core/ui/dom';
 import { icons } from '../../core/ui/icons';
 import { createCallsView } from '../calls/CallsView';
 import { servicesT } from './i18n';
-import { createOnionView, onionStore } from './onion/OnionView';
+import { createOnionView } from './onion/OnionView';
 import { createOtpNotepadView, otpStore } from './otp/OtpNotepadView';
 import './services.css';
 
@@ -54,7 +54,6 @@ export function createServicesView(): HTMLElement {
       return;
     }
 
-    const onionState = onionStore.getState();
     const otpCount = otpStore.getPages().length;
 
     root.appendChild(
@@ -68,9 +67,9 @@ export function createServicesView(): HTMLElement {
     const cards = [
       {
         emoji: '🧅',
-        badgeClass: 'is-success',
+        badgeClass: '',
         title: s.onionTitle,
-        sub: onionState.vpnEnabled ? s.onionActive : s.onionPaused,
+        sub: s.onionPaused,
         detail: s.onionDetail,
         action: () => {
           subView = 'onion';
@@ -81,7 +80,7 @@ export function createServicesView(): HTMLElement {
         emoji: '🛡️',
         badgeClass: 'is-danger',
         title: s.killSwitchTitle,
-        sub: onionState.killSwitchEnabled ? s.killSwitchArmed : s.killSwitchDisarmed,
+        sub: s.killSwitchDisarmed,
         detail: s.killSwitchDetail,
         action: () => {
           subView = 'onion';
@@ -135,9 +134,6 @@ export function createServicesView(): HTMLElement {
     );
   };
 
-  const unsubOnion = onionStore.subscribe(() => {
-    if (subView === 'hub') render();
-  });
   const unsubOtp = otpStore.subscribe(() => {
     if (subView === 'hub') render();
   });
@@ -147,7 +143,6 @@ export function createServicesView(): HTMLElement {
 
   (root as unknown as { __cleanup?: () => void }).__cleanup = () => {
     childCleanup?.();
-    unsubOnion();
     unsubOtp();
     unsubI18n();
   };

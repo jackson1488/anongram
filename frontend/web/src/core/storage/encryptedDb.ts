@@ -27,6 +27,8 @@ class EncryptedDb {
   private cache = new Map<string, string>();
   private ready = false;
   private initPromise: Promise<void> | null = null;
+  private pendingWrites = new Set<Promise<void>>();
+  private unloadBound = false;
 
   async init(): Promise<void> {
     if (this.ready) return;
@@ -48,10 +50,36 @@ class EncryptedDb {
       await this.loadAllRecords(this.db, this.cryptoKey);
       await this.migrateLegacyLocalStorage();
       this.ready = true;
+      this.bindUnloadFlush();
     } catch {
       this.hydrateFromLocalStorageFallback();
       this.ready = true;
     }
+  }
+
+  async flush(): Promise<void> {
+    if (this.pendingWrites.size === 0) return;
+    await Promise.all([...this.pendingWrites]);
+  }
+
+  private bindUnloadFlush(): void {
+    if (this.unloadBound || typeof window === 'undefined') return;
+    this.unloadBound = true;
+    const flushNow = () => {
+      void this.flush();
+    };
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    });
+  }
+
+  private trackWrite(task: Promise<void>): void {
+    this.pendingWrites.add(task);
+    void task.finally(() => {
+      this.pendingWrites.delete(task);
+    });
   }
 
   isReady(): boolean {
@@ -81,7 +109,7 @@ class EncryptedDb {
       } catch {
         // ignore
       }
-      void this.encryptAndPut(this.db, this.cryptoKey, key, value);
+      this.trackWrite(this.encryptAndPut(this.db, this.cryptoKey, key, value));
     } else {
       try {
         window.localStorage.setItem(LEGACY_PREFIX + key, value);
@@ -99,7 +127,7 @@ class EncryptedDb {
       // ignore
     }
     if (this.db) {
-      void this.deleteRecord(this.db, key);
+      this.trackWrite(this.deleteRecord(this.db, key));
     }
   }
 

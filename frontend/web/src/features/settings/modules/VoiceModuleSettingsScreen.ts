@@ -2,6 +2,7 @@ import { i18nStore } from '../../../core/i18n/i18nStore';
 import { clear, el } from '../../../core/ui/dom';
 import { icons } from '../../../core/ui/icons';
 import { SettingsI18n } from '../i18n';
+import { showToast } from '../../../core/ui/toast';
 import {
   VOICE_PACK_SPECS,
   settingsStore,
@@ -398,7 +399,7 @@ export function createVoiceModuleSettingsScreen(): HTMLElement {
                 disabled: Boolean(dl.downloadingId),
                 onClick: (e: Event) => {
                   e.stopPropagation();
-                  settingsStore.downloadVoicePack(pack.id);
+                  showToast(SettingsI18n.current.voicePackUnavailable);
                 },
               },
               s.downloadBtn,

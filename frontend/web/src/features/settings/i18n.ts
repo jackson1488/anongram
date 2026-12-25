@@ -5,6 +5,9 @@ import type { AutoLockOption, FontFamilyOption, VoiceEngineOption } from './sett
 export interface SettingsStrings {
   hideOnlineStatus: string;
   blockScreenshots: string;
+  screenshotProtectHint: string;
+  pushPermissionDenied: string;
+  voicePackUnavailable: string;
   passcodeEnabled: string;
   biometricLock: string;
   twoFactorEnabled: string;
@@ -197,6 +200,9 @@ export interface SettingsStrings {
 const RU: SettingsStrings = {
   hideOnlineStatus: 'Скрывать статус «в сети»',
   blockScreenshots: 'Защита от скриншотов',
+  screenshotProtectHint: 'Браузер не может запретить системный скриншот. При включении чат размывается, когда вкладка скрыта.',
+  pushPermissionDenied: 'Разрешите уведомления в браузере, чтобы включить push.',
+  voicePackUnavailable: 'Пакет распознавания недоступен в браузере.',
   passcodeEnabled: 'Код-пароль на вход',
   biometricLock: 'Биометрическая разблокировка',
   twoFactorEnabled: 'Облачный пароль (2FA)',
@@ -422,6 +428,9 @@ const RU: SettingsStrings = {
 const EN: SettingsStrings = {
   hideOnlineStatus: 'Hide online status',
   blockScreenshots: 'Screenshot protection',
+  screenshotProtectHint: 'The browser cannot block OS screenshots. When enabled, the chat blurs while the tab is hidden.',
+  pushPermissionDenied: 'Allow browser notifications to enable push.',
+  voicePackUnavailable: 'The recognition pack is not available in the browser.',
   passcodeEnabled: 'Passcode lock',
   biometricLock: 'Biometric unlock',
   twoFactorEnabled: 'Two-step verification (2FA)',

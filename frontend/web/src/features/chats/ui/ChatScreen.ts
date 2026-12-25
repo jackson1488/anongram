@@ -123,7 +123,7 @@ export function createChatRoomView(
     },
     tgIcons.chevronDown(20),
   );
-  const stage = el('div', { class: 'ag-cs-stage' }, wallpaper, messagesEl, scrollDownBtn);
+  const stage = el('div', { class: 'ag-cs-stage' }, messagesEl, scrollDownBtn);
 
   const replySlot = el('div');
   const blockedSlot = el('div');
@@ -271,7 +271,8 @@ export function createChatRoomView(
   const dock = el('div', { class: 'ag-cs-dock' }, replySlot, composer.root, blockedSlot, drawerSlot);
   const mainCol = el(
     'div',
-    { style: 'flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;' },
+    { class: 'ag-cs-main', style: 'flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;' },
+    wallpaper,
     headerSlot,
     searchSlot,
     pinnedSlot,
@@ -335,8 +336,11 @@ export function createChatRoomView(
             }
             exitSelection();
           },
+          canForward: devicePolicy().canForwardMessages,
+          canDelete: devicePolicy().canDeleteMessages,
           onForward: () => {
             if (!selected.length) return;
+            if (denyIf('canForwardMessages', devicePolicy().canForwardMessages)) return;
             openForwardModal(selected, exitSelection);
           },
           onDelete: () => confirmDeleteMessages(selected, exitSelection),
@@ -468,23 +472,7 @@ export function createChatRoomView(
     clear(drawerSlot);
     if (openPanel === 'emoji') {
       drawerSlot.appendChild(
-        createEmojiPanel(
-          (em) => composer.insertText(em),
-          (st) => {
-            if (blockedUsersStore.isBlocked(chatId)) return;
-            if (editingMessage) {
-              editingMessage = null;
-              composer.clearEditing();
-            }
-            chatStore.sendMessage(chatId, st, replyTarget ?? undefined);
-            replyTarget = null;
-            openPanel = 'none';
-            forceScrollBottom = true;
-            renderReply();
-            renderDrawer();
-            composer.focus();
-          },
-        ),
+        createEmojiPanel((em) => composer.insertText(em)),
       );
     } else if (openPanel === 'attach') {
       drawerSlot.appendChild(
@@ -764,6 +752,8 @@ export function createChatRoomView(
 
   const unsubPolicy = localDevicePermissionsStore.subscribe(() => {
     renderBlockedDock();
+    renderHeader();
+    renderMessages();
   });
 
   const unsubBlocked = blockedUsersStore.subscribe(() => {

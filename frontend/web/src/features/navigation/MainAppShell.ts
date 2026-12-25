@@ -102,7 +102,8 @@ export function createAppShell(): HTMLElement {
 
   const getNavConfig = (): NavigationTransitionConfig => {
     const prefs = settingsStore.all;
-    const animationsOn = prefs.animationsEnabled && prefs.screenTransitionsEnabled && !prefs.reduceMotion;
+    const animationsOn =
+      prefs.animationsEnabled && prefs.screenTransitionsEnabled && !prefs.reduceMotion && !prefs.powerSavingMode;
     const speedMap: Record<string, number> = { '0.5x': 0.5, '1.0x': 1, '1.5x': 1.5, '2.0x': 2 };
     return {
       ...defaultNavigationConfig,

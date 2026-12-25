@@ -12,6 +12,7 @@ import {
   signHybridAuth,
   type UserIdentity,
 } from '../../core/crypto/identity';
+import { encryptedDb } from '../../core/storage/encryptedDb';
 import { kvStore, setAccountScope } from '../../core/storage/kvStore';
 import { multiAccountStore } from './data/MultiAccountStore';
 import { denyIf, devicePolicy } from '../settings/devices/remote/data/devicePolicy';
@@ -67,21 +68,24 @@ class AuthStore {
   private listeners = new Set<AuthListener>();
 
   constructor() {
+    // Vault restore happens in hydrateFromVault() after encryptedDb.init().
+    // Reading identity in the constructor ran before IndexedDB decrypt and dropped the session.
+  }
+
+  hydrateFromVault(): void {
     const saved = kvStore.getJson<AnonIdentity | null>(KEY_IDENTITY, null);
-    window.setTimeout(() => {
-      if (isValidRealIdentity(saved)) {
-        this.currentIdentity = saved;
-        this.status = 'authenticated';
-        setAccountScope(saved.publicId);
-        multiAccountStore.remember(saved);
-      } else {
-        if (saved) {
-          kvStore.remove(KEY_IDENTITY);
-        }
-        this.status = 'unauthenticated';
+    if (isValidRealIdentity(saved)) {
+      this.currentIdentity = saved;
+      this.status = 'authenticated';
+      setAccountScope(saved.publicId);
+      multiAccountStore.remember(saved);
+    } else {
+      if (saved) {
+        kvStore.remove(KEY_IDENTITY);
       }
-      this.emit();
-    }, 350);
+      this.status = 'unauthenticated';
+    }
+    this.emit();
   }
 
   get authStatus(): AuthStatus {
@@ -110,6 +114,7 @@ class AuthStore {
     setAccountScope(identity.publicId);
     kvStore.setJson(KEY_IDENTITY, identity);
     multiAccountStore.remember(identity);
+    void encryptedDb.flush();
     this.emit();
     if (!identity.avatarUrl && /^[0-9a-f]{64}$/i.test(identity.publicId)) {
       void this.fetchServerAvatarIfMissing(identity.publicId);

@@ -40,44 +40,16 @@ import { createDeviceRemoteControlScreen } from './remote/ui/DeviceRemoteControl
 import { policyFromUnknown, DEFAULT_LINKED } from './remote/domain/RemoteDevicePolicyModels';
 import { settingsStore, type DeviceSession } from '../settingsStore';
 import { devicePolicy } from './remote/data/devicePolicy';
-
-type BarcodeDetectorCtor = new (opts?: { formats?: string[] }) => {
-  detect: (source: ImageBitmapSource) => Promise<Array<{ rawValue?: string }>>;
-};
-
-function getBarcodeDetectorCtor(): BarcodeDetectorCtor | undefined {
-  return (window as unknown as { BarcodeDetector?: BarcodeDetectorCtor }).BarcodeDetector;
-}
+import { parseDeviceLinkUri as parseSharedDeviceLinkUri } from '../../qr/contactQr';
+import { startQrScanLoop } from '../../qr/qrScan';
 
 function parseDeviceLinkUri(raw: string): { sid: string; fp?: string } | null {
+  const parsed = parseSharedDeviceLinkUri(raw);
+  if (parsed) return parsed.fp ? { sid: parsed.sid, fp: parsed.fp } : { sid: parsed.sid };
   const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  if (/^anongram:\/\//i.test(trimmed) || /^https?:\/\//i.test(trimmed)) {
-    try {
-      const normalized = trimmed.replace(/^anongram:\/\//i, 'https://anongram.local/');
-      const url = new URL(normalized);
-      const sid = (url.searchParams.get('sid') ?? url.searchParams.get('sessionId') ?? '').trim();
-      const fp = (url.searchParams.get('fp') ?? url.searchParams.get('fingerprint') ?? '').trim();
-      if (!sid) return null;
-      return fp ? { sid, fp } : { sid };
-    } catch {
-      return null;
-    }
-  }
-
-  if (trimmed.includes('sid=')) {
-    const params = new URLSearchParams(trimmed.replace(/^\?/, ''));
-    const sid = (params.get('sid') ?? '').trim();
-    const fp = (params.get('fp') ?? '').trim();
-    if (!sid) return null;
-    return fp ? { sid, fp } : { sid };
-  }
-
   if (/^[A-Za-z0-9_-]{8,128}$/.test(trimmed)) {
     return { sid: trimmed };
   }
-
   return null;
 }
 
@@ -257,13 +229,13 @@ export function createDevicesSettingsScreen(): HTMLElement {
   let linkingDevice = false;
   let scannerActive = false;
   let cameraStream: MediaStream | null = null;
-  let scanRafId: number | null = null;
+  let stopScanLoop: (() => void) | null = null;
   let disposed = false;
 
   const stopQrScanner = (rerender = false): void => {
-    if (scanRafId !== null) {
-      cancelAnimationFrame(scanRafId);
-      scanRafId = null;
+    if (stopScanLoop) {
+      stopScanLoop();
+      stopScanLoop = null;
     }
     if (cameraStream) {
       for (const track of cameraStream.getTracks()) {
@@ -625,8 +597,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
 
   const startQrScanner = async (container: HTMLElement): Promise<void> => {
     const s = SettingsI18n.current;
-    const DetectorCtor = getBarcodeDetectorCtor();
-    if (!navigator.mediaDevices?.getUserMedia || !DetectorCtor) {
+    if (!navigator.mediaDevices?.getUserMedia) {
       showToast(s.linkDeviceCameraUnsupported);
       stopQrScanner(true);
       return;
@@ -654,31 +625,13 @@ export function createDevicesSettingsScreen(): HTMLElement {
       clear(container);
       container.append(video, el('div', { class: 'ag-qr-reticle' }));
 
-      const detector = new DetectorCtor({ formats: ['qr_code'] });
-      const tick = async () => {
-        if (disposed || !scannerActive || !cameraStream) return;
-        if (video.readyState >= 2) {
-          try {
-            const codes = await detector.detect(video);
-            for (const code of codes) {
-              const raw = code.rawValue?.trim() ?? '';
-              if (raw && parseDeviceLinkUri(raw)) {
-                linkInputValue = raw;
-                stopQrScanner(true);
-                void handleLinkDevice(raw);
-                return;
-              }
-            }
-          } catch {
-            // ignore frame decode errors
-          }
+      stopScanLoop = startQrScanLoop(video, (raw) => {
+        if (disposed || !scannerActive) return;
+        if (parseDeviceLinkUri(raw)) {
+          linkInputValue = raw;
+          stopQrScanner(true);
+          void handleLinkDevice(raw);
         }
-        scanRafId = requestAnimationFrame(() => {
-          void tick();
-        });
-      };
-      scanRafId = requestAnimationFrame(() => {
-        void tick();
       });
     } catch {
       showToast(s.linkDeviceCameraError);
@@ -773,7 +726,8 @@ export function createDevicesSettingsScreen(): HTMLElement {
 
   const getNavConfig = (): NavigationTransitionConfig => {
     const prefs = settingsStore.all;
-    const animationsOn = prefs.animationsEnabled && prefs.screenTransitionsEnabled && !prefs.reduceMotion;
+    const animationsOn =
+      prefs.animationsEnabled && prefs.screenTransitionsEnabled && !prefs.reduceMotion && !prefs.powerSavingMode;
     const speedMap: Record<string, number> = { '0.5x': 0.5, '1.0x': 1, '1.5x': 1.5, '2.0x': 2 };
     return {
       ...defaultNavigationConfig,

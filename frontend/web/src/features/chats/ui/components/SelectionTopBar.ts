@@ -12,6 +12,8 @@ export interface SelectionActions {
   onCopy: () => void;
   onForward: () => void;
   onDelete: () => void;
+  canForward?: boolean;
+  canDelete?: boolean;
 }
 
 /** Android SelectionTopBar: replaces the chat header while messages are selected. */
@@ -26,7 +28,7 @@ export function createSelectionTopBar(a: SelectionActions): HTMLElement {
     el('div', { class: 'ag-cs-selbar__count' }, chatScreenT().selectedCount(a.count)),
     a.canReply ? btn(t.chats.replyAction, icons.reply(20), a.onReply) : null,
     a.canCopy ? btn(t.chats.copyAction, icons.copy(20), a.onCopy) : null,
-    btn(t.chats.forwardAction, icons.forward(20), a.onForward),
-    btn(t.chats.deleteAction, icons.trash(20), a.onDelete, 'is-danger'),
+    a.canForward === false ? null : btn(t.chats.forwardAction, icons.forward(20), a.onForward),
+    a.canDelete === false ? null : btn(t.chats.deleteAction, icons.trash(20), a.onDelete, 'is-danger'),
   );
 }

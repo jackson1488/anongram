@@ -12,7 +12,7 @@ interface EmojiEntry {
   keywords: string;
 }
 
-type CategoryId = 'recent' | 'smileys' | 'gestures' | 'hearts' | 'stickers';
+type CategoryId = 'recent' | 'smileys' | 'gestures' | 'hearts';
 
 const SMILEYS: EmojiEntry[] = [
   { char: '😀', keywords: 'smile grin happy улыбка радость' },
@@ -95,18 +95,6 @@ const HEARTS: EmojiEntry[] = [
   { char: '💎', keywords: 'gem diamond crystal алмаз' },
 ];
 
-const STICKERS = ['🦊', '🐉', '🛸', '🕶️', '⚡', '🔐', '💎', '🌌', '🧅', '🛡️', '🎭', '👾'];
-const KAOMOJI = [
-  '( ͡° ͜ʖ ͡°)',
-  '¯\\_(ツ)_/¯',
-  '(╯°□°)╯︵ ┻━┻',
-  '(づ｡◕‿‿◕｡)づ',
-  '(•_•) ( •_•)>⌐■-■ (⌐■_■)',
-  '(ノಠ益ಠ)ノ',
-  '(☞ﾟヮﾟ)☞',
-  'ʕ•ᴥ•ʔ',
-];
-
 const ALL_EMOJIS: EmojiEntry[] = [...SMILEYS, ...GESTURES, ...HEARTS];
 
 function loadRecentEmojis(): string[] {
@@ -122,12 +110,12 @@ function recordRecentEmoji(char: string): string[] {
 }
 
 /**
- * Telegram Web A style Emoji & Stickers Picker:
- * - Category tabs (Recent, Smileys, Gestures, Hearts, Stickers/Kaomoji)
+ * Telegram Web A style emoji picker:
+ * - Category tabs (Recent, Smileys, Gestures, Hearts)
  * - Persistent emoji search input
  * - Persisted Recent emojis in kvStore
  */
-export function createEmojiPanel(onEmoji: (em: string) => void, onSticker: (st: string) => void): HTMLElement {
+export function createEmojiPanel(onEmoji: (em: string) => void): HTMLElement {
   const cs = chatScreenT();
   let activeTab: CategoryId = 'recent';
   let query = '';
@@ -172,7 +160,6 @@ export function createEmojiPanel(onEmoji: (em: string) => void, onSticker: (st: 
     { id: 'smileys', label: cs.emojiSmileys, icon: () => icons.smile(16) },
     { id: 'gestures', label: cs.emojiGestures, icon: () => '👍' },
     { id: 'hearts', label: cs.emojiHearts, icon: () => tgIcons.heart(16) },
-    { id: 'stickers', label: cs.emojiStickers, icon: () => tgIcons.smileSticker(16) },
   ];
 
   const tabButtons = new Map<CategoryId, HTMLElement>();
@@ -272,44 +259,6 @@ export function createEmojiPanel(onEmoji: (em: string) => void, onSticker: (st: 
     body.appendChild(renderSection('smileys', cs.emojiSmileys, SMILEYS.map((e) => e.char)));
     body.appendChild(renderSection('gestures', cs.emojiGestures, GESTURES.map((e) => e.char)));
     body.appendChild(renderSection('hearts', cs.emojiHearts, HEARTS.map((e) => e.char)));
-
-    const stickersSec = el(
-      'div',
-      { class: 'ag-emoji-section', 'data-cat': 'stickers' },
-      el('div', { class: 'ag-emoji-section__title' }, cs.emojiStickers),
-      el(
-        'div',
-        { class: 'ag-stickers-row' },
-        ...STICKERS.map((st) =>
-          el(
-            'button',
-            {
-              class: 'ag-sticker-btn',
-              onMouseDown: (e: Event) => e.preventDefault(),
-              onClick: () => onSticker(st),
-            },
-            st,
-          ),
-        ),
-      ),
-      el(
-        'div',
-        { class: 'ag-kaomoji-grid' },
-        ...KAOMOJI.map((km) =>
-          el(
-            'button',
-            {
-              class: 'ag-kaomoji-btn',
-              onMouseDown: (e: Event) => e.preventDefault(),
-              onClick: () => pickEmoji(km),
-            },
-            km,
-          ),
-        ),
-      ),
-    );
-    sectionRefs.set('stickers', stickersSec);
-    body.appendChild(stickersSec);
   };
 
   searchInput.addEventListener('input', () => {

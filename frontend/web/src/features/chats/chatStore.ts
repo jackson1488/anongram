@@ -27,6 +27,25 @@ function settingsNeedSound(): boolean {
   }
 }
 
+function maybeShowPushNotification(title: string, body: string): void {
+  try {
+    const raw = kvStore.getJson<{ pushNotifications?: boolean }>('settings.prefs.v1', {});
+    if (raw.pushNotifications === false) return;
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    if (typeof document !== 'undefined' && !document.hidden) return;
+    const notice = new Notification(title || 'AnonGram', {
+      body: body.slice(0, 140),
+      silent: true,
+    });
+    notice.onclick = () => {
+      window.focus();
+      notice.close();
+    };
+  } catch {
+    // Notification API can be blocked by the browser.
+  }
+}
+
 function playIncomingSound(): void {
   try {
     const ctx = new AudioContext();
@@ -344,6 +363,7 @@ class ChatStore {
       createdAt,
       replyTo,
       attachment,
+      sendStatus: 'pending',
     };
     const prev = this.messagesMap[chatId] ?? [];
     this.messagesMap = {
@@ -357,6 +377,33 @@ class ChatStore {
     );
     this.persist();
     this.emit();
+    this.dispatchOutgoing(chatId, msg);
+    return msg;
+  }
+
+  retryFailedMessage(chatId: string, messageId: string): void {
+    if (denyIf('canSend', devicePolicy().canSend)) return;
+    const list = this.messagesMap[chatId] ?? [];
+    const msg = list.find((item) => item.id === messageId);
+    if (!msg || !msg.isOutgoing) return;
+    this.patchMessage(chatId, messageId, { sendStatus: 'pending' });
+    this.dispatchOutgoing(chatId, { ...msg, sendStatus: 'pending' });
+  }
+
+  private patchMessage(chatId: string, messageId: string, patch: Partial<ChatMessage>): void {
+    const list = this.messagesMap[chatId] ?? [];
+    this.messagesMap = {
+      ...this.messagesMap,
+      [chatId]: list.map((item) => (item.id === messageId ? { ...item, ...patch } : item)),
+    };
+    this.persist();
+    this.emit();
+  }
+
+  private dispatchOutgoing(chatId: string, msg: ChatMessage): void {
+    const mark = (ok: boolean) => {
+      this.patchMessage(chatId, msg.id, { sendStatus: ok ? 'sent' : 'failed' });
+    };
     if (chatId.startsWith('otp_')) {
       void import('./otp/OtpBurnChatSession').then(({ consumeOtpPage, pagesLeft }) => {
         consumeOtpPage(chatId);
@@ -367,12 +414,20 @@ class ChatStore {
         );
         this.emit();
       });
+      mark(true);
     } else if (chatId.startsWith('group_') || chatId.startsWith('group-')) {
-      void import('./group/GroupChatSession').then(({ sendGroupMessage }) => sendGroupMessage(chatId, msg));
+      void import('./group/GroupChatSession')
+        .then(({ sendGroupMessage }) => sendGroupMessage(chatId, msg))
+        .then((ok) => mark(ok !== false))
+        .catch(() => mark(false));
     } else if (isHexPublicId(chatId)) {
-      relayMessagingBridge.sendChatMessage(chatId, msg);
+      void relayMessagingBridge
+        .sendChatMessage(chatId, msg)
+        .then((ok) => mark(ok))
+        .catch(() => mark(false));
+    } else {
+      mark(true);
     }
-    return msg;
   }
 
   receiveRemoteMessage(senderId: string, payload: Record<string, unknown>): ChatMessage | null {
@@ -459,6 +514,9 @@ class ChatStore {
     this.emit();
     if (!isOutgoing && settingsNeedSound()) {
       playIncomingSound();
+    }
+    if (!isOutgoing) {
+      maybeShowPushNotification(senderName, text || attachment?.title || '');
     }
     return msg;
   }

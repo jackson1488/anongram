@@ -11,6 +11,7 @@ import { localTranslator } from '../../tools/translate/LocalMessageTranslator';
 import '../../tools/translate/translate.css';
 import { openDocumentViewer, openMediaViewer } from '../../viewer/MediaViewerOverlay';
 import { settingsStore } from '../../../settings/settingsStore';
+import { devicePolicy } from '../../../settings/devices/remote/data/devicePolicy';
 
 export interface BubbleContext {
   chatId: string;
@@ -1026,6 +1027,21 @@ export function createMessageRow(msg: ChatMessage, ctx: BubbleContext): HTMLElem
           )
         : null,
       el('span', { class: 'ag-bubble__time' }, msg.timestamp),
+      msg.isOutgoing && msg.sendStatus === 'failed' && devicePolicy().canSend
+        ? el(
+            'button',
+            {
+              type: 'button',
+              class: 'ag-cs-retry',
+              onClick: (e: Event) => {
+                e.stopPropagation();
+                if (!devicePolicy().canSend) return;
+                chatStore.retryFailedMessage(msg.chatId, msg.id);
+              },
+            },
+            `${chatScreenT().sendFailed} · ${chatScreenT().retrySend}`,
+          )
+        : null,
     ),
   );
 

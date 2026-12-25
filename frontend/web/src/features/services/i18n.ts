@@ -47,6 +47,7 @@ export interface ServicesStrings {
   onionHopGuard: string;
   onionHopRelay: string;
   onionHopExit: string;
+  onionUnavailable: string;
 
   // OTP
   otpHeading: string;
@@ -68,8 +69,8 @@ const RU: ServicesStrings = {
   aiDetail: 'Локальный ИИ, режим рассуждений, системные пресеты и история сессий',
   onionTitle: 'AnonGram Onion VPN',
   onionDetail: 'Трафик замаскирован под TLS 1.3',
-  onionActive: 'Статус: Активен · 3 луковых прыжка',
-  onionPaused: 'Статус: Отключён',
+  onionActive: 'Статус: недоступен в браузере',
+  onionPaused: 'Статус: недоступен в браузере',
   killSwitchTitle: 'Kill-Switch',
   killSwitchArmed: 'Взведён',
   killSwitchDisarmed: 'Отключён',
@@ -111,6 +112,7 @@ const RU: ServicesStrings = {
   onionHopGuard: 'Входной узел',
   onionHopRelay: 'Средний ретранслятор',
   onionHopExit: 'Выходной узел',
+  onionUnavailable: 'Браузерный клиент не маршрутизирует трафик через Onion. Соединение с релеем идёт напрямую по TLS.',
 
   otpHeading: 'OTP Блокнот (Сгораемый)',
   otpCreateBtn: 'Создать страницу',
@@ -131,8 +133,8 @@ const EN: ServicesStrings = {
   aiDetail: 'Local AI, reasoning levels, system presets, and persistent sessions',
   onionTitle: 'AnonGram Onion VPN',
   onionDetail: 'Traffic camouflaged as TLS 1.3',
-  onionActive: 'Status: Active · 3 onion hops',
-  onionPaused: 'Status: Disconnected',
+  onionActive: 'Status: unavailable in the browser',
+  onionPaused: 'Status: unavailable in the browser',
   killSwitchTitle: 'Kill-Switch',
   killSwitchArmed: 'Armed',
   killSwitchDisarmed: 'Disarmed',
@@ -174,6 +176,7 @@ const EN: ServicesStrings = {
   onionHopGuard: 'Entry Guard',
   onionHopRelay: 'Middle Relay',
   onionHopExit: 'Exit Node',
+  onionUnavailable: 'The browser client does not route traffic through Onion. Relay traffic goes directly over TLS.',
 
   otpHeading: 'OTP Notepad (Burnable)',
   otpCreateBtn: 'Create Page',
