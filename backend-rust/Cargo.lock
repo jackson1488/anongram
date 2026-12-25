@@ -374,6 +374,7 @@ version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
+ "getrandom 0.2.17",
  "hkdf",
  "ml-dsa",
  "ml-kem",
@@ -936,6 +937,7 @@ dependencies = [
  "base64 0.22.1",
  "bip39",
  "crypto",
+ "getrandom 0.2.17",
  "hex",
  "hkdf",
  "otp",
