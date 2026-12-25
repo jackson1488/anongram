@@ -6,7 +6,6 @@ description = "BIP-39 mnemonic phrase and cryptographic Passport Blob identity"
 
 [dependencies]
 crypto = { path = "../crypto" }
-otp = { path = "../otp" }
 bip39 = "2"
 sha2 = "0.10"
 hkdf = "0.12"
@@ -15,3 +14,9 @@ zeroize = { version = "1", features = ["derive"] }
 thiserror = "1"
 base64 = "0.22"
 hex = "0.4"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+otp = { path = "../otp" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }

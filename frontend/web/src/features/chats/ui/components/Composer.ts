@@ -1,6 +1,7 @@
 import { i18nStore } from '../../../../core/i18n/i18nStore';
 import { clear, el } from '../../../../core/ui/dom';
 import { icons, tgIcons } from '../../../../core/ui/icons';
+import { showToast } from '../../../../core/ui/toast';
 import { inputT } from '../../input/i18n/InputI18n';
 import { openVideoCircleRecorder, type VideoCircleRecorderHandle } from '../../input/video/VideoCircleRecordOverlay';
 import { mediaRecorderController, type RecorderState } from '../../input/voice/MediaRecorderController';
@@ -464,6 +465,10 @@ export function createComposer(o: ComposerOptions): ComposerHandle {
     syncState();
     try {
       const result = await mediaRecorderController.stopAndSave();
+      if (!result.dataUrl) {
+        showToast(inputT().recordingFailed);
+        return;
+      }
       if (o.onSendVoiceRecorded) {
         o.onSendVoiceRecorded(result.dataUrl, result.durationSec);
       } else {
@@ -494,6 +499,11 @@ export function createComposer(o: ComposerOptions): ComposerHandle {
       onSend: (dataUrl, durationSec) => {
         if (activeVideoRecorder === handle) activeVideoRecorder = null;
         syncState();
+        if (!dataUrl) {
+          showToast(inputT().recordingFailed);
+          input.focus();
+          return;
+        }
         o.onSendVideoCircleRecorded?.(dataUrl, durationSec);
         input.focus();
       },

@@ -1,0 +1,633 @@
+import { NativeCryptoBridge } from '../../core/crypto/NativeCryptoBridge';
+import { base64ToBytes, bytesToBase64 } from '../../core/crypto/identity';
+import { kvStore } from '../../core/storage/kvStore';
+import { relayWsClient, type RelayWsEvent } from '../../core/network/RelayWsClient';
+import { AuthRemoteApi } from '../auth/api/AuthRemoteApi';
+import { authStore, type AnonIdentity } from '../auth/authStore';
+import { chatStore } from '../chats/chatStore';
+import type { ChatMessage, MessageAttachment } from '../chats/models';
+import {
+  fromHex,
+  openDeviceEnvelope,
+  resolveSessionCreds,
+  sealDeviceEnvelope,
+  toHex,
+} from './DeviceRatchets';
+
+const SHIELD_LEVEL = 'dr_v1';
+const KEY_KEM = 'dr.localKem.v1';
+const KEY_KEM_PREV = 'dr.localKem.prev.v1';
+const KEY_KEM_CREATED = 'dr.localKem.created.v1';
+const KEY_KEM_PREV_UNTIL = 'dr.localKem.prevUntil.v1';
+const KEY_PREKEY_PUBLISHED = 'dr.prekeyPublished.v1';
+const KEY_SEQ = 'dr.sinceSeq.v1';
+const PREKEY_LIFETIME_SECS = 6 * 86400;
+const PREVIOUS_KEM_KEEP_SECS = 2 * 86400;
+const STORED_KEM_LEN = 1600 + 32 + 3168;
+const MAX_INLINE_MEDIA_BYTES = 6 * 1024 * 1024;
+
+interface VerifiedKeys {
+  version: number;
+  keys: Record<string, string>;
+  master: string;
+}
+
+interface TargetDevice {
+  deviceId: string;
+  vk: Uint8Array;
+}
+
+const passportCache = new Map<string, { at: number; keys: VerifiedKeys }>();
+const prekeyCache = new Map<string, { until: number; bytes: Uint8Array }>();
+
+function utf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+async function sha256Tag(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', utf8(input).slice());
+  return toHex(new Uint8Array(digest)).slice(0, 32);
+}
+
+function isMaster(identity: AnonIdentity): boolean {
+  return Array.isArray(identity.seedPhrase) && identity.seedPhrase.length >= 12;
+}
+
+function loadEd25519Seed(identity: AnonIdentity): Uint8Array | null {
+  if (isMaster(identity)) {
+    const hex = NativeCryptoBridge.deriveMasterEd25519SeedHex(identity.seedPhrase.join(' '));
+    return fromHex(hex);
+  }
+  if (identity.deviceSeedHex && /^[0-9a-f]{64}$/i.test(identity.deviceSeedHex)) {
+    return fromHex(identity.deviceSeedHex);
+  }
+  return null;
+}
+
+function nowSecs(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+function wireChatId(peerPublicId: string): string {
+  const clean = peerPublicId.trim().toLowerCase().replace(/^dm_/, '').replace(/^p2p_/, '');
+  return `dm_${clean}`;
+}
+
+function localChatId(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^dm_/, '').replace(/^p2p_/, '').replace(/^0x/, '');
+}
+
+function persistFreshKem(now: number): Uint8Array {
+  const generated = NativeCryptoBridge.generateStoredKem();
+  if (generated.length !== STORED_KEM_LEN) {
+    throw new Error('invalid_stored_kem');
+  }
+  const previous = kvStore.getString(KEY_KEM, '');
+  if (previous) {
+    kvStore.setString(KEY_KEM_PREV, previous);
+    kvStore.setNumber(KEY_KEM_PREV_UNTIL, now + PREVIOUS_KEM_KEEP_SECS);
+  }
+  kvStore.setString(KEY_KEM, bytesToBase64(generated));
+  kvStore.setNumber(KEY_KEM_CREATED, now);
+  kvStore.setString(KEY_PREKEY_PUBLISHED, '');
+  return generated;
+}
+
+function loadLocalKem(): { current: Uint8Array; previous: Uint8Array | null } {
+  const now = nowSecs();
+  const created = kvStore.getNumber(KEY_KEM_CREATED, 0);
+  const prevUntil = kvStore.getNumber(KEY_KEM_PREV_UNTIL, 0);
+  if (prevUntil > 0 && now >= prevUntil) {
+    kvStore.setString(KEY_KEM_PREV, '');
+    kvStore.setNumber(KEY_KEM_PREV_UNTIL, 0);
+  }
+
+  let currentB64 = kvStore.getString(KEY_KEM, '');
+  if (!currentB64 || created <= 0 || now >= created + PREKEY_LIFETIME_SECS) {
+    persistFreshKem(now);
+    currentB64 = kvStore.getString(KEY_KEM, '');
+  }
+  const current = base64ToBytes(currentB64);
+  const prevB64 = kvStore.getString(KEY_KEM_PREV, '');
+  return {
+    current,
+    previous: prevB64 ? base64ToBytes(prevB64) : null,
+  };
+}
+
+function localKemSecrets(): Uint8Array[] {
+  const kem = loadLocalKem();
+  const secrets = [kem.current.subarray(1600)];
+  if (kem.previous && kem.previous.length > 1600) {
+    secrets.push(kem.previous.subarray(1600));
+  }
+  return secrets;
+}
+
+function localKemPublic(): Uint8Array {
+  return loadLocalKem().current.subarray(0, 1600);
+}
+
+async function verifiedDeviceKeys(publicId: string): Promise<VerifiedKeys | null> {
+  const clean = publicId.trim().toLowerCase();
+  const cached = passportCache.get(clean);
+  if (cached && Date.now() - cached.at < 10_000) return cached.keys;
+  try {
+    const passport = await AuthRemoteApi.fetchPassport(clean);
+    const blob = base64ToBytes(passport.blobBase64);
+    const raw = NativeCryptoBridge.verifiedDevices(clean, blob);
+    const parsed = JSON.parse(raw) as VerifiedKeys;
+    const storedVersion = kvStore.getNumber(`dr.passportVersion.${clean}`, 0);
+    if (parsed.version < storedVersion) return null;
+    if (parsed.version > storedVersion) {
+      kvStore.setNumber(`dr.passportVersion.${clean}`, parsed.version);
+    }
+    passportCache.set(clean, { at: Date.now(), keys: parsed });
+    return parsed;
+  } catch {
+    return cached?.keys ?? null;
+  }
+}
+
+async function fetchPeerTargets(peerPublicId: string): Promise<TargetDevice[]> {
+  const keys = await verifiedDeviceKeys(peerPublicId);
+  if (!keys) return [];
+  try {
+    const snapshot = await AuthRemoteApi.getAccountDevices(peerPublicId);
+    const out: TargetDevice[] = [];
+    for (const dev of snapshot.devices) {
+      if (dev.revoked) continue;
+      const deviceId = (dev.deviceIdHex || '').trim().toLowerCase();
+      const pkHex = (keys.keys[deviceId] || dev.devicePkHex || '').trim().toLowerCase();
+      if (!/^[0-9a-f]{32}$/.test(deviceId) || !/^[0-9a-f]{64}$/.test(pkHex)) continue;
+      out.push({ deviceId, vk: fromHex(pkHex) });
+    }
+    return out;
+  } catch {
+    return Object.entries(keys.keys).map(([deviceId, pkHex]) => ({
+      deviceId,
+      vk: fromHex(pkHex),
+    }));
+  }
+}
+
+async function fetchSiblingTargets(identity: AnonIdentity): Promise<TargetDevice[]> {
+  const me = resolveSessionCreds(identity);
+  if (!me) return [];
+  const keys = await verifiedDeviceKeys(me.publicId);
+  if (!keys) return [];
+  try {
+    const snapshot = await AuthRemoteApi.getAccountDevices(me.publicId);
+    return snapshot.devices
+      .filter((dev) => !dev.revoked && dev.deviceIdHex.trim().toLowerCase() !== me.deviceId)
+      .map((dev) => {
+        const deviceId = dev.deviceIdHex.trim().toLowerCase();
+        const pkHex = (keys.keys[deviceId] || dev.devicePkHex || '').trim().toLowerCase();
+        return { deviceId, vk: fromHex(pkHex) };
+      })
+      .filter((t) => t.vk.length === 32);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchHybridPrekeyBytes(
+  publicId: string,
+  deviceId: string | null,
+  vk: Uint8Array | null,
+  masterVkHex: string,
+): Promise<Uint8Array | null> {
+  const clean = publicId.trim().toLowerCase();
+  const now = Math.floor(Date.now() / 1000);
+  const cacheId = deviceId ? `${clean}/${deviceId}/${vk ? toHex(vk) : ''}` : clean;
+  const cached = prekeyCache.get(cacheId);
+  if (cached && now < cached.until) return cached.bytes;
+
+  try {
+    if (!deviceId) {
+      const json = await AuthRemoteApi.fetchPrekeys(clean);
+      const raw = utf8(JSON.stringify(json));
+      const verified = NativeCryptoBridge.verifiedPrekey(clean, raw);
+      if (verified.length !== 1608) return null;
+      const expiry = new DataView(verified.buffer, verified.byteOffset, 8).getBigInt64(0, false);
+      const pk = verified.subarray(8);
+      prekeyCache.set(cacheId, { until: Math.min(Number(expiry), now + 300), bytes: pk });
+      return pk;
+    }
+
+    const json = await AuthRemoteApi.fetchLinkedPrekeys(clean, deviceId);
+    const expiresAt = typeof json.expiresAt === 'number' ? json.expiresAt : Number(json.expiresAt);
+    const pkB64 = typeof json.pk === 'string' ? json.pk : '';
+    const proof = typeof json.proof === 'string' ? json.proof : '';
+    if (!Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + 604800) return null;
+    const transcript = utf8(`ANONGRAM_LINKED_KEM_V1|${clean}|${deviceId}|${expiresAt}|${pkB64}`);
+    const pkHex = vk ? toHex(vk) : '';
+    if (!pkHex || !NativeCryptoBridge.verifyEd25519Hex(pkHex, transcript, proof)) return null;
+    const bytes = base64ToBytes(pkB64);
+    if (bytes.length !== 1600) return null;
+    prekeyCache.set(cacheId, { until: Math.min(expiresAt, now + 300), bytes });
+    return bytes;
+  } catch {
+    void masterVkHex;
+    return null;
+  }
+}
+
+export async function publishCurrentPrekey(): Promise<void> {
+  const identity = authStore.identity;
+  if (!identity) return;
+  const me = resolveSessionCreds(identity);
+  if (!me) return;
+  const pk = localKemPublic();
+  const pkTag = toHex(pk);
+  if (kvStore.getString(KEY_PREKEY_PUBLISHED, '') === pkTag) return;
+
+  const expiry = Math.floor(Date.now() / 1000) + PREKEY_LIFETIME_SECS;
+  const nonce = await AuthRemoteApi.fetchChallenge(me.publicId, 'update_prekeys');
+
+  if (!isMaster(identity)) {
+    const seed = loadEd25519Seed(identity);
+    if (!seed) return;
+    const encoded = bytesToBase64(pk);
+    const transcript = `ANONGRAM_LINKED_KEM_V1|${me.publicId}|${me.deviceId}|${expiry}|${encoded}`;
+    const challenge = utf8(`ANONGRAM_AUTH_V1|update_prekeys|${me.publicId}|${nonce}|${transcript}`);
+    await AuthRemoteApi.publishLinkedPrekeys({
+      publicId: me.publicId,
+      deviceId: me.deviceId,
+      expiresAt: expiry,
+      pk: encoded,
+      nonce,
+      proof: NativeCryptoBridge.signEd25519Hex(identity.deviceSeedHex || '', utf8(transcript)),
+      auth: NativeCryptoBridge.signEd25519Hex(identity.deviceSeedHex || '', challenge),
+    });
+    kvStore.setString(KEY_PREKEY_PUBLISHED, pkTag);
+    seed.fill(0);
+    return;
+  }
+
+  const x25519Hex = toHex(pk.subarray(0, 32));
+  const mlkemB64 = bytesToBase64(pk.subarray(32));
+  const extra = `${x25519Hex}:${mlkemB64}:${expiry}`;
+  const challengeMsg = utf8(`ANONGRAM_AUTH_V1|update_prekeys|${me.publicId}|${nonce}|${extra}`);
+  const prekeyMsg = utf8(`ANONGRAM_PREKEY_V1|${me.publicId}|${x25519Hex}|${mlkemB64}|${expiry}`);
+  const signature = NativeCryptoBridge.signChallenge(identity.seedPhrase.join(' '), challengeMsg);
+  const prekeySignature = NativeCryptoBridge.signChallenge(identity.seedPhrase.join(' '), prekeyMsg);
+  await AuthRemoteApi.publishPrekeys({
+    publicId: me.publicId,
+    x25519Hex,
+    mlkemBase64: mlkemB64,
+    expiresAt: expiry,
+    nonce,
+    signature: {
+      ed25519Hex: signature.ed25519Hex,
+      mldsaBase64: signature.mldsaBase64,
+    },
+    prekeySignature: {
+      ed25519Hex: prekeySignature.ed25519Hex,
+      mldsaBase64: prekeySignature.mldsaBase64,
+    },
+  });
+  kvStore.setString(KEY_PREKEY_PUBLISHED, pkTag);
+}
+
+function encodeAttachmentPayload(attachment?: MessageAttachment): Record<string, unknown> | undefined {
+  if (!attachment) return undefined;
+  if (attachment.type === 'voice') {
+    const durationSec = attachment.durationSec ?? 0;
+    const mm = String(Math.floor(durationSec / 60)).padStart(1, '0');
+    const ss = String(durationSec % 60).padStart(2, '0');
+    return {
+      type: 'voice',
+      durationLabel: `${mm}:${ss}`,
+      waveform: [],
+      isVoiceListened: false,
+    };
+  }
+  if (attachment.type === 'video_circle') {
+    const durationSec = attachment.durationSec ?? 0;
+    return {
+      type: 'video_circle',
+      durationLabel: `0:${String(durationSec).padStart(2, '0')}`,
+      colorSeed: 0,
+    };
+  }
+  return {
+    type: attachment.type,
+    title: attachment.title,
+    subtitle: attachment.subtitle,
+    durationSec: attachment.durationSec,
+  };
+}
+
+function dataUrlToBytes(dataUrl: string): { mime: string; bytes: Uint8Array } | null {
+  const match = dataUrl.match(/^data:([^;,]+)?(;base64)?,(.*)$/);
+  if (!match) return null;
+  const mime = match[1] || 'application/octet-stream';
+  if (match[2]) {
+    return { mime, bytes: base64ToBytes(match[3]) };
+  }
+  return { mime, bytes: utf8(decodeURIComponent(match[3])) };
+}
+
+function buildMediaBlobs(msg: ChatMessage): Array<Record<string, unknown>> {
+  const preview = msg.attachment?.previewUrl;
+  if (!preview || !preview.startsWith('data:')) return [];
+  const decoded = dataUrlToBytes(preview);
+  if (!decoded || decoded.bytes.length === 0 || decoded.bytes.length > MAX_INLINE_MEDIA_BYTES) return [];
+  const category =
+    msg.attachment?.type === 'voice' ? 'voice' : msg.attachment?.type === 'video_circle' ? 'video' : 'files';
+  return [
+    {
+      fileId: msg.id,
+      category,
+      mimeType: decoded.mime,
+      durationMs: (msg.attachment?.durationSec ?? 0) * 1000,
+      b64: bytesToBase64(decoded.bytes),
+    },
+  ];
+}
+
+function buildUpsertBody(identity: AnonIdentity, chatId: string, msg: ChatMessage): Record<string, unknown> {
+  const wireId = wireChatId(chatId);
+  const payloadRaw = JSON.stringify({
+    attachment: encodeAttachmentPayload(msg.attachment),
+    replyTo: msg.replyTo,
+  });
+  const body: Record<string, unknown> = {
+    kind: 'chat_msg_upsert',
+    chatId: wireId,
+    senderMeta: {
+      publicId: identity.publicId,
+      name: identity.displayName,
+      handle: identity.username,
+    },
+    msg: {
+      id: msg.id,
+      direction: 'OUTGOING',
+      text: msg.text,
+      epochMs: msg.createdAt,
+      statusOrd: 1,
+      isEdited: Boolean(msg.isEdited),
+      payloadRaw,
+      replyToId: msg.replyTo?.messageId,
+    },
+  };
+  const blobs = buildMediaBlobs(msg);
+  if (blobs.length > 0) body.mediaBlobs = blobs;
+  return body;
+}
+
+async function sendEncryptedBody(
+  recipientPublicId: string,
+  body: Record<string, unknown>,
+  aadPrefix: string,
+  targets: TargetDevice[],
+): Promise<boolean> {
+  const identity = authStore.identity;
+  if (!identity) return false;
+  const me = resolveSessionCreds(identity);
+  const seed = loadEd25519Seed(identity);
+  if (!me || !seed || targets.length === 0) return false;
+  const keys = await verifiedDeviceKeys(recipientPublicId === me.publicId ? me.publicId : recipientPublicId);
+  const selfKeys = recipientPublicId === me.publicId ? keys : await verifiedDeviceKeys(me.publicId);
+  const peerKeys = recipientPublicId === me.publicId ? selfKeys : keys;
+  if (!peerKeys) {
+    seed.fill(0);
+    return false;
+  }
+
+  const verified = targets.filter((t) => (peerKeys.keys[t.deviceId] || '').toLowerCase() === toHex(t.vk));
+  if (verified.length === 0) {
+    seed.fill(0);
+    return false;
+  }
+
+  const aad = utf8(`${aadPrefix}|${recipientPublicId}`);
+  const plain = utf8(JSON.stringify(body));
+  try {
+    const sealed = await sealDeviceEnvelope(me, seed, recipientPublicId, plain, aad, verified, async (deviceId, vk) => {
+      const isMasterTarget = peerKeys.master.toLowerCase() === toHex(vk);
+      return fetchHybridPrekeyBytes(
+        recipientPublicId,
+        isMasterTarget ? null : deviceId,
+        vk,
+        peerKeys.master,
+      );
+    });
+    if (!sealed) return false;
+    const frame: Record<string, unknown> = {
+      type: 'multi_envelope',
+      clientMsgId: crypto.randomUUID(),
+      recipientId: recipientPublicId,
+      shieldLevel: SHIELD_LEVEL,
+      ciphertextB64: sealed.ciphertextB64,
+      wraps: sealed.wraps,
+    };
+    if (body.kind === 'chat_msg_upsert') {
+      const msgId = (body.msg as { id?: string } | undefined)?.id ?? '';
+      const chatId = typeof body.chatId === 'string' ? body.chatId : '';
+      if (chatId && msgId) frame.clientMsgTag = await sha256Tag(`msg|${chatId}|${msgId}`);
+      if (chatId) frame.chatTag = await sha256Tag(`chat|${chatId}`);
+    }
+    return relayWsClient.send(frame);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+export async function sendChatMessage(recipientId: string, msg: ChatMessage): Promise<boolean> {
+  const identity = authStore.identity;
+  if (!identity) return false;
+  const clean = recipientId.trim().toLowerCase();
+  const body = buildUpsertBody(identity, clean, msg);
+  const peerTargets = await fetchPeerTargets(clean);
+  const siblingTargets = await fetchSiblingTargets(identity);
+  let ok = false;
+  if (peerTargets.length > 0) {
+    ok = (await sendEncryptedBody(clean, body, 'anongram/p2p-sync/v1', peerTargets)) || ok;
+  }
+  if (siblingTargets.length > 0) {
+    const selfBody = { ...body, chatId: wireChatId(clean) };
+    ok = (await sendEncryptedBody(identity.publicId.toLowerCase(), selfBody, 'anongram/md-sync/v1', siblingTargets)) || ok;
+  }
+  return ok;
+}
+
+export async function sendDeleteForAll(recipientId: string, messageIds: string[]): Promise<boolean> {
+  const identity = authStore.identity;
+  if (!identity || messageIds.length === 0) return false;
+  const clean = recipientId.trim().toLowerCase();
+  const peerTargets = await fetchPeerTargets(clean);
+  let ok = false;
+  for (const messageId of messageIds) {
+    const body = { kind: 'chat_msg_delete_everyone', chatId: wireChatId(clean), messageId };
+    if (peerTargets.length > 0) {
+      ok = (await sendEncryptedBody(clean, body, 'anongram/p2p-sync/v1', peerTargets)) || ok;
+    }
+  }
+  return ok;
+}
+
+function decodeIncomingAttachment(
+  payloadRaw: string,
+  mediaBlobs: unknown,
+): { text?: string; attachment?: MessageAttachment; replyTo?: ChatMessage['replyTo'] } {
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(payloadRaw) as Record<string, unknown>;
+  } catch {
+    parsed = {};
+  }
+  const attRaw = parsed.attachment && typeof parsed.attachment === 'object' ? (parsed.attachment as Record<string, unknown>) : null;
+  let attachment: MessageAttachment | undefined;
+  if (attRaw && typeof attRaw.type === 'string') {
+    const type = attRaw.type as MessageAttachment['type'];
+    const durationLabel = typeof attRaw.durationLabel === 'string' ? attRaw.durationLabel : '';
+    const parts = durationLabel.split(':').map((v) => Number(v));
+    const durationSec =
+      parts.length === 2 && parts.every((n) => Number.isFinite(n)) ? parts[0] * 60 + parts[1] : undefined;
+    attachment = {
+      type,
+      title: type === 'voice' ? 'Voice' : type === 'video_circle' ? 'Video' : String(attRaw.title ?? type),
+      durationSec,
+    };
+  }
+  if (Array.isArray(mediaBlobs) && attachment) {
+    const first = mediaBlobs.find((item) => item && typeof item === 'object') as Record<string, unknown> | undefined;
+    if (first && typeof first.b64 === 'string') {
+      const mime = typeof first.mimeType === 'string' ? first.mimeType : 'application/octet-stream';
+      attachment.previewUrl = `data:${mime};base64,${first.b64}`;
+      if (typeof first.durationMs === 'number' && first.durationMs > 0) {
+        attachment.durationSec = Math.max(1, Math.round(first.durationMs / 1000));
+      }
+    }
+  }
+  return {
+    attachment,
+    replyTo:
+      parsed.replyTo && typeof parsed.replyTo === 'object'
+        ? (parsed.replyTo as ChatMessage['replyTo'])
+        : undefined,
+  };
+}
+
+async function handleEnvelope(event: RelayWsEvent): Promise<void> {
+  const identity = authStore.identity;
+  if (!identity) return;
+  const me = resolveSessionCreds(identity);
+  if (!me) return;
+
+  const senderId = typeof event.senderId === 'string' ? event.senderId.trim().toLowerCase() : '';
+  const senderDeviceId = typeof event.senderDeviceId === 'string' ? event.senderDeviceId.trim().toLowerCase() : '';
+  const wrappedCekB64 = typeof event.wrappedCekB64 === 'string' ? event.wrappedCekB64 : '';
+  const ciphertextB64 = typeof event.ciphertextB64 === 'string' ? event.ciphertextB64 : '';
+  const shieldLevel = typeof event.shieldLevel === 'string' ? event.shieldLevel : '';
+  const serverSeq = typeof event.serverSeq === 'number' ? event.serverSeq : undefined;
+
+  if (!senderId || !ciphertextB64) return;
+
+  if (shieldLevel !== 'dr_v1' || !wrappedCekB64) {
+    if (serverSeq !== undefined) {
+      relayWsClient.send({ type: 'ack_envelopes', seqs: [serverSeq] });
+    }
+    return;
+  }
+
+  const isSelfSync = senderId === me.publicId;
+  const keys = await verifiedDeviceKeys(senderId);
+  if (!keys) return;
+  let device = senderDeviceId;
+  if (device === 'master') {
+    device =
+      Object.keys(keys.keys).find((id) => keys.keys[id] === keys.master) ??
+      '';
+  }
+  const vkHex = keys.keys[device];
+  if (!vkHex) return;
+
+  const aadPrefix = isSelfSync ? 'anongram/md-sync/v1' : 'anongram/p2p-sync/v1';
+  const aadTarget = isSelfSync ? me.publicId : me.publicId;
+  const aad = utf8(`${aadPrefix}|${aadTarget}`);
+  const plain = await openDeviceEnvelope(
+    me,
+    senderId,
+    device,
+    fromHex(vkHex),
+    wrappedCekB64,
+    ciphertextB64,
+    aad,
+    localKemSecrets(),
+  );
+  if (!plain) return;
+
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(new TextDecoder().decode(plain)) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+
+  if (body.kind === 'chat_msg_delete_everyone' && typeof body.messageId === 'string') {
+    chatStore.applyRemoteDelete(
+      isSelfSync && typeof body.chatId === 'string' ? localChatId(body.chatId) : senderId,
+      [body.messageId],
+    );
+  } else if (body.kind === 'chat_msg_upsert') {
+    const msg = body.msg && typeof body.msg === 'object' ? (body.msg as Record<string, unknown>) : null;
+    if (msg) {
+      const chatId =
+        isSelfSync && typeof body.chatId === 'string' && body.chatId
+          ? localChatId(body.chatId)
+          : senderId;
+      const decoded = decodeIncomingAttachment(
+        typeof msg.payloadRaw === 'string' ? msg.payloadRaw : '{}',
+        body.mediaBlobs,
+      );
+      const senderMeta = body.senderMeta && typeof body.senderMeta === 'object' ? (body.senderMeta as Record<string, unknown>) : {};
+      const direction = typeof msg.direction === 'string' ? msg.direction : '';
+      chatStore.receiveRemoteMessage(chatId, {
+        kind: 'chat_msg',
+        id: msg.id,
+        text: msg.text,
+        createdAt: msg.epochMs,
+        senderName: typeof senderMeta.name === 'string' ? senderMeta.name : undefined,
+        replyTo: decoded.replyTo,
+        attachment: decoded.attachment,
+        isOutgoing: isSelfSync && direction === 'OUTGOING',
+      });
+    }
+  }
+
+  if (serverSeq !== undefined) {
+    relayWsClient.send({ type: 'ack_envelopes', seqs: [serverSeq] });
+    const last = kvStore.getNumber(KEY_SEQ, 0);
+    if (serverSeq > last) kvStore.setNumber(KEY_SEQ, serverSeq);
+  }
+}
+
+class MultiDeviceChatSyncManager {
+  private unsubscribe: (() => void) | null = null;
+
+  init(): void {
+    if (this.unsubscribe) return;
+    this.unsubscribe = relayWsClient.subscribe((status, event) => {
+      if (event?.type === 'envelope' || event?.type === 'relay_envelope') {
+        void handleEnvelope(event);
+      }
+      if (event?.type === 'sync_complete' && event.hasMore === true) {
+        this.requestSync();
+      }
+      if (status === 'connected' && event && (event.type === 'auth_ack' || event.type === 'auth_ok')) {
+        void publishCurrentPrekey().catch(() => undefined);
+        this.requestSync();
+      }
+    });
+  }
+
+  requestSync(): void {
+    const sinceSeq = kvStore.getNumber(KEY_SEQ, 0);
+    relayWsClient.send({ type: 'sync_since', sinceSeq });
+  }
+}
+
+export const multiDeviceChatSyncManager = new MultiDeviceChatSyncManager();

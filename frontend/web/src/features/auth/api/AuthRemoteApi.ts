@@ -384,8 +384,22 @@ export const AuthRemoteApi = {
     return postJson('/api/v1/account/recover-lite', body);
   },
 
-  async fetchPassport(publicId: string): Promise<Record<string, unknown>> {
-    return getJson(`/api/v1/passport/${encodeURIComponent(publicId)}`);
+  async fetchPassport(publicId: string): Promise<{ blobBase64: string; version?: number } & Record<string, unknown>> {
+    const json = await getJson<Record<string, unknown>>(`/api/v1/passport/${encodeURIComponent(publicId)}`);
+    const blobBase64 =
+      typeof json.blobBase64 === 'string'
+        ? json.blobBase64
+        : typeof json.passportBlobBase64 === 'string'
+          ? json.passportBlobBase64
+          : '';
+    if (!blobBase64) {
+      throw new Error('missing_passport');
+    }
+    return {
+      ...json,
+      blobBase64,
+      version: typeof json.version === 'number' ? json.version : undefined,
+    };
   },
 
   async burnAccount(params: {
@@ -619,5 +633,21 @@ export const AuthRemoteApi = {
       body.deviceIdHex = params.deviceIdHex.trim();
     }
     await postJson('/api/v1/account/avatar', body);
+  },
+
+  async fetchPrekeys(publicId: string): Promise<Record<string, unknown>> {
+    return getJson(`/api/v1/prekeys/${encodeURIComponent(publicId)}`);
+  },
+
+  async fetchLinkedPrekeys(publicId: string, deviceId: string): Promise<Record<string, unknown>> {
+    return getJson(`/api/v1/linked-prekeys/${encodeURIComponent(publicId)}/${encodeURIComponent(deviceId)}`);
+  },
+
+  async publishPrekeys(body: Record<string, unknown>): Promise<void> {
+    await postJson('/api/v1/prekeys', body);
+  },
+
+  async publishLinkedPrekeys(body: Record<string, unknown>): Promise<void> {
+    await postJson('/api/v1/linked-prekeys', body);
   },
 };

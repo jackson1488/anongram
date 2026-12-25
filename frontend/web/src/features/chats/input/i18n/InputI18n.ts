@@ -23,6 +23,7 @@ export interface InputI18nStrings {
   micDesc: string;
   videoRoundDesc: string;
   recordingDurationLimit: string;
+  recordingFailed: string;
 }
 
 const RU: InputI18nStrings = {
@@ -48,6 +49,7 @@ const RU: InputI18nStrings = {
   micDesc: 'Микрофон (тап = камера)',
   videoRoundDesc: 'Видео-кружок (тап = микрофон)',
   recordingDurationLimit: 'Макс. 1:00',
+  recordingFailed: 'Не удалось записать сообщение. Проверьте доступ к микрофону и камере.',
 };
 
 const EN: InputI18nStrings = {
@@ -73,6 +75,7 @@ const EN: InputI18nStrings = {
   micDesc: 'Microphone (tap = camera)',
   videoRoundDesc: 'Video note (tap = mic)',
   recordingDurationLimit: 'Max 1:00',
+  recordingFailed: 'Could not record the message. Check microphone and camera access.',
 };
 
 registerI18nModule('input', {

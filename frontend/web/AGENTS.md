@@ -36,6 +36,7 @@
 ## 5. Сборка
 - Локально **запрещено** запускать `./gradlew`, `gradle` и тяжёлый `cargo`.
 - Веб собирается в GitHub Actions: [`.github/workflows/build-web.yml`](../../.github/workflows/build-web.yml). Существующие workflow не удалять.
+- После пуша в `main` сайт выкладывается на GitHub Pages: `https://jackson1488.github.io/anongram/`.
 - Для проверки UI допустим локальный `npm run dev` / `npm run typecheck` в `frontend/web/`. Тяжёлую WASM/Rust-сборку ядра делать в CI.
 
 ## 6. Git

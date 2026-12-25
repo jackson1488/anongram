@@ -93,10 +93,16 @@ export function createAppShell(): HTMLElement {
     route === 'moduleLocalAi' ||
     route === 'moduleFonts';
 
-  const getNavConfig = (): NavigationTransitionConfig =>
-    settingsStore.all.animationsEnabled
-      ? defaultNavigationConfig
-      : { ...defaultNavigationConfig, transitionType: 'INSTANT' };
+  const getNavConfig = (): NavigationTransitionConfig => {
+    const prefs = settingsStore.all;
+    const animationsOn = prefs.animationsEnabled && prefs.screenTransitionsEnabled && !prefs.reduceMotion;
+    const speedMap: Record<string, number> = { '0.5x': 0.5, '1.0x': 1, '1.5x': 1.5, '2.0x': 2 };
+    return {
+      ...defaultNavigationConfig,
+      transitionType: animationsOn ? prefs.transitionType : 'INSTANT',
+      speedMultiplier: speedMap[prefs.animationSpeed] ?? 1,
+    };
+  };
 
   const teardownDetailOverlay = () => {
     detailSwipeCleanup?.();

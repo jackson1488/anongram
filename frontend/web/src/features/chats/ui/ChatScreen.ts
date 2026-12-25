@@ -16,6 +16,8 @@ import { localMessageTranslator as localTranslator } from '../tools/translate/Lo
 import { createUserProfileScreen } from '../user_profile/api/UserProfileScreen';
 import { blockedUsersStore } from '../user_profile/data/BlockedUsersStore';
 import { userProfileT } from '../user_profile/i18n/UserProfileI18n';
+import { swipeBackGesture } from '../../../core/navigation/AnimationEngine';
+import { backHistory } from '../../../core/navigation/BackHistory';
 import { createChatTopBar } from './ChatTopBar';
 import { createChatWallpaper } from './ChatWallpaper';
 import { createAttachMenu } from './components/AttachMenu';
@@ -90,6 +92,7 @@ export function createChatRoomView(
   let selectionMode = false;
   let searchOpen = false;
   let profileOpen = false;
+  let profileSwipeCleanup: (() => void) | null = null;
   const selectedIds = new Set<string>();
   let isAtBottom = true;
   let forceScrollBottom = true;
@@ -166,6 +169,7 @@ export function createChatRoomView(
       editingMessage = null;
       composer.clearEditing();
     }
+    if (!previewUrl) return;
     const title =
       type === 'voice' ? i18nStore.t.input.attachVoice : i18nStore.t.input.attachVideoCircle;
     chatStore.sendMessage(chatId, '', replyTarget ?? undefined, {
@@ -240,7 +244,7 @@ export function createChatRoomView(
       editingMessage = null;
       restoreDraftAfterEdit();
     },
-    onVoice: () => sendRecordedMedia('voice', 12),
+    onVoice: () => undefined,
     onSendVoiceRecorded: (dataUrl, durationSec) => sendRecordedMedia('voice', durationSec, dataUrl),
     onSendVideoCircleRecorded: (dataUrl, durationSec) =>
       sendRecordedMedia('video_circle', durationSec, dataUrl),
@@ -338,6 +342,7 @@ export function createChatRoomView(
       const actions = {
         onOpenProfile: () => {
           profileOpen = !profileOpen;
+          if (!profileOpen) backHistory.remove('chat:user-profile');
           renderProfile();
         },
         onToggleSearch: () => {
@@ -390,7 +395,15 @@ export function createChatRoomView(
     inp?.focus();
   };
 
+  const closeProfile = () => {
+    profileOpen = false;
+    backHistory.remove('chat:user-profile');
+    renderProfile();
+  };
+
   const renderProfile = () => {
+    profileSwipeCleanup?.();
+    profileSwipeCleanup = null;
     clear(profileSlot);
     if (!profileOpen) {
       profileSlot.style.display = 'none';
@@ -406,13 +419,28 @@ export function createChatRoomView(
     profileSlot.appendChild(
       createUserProfileScreen(
         chatId,
-        () => {
-          profileOpen = false;
-          renderProfile();
-        },
+        closeProfile,
         { desktopColumn: isDesk },
       ),
     );
+    if (!isDesk) {
+      backHistory.push({
+        id: 'chat:user-profile',
+        tag: 'overlay',
+        onBack: closeProfile,
+      });
+      profileSwipeCleanup = swipeBackGesture(profileSlot, {
+        enabled: () => profileOpen && window.innerWidth < 840,
+        onDragStart: () => undefined,
+        onDragProgress: (p) => {
+          profileSlot.style.transform = `translateX(${Math.round(p * 100)}%)`;
+        },
+        onDragEnd: (shouldClose) => {
+          profileSlot.style.transform = '';
+          if (shouldClose) closeProfile();
+        },
+      });
+    }
   };
 
   pinnedSlot.appendChild(createPinnedMessageBar(chatId, (msgId) => jumpToMessage(msgId)));
@@ -772,6 +800,8 @@ export function createChatRoomView(
     (miniPlayer as unknown as { __cleanup?: () => void }).__cleanup?.();
     (pinnedSlot.firstElementChild as unknown as { __cleanup?: () => void } | null)?.__cleanup?.();
     (searchSlot.firstElementChild as unknown as { __cleanup?: () => void } | null)?.__cleanup?.();
+    profileSwipeCleanup?.();
+    backHistory.remove('chat:user-profile');
     closeMessageContextMenu();
   };
 

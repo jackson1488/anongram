@@ -1,4 +1,5 @@
 import { BIP39_WORDLIST } from '../../../../core/crypto/bip39Wordlist';
+import { NativeCryptoBridge } from '../../../../core/crypto/NativeCryptoBridge';
 import { deriveIdentity, type UserIdentity } from '../../../../core/crypto/identity';
 import { copyToClipboard, el } from '../../../../core/ui/dom';
 import { icons, tgIcons } from '../../../../core/ui/icons';
@@ -40,22 +41,13 @@ const QUIZ_COUNT = 4;
 const QUIZ_DECOY_COUNT = 5;
 const PIN_LENGTH = 4;
 
-/** 256-bit entropy + 8-bit SHA-256 checksum -> 24 English BIP-39 words. */
+/** 24-word identity phrase from the shared Rust core. */
 async function generate24Words(): Promise<string[]> {
-  const entropy = new Uint8Array(32);
-  crypto.getRandomValues(entropy);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', entropy));
-  let bits = '';
-  for (const byte of entropy) {
-    bits += byte.toString(2).padStart(8, '0');
-  }
-  bits += digest[0].toString(2).padStart(8, '0');
-  const words: string[] = [];
-  for (let i = 0; i < 24; i++) {
-    const idx = parseInt(bits.slice(i * 11, i * 11 + 11), 2);
-    words.push(BIP39_WORDLIST[idx]);
-  }
-  return words;
+  return NativeCryptoBridge.generateSeed24()
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
 }
 
 function downloadTextFile(filename: string, content: string): void {

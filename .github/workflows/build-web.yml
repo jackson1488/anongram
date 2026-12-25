@@ -5,11 +5,13 @@ on:
     branches: [ "main" ]
     paths:
       - "frontend/web/**"
+      - "frontend/core/**"
       - ".github/workflows/build-web.yml"
   pull_request:
     branches: [ "main" ]
     paths:
       - "frontend/web/**"
+      - "frontend/core/**"
   workflow_dispatch:
 
 concurrency:
@@ -34,6 +36,26 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: 🦀 Setup Rust + wasm32
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: 📦 Cache Rust Build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: frontend/core
+
+      - name: 🧬 Build shared Rust core as WASM
+        working-directory: frontend/core
+        run: |
+          cargo install wasm-bindgen-cli --version 0.2.100 --locked
+          cargo build --locked --release -p anongram_wasm --target wasm32-unknown-unknown
+          mkdir -p ../web/public/core
+          wasm-bindgen --target web --out-dir ../web/public/core \
+            target/wasm32-unknown-unknown/release/anongram_wasm.wasm
+          ls -lh ../web/public/core/
 
       - name: 📦 Install dependencies
         working-directory: frontend/web

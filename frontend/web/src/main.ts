@@ -15,6 +15,8 @@ appEl.appendChild(renderAuthShield());
 
 async function bootstrap(): Promise<void> {
   await encryptedDb.init();
+  const { initNativeCore } = await import('./core/crypto/NativeCryptoBridge');
+  await initNativeCore();
 
   const [
     { i18nStore },
@@ -76,4 +78,7 @@ async function bootstrap(): Promise<void> {
   relayMessagingBridge.init();
 }
 
-void bootstrap();
+void bootstrap().catch((err) => {
+  const message = err instanceof Error ? err.message : String(err);
+  appEl.textContent = message;
+});

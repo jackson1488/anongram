@@ -1,9 +1,9 @@
 import {
-  generate12Words,
   normalizeSeed,
   validateMnemonic,
   validateMnemonic24,
 } from '../../core/crypto/bip39';
+import { NativeCryptoBridge } from '../../core/crypto/NativeCryptoBridge';
 import {
   buildSignedPassportBase64,
   deriveIdentity,
@@ -92,7 +92,11 @@ class AuthStore {
     displayName: string,
     avatarIndex = 0,
   ): Promise<AnonIdentity> {
-    const seed = await generate12Words();
+    const seed = NativeCryptoBridge.generateSeed24()
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
     return deriveIdentity(seed, displayName, '', avatarIndex);
   }
 
