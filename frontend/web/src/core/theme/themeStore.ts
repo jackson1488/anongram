@@ -58,6 +58,8 @@ function applyCssVars(scheme: AnonGramScheme): void {
   root.setProperty('--ag-warning-border', dark ? 'rgba(255,176,74,0.40)' : 'rgba(199,122,10,0.35)');
   root.setProperty('--ag-hover', dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)');
   root.setProperty('--ag-shadow', dark ? 'rgba(0,0,0,0.45)' : 'rgba(0,0,0,0.18)');
+  root.setProperty('--ag-qr-surface', '#ffffff');
+  root.setProperty('--ag-qr-ink', '#0b0f14');
   if (!root.getPropertyValue('--ag-chat-wallpaper')) root.setProperty('--ag-chat-wallpaper', 'none');
   root.setProperty('color-scheme', scheme.isDark ? 'dark' : 'light');
 

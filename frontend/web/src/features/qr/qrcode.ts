@@ -117,6 +117,8 @@ export function createThemedQrCard(payload: string, opts?: ThemedQrCardOptions):
   if (opts?.size !== undefined) {
     frame.style.width = `${size}px`;
     frame.style.height = `${size}px`;
+  } else {
+    frame.classList.add('is-fluid');
   }
 
   const svg = makeSvgEl('svg', {
@@ -149,7 +151,7 @@ export function createThemedQrCard(payload: string, opts?: ThemedQrCardOptions):
         width: 5,
         height: 5,
         rx: 0.75,
-        fill: 'var(--ag-qr-surface, #ffffff)',
+        fill: 'var(--ag-qr-surface)',
       }),
     );
     svg.appendChild(

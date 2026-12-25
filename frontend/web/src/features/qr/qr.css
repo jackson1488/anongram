@@ -75,13 +75,20 @@
   padding: 20px;
   box-sizing: border-box;
   border-radius: 28px;
-  background: var(--ag-qr-surface, #ffffff);
-  color: var(--ag-qr-ink, #0b0f14);
+  background: var(--ag-qr-surface);
+  color: var(--ag-qr-ink);
   border: 1.5px solid var(--ag-island-border);
   box-shadow: 0 10px 30px var(--ag-shadow);
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.ag-qr-card-frame.is-fluid {
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  border-radius: 32px;
 }
 
 .ag-qr-card-svg {
@@ -100,7 +107,7 @@
   box-sizing: border-box;
   border-radius: 9999px;
   background: var(--ag-accent);
-  border: 2.5px solid var(--ag-qr-surface, #ffffff);
+  border: 2.5px solid var(--ag-qr-surface);
   color: var(--ag-on-accent);
   display: flex;
   align-items: center;
@@ -202,50 +209,330 @@
   font-size: 13px;
 }
 
-/* Desktop (>=840px): Telegram Web A modal polish, softened borders, capsule controls */
+/* Stealth QR hub: mobile curtain, desktop centered card */
+.ag-qr-hub {
+  position: fixed;
+  inset: 0;
+  z-index: 240;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--ag-overlay-scrim);
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.ag-qr-hub.is-open {
+  opacity: 1;
+}
+
+.ag-qr-hub__sheet {
+  width: 100%;
+  max-height: 96dvh;
+  overflow-y: auto;
+  background: var(--ag-surface);
+  border: 1px solid var(--ag-island-border);
+  border-bottom: none;
+  border-radius: 30px 30px 0 0;
+  box-shadow: 0 -12px 40px var(--ag-shadow);
+  padding: 10px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  transform: translateY(100%);
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.ag-qr-hub.is-open .ag-qr-hub__sheet {
+  transform: translateY(0);
+}
+
+.ag-qr-hub__grab {
+  width: 44px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--ag-divider);
+  margin: 4px auto 2px;
+}
+
+.ag-qr-hub__title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ag-text-primary);
+}
+
+.ag-qr-hero {
+  width: min(92vw, 420px);
+  aspect-ratio: 1 / 1;
+  cursor: pointer;
+}
+
+.ag-qr-hero__label {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--ag-accent);
+  letter-spacing: 0.3px;
+}
+
+.ag-qr-hero__pk {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ag-text-muted);
+}
+
+.ag-qr-hub__actions {
+  width: 100%;
+  display: flex;
+  gap: 10px;
+}
+
+.ag-qr-hub__actions .ag-pill-btn {
+  flex: 1;
+  border-radius: 9999px;
+}
+
+.ag-qr-hub__scan {
+  flex: 1;
+}
+
+/* Fullscreen scanner curtain */
+.ag-qr-scan-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 280;
+  background: var(--ag-bg);
+  transform: translateY(100%);
+  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
+  overflow: hidden;
+}
+
+.ag-qr-scan-screen.is-open {
+  transform: translateY(0);
+}
+
+.ag-qr-scan-screen__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ag-qr-scan-screen__stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ag-qr-viewfinder {
+  position: relative;
+  width: min(78vw, 304px);
+  height: min(78vw, 304px);
+  border-radius: 22px;
+  box-shadow: 0 0 0 9999px var(--ag-overlay-scrim);
+  overflow: hidden;
+}
+
+.ag-qr-viewfinder__glow {
+  position: absolute;
+  inset: 0;
+  border-radius: 22px;
+  background: color-mix(in srgb, var(--ag-accent) 8%, transparent);
+}
+
+.ag-qr-viewfinder__corner {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  border: 4px solid var(--ag-accent);
+}
+
+.ag-qr-viewfinder__corner.is-tl {
+  top: 0;
+  left: 0;
+  border-right: none;
+  border-bottom: none;
+  border-top-left-radius: 22px;
+}
+
+.ag-qr-viewfinder__corner.is-tr {
+  top: 0;
+  right: 0;
+  border-left: none;
+  border-bottom: none;
+  border-top-right-radius: 22px;
+}
+
+.ag-qr-viewfinder__corner.is-bl {
+  bottom: 0;
+  left: 0;
+  border-right: none;
+  border-top: none;
+  border-bottom-left-radius: 22px;
+}
+
+.ag-qr-viewfinder__corner.is-br {
+  bottom: 0;
+  right: 0;
+  border-left: none;
+  border-top: none;
+  border-bottom-right-radius: 22px;
+}
+
+.ag-qr-scan-line {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--ag-accent);
+  box-shadow: 0 0 16px var(--ag-accent);
+  animation: ag-qr-scan-move 2.1s ease-in-out infinite;
+}
+
+@keyframes ag-qr-scan-move {
+  0% { top: 10%; opacity: 0.35; }
+  50% { top: 88%; opacity: 1; }
+  100% { top: 10%; opacity: 0.35; }
+}
+
+.ag-qr-scan-screen__top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
+}
+
+.ag-qr-scan-screen__close {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ag-island-bg) 82%, transparent);
+  border: 1px solid var(--ag-island-border);
+  color: var(--ag-text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ag-qr-scan-screen__hint {
+  position: absolute;
+  left: 24px;
+  right: 24px;
+  bottom: calc(36px + env(safe-area-inset-bottom, 0px));
+  z-index: 2;
+  text-align: center;
+  color: var(--ag-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.ag-qr-scan-screen__fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--ag-bg);
+}
+
+/* Fullscreen My QR */
+.ag-qr-full {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: var(--ag-bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.ag-qr-full.is-open {
+  opacity: 1;
+}
+
+.ag-qr-full__close {
+  position: absolute;
+  top: calc(14px + env(safe-area-inset-top, 0px));
+  right: 16px;
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  background: var(--ag-card);
+  border: 1px solid var(--ag-island-border);
+  color: var(--ag-text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ag-qr-full__card {
+  width: min(92vw, 92dvh, 520px);
+  aspect-ratio: 1 / 1;
+}
+
+.ag-my-qr-screen {
+  min-height: calc(100dvh - 120px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 12px 8px 28px;
+}
+
+.ag-my-qr-screen .ag-qr-hero {
+  width: min(92vw, 460px);
+}
+
 @media (min-width: 840px) {
+  .ag-qr-hub {
+    align-items: center;
+    padding: 24px;
+  }
+
+  .ag-qr-hub__sheet {
+    max-width: 460px;
+    max-height: 90vh;
+    border-radius: 28px;
+    border-bottom: 1px solid var(--ag-island-border);
+    transform: translateY(18px) scale(0.97);
+  }
+
+  .ag-qr-hub.is-open .ag-qr-hub__sheet {
+    transform: none;
+  }
+
+  .ag-qr-hub__grab {
+    display: none;
+  }
+
+  .ag-qr-hero,
+  .ag-my-qr-screen .ag-qr-hero {
+    width: 340px;
+  }
+
+  .ag-qr-full__card {
+    width: min(72vh, 480px);
+  }
+
   .ag-qr-modal {
     max-width: 420px;
     padding: 22px;
     border-radius: 24px;
     border: 1px solid color-mix(in srgb, var(--ag-divider) 65%, transparent);
     box-shadow: 0 20px 56px var(--ag-shadow);
-  }
-
-  .ag-qr-tabs,
-  .ag-qr-frame,
-  .ag-qr-contacts-btn,
-  .ag-qr-scanner-box,
-  .ag-qr-modal .ag-ag1-code,
-  .ag-qr-modal .ag-pill-btn--secondary {
-    border: 1px solid color-mix(in srgb, var(--ag-divider) 65%, transparent);
-  }
-
-  .ag-qr-modal .ag-input {
-    border: 1px solid color-mix(in srgb, var(--ag-divider) 65%, transparent);
-    transition: border-color 0.16s ease;
-  }
-
-  .ag-qr-modal .ag-input:focus {
-    border-color: var(--ag-accent);
-  }
-
-  .ag-qr-contacts-btn:hover {
-    border-color: color-mix(in srgb, var(--ag-accent) 45%, transparent);
-    background: var(--ag-hover);
-  }
-
-  .ag-qr-modal .ag-pill-btn {
-    border-radius: 9999px;
-    transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.14s ease, opacity 0.14s ease;
-  }
-
-  .ag-qr-modal .ag-pill-btn--primary:hover {
-    opacity: 0.92;
-  }
-
-  .ag-qr-modal .ag-pill-btn--secondary:hover {
-    background: var(--ag-hover);
-    border-color: color-mix(in srgb, var(--ag-accent) 35%, transparent);
   }
 }

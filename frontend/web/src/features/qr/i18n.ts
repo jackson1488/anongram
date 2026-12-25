@@ -18,6 +18,11 @@ export interface QrStrings {
   scanHint: string;
   scanDetectedToast: (payload: string) => string;
   retryCamera: string;
+  closeScanner: string;
+  myQrCode: string;
+  scanQrButton: string;
+  openContactsButton: string;
+  tapToEnlarge: string;
 }
 
 const RU: QrStrings = {
@@ -38,6 +43,11 @@ const RU: QrStrings = {
   scanHint: 'Наведите камеру на QR-код AnonGram',
   scanDetectedToast: (payload: string) => `QR распознан: ${payload}`,
   retryCamera: 'Повторить запуск камеры',
+  closeScanner: 'Закрыть сканер',
+  myQrCode: 'Мой QR-код',
+  scanQrButton: 'Сканировать QR',
+  openContactsButton: 'Контакты',
+  tapToEnlarge: 'Нажмите на код, чтобы открыть на весь экран',
 };
 
 const EN: QrStrings = {
@@ -58,6 +68,11 @@ const EN: QrStrings = {
   scanHint: 'Point the camera at an AnonGram QR code',
   scanDetectedToast: (payload: string) => `QR detected: ${payload}`,
   retryCamera: 'Retry camera',
+  closeScanner: 'Close scanner',
+  myQrCode: 'My QR code',
+  scanQrButton: 'Scan QR',
+  openContactsButton: 'Contacts',
+  tapToEnlarge: 'Tap the code to open it fullscreen',
 };
 
 export function qrT(): QrStrings {

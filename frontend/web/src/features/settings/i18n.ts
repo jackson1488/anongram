@@ -96,6 +96,28 @@ export interface SettingsStrings {
   sessionTtlNever: string;
   sessionTtlUpdatedToast: string;
   sessionTtlFailed: string;
+  devicesHeroDesc: string;
+  devicesConnectBtn: string;
+  devicesThisDevice: string;
+  devicesActiveSessions: string;
+  devicesMasterBadge: string;
+  devicesLinkedBadge: string;
+  devicesTerminateOthersHint: string;
+  devicesDetailApp: string;
+  devicesDetailStarted: string;
+  devicesDetailDuration: string;
+  devicesDurationHours: (h: number, m: number) => string;
+  devicesDurationMinutes: (m: number, s: number) => string;
+  devicesDurationSeconds: (s: number) => string;
+  devicesCanManage: string;
+  devicesCanManageDesc: string;
+  devicesAcceptCalls: string;
+  devicesAcceptCallsDesc: string;
+  devicesManageTitle: string;
+  devicesManageSub: string;
+  devicesTerminateSessionBtn: string;
+  devicesSessionHistory: string;
+  devicesRevoked: string;
   fingerprint: string;
   setPasscodeTitle: string;
   changePasscodeBtn: string;
@@ -316,6 +338,28 @@ const RU: SettingsStrings = {
   sessionTtlNever: 'Никогда',
   sessionTtlUpdatedToast: 'Срок автозавершения сессий обновлён',
   sessionTtlFailed: 'Не удалось обновить TTL сессий',
+  devicesHeroDesc: 'Вы можете зайти в AnonGram с компьютера, браузера или другого телефона по QR-коду.',
+  devicesConnectBtn: 'Подключить устройство',
+  devicesThisDevice: 'Это устройство',
+  devicesActiveSessions: 'Активные сеансы',
+  devicesMasterBadge: 'Мастер',
+  devicesLinkedBadge: 'Связано',
+  devicesTerminateOthersHint: 'Выйти на всех устройствах, кроме этого.',
+  devicesDetailApp: 'Приложение',
+  devicesDetailStarted: 'Начало сеанса',
+  devicesDetailDuration: 'Длительность сеанса',
+  devicesDurationHours: (h, m) => `${h} ч ${m} мин`,
+  devicesDurationMinutes: (m, s) => `${m} мин ${s} с`,
+  devicesDurationSeconds: (s) => `${s} с`,
+  devicesCanManage: 'Подключать новые устройства',
+  devicesCanManageDesc: 'Разрешить этому устройству сканировать QR и добавлять другие устройства',
+  devicesAcceptCalls: 'Принимать звонки',
+  devicesAcceptCallsDesc: 'Использовать это устройство для звонков',
+  devicesManageTitle: 'Управление устройством',
+  devicesManageSub: 'Чаты, контакты, профиль и конфиденциальность',
+  devicesTerminateSessionBtn: 'Завершить сеанс',
+  devicesSessionHistory: 'История сеансов',
+  devicesRevoked: 'Отозвано',
   fingerprint: 'Отпечаток',
   setPasscodeTitle: 'Установить код-пароль (4–6 цифр)',
   changePasscodeBtn: 'Изменить код-пароль',
@@ -544,6 +588,28 @@ const EN: SettingsStrings = {
   sessionTtlNever: 'Never',
   sessionTtlUpdatedToast: 'Session auto-terminate TTL updated',
   sessionTtlFailed: 'Failed to update session TTL',
+  devicesHeroDesc: 'Sign in to AnonGram on a computer, browser, or another phone with a QR code.',
+  devicesConnectBtn: 'Connect device',
+  devicesThisDevice: 'This device',
+  devicesActiveSessions: 'Active sessions',
+  devicesMasterBadge: 'Master',
+  devicesLinkedBadge: 'Linked',
+  devicesTerminateOthersHint: 'Sign out on every device except this one.',
+  devicesDetailApp: 'Application',
+  devicesDetailStarted: 'Session started',
+  devicesDetailDuration: 'Session duration',
+  devicesDurationHours: (h, m) => `${h}h ${m}m`,
+  devicesDurationMinutes: (m, s) => `${m}m ${s}s`,
+  devicesDurationSeconds: (s) => `${s}s`,
+  devicesCanManage: 'Link new devices',
+  devicesCanManageDesc: 'Allow this device to scan QR codes and add other devices',
+  devicesAcceptCalls: 'Accept calls',
+  devicesAcceptCallsDesc: 'Use this device for calls',
+  devicesManageTitle: 'Device control',
+  devicesManageSub: 'Chats, contacts, profile and privacy',
+  devicesTerminateSessionBtn: 'Terminate session',
+  devicesSessionHistory: 'Session history',
+  devicesRevoked: 'Revoked',
   fingerprint: 'Fingerprint',
   setPasscodeTitle: 'Set passcode (4–6 digits)',
   changePasscodeBtn: 'Change passcode',

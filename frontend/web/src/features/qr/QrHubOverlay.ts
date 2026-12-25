@@ -1,12 +1,14 @@
 import { i18nStore } from '../../core/i18n/i18nStore';
-import { clear, copyToClipboard, el } from '../../core/ui/dom';
-import { icons, tgIcons } from '../../core/ui/icons';
+import { backHistory } from '../../core/navigation/BackHistory';
+import { appendChildren, copyToClipboard, el } from '../../core/ui/dom';
+import { icons } from '../../core/ui/icons';
 import { showToast } from '../../core/ui/toast';
 import { authStore } from '../auth/authStore';
 import { AuthRemoteApi } from '../auth/data/AuthRemoteApi';
 import { chatStore } from '../chats/chatStore';
 import { contactMonogram, contactsStore } from '../contacts/ContactsStore';
 import { openContactsOverlay } from '../contacts/ContactsOverlay';
+import { openFullscreenQr, openQrCameraScanner } from '../settings/qr/ui/QrCameraScannerScreen';
 import {
   buildContactQrPayload,
   isHandle,
@@ -17,7 +19,6 @@ import {
 } from './contactQr';
 import { qrT } from './i18n';
 import { createThemedQrCard } from './qrcode';
-import { startQrScanLoop } from './qrScan';
 import './qr.css';
 
 export interface QrHubOptions {
@@ -184,25 +185,22 @@ function openThreadInShell(chatId: string): void {
 
 export function openQrHubOverlay(options?: QrHubOptions): void {
   const overlay = el('div', {
-    class: 'ag-modal-overlay',
+    class: 'ag-qr-hub',
     onClick: (e: Event) => {
       if (e.target === overlay) closeOverlay();
     },
   });
 
-  const box = el('div', { class: 'ag-card ag-qr-modal' });
+  const box = el('div', { class: 'ag-qr-hub__sheet' });
   overlay.appendChild(box);
 
-  let activeTab: 'my' | 'scan' = options?.initialTab ?? 'my';
-  let activeStream: MediaStream | null = null;
-  let stopScanLoop: (() => void) | null = null;
   let unsubI18n: (() => void) | null = null;
   let peerInputValue = '';
-  let scannedValue: string | null = null;
   let syncPeerActionUi: ((raw: string) => void) | null = null;
   let isSubmitting = false;
   let lookupDebounceTimer: number | null = null;
   let lookupAbortController: AbortController | null = null;
+  let scannerHandle: { close: () => void } | null = null;
   const resolvedPeerCache = new Map<string, ParsedStealthPeer | 'not_found' | 'burned'>();
 
   const stopLookup = () => {
@@ -216,19 +214,6 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
     }
   };
 
-  const stopCamera = () => {
-    if (stopScanLoop) {
-      stopScanLoop();
-      stopScanLoop = null;
-    }
-    if (activeStream) {
-      for (const track of activeStream.getTracks()) {
-        track.stop();
-      }
-      activeStream = null;
-    }
-  };
-
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -238,10 +223,13 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
 
   const closeOverlay = () => {
     document.removeEventListener('keydown', onKeyDown);
-    stopCamera();
+    scannerHandle?.close();
+    scannerHandle = null;
     stopLookup();
     unsubI18n?.();
-    overlay.remove();
+    backHistory.remove('qr:hub');
+    overlay.classList.remove('is-open');
+    window.setTimeout(() => overlay.remove(), 280);
   };
 
   const resolvePeerRemote = async (
@@ -372,131 +360,36 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
     }
   };
 
-  const renderScannedState = (container: HTMLElement, value: string) => {
-    const extra = qrExtraT();
-    clear(container);
-    container.appendChild(
-      el(
-        'div',
-        { class: 'ag-qr-fallback' },
-        tgIcons.checkCircle(28),
-        el('strong', { style: 'color:var(--ag-text-primary);' }, extra.scannedReady),
-        el(
-          'code',
-          {
-            class: 'ag-ag1-code',
-            style: 'max-width:100%;overflow:hidden;text-overflow:ellipsis;',
-          },
-          value,
-        ),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: 'ag-pill-btn ag-pill-btn--secondary',
-            style: 'min-height:36px;border-radius:9999px;',
-            onClick: () => {
-              scannedValue = null;
-              void startScanner(container);
-            },
-          },
-          tgIcons.refresh(15),
-          extra.scanAgain,
-        ),
-      ),
-    );
-  };
-
-  const startScanner = async (container: HTMLElement) => {
+  const openScanner = () => {
     const s = qrT();
-    stopCamera();
-    if (scannedValue) {
-      renderScannedState(container, scannedValue);
-      return;
-    }
-    clear(container);
-    container.appendChild(
-      el('div', { class: 'ag-qr-fallback' }, icons.video(28), el('span', null, s.cameraStarting)),
-    );
-
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      clear(container);
-      container.appendChild(
-        el(
-          'div',
-          { class: 'ag-qr-fallback' },
-          icons.alert(28),
-          el('strong', null, s.cameraUnavailable),
-          el('span', null, s.cameraPermissionHint),
-        ),
-      );
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-        audio: false,
-      });
-      activeStream = stream;
-      clear(container);
-
-      const video = el('video', {
-        class: 'ag-qr-video',
-        autoplay: 'true',
-        playsinline: 'true',
-        muted: 'true',
-      }) as HTMLVideoElement;
-      video.srcObject = stream;
-      void video.play().catch(() => {});
-
-      container.append(video, el('div', { class: 'ag-qr-reticle' }));
-
-      stopScanLoop = startQrScanLoop(video, (val) => {
-        const raw = val.trim();
-        if (!raw) return;
+    scannerHandle?.close();
+    scannerHandle = openQrCameraScanner({
+      hint: s.scanHint,
+      onDetected: (raw) => {
         peerInputValue = raw;
-        scannedValue = raw;
-        stopCamera();
         const inputEl = box.querySelector<HTMLInputElement>('.ag-qr-manual-row .ag-input');
         if (inputEl) inputEl.value = raw;
         syncPeerActionUi?.(raw);
-        showToast(s.scanDetectedToast(raw));
-        renderScannedState(container, raw);
-      });
-    } catch {
-      clear(container);
-      container.appendChild(
-        el(
-          'div',
-          { class: 'ag-qr-fallback' },
-          icons.alert(28),
-          el('strong', null, s.cameraUnavailable),
-          el('span', null, s.cameraPermissionHint),
-          el(
-            'button',
-            {
-              type: 'button',
-              class: 'ag-pill-btn ag-pill-btn--secondary',
-              style: 'min-height:36px;border-radius:9999px;',
-              onClick: () => void startScanner(container),
-            },
-            tgIcons.refresh(15),
-            s.retryCamera,
-          ),
-        ),
-      );
-    }
+        showToast(qrExtraT().scannedReady);
+        if (parseStealthPeer(raw) || parseDeviceLinkUri(raw)) {
+          void handleOpenChat(raw);
+        }
+      },
+      onClose: () => {
+        scannerHandle = null;
+      },
+    });
   };
 
   const render = () => {
-    stopCamera();
-    clear(box);
+    box.replaceChildren();
     const s = qrT();
     const extra = qrExtraT();
     const id = authStore.identity;
     const publicId = id?.publicId ?? '';
     const qrPayload = id ? buildContactQrPayload(id) : '';
+    const handle = id?.username?.replace(/^@+/, '') ?? '';
+    const shortPk = publicId ? `${publicId.slice(0, 8)}…${publicId.slice(-4)}` : '';
 
     const peerInput = el('input', {
       type: 'text',
@@ -505,7 +398,6 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
       placeholder: s.manualPlaceholder,
       onInput: (e: Event) => {
         peerInputValue = (e.target as HTMLInputElement).value;
-        scannedValue = null;
         syncPeerActionUi?.(peerInputValue);
       },
       onKeyDown: (e: Event) => {
@@ -617,71 +509,54 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
       }
     };
 
-    box.append(
+    const qrCard = qrPayload
+      ? createThemedQrCard(qrPayload, { showCenterShield: true })
+      : el('div', { class: 'ag-qr-fallback' }, s.cameraUnavailable);
+
+    appendChildren(box, [
+      el('div', { class: 'ag-qr-hub__grab' }),
       el(
         'div',
         { class: 'ag-qr-head' },
-        el('strong', { style: 'font-size:17px;color:var(--ag-text-primary);' }, s.title),
+        el('strong', { class: 'ag-qr-hub__title' }, s.myQrCode),
         el('button', { type: 'button', class: 'ag-icon-btn', onClick: closeOverlay }, icons.close(18)),
       ),
       el(
         'div',
-        { class: 'ag-qr-tabs' },
-        el(
-          'button',
-          {
-            type: 'button',
-            class: `ag-qr-tab ${activeTab === 'my' ? 'is-active' : ''}`,
-            onClick: () => {
-              if (activeTab === 'my') return;
-              activeTab = 'my';
-              render();
-            },
+        {
+          class: 'ag-qr-hero',
+          onClick: () => {
+            if (!qrPayload) return;
+            openFullscreenQr({
+              payload: qrPayload,
+              label: handle ? `@${handle}` : shortPk,
+              card: createThemedQrCard(qrPayload, { showCenterShield: true }),
+            });
           },
-          s.tabMyQr,
-        ),
-        el(
-          'button',
-          {
-            type: 'button',
-            class: `ag-qr-tab ${activeTab === 'scan' ? 'is-active' : ''}`,
-            onClick: () => {
-              if (activeTab === 'scan') return;
-              activeTab = 'scan';
-              render();
-            },
-          },
-          s.tabScan,
-        ),
+        },
+        qrCard,
       ),
-    );
-
-    if (activeTab === 'my') {
-      box.append(
-        qrPayload
-          ? createThemedQrCard(qrPayload, { size: 196, showCenterShield: true })
-          : el('div', { class: 'ag-qr-fallback' }, s.cameraUnavailable),
-        el('code', { class: 'ag-ag1-code', style: 'width:100%;text-align:center;' }, publicId || '—'),
-        el('span', { style: 'font-size:12px;color:var(--ag-text-secondary);' }, s.showCodeHint),
+      handle ? el('div', { class: 'ag-qr-hero__label' }, `@${handle}`) : null,
+      shortPk ? el('div', { class: 'ag-qr-hero__pk' }, `PK ${shortPk}`) : null,
+      el('span', { style: 'font-size:12px;color:var(--ag-text-secondary);text-align:center;' }, s.tapToEnlarge),
+      el(
+        'div',
+        { class: 'ag-qr-hub__actions' },
         el(
           'button',
           {
             type: 'button',
-            class: 'ag-pill-btn ag-pill-btn--primary',
-            style: 'width:100%;border-radius:9999px;',
-            onClick: async () => {
-              await copyToClipboard(publicId);
-              showToast(s.copiedToast);
-            },
+            class: 'ag-pill-btn ag-pill-btn--primary ag-qr-hub__scan',
+            onClick: openScanner,
           },
-          icons.copy(16),
-          s.copyStealthId,
+          icons.qr(18),
+          s.scanQrButton,
         ),
         el(
           'button',
           {
             type: 'button',
-            class: 'ag-qr-contacts-btn',
+            class: 'ag-pill-btn ag-pill-btn--secondary',
             onClick: () => {
               closeOverlay();
               openContactsOverlay((chatId) => {
@@ -693,30 +568,28 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
               });
             },
           },
-          el('div', { class: 'ag-qr-contacts-icon' }, icons.users(18)),
-          el(
-            'div',
-            { style: 'display:flex;flex-direction:column;gap:2px;flex:1;' },
-            el('strong', { style: 'font-size:13px;color:var(--ag-text-primary);' }, s.myContactsTitle),
-            el('span', { style: 'font-size:11px;color:var(--ag-text-secondary);' }, s.myContactsSub),
-          ),
-          icons.chevronRight(16),
+          icons.users(16),
+          s.openContactsButton,
         ),
-      );
-    } else {
-      const scannerBox = el('div', { class: 'ag-qr-scanner-box' });
-      box.append(
-        scannerBox,
-        el('span', { style: 'font-size:12px;color:var(--ag-text-secondary);text-align:center;' }, s.scanHint),
-      );
-      void startScanner(scannerBox);
-    }
-
-    box.append(
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'ag-pill-btn ag-pill-btn--ghost',
+          style: 'width:100%;border-radius:9999px;',
+          onClick: async () => {
+            await copyToClipboard(publicId);
+            showToast(s.copiedToast);
+          },
+        },
+        icons.copy(16),
+        s.copyStealthId,
+      ),
       el('div', { class: 'ag-qr-manual-row' }, peerInput, addBtn),
       statusHint,
       openChatBtn,
-    );
+    ]);
     syncPeerActionUi(peerInputValue);
   };
 
@@ -724,4 +597,13 @@ export function openQrHubOverlay(options?: QrHubOptions): void {
   unsubI18n = i18nStore.subscribe(render);
   render();
   document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.classList.add('is-open'));
+  backHistory.push({
+    id: 'qr:hub',
+    tag: 'overlay',
+    onBack: () => closeOverlay(),
+  });
+  if (options?.initialTab === 'scan') {
+    openScanner();
+  }
 }

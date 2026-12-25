@@ -25,7 +25,7 @@ import {
 } from '../../../core/navigation/TransitionModels';
 import { relayWsClient } from '../../../core/network/RelayWsClient';
 import { clear, el } from '../../../core/ui/dom';
-import { icons } from '../../../core/ui/icons';
+import { icons, tgIcons } from '../../../core/ui/icons';
 import { showToast } from '../../../core/ui/toast';
 import {
   AuthRemoteApi,
@@ -36,12 +36,16 @@ import { authStore } from '../../auth/authStore';
 import { chatStore } from '../../chats/chatStore';
 import { contactsStore } from '../../contacts/ContactsStore';
 import { SettingsI18n } from '../i18n';
-import { createDeviceRemoteControlScreen } from './remote/ui/DeviceRemoteControlScreen';
-import { policyFromUnknown, DEFAULT_LINKED } from './remote/domain/RemoteDevicePolicyModels';
+import { createDeviceRemoteControlScreen, pushDevicePolicy } from './remote/ui/DeviceRemoteControlScreen';
+import { policyFromUnknown, DEFAULT_LINKED, type DeviceRemotePolicy } from './remote/domain/RemoteDevicePolicyModels';
 import { settingsStore, type DeviceSession } from '../settingsStore';
 import { devicePolicy } from './remote/data/devicePolicy';
 import { parseDeviceLinkUri as parseSharedDeviceLinkUri } from '../../qr/contactQr';
-import { startQrScanLoop } from '../../qr/qrScan';
+import { openQrDeviceDetailSheet } from '../../qr/ui/QrDeviceDetailSheet';
+import { openQrCameraScanner } from '../qr/ui/QrCameraScannerScreen';
+import { openBottomSheet } from '../../../core/ui/components';
+import './devices.css';
+import '../../qr/qr.css';
 
 function parseDeviceLinkUri(raw: string): { sid: string; fp?: string } | null {
   const parsed = parseSharedDeviceLinkUri(raw);
@@ -59,6 +63,10 @@ interface DisplayDevice {
   platform: string;
   role: string;
   lastSeenAt?: number;
+  addedAt?: number;
+  appVersion?: string;
+  devicePkHex?: string;
+  policy?: DeviceRemotePolicy;
   lastActiveText?: string;
   isCurrent: boolean;
   isFromServer: boolean;
@@ -227,27 +235,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
   let busyTtlSecs: number | null = null;
   let linkInputValue = '';
   let linkingDevice = false;
-  let scannerActive = false;
-  let cameraStream: MediaStream | null = null;
-  let stopScanLoop: (() => void) | null = null;
   let disposed = false;
-
-  const stopQrScanner = (rerender = false): void => {
-    if (stopScanLoop) {
-      stopScanLoop();
-      stopScanLoop = null;
-    }
-    if (cameraStream) {
-      for (const track of cameraStream.getTracks()) {
-        track.stop();
-      }
-      cameraStream = null;
-    }
-    if (scannerActive) {
-      scannerActive = false;
-      if (rerender && !disposed) render();
-    }
-  };
 
   const formatLastSeen = (tsSeconds?: number): string => {
     const s = SettingsI18n.current;
@@ -595,50 +583,6 @@ export function createDevicesSettingsScreen(): HTMLElement {
     }
   };
 
-  const startQrScanner = async (container: HTMLElement): Promise<void> => {
-    const s = SettingsI18n.current;
-    if (!navigator.mediaDevices?.getUserMedia) {
-      showToast(s.linkDeviceCameraUnsupported);
-      stopQrScanner(true);
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment' },
-        audio: false,
-      });
-      if (disposed || !scannerActive) {
-        for (const t of stream.getTracks()) t.stop();
-        return;
-      }
-      cameraStream = stream;
-      const video = el('video', {
-        class: 'ag-qr-video',
-        autoplay: 'true',
-        muted: 'true',
-        playsinline: 'true',
-      }) as HTMLVideoElement;
-      video.srcObject = stream;
-      await video.play().catch(() => {});
-
-      clear(container);
-      container.append(video, el('div', { class: 'ag-qr-reticle' }));
-
-      stopScanLoop = startQrScanLoop(video, (raw) => {
-        if (disposed || !scannerActive) return;
-        if (parseDeviceLinkUri(raw)) {
-          linkInputValue = raw;
-          stopQrScanner(true);
-          void handleLinkDevice(raw);
-        }
-      });
-    } catch {
-      showToast(s.linkDeviceCameraError);
-      stopQrScanner(true);
-    }
-  };
-
   const handleUpdateSessionTtl = async (ttlSecs: number): Promise<void> => {
     const s = SettingsI18n.current;
     const identity = authStore.identity;
@@ -680,47 +624,44 @@ export function createDevicesSettingsScreen(): HTMLElement {
     }
   };
 
-  const renderDeviceRow = (dev: DisplayDevice, canRevoke: boolean) => {
+  const renderDeviceRow = (dev: DisplayDevice) => {
     const s = SettingsI18n.current;
-    const roleLabel = dev.role === 'master' ? s.devicesMasterRole : s.devicesLinkedRole;
+    const isMaster = dev.role === 'master';
     const lastSeenStr = dev.lastSeenAt
       ? s.devicesLastSeen(formatLastSeen(dev.lastSeenAt))
       : dev.lastActiveText ?? '';
-    const metaParts = [formatPlatformLabel(dev.platform), roleLabel];
-    if (lastSeenStr && !dev.isCurrent) metaParts.push(lastSeenStr);
-
-    const isBusy = busyDeviceId === dev.id || revokingOthers;
+    const busy = busyDeviceId === dev.id || revokingOthers;
+    const meta = busy
+      ? '…'
+      : dev.isCurrent
+        ? `${s.onlineStatus}${lastSeenStr ? ` • ${lastSeenStr}` : ''}`
+        : lastSeenStr || formatPlatformLabel(dev.platform);
 
     return el(
-      'div',
-      { class: 'ag-session-row' },
-      el('div', { class: 'ag-session-row__icon' }, platformIcon(dev.platform)),
+      'button',
+      {
+        type: 'button',
+        class: 'ag-dev-row',
+        onClick: () => openDeviceSheet(dev),
+      },
       el(
         'div',
-        { class: 'ag-session-row__info' },
-        el('div', { class: 'ag-session-row__title' }, dev.deviceName),
-        el('div', { class: 'ag-session-row__meta' }, metaParts.join(' • ')),
+        { class: 'ag-dev-avatar' },
+        el('div', { class: 'ag-dev-avatar__icon' }, platformIcon(dev.platform)),
+        isMaster ? el('div', { class: 'ag-dev-avatar__master' }, icons.shield(11)) : null,
       ),
-      dev.isCurrent
-        ? el('span', { class: 'ag-badge-pill' }, s.onlineStatus)
-        : canRevoke
-          ? el(
-              'button',
-              {
-                class: 'ag-chip ag-danger-btn',
-                disabled: isBusy ? 'true' : undefined,
-                onClick: () => {
-                  if (dev.isFromServer) {
-                    void handleRevokeDevice(dev.id);
-                  } else {
-                    settingsStore.terminateSession(dev.id);
-                    showToast(s.sessionTerminatedToast);
-                  }
-                },
-              },
-              isBusy ? '…' : s.terminateSession,
-            )
-          : el('span', { class: 'ag-settings-row__badge' }, roleLabel),
+      el(
+        'div',
+        { class: 'ag-dev-row__body' },
+        el(
+          'div',
+          { class: 'ag-dev-row__titleline' },
+          el('div', { class: 'ag-dev-row__title' }, dev.deviceName),
+          isMaster ? el('span', { class: 'ag-dev-badge' }, s.devicesMasterBadge) : null,
+        ),
+        el('div', { class: 'ag-dev-row__app' }, dev.appVersion || `AnonGram ${formatPlatformLabel(dev.platform)}`),
+        el('div', { class: 'ag-dev-row__meta' }, meta),
+      ),
     );
   };
 
@@ -765,6 +706,126 @@ export function createDevicesSettingsScreen(): HTMLElement {
   const openRemoteControl = (deviceId: string) => {
     remoteControlId = deviceId;
     render();
+  };
+
+  const applySheetPolicy = (deviceId: string, patch: Partial<DeviceRemotePolicy>) => {
+    const device = remoteDevices?.find((d) => d.deviceIdHex === deviceId);
+    if (!device) return;
+    const next = { ...policyFromUnknown(device.policy ?? device, DEFAULT_LINKED), ...patch };
+    device.policy = { ...next };
+    void pushDevicePolicy(device.deviceIdHex, device.devicePkHex, next);
+  };
+
+  const openDeviceSheet = (dev: DisplayDevice) => {
+    const masterSeed = hasMasterSeed(authStore.identity);
+    openQrDeviceDetailSheet({
+      device: {
+        deviceId: dev.id,
+        deviceName: dev.deviceName,
+        platform: dev.platform,
+        appVersion: dev.appVersion,
+        isMaster: dev.role === 'master',
+        isCurrent: dev.isCurrent,
+        addedAt: dev.addedAt,
+        lastSeenAt: dev.lastSeenAt,
+        policy: dev.policy ?? { ...DEFAULT_LINKED },
+      },
+      canManage: masterSeed && dev.isFromServer,
+      onToggleManageDevices: (next) => applySheetPolicy(dev.id, { canManageDevices: next }),
+      onToggleAcceptCalls: (next) => applySheetPolicy(dev.id, { acceptCalls: next }),
+      onOpenRemoteControl: () => openRemoteControl(dev.id),
+      onTerminate: () => {
+        if (dev.isFromServer) void handleRevokeDevice(dev.id);
+        else {
+          settingsStore.terminateSession(dev.id);
+          showToast(SettingsI18n.current.sessionTerminatedToast);
+        }
+      },
+    });
+  };
+
+  const openLinkSheet = () => {
+    const s = SettingsI18n.current;
+    const identity = authStore.identity;
+    const masterSeed = hasMasterSeed(identity);
+    const canLink =
+      masterSeed ||
+      (Boolean(identity?.deviceSeedHex && identity.deviceIdHex) && devicePolicy().canManageDevices);
+    if (!canLink) {
+      showToast(s.devicesDelegatedDenied);
+      return;
+    }
+    const input = el('input', {
+      class: 'ag-input',
+      type: 'text',
+      value: linkInputValue,
+      placeholder: s.linkDevicePlaceholder,
+      onInput: (e: Event) => {
+        linkInputValue = (e.target as HTMLInputElement).value;
+      },
+    }) as HTMLInputElement;
+    const sheet = openBottomSheet(
+      el(
+        'div',
+        { class: 'ag-dev-link-sheet' },
+        el('div', { class: 'ag-dev-card__label' }, s.devicesConnectBtn),
+        el('div', { style: 'font-size:13px;color:var(--ag-text-secondary);' }, s.linkDeviceDesc),
+        input,
+        el(
+          'div',
+          { class: 'ag-chips-wrap' },
+          el(
+            'button',
+            {
+              class: 'ag-chip',
+              type: 'button',
+              onClick: async () => {
+                try {
+                  const clip = await navigator.clipboard.readText();
+                  if (clip.trim()) {
+                    linkInputValue = clip.trim();
+                    input.value = linkInputValue;
+                  }
+                } catch {
+                  // ignore clipboard permission errors
+                }
+              },
+            },
+            s.linkDevicePasteBtn,
+          ),
+          el(
+            'button',
+            {
+              class: 'ag-chip',
+              type: 'button',
+              onClick: () => {
+                sheet.close();
+                openQrCameraScanner({
+                  hint: s.linkDeviceScanQrBtn,
+                  onDetected: (raw) => {
+                    linkInputValue = raw;
+                    void handleLinkDevice(raw);
+                  },
+                });
+              },
+            },
+            s.linkDeviceScanQrBtn,
+          ),
+        ),
+        el(
+          'button',
+          {
+            class: 'ag-pill-btn ag-pill-btn--primary',
+            type: 'button',
+            onClick: () => {
+              sheet.close();
+              void handleLinkDevice();
+            },
+          },
+          s.linkDeviceBtn,
+        ),
+      ),
+    );
   };
 
   const render = () => {
@@ -824,7 +885,6 @@ export function createDevicesSettingsScreen(): HTMLElement {
       (Boolean(identity?.deviceSeedHex && identity.deviceIdHex) && devicePolicy().canManageDevices);
     const currentDeviceId = identity ? currentDeviceIdOf(identity) || identity.publicId.slice(0, 32) : '';
 
-    // 0. Relay WebSocket / Connection Status Card
     const wsStatus = getRelayWsStatus(loading, offlineFallback);
     const wsLabel =
       wsStatus === 'connected'
@@ -836,33 +896,34 @@ export function createDevicesSettingsScreen(): HTMLElement {
     root.appendChild(
       el(
         'div',
-        { class: 'ag-card ag-settings-card' },
+        { class: 'ag-card ag-dev-hero' },
         el(
           'div',
-          { style: 'display:flex;align-items:center;justify-content:space-between;gap:12px' },
-          el(
-            'div',
-            { style: 'display:flex;align-items:center;gap:8px;font-size:13px' },
-            el('span', { style: 'color:var(--ag-text-secondary)' }, s.devicesConnectionLabel),
-            el('span', { class: 'ag-badge-pill' }, wsLabel),
-          ),
-          el(
-            'button',
-            {
-              class: 'ag-chip',
-              disabled: loading ? 'true' : undefined,
-              onClick: () => void loadDevices(),
-            },
-            loading ? '…' : s.devicesRefreshBtn,
-          ),
+          { class: 'ag-dev-hero__art' },
+          el('div', { class: 'ag-dev-hero__laptop' }),
+          el('div', { class: 'ag-dev-hero__phone' }),
+        ),
+        el('p', { class: 'ag-dev-hero__desc' }, s.devicesHeroDesc),
+        el(
+          'div',
+          { style: 'display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ag-text-secondary);' },
+          el('span', null, s.devicesConnectionLabel),
+          el('span', { class: 'ag-badge-pill' }, wsLabel),
         ),
         offlineFallback
-          ? el(
-              'div',
-              { style: 'font-size:12px;color:var(--ag-text-secondary)' },
-              s.devicesOfflineFallback,
-            )
+          ? el('div', { style: 'font-size:12px;color:var(--ag-text-secondary)' }, s.devicesOfflineFallback)
           : null,
+        el(
+          'button',
+          {
+            class: 'ag-pill-btn ag-pill-btn--primary',
+            type: 'button',
+            disabled: !canLink || linkingDevice ? 'true' : undefined,
+            onClick: () => openLinkSheet(),
+          },
+          icons.qr(18),
+          linkingDevice ? s.linkDeviceLinkingBtn : s.devicesConnectBtn,
+        ),
       ),
     );
 
@@ -894,6 +955,10 @@ export function createDevicesSettingsScreen(): HTMLElement {
             platform: matched.platform || 'web',
             role: matched.role || (masterSeed ? 'master' : 'linked'),
             lastSeenAt: matched.lastSeenAt,
+            addedAt: matched.addedAt,
+            appVersion: matched.appVersion,
+            devicePkHex: matched.devicePkHex,
+            policy: policyFromUnknown(matched.policy ?? matched, DEFAULT_LINKED),
             isCurrent: true,
             isFromServer: true,
           }
@@ -914,6 +979,10 @@ export function createDevicesSettingsScreen(): HTMLElement {
           platform: d.platform || 'unknown',
           role: d.role || 'linked',
           lastSeenAt: d.lastSeenAt,
+          addedAt: d.addedAt,
+          appVersion: d.appVersion,
+          devicePkHex: d.devicePkHex,
+          policy: policyFromUnknown(d.policy ?? d, DEFAULT_LINKED),
           isCurrent: false,
           isFromServer: true,
         }));
@@ -942,78 +1011,72 @@ export function createDevicesSettingsScreen(): HTMLElement {
         }));
     }
 
-    // 1. Current Session
-    root.appendChild(
+    const thisCard = el(
+      'div',
+      { class: 'ag-card ag-dev-card' },
+      el('div', { class: 'ag-dev-card__label' }, s.devicesThisDevice),
+      renderDeviceRow(currentDevice),
+    );
+    const hasRevokable = otherDevices.some((d) =>
+      d.isFromServer ? masterSeed && d.role !== 'master' : true,
+    );
+    if (masterSeed && hasRevokable) {
+      thisCard.append(
+        el('div', { class: 'ag-dev-divider' }),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'ag-dev-action is-danger',
+            disabled: revokingOthers ? 'true' : undefined,
+            onClick: () => {
+              if (remoteDevices !== null && currentDeviceId) {
+                void handleRevokeOthers(currentDeviceId);
+              } else if (window.confirm(s.terminateOthersConfirm)) {
+                settingsStore.terminateOtherSessions();
+                showToast(s.sessionTerminatedToast);
+              }
+            },
+          },
+          revokingOthers ? '…' : s.terminateOthersBtn,
+        ),
+      );
+    }
+    root.appendChild(thisCard);
+    if (masterSeed && hasRevokable) {
+      root.appendChild(el('p', { class: 'ag-dev-hint' }, s.devicesTerminateOthersHint));
+    }
+
+    const othersCard = el(
+      'div',
+      { class: 'ag-card ag-dev-card' },
       el(
         'div',
-        { class: 'ag-card ag-settings-card' },
-        el('div', { class: 'ag-section-label' }, s.currentSession),
-        (() => {
-          const row = renderDeviceRow(currentDevice, false);
-          row.addEventListener('click', (event) => {
-            const target = event.target as HTMLElement | null;
-            if (target?.closest('button')) return;
-            if (!currentDevice.isFromServer) return;
-            openRemoteControl(currentDevice.id);
-          });
-          return row;
-        })(),
+        { class: 'ag-dev-card__head' },
+        el('div', { class: 'ag-dev-card__label' }, s.devicesActiveSessions),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'ag-icon-btn',
+            disabled: loading ? 'true' : undefined,
+            onClick: () => void loadDevices(),
+            title: s.devicesRefreshBtn,
+          },
+          tgIcons.refresh(18),
+        ),
       ),
     );
 
-    // 2. Other Linked Devices
-    const othersCard = el(
-      'div',
-      { class: 'ag-card ag-settings-card' },
-      el('div', { class: 'ag-section-label' }, s.otherSessionsTitle),
-    );
-
     if (loading && remoteDevices === null) {
-      othersCard.appendChild(
-        el('div', { style: 'font-size:13px;color:var(--ag-text-secondary);padding:6px 0' }, s.devicesLoading),
-      );
+      othersCard.appendChild(el('div', { class: 'ag-dev-empty' }, s.devicesLoading));
     } else if (otherDevices.length === 0) {
       othersCard.appendChild(
-        el('div', { style: 'font-size:13px;color:var(--ag-text-secondary);padding:6px 0' }, s.noOtherSessions),
+        el('div', { class: 'ag-dev-empty' }, icons.phone(20), s.noOtherSessions),
       );
     } else {
-      const list = el('div', { class: 'ag-settings-group', style: 'margin:0' });
       for (const dev of otherDevices) {
-        const canRevoke =
-          dev.isFromServer ? masterSeed && dev.role !== 'master' : true;
-        const row = renderDeviceRow(dev, canRevoke);
-        row.addEventListener('click', (event) => {
-          const target = event.target as HTMLElement | null;
-          if (target?.closest('button')) return;
-          if (!dev.isFromServer) return;
-          openRemoteControl(dev.id);
-        });
-        list.appendChild(row);
-      }
-      othersCard.appendChild(list);
-
-      const hasRevokable = otherDevices.some((d) =>
-        d.isFromServer ? masterSeed && d.role !== 'master' : true,
-      );
-      if (hasRevokable) {
-        othersCard.appendChild(
-          el(
-            'button',
-            {
-              class: 'ag-pill-btn ag-pill-btn--secondary ag-danger-btn',
-              disabled: revokingOthers ? 'true' : undefined,
-              onClick: () => {
-                if (remoteDevices !== null && currentDeviceId) {
-                  void handleRevokeOthers(currentDeviceId);
-                } else if (window.confirm(s.terminateOthersConfirm)) {
-                  settingsStore.terminateOtherSessions();
-                  showToast(s.sessionTerminatedToast);
-                }
-              },
-            },
-            revokingOthers ? '…' : s.terminateOthersBtn,
-          ),
-        );
+        othersCard.appendChild(renderDeviceRow(dev));
       }
     }
 
@@ -1026,7 +1089,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
         el(
           'div',
           { class: 'ag-section-label' },
-          i18nStore.language === 'ru' ? 'История сеансов' : 'Session history',
+          s.devicesSessionHistory,
         ),
       );
       for (const item of revokedDevices) {
@@ -1041,7 +1104,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
               el(
                 'div',
                 { class: 'ag-session-row__meta' },
-                i18nStore.language === 'ru' ? 'Отозвано' : 'Revoked',
+                s.devicesRevoked,
               ),
             ),
             masterSeed
@@ -1075,7 +1138,7 @@ export function createDevicesSettingsScreen(): HTMLElement {
                       })();
                     },
                   },
-                  i18nStore.language === 'ru' ? 'Удалить' : 'Delete',
+                  i18nStore.t.common.delete,
                 )
               : null,
           ),
@@ -1084,106 +1147,15 @@ export function createDevicesSettingsScreen(): HTMLElement {
       root.appendChild(history);
     }
 
-    // 3. Link a Device (AGDT v1)
     if (!canLink) {
       root.appendChild(
         el(
           'div',
-          { class: 'ag-card ag-settings-card', style: 'font-size:14px;color:var(--ag-text-secondary);' },
-          i18nStore.language === 'ru'
-            ? 'Привязка устройств запрещена на этом устройстве'
-            : 'Linking devices is disabled on this device',
+          { class: 'ag-card ag-dev-card', style: 'font-size:14px;color:var(--ag-text-secondary);' },
+          s.devicesDelegatedDenied,
         ),
       );
     }
-    const linkInput = el('input', {
-      class: 'ag-input',
-      type: 'text',
-      value: linkInputValue,
-      placeholder: s.linkDevicePlaceholder,
-      disabled: linkingDevice ? 'true' : undefined,
-      onInput: (e: Event) => {
-        linkInputValue = (e.target as HTMLInputElement).value;
-      },
-      onKeydown: (e: Event) => {
-        if ((e as KeyboardEvent).key === 'Enter' && !linkingDevice) {
-          void handleLinkDevice();
-        }
-      },
-    }) as HTMLInputElement;
-
-    const linkCard = el(
-      'div',
-      { class: 'ag-card ag-settings-card' },
-      el('div', { class: 'ag-section-label' }, s.linkDeviceTitle),
-      el('div', { style: 'font-size:13px;color:var(--ag-text-secondary)' }, s.linkDeviceDesc),
-      linkInput,
-    );
-
-    if (scannerActive) {
-      const scannerBox = el('div', { class: 'ag-qr-scanner-box' });
-      linkCard.appendChild(scannerBox);
-      void startQrScanner(scannerBox);
-    }
-
-    linkCard.appendChild(
-      el(
-        'div',
-        { class: 'ag-chips-wrap' },
-        el(
-          'button',
-          {
-            class: 'ag-chip',
-            type: 'button',
-            disabled: linkingDevice ? 'true' : undefined,
-            onClick: async () => {
-              try {
-                const clip = await navigator.clipboard.readText();
-                if (clip.trim()) {
-                  linkInputValue = clip.trim();
-                  linkInput.value = linkInputValue;
-                }
-              } catch {
-                // ignore clipboard permission errors
-              }
-            },
-          },
-          s.linkDevicePasteBtn,
-        ),
-        el(
-          'button',
-          {
-            class: 'ag-chip',
-            type: 'button',
-            disabled: linkingDevice ? 'true' : undefined,
-            onClick: () => {
-              if (scannerActive) {
-                stopQrScanner(true);
-              } else {
-                scannerActive = true;
-                render();
-              }
-            },
-          },
-          scannerActive ? s.linkDeviceStopScanBtn : s.linkDeviceScanQrBtn,
-        ),
-      ),
-    );
-
-    linkCard.appendChild(
-      el(
-        'button',
-        {
-          class: 'ag-pill-btn ag-pill-btn--primary',
-          type: 'button',
-          disabled: linkingDevice || !canLink ? 'true' : undefined,
-          onClick: () => void handleLinkDevice(),
-        },
-        linkingDevice ? s.linkDeviceLinkingBtn : s.linkDeviceBtn,
-      ),
-    );
-
-    if (canLink) root.appendChild(linkCard);
 
     // 4. Session Auto-Terminate TTL
     const ttlOptions: Array<{ secs: number; label: string }> = [
@@ -1233,7 +1205,6 @@ export function createDevicesSettingsScreen(): HTMLElement {
 
   (root as unknown as { __cleanup?: () => void }).__cleanup = () => {
     disposed = true;
-    stopQrScanner(false);
     teardownRemote();
     u1();
     u2();
