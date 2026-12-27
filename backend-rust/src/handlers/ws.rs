@@ -1504,7 +1504,7 @@ fn handle_group_envelope(
     }
 }
 
-fn deliver_group_envelope(
+pub(crate) fn deliver_group_envelope(
     state: &AppState,
     sender_id: &str,
     sender_device_id: &str,
@@ -1585,7 +1585,11 @@ fn deliver_group_envelope(
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })
-        .map_err(|_| "not_group_member")?;
+        .map_err(|err| match err {
+            AppError::Conflict(_) => "stale_group_epoch",
+            AppError::Forbidden(_) => "not_group_member",
+            _ => "group_delivery_unavailable",
+        })?;
 
     let now = now_unix();
     let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;

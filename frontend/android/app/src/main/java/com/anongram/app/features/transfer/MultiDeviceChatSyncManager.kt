@@ -4811,10 +4811,16 @@ object MultiDeviceChatSyncManager {
                 sendSiblingEncryptedControl(appCtx,copy)
             }
         }
-        val client = clientRef.get() ?: return
-
         syncScope.launch(Dispatchers.IO) {
             groupSendLock.withLock {
+                suspend fun send(frame: JSONObject): Boolean {
+                    val client = clientRef.get()
+                    if (client != null && isWsReady()) {
+                        client.enqueueJson(frame)
+                        return true
+                    }
+                    return sendEnvelopeHttpFallback(appCtx, creds, frame)
+                }
                 val vault = KeystoreVault(appCtx)
                 val identity = vault.loadIdentity() ?: return@launch
                 if (identity.publicId != creds.publicId || group.epoch <= 0 || '|' in groupId) return@launch
@@ -4868,7 +4874,7 @@ object MultiDeviceChatSyncManager {
                             }
                         })
                     }
-                    client.enqueueJson(frame)
+                    send(frame)
                 } else {
                     val ownChain = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
                         .getOrCreateOwnChain(groupId, creds.publicId, group.epoch)
@@ -4899,14 +4905,21 @@ object MultiDeviceChatSyncManager {
                         }
                         if (!GroupKeyReceipts.remember(groupId,group.epoch,creds.publicId,
                                 sha256Tag(distSealed.ciphertextB64),distribution)) return@launch
-                        client.enqueueJson(distribution)
+                        if (!send(distribution)) {
+                            ownChain.chainKey.fill(0)
+                            return@launch
+                        }
                     } else {
-                        GroupKeyReceipts.pending(groupId,group.epoch,creds.publicId)?.let { client.enqueueJson(it) }
+                        val pending = GroupKeyReceipts.pending(groupId, group.epoch, creds.publicId)
+                        if (pending != null && !send(pending)) {
+                            ownChain.chainKey.fill(0)
+                            return@launch
+                        }
                     }
                     ownChain.chainKey.fill(0)
                     val sealedSk = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
                         .encryptWithOwnChain(groupId, creds.publicId, group.epoch, plain) ?: return@launch
-                    client.enqueueJson(JSONObject().apply {
+                    send(JSONObject().apply {
                         put("type", "group_envelope")
                         put("groupId", groupId)
                         put("clientMsgId", clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() })

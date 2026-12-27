@@ -47,7 +47,9 @@ fun AnonGramGlassHeaderBackdrop(
         themedSurface.copy(alpha = 0.42f + 0.16f * fraction)
     }
 
-    val backdropModifier = if (glassBlurEnabled) {
+    val backdropModifier = if (fraction == 0f) {
+        modifier
+    } else if (glassBlurEnabled) {
         modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .hazeEffect(
