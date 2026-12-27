@@ -2467,3 +2467,29 @@ async fn prekey_auth_and_public_attestation_are_separate() {
     assert_eq!(record["expiresAt"],expiry);
     assert_eq!(record["masterEd25519Hex"],hex::encode(sk.verifying_key().ed25519));
 }
+
+#[tokio::test]
+async fn test_shared_ip_websocket_limit_and_slot_release() {
+    let srv = spawn_test_server().await;
+    let mut sockets = Vec::new();
+    for _ in 0..6 {
+        let (socket, _) = connect_async(&srv.ws_url).await.expect("first six connections must succeed");
+        sockets.push(socket);
+    }
+    let err = connect_async(&srv.ws_url).await.expect_err("seventh connection from the same IP must be rejected");
+    match err {
+        tokio_tungstenite::tungstenite::Error::Http(response) => assert_eq!(response.status().as_u16(), 429),
+        other => panic!("expected HTTP 429, got {other:?}"),
+    }
+    sockets.pop().unwrap().close(None).await.unwrap();
+    let mut reconnected = false;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if let Ok((socket, _)) = connect_async(&srv.ws_url).await {
+            sockets.push(socket);
+            reconnected = true;
+            break;
+        }
+    }
+    assert!(reconnected, "closing a socket must release an IP slot");
+}
