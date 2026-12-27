@@ -651,14 +651,19 @@ fun SettingsNavHost(
             isExit = isExiting,
             config = navConfig,
             modifier = Modifier.swipeBackGesture(
-                enabled = backStack.size > 1 && !showAvatarPickerSheet && navConfig.allowFullWidthSwipe,
+                enabled = backStack.size > 1 && !showAvatarPickerSheet && !hasInnerSubScreen &&
+                    pendingEditorMedia == null && !isResolvingQr && resolvedQrTarget == null,
                 onDragStart = {
                     if (backStack.size > 1) {
                         underlayRoute = backStack[backStack.lastIndex - 1]
                         isExiting = true
                     }
                 },
-                onDragProgress = { p -> scope.launch { transitionProgress.snapTo(p) } },
+                onDragProgress = { p ->
+                    if (navConfig.enableGesturePullCombo && navConfig.enableExitAnimation) {
+                        scope.launch { transitionProgress.snapTo(p) }
+                    }
+                },
                 onDragEnd = { shouldClose ->
                     if (shouldClose) popBack() else cancelBackGesture()
                 }

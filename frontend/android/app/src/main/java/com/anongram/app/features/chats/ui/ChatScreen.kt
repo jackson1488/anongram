@@ -463,7 +463,7 @@ fun ChatScreen(
     // gesture handlers never intentionally compete for the same Saved page.
     androidx.compose.runtime.SideEffect {
         onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage!=null || isDirectP2pOpen ||
-            isShortcutPreviewOpen || ((isSavedChat || sourceReturnNavigation) && hasInnerBackTarget))
+            isShortcutPreviewOpen || hasInnerBackTarget)
     }
 
     val focusManager = LocalFocusManager.current

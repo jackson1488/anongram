@@ -707,16 +707,18 @@ fun MainAppShell(
                     isExit = isDetailExiting,
                     config = navConfig,
                     modifier = Modifier.swipeBackGesture(
-                        enabled = navConfig.allowFullWidthSwipe && !isChatChildOverlayOpen,
-                        captureInitialPass = session.id=="0" || returnToSavedDirectly,
-                        gestureKey = if(session.id=="0" || returnToSavedDirectly)session.id to returnToSavedDirectly else null,
+                        enabled = !isChatChildOverlayOpen,
+                        captureInitialPass = true,
+                        gestureKey = session.id to returnToSavedDirectly,
                         onDragStart = {
                             // A source return replaces the current detail in place;
                             // translating the entire detail would expose the main list.
                             if(!returnToSavedDirectly)isDetailExiting = true
                         },
                         onDragProgress = { p ->
-                            if(!returnToSavedDirectly) scope.launch { detailProgress.snapTo(p) }
+                            if (!returnToSavedDirectly && navConfig.enableGesturePullCombo && navConfig.enableExitAnimation) {
+                                scope.launch { detailProgress.snapTo(p) }
+                            }
                         },
                         onDragEnd = { shouldClose ->
                             if (shouldClose) closeSession()

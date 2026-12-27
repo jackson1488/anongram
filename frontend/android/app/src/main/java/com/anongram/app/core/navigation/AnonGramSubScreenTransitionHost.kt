@@ -44,7 +44,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     previousState: T? = null,
     contentKey: (T) -> Any = { it },
     enableSwipeBack: Boolean = true,
-    swipeEdgeOnly: Boolean = true,
+    swipeEdgeOnly: Boolean = false,
     captureSwipeInitialPass: Boolean = false,
     gestureBackState: T? = previousState,
     keepSwipeBackAvailable: Boolean = false,
@@ -92,6 +92,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     LaunchedEffect(targetState, previousState) {
         val prevDisplayed = displayedState
         if (contentKey(targetState) == contentKey(prevDisplayed)) {
+            displayedState = targetState
             underlayState = previousState
             return@LaunchedEffect
         }
@@ -252,7 +253,11 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         if (bgState != null && contentKey(bgState) != contentKey(displayedState) && visibleProgress > 0.001f) {
             Box(modifier = Modifier.fillMaxSize()) {
                 key(contentKey(bgState)) {
-                    routeState.SaveableStateProvider(contentKey(bgState)) { content(bgState) }
+                    if (keepSwipeBackAvailable) {
+                        routeState.SaveableStateProvider(contentKey(bgState)) { content(bgState) }
+                    } else {
+                        content(bgState)
+                    }
                 }
             }
         }
@@ -265,7 +270,11 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         ) {
             val route = displayedState
             key(contentKey(route)) {
-                routeState.SaveableStateProvider(contentKey(route)) { content(route) }
+                if (keepSwipeBackAvailable) {
+                    routeState.SaveableStateProvider(contentKey(route)) { content(route) }
+                } else {
+                    content(route)
+                }
             }
         }
     }
