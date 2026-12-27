@@ -1478,9 +1478,10 @@ fn handle_group_envelope(
         .unwrap_or("")
         .trim();
     match deliver_group_envelope(state, &sess.public_id, &sess.device_id, val) {
-        Ok((delivered_count, queued_count)) => {
+        Ok((delivered_count, queued_count, already_accepted)) => {
             let mut ack = json!({
                 "type": "ack",
+                "alreadyAccepted": already_accepted,
                 "groupId": val.get("groupId"),
                 "groupControl": val.get("shieldLevel").and_then(Value::as_str) == Some("pq_v2_group_control"),
                 "delivered": delivered_count > 0,
@@ -1518,7 +1519,7 @@ pub(crate) fn deliver_group_envelope(
     sender_id: &str,
     sender_device_id: &str,
     val: &Value,
-) -> Result<(usize, usize), AppError> {
+) -> Result<(usize, usize, bool), AppError> {
     let group_id = val
         .get("groupId")
         .and_then(Value::as_str)
@@ -1554,7 +1555,7 @@ pub(crate) fn deliver_group_envelope(
     let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
     let chat_tag = format!("group:{group_id}");
 
-    let mut per_recipient_wraps = std::collections::HashMap::<String, String>::new();
+    let mut per_recipient_wraps = std::collections::HashMap::<(String, String), String>::new();
     if let Some(arr) = val.get("wraps").and_then(Value::as_array) {
         for item in arr {
             let rid = item
@@ -1562,30 +1563,46 @@ pub(crate) fn deliver_group_envelope(
                 .and_then(Value::as_str)
                 .map(normalize_hex_id)
                 .unwrap_or_default();
+            let target = item.get("targetDeviceId").and_then(Value::as_str)
+                .map(normalize_hex_id).unwrap_or_default();
             let wcek = item
                 .get("wrappedCekB64")
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
             if !rid.is_empty() && !wcek.is_empty() {
-                per_recipient_wraps.insert(rid, wcek);
+                per_recipient_wraps.insert((rid, target), wcek);
             }
         }
     }
 
     let queued = state.db.with_conn(|connection| {
         let tx = connection.transaction()?;
-        let membership: Option<(String, i64, i64)> = tx.query_row(
-            "SELECT gm.role, g.epoch, g.slow_mode_seconds FROM group_members gm
+        let membership: Option<(String, i64, i64, String, String)> = tx.query_row(
+            "SELECT gm.role, g.epoch, g.slow_mode_seconds, g.encryption_mode, g.delivery_devices FROM group_members gm
              JOIN groups g ON g.group_id = gm.group_id WHERE gm.group_id = ?1 AND gm.public_id = ?2",
             params![group_id, sender_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         ).optional()?;
-        let Some((role, epoch, slow_mode)) = membership else {
+        let Some((role, epoch, slow_mode, mode, delivery_devices)) = membership else {
             return Err(AppError::Forbidden("not_group_member".into()));
         };
         if val.get("epoch").and_then(Value::as_i64) != Some(epoch) {
             return Err(AppError::Conflict("stale_group_epoch".into()));
+        }
+        if delivery_devices != "LEGACY" {
+            if (mode == "PAIRWISE" && shield_level == "pq_v2_sender_key")
+                || (mode == "SENDER_KEYS" && shield_level == "pq_v2_pairwise") {
+                return Err(AppError::Conflict("invalid_group_encryption_mode".into()));
+            }
+            let permitted: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM devices
+                 WHERE public_id = ?1 AND device_id = ?2 AND revoked = 0 AND (?3 != 'MASTER_ONLY' OR role = 'master'))",
+                params![sender_id, sender_device_id, delivery_devices], |row| row.get(0)
+            )?;
+            if !permitted {
+                return Err(AppError::Forbidden("group_device_not_allowed".into()));
+            }
         }
         let last_accepted: Option<i64> = tx.query_row(
             "SELECT accepted_at FROM group_send_receipts
@@ -1612,18 +1629,24 @@ pub(crate) fn deliver_group_envelope(
             let mut stmt = tx.prepare(
                 "SELECT gm.public_id, d.device_id FROM group_members gm
                  JOIN devices d ON d.public_id = gm.public_id
-                 WHERE gm.group_id = ?1 AND d.revoked = 0",
+                 WHERE gm.group_id = ?1 AND d.revoked = 0 AND (?2 != 'MASTER_ONLY' OR d.role = 'master')",
             )?;
-            let rows = stmt.query_map(params![group_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            let rows = stmt.query_map(params![group_id, delivery_devices], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
+        let has_other_device = devices.iter().any(|(recipient, id)| recipient != sender_id || id != sender_device_id);
         let mut queued = Vec::new();
         for (recipient, device) in devices {
             if recipient == sender_id && device == sender_device_id {
                 continue;
             }
-            let wrap = per_recipient_wraps.get(&recipient).map(String::as_str).unwrap_or(default_wrapped);
+            let wrap = if delivery_devices == "LEGACY" {
+                per_recipient_wraps.get(&(recipient.clone(), String::new()))
+                    .map(String::as_str).unwrap_or(default_wrapped)
+            } else {
+                per_recipient_wraps.get(&(recipient.clone(), device.clone())).map(String::as_str).unwrap_or("")
+            };
             if wrap.is_empty() && (shield_level == "pq_v2_pairwise" || is_control) {
                 continue;
             }
@@ -1638,6 +1661,9 @@ pub(crate) fn deliver_group_envelope(
             )?;
             queued.push((tx.last_insert_rowid(), recipient, device, wrap.to_string()));
         }
+        if delivery_devices != "LEGACY" && has_other_device && queued.is_empty() {
+            return Err(AppError::BadRequest("group_device_wraps_required".into()));
+        }
         if !queued.is_empty() {
             tx.execute(
                 "INSERT INTO group_send_receipts(group_id, public_id, client_message_id, accepted_at, is_control)
@@ -1650,7 +1676,7 @@ pub(crate) fn deliver_group_envelope(
     })?;
     let (already_accepted, frames) = queued;
     if already_accepted {
-        return Ok((0, 0));
+        return Ok((0, 0, true));
     }
     let queued_count = frames.len();
     let mut delivered_count = 0;
@@ -1681,7 +1707,7 @@ pub(crate) fn deliver_group_envelope(
         }
     }
 
-    Ok((delivered_count, queued_count))
+    Ok((delivered_count, queued_count, false))
 }
 
 fn handle_multi_envelope(

@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import com.anongram.app.features.chats.group.i18n.GroupStringsRu
+import com.anongram.app.features.chats.group.i18n.GroupStringsEn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -106,6 +108,7 @@ private val ALL_EVENT_TYPES = setOf(
     "MEMBER_TAG",
     "GROUP_INFO",
     "INVITE_LINKS",
+    "GROUP_ENCRYPTION",
     "VIDEO_CHATS",
     "MSG_DELETED",
     "MSG_EDITED",
@@ -585,6 +588,7 @@ private fun RecentActionsFilterSheet(
     val settingsSubTypes = remember(isRu) {
         listOf(
             "GROUP_INFO" to if (isRu) "Информация о группе" else "Group info",
+            "GROUP_ENCRYPTION" to strings.encryptionSettings,
             "INVITE_LINKS" to if (isRu) "Пригласительные ссылки" else "Invite links",
             "VIDEO_CHATS" to if (isRu) "Видеочаты" else "Video chats"
         )
@@ -953,6 +957,7 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
         "MEMBER_BANNED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
         "ADMIN_RIGHTS" -> if (isRu) "$actor изменил(а) права администратора" else "$actor updated admin rights"
         "MEMBER_TAG" -> if (isRu) "$actor изменил(а) тег участника" else "$actor changed a member's tag"
+        "GROUP_ENCRYPTION" -> if (isRu) GroupStringsRu.groupEncryptionChanged else GroupStringsEn.groupEncryptionChanged
         "INVITE_LINKS" -> if (ev.summary == "invite_revoked") {
             if (isRu) "$actor отозвал(а) пригласительную ссылку" else "$actor revoked an invite link"
         } else {

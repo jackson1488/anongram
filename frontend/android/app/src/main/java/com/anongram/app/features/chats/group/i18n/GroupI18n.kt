@@ -116,6 +116,16 @@ interface GroupStrings {
     val addToCommunity: String
     val addToCommunityFooter: String
     val deleteAndLeaveGroup: String
+    val encryptionSettings: String
+    val pairwiseMode: String
+    val senderKeysMode: String
+    val groupMasterOnly: String
+    val groupAllDevices: String
+    val groupDeliveryDevices: String
+    val pairwiseMemberLimit: String
+    val groupEncryptionSaveFailed: String
+    val groupMasterOnlyHere: String
+    val groupEncryptionChanged: String
     val protectContent: String
     val protectContentFooter: String
     val publicLinkLabel: String

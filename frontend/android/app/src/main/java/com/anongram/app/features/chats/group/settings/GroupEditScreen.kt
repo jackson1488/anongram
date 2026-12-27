@@ -96,6 +96,7 @@ fun GroupEditScreen(
     onCycleReactions: () -> Unit,
     onToggleGreeting: () -> Unit,
     onOpenGroupType: () -> Unit,
+    onOpenEncryption: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenAppearance: () -> Unit = {},
     onOpenInviteLinks: () -> Unit,
@@ -308,6 +309,13 @@ fun GroupEditScreen(
                                 title = strings.groupType,
                                 trailingValue = if (group.groupType == GroupType.PUBLIC) strings.groupTypePublic else strings.groupTypePrivate,
                                 onClick = onOpenGroupType
+                            )
+                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                            GroupSettingRow(
+                                icon = Icons.Outlined.Group,
+                                title = strings.encryptionSettings,
+                                trailingValue = if (group.encryptionMode == "SENDER_KEYS") strings.senderKeysMode else strings.pairwiseMode,
+                                onClick = onOpenEncryption
                             )
                             HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
                             GroupSettingRow(

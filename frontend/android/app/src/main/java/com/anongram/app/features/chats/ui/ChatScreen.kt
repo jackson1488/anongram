@@ -332,6 +332,8 @@ fun ChatScreen(
             it.id.trim().lowercase().removePrefix("dm_") == myPublicIdForScreen
         }?.role
     }
+    val groupDeviceRestricted = activeGroupForScreen?.deliveryDevices == "MASTER_ONLY" &&
+        !com.anongram.app.features.auth.data.crypto.KeystoreVault(context).isMasterDevice()
     val groupSendDeadlines by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.groupSendDeadlines.collectAsState()
     val groupSendDeadline = groupSendDeadlines[myPublicIdForScreen to session.id] ?: 0L
     val slowModeSecondsLeft by androidx.compose.runtime.produceState(0L, groupSendDeadline, activeGroupForScreen?.slowModeSeconds, myRoleInGroup) {
@@ -345,18 +347,14 @@ fun ChatScreen(
             kotlinx.coroutines.delay(250)
         }
     }
-    val isGroupPrivilegedForScreen = myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
-        myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
     val effectivePermsForScreen = remember(activeGroupForScreen, myPublicIdForScreen) {
         activeGroupForScreen?.let {
             com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(it, myPublicIdForScreen)
         }
     }
     val isProtectContentRestricted = isGroupSession &&
-        !isGroupPrivilegedForScreen &&
         (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.restrictCopyForward == true)
     val isScreenshotBlockedForScreen = isGroupSession &&
-        !isGroupPrivilegedForScreen &&
         (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.blockScreenshots == true)
 
     androidx.compose.runtime.DisposableEffect(isScreenshotBlockedForScreen, context) {
@@ -677,7 +675,7 @@ fun ChatScreen(
                 }
             }
 
-            if (!canSendAnythingInGroup || slowModeSecondsLeft > 0) {
+            if (groupDeviceRestricted || !canSendAnythingInGroup || slowModeSecondsLeft > 0) {
                 Box(
                     modifier = Modifier
                         .zIndex(3f)
@@ -697,7 +695,9 @@ fun ChatScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (slowModeSecondsLeft > 0) {
+                            text = if (groupDeviceRestricted) {
+                                groupStrings.groupMasterOnlyHere
+                            } else if (slowModeSecondsLeft > 0) {
                                 String.format(groupStrings.slowModeWaitToast, slowModeSecondsLeft)
                             } else groupStrings.groupMessagingRestrictedBanner,
                             color = scheme.textSecondary,

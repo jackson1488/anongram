@@ -209,7 +209,7 @@ object DbGroupRepository : IGroupRepository {
             }
 
             db.query(
-                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0) FROM groups ORDER BY updated_at DESC",
+                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0), delivery_devices FROM groups ORDER BY updated_at DESC",
                 emptyArray()
             ).use { gc ->
                 while (gc.moveToNext()) {
@@ -264,7 +264,8 @@ object DbGroupRepository : IGroupRepository {
                         epoch = gc.getInt(12).coerceAtLeast(1),
                         joinApprovalRequired = gc.getInt(14) != 0,
                         recentActionsPublic = gc.getInt(15) != 0,
-                        protectContent = gc.getInt(16) != 0
+                        protectContent = gc.getInt(16) != 0,
+                        deliveryDevices = gc.getString(17)
                     )
                     loaded[gid] = details
                 }
@@ -293,6 +294,7 @@ object DbGroupRepository : IGroupRepository {
                 put("auto_delete_seconds", (details.selfDestruct.ms / 1000L).toInt())
                 put("reactions_mode", details.reactionsMode.name)
                 put("encryption_mode", details.encryptionMode)
+                put("delivery_devices", details.deliveryDevices)
                 put("avatar_ref", GroupAvatarStore.storedSpec(details.groupId))
                 put("epoch", details.epoch)
                 put("owner_id", ownerId)
@@ -449,6 +451,12 @@ object DbGroupRepository : IGroupRepository {
             isPublic = false,
             slowModeSec = 0
         )
+    }
+
+    suspend fun updateGroupEncryption(groupId: String, mode: String, devices: String): Result<GroupDetailsUi> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.updateGroup(ctx, groupId, encryptionMode = mode, deliveryDevices = devices)
+            .onSuccess { upsertFromServerSnapshot(it) }
     }
 
     override fun updateGroupInfo(groupId: String, title: String, description: String) {

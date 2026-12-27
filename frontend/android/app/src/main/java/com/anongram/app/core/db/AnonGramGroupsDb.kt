@@ -194,6 +194,7 @@ object AnonGramGroupsDb {
                 auto_delete_seconds INTEGER NOT NULL DEFAULT 0,
                 reactions_mode TEXT NOT NULL DEFAULT 'ALL',
                 encryption_mode TEXT NOT NULL DEFAULT 'PAIRWISE',
+                delivery_devices TEXT NOT NULL DEFAULT 'LEGACY',
                 epoch INTEGER NOT NULL DEFAULT 1,
                 owner_id TEXT NOT NULL DEFAULT '',
                 join_approval_required INTEGER NOT NULL DEFAULT 0,
@@ -206,6 +207,7 @@ object AnonGramGroupsDb {
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN join_approval_required INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN recent_actions_public INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN protect_content INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN delivery_devices TEXT NOT NULL DEFAULT 'LEGACY'") }
 
         db.execSQL(
             """

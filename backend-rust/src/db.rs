@@ -219,6 +219,7 @@ impl Db {
                 auto_delete_seconds INTEGER NOT NULL DEFAULT 0,
                 reactions_mode TEXT NOT NULL DEFAULT 'ALL',
                 encryption_mode TEXT NOT NULL DEFAULT 'PAIRWISE',
+                delivery_devices TEXT NOT NULL DEFAULT 'LEGACY',
                 epoch INTEGER NOT NULL DEFAULT 1,
                 owner_id TEXT NOT NULL,
                 join_approval_required INTEGER NOT NULL DEFAULT 0,
@@ -361,10 +362,37 @@ impl Db {
             "ALTER TABLE group_join_requests ADD COLUMN invite_code TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN recent_actions_public INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE groups ADD COLUMN protect_content INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE groups ADD COLUMN delivery_devices TEXT NOT NULL DEFAULT 'LEGACY'",
         ];
         for sql in migrations {
             let _ = conn.execute_batch(sql);
         }
+        // In explicit modes, a changed device set invalidates previously distributed group sender keys.
+        conn.execute_batch("
+            CREATE TRIGGER IF NOT EXISTS explicit_group_rotate_device_insert AFTER INSERT ON devices
+            WHEN NEW.revoked = 0
+            BEGIN
+                UPDATE groups SET epoch = epoch + 1
+                WHERE delivery_devices != 'LEGACY' AND (delivery_devices = 'ALL' OR NEW.role = 'master')
+                AND group_id IN (SELECT group_id FROM group_members WHERE public_id = NEW.public_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS explicit_group_rotate_device_update AFTER UPDATE OF revoked, device_pk_hex, role ON devices
+            WHEN (NEW.revoked != OLD.revoked OR NEW.device_pk_hex != OLD.device_pk_hex OR NEW.role != OLD.role)
+            BEGIN
+                UPDATE groups SET epoch = epoch + 1
+                WHERE delivery_devices != 'LEGACY'
+                AND (delivery_devices = 'ALL' OR NEW.role = 'master' OR OLD.role = 'master')
+                AND group_id IN (SELECT group_id FROM group_members WHERE public_id = NEW.public_id);
+            END;
+            CREATE TRIGGER IF NOT EXISTS explicit_group_rotate_device_delete AFTER DELETE ON devices
+            WHEN OLD.revoked = 0
+            BEGIN
+                UPDATE groups SET epoch = epoch + 1
+                WHERE delivery_devices != 'LEGACY' AND (delivery_devices = 'ALL' OR OLD.role = 'master')
+                AND group_id IN (SELECT group_id FROM group_members WHERE public_id = OLD.public_id);
+            END;
+        ")?;
+
         // Гарантируем, что у всех не-мастер устройств без явного разрешения Master право подключения ВЫКЛ,
         // а нулевые временные метки added_at / revoked_at восстановлены для точного таймера сеансов.
         let _ = conn.execute_batch(

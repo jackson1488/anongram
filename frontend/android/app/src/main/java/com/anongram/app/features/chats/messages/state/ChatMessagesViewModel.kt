@@ -511,14 +511,8 @@ class ChatMessagesViewModel(
                 appCtx?.let { android.widget.Toast.makeText(it, "Отправка сообщений ограничена", android.widget.Toast.LENGTH_SHORT).show() }
                 return
             }
-            if (!isPrivileged && groupMeta.slowModeSeconds > 0) {
-                val lastOut = state.messages.lastOrNull { it.direction == MessageDirection.OUTGOING }?.epochMs ?: 0L
-                val waitSec = ((groupMeta.slowModeSeconds * 1000L - (System.currentTimeMillis() - lastOut)) / 1000L).toInt()
-                if (waitSec > 0) {
-                    appCtx?.let { android.widget.Toast.makeText(it, "Медленный режим: подождите $waitSec сек", android.widget.Toast.LENGTH_SHORT).show() }
-                    return
-                }
-            }
+            if (appCtx != null && groupMeta.deliveryDevices == "MASTER_ONLY" &&
+                !com.anongram.app.features.auth.data.crypto.KeystoreVault(appCtx).isMasterDevice()) return
         }
         com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
         typingIdleJob?.cancel()

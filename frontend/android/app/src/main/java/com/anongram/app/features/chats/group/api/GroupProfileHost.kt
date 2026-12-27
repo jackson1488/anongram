@@ -36,6 +36,7 @@ enum class GroupSubScreen(val depth: Int) {
     ADD_MEMBERS(1),
     EDIT(1),
     TYPE(2),
+    ENCRYPTION(2),
     PERMISSIONS(2),
     APPEARANCE(2),
     INVITE_LINKS(2),
@@ -89,6 +90,11 @@ fun GroupProfileHost(
     }
     val allGroups by repository.groupsFlow.collectAsState()
     val group = allGroups[session.id] ?: ensured
+    val viewerId = com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId
+    val viewerIsOwner = viewerId != null && group.members.any {
+        it.id.equals(viewerId, ignoreCase = true) &&
+            it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+    }
 
     var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
     var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
@@ -228,6 +234,7 @@ fun GroupProfileHost(
                         )
                     },
                     onOpenGroupType = { navigateTo(GroupSubScreen.TYPE) },
+                    onOpenEncryption = { if (viewerIsOwner) navigateTo(GroupSubScreen.ENCRYPTION) },
                     onOpenPermissions = { navigateTo(GroupSubScreen.PERMISSIONS) },
                     onOpenAppearance = { navigateTo(GroupSubScreen.APPEARANCE) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
@@ -241,6 +248,14 @@ fun GroupProfileHost(
                     },
                     onBack = ::popBack
                 )
+            }
+
+            GroupSubScreen.ENCRYPTION -> {
+                if (viewerIsOwner) {
+                    com.anongram.app.features.chats.group.settings.GroupEncryptionScreen(group, ::popBack)
+                } else {
+                    LaunchedEffect(Unit) { popBack() }
+                }
             }
 
             GroupSubScreen.TYPE -> {

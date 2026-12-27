@@ -118,6 +118,10 @@ pub struct UpdateGroupRequest {
     pub recent_actions_public: Option<bool>,
     #[serde(default)]
     pub protect_content: Option<bool>,
+    #[serde(default)]
+    pub encryption_mode: Option<String>,
+    #[serde(default)]
+    pub delivery_devices: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -446,6 +450,9 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
+    let delivery_devices: String = conn.query_row(
+        "SELECT delivery_devices FROM groups WHERE group_id = ?1", params![group_id], |row| row.get(0)
+    )?;
     let recent_actions_revision: i64 = conn.query_row(
         "SELECT COALESCE(MAX(id), 0) FROM group_events WHERE group_id = ?1",
         params![group_id],
@@ -466,6 +473,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "autoDeleteSeconds": auto_delete_seconds,
         "reactionsMode": reactions_mode,
         "encryptionMode": encryption_mode,
+        "deliveryDevices": delivery_devices,
         "epoch": epoch,
         "ownerId": owner_id,
         "joinApprovalRequired": join_approval_required != 0,
@@ -481,6 +489,18 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
     })))
 }
 
+fn check_explicit_group_capacity(conn: &Connection, group_id: &str, target: &str) -> Result<(), AppError> {
+    let full: bool = conn.query_row(
+        "SELECT delivery_devices != 'LEGACY' AND encryption_mode = 'PAIRWISE'
+            AND (SELECT COUNT(*) FROM group_members WHERE group_id = ?1) >= ?3
+            AND NOT EXISTS (SELECT 1 FROM group_members WHERE group_id = ?1 AND public_id = ?2)
+         FROM groups WHERE group_id = ?1",
+        params![group_id, target, ADAPTIVE_PAIRWISE_LIMIT], |row| row.get(0)
+    )?;
+    if full { return Err(AppError::Conflict("group_pairwise_limit".into())); }
+    Ok(())
+}
+
 fn maybe_upgrade_encryption_mode(conn: &Connection, group_id: &str, now: i64) -> Result<(), AppError> {
     let count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM group_members WHERE group_id = ?1",
@@ -492,7 +512,7 @@ fn maybe_upgrade_encryption_mode(conn: &Connection, group_id: &str, now: i64) ->
             "UPDATE groups
              SET encryption_mode = 'SENDER_KEYS',
                  updated_at = ?2
-             WHERE group_id = ?1",
+             WHERE group_id = ?1 AND delivery_devices = 'LEGACY'",
             params![group_id, now],
         )?;
     }
@@ -637,7 +657,8 @@ pub async fn update_group(
     let actor_id = verify_group_actor(&state, &req.auth, "group_update", &group_id)?;
     let now = now_unix();
 
-    let snapshot = state.db.with_conn(|conn| {
+    let snapshot = state.db.with_conn(|connection| {
+        let conn = connection.transaction()?;
         let role: Option<String> = conn
             .query_row(
                 "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
@@ -655,8 +676,43 @@ pub async fn update_group(
                 || req.reactions_mode.is_some() || req.join_approval_required.is_some()
                 || req.apply_to_existing_links.is_some() || req.recent_actions_public.is_some()
                 || req.protect_content.is_some();
-            if owner_settings || !administrator_has_right(conn, &group_id, &actor_id, "changeGroupInfo")? {
+            if owner_settings || !administrator_has_right(&conn, &group_id, &actor_id, "changeGroupInfo")? {
                 return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+            }
+        }
+
+        if req.encryption_mode.is_some() || req.delivery_devices.is_some() {
+            if role != "OWNER" {
+                return Err(AppError::Forbidden("group_owner_required".into()));
+            }
+            let (Some(mode), Some(devices)) = (&req.encryption_mode, &req.delivery_devices) else {
+                return Err(AppError::BadRequest("invalid_group_encryption_policy".into()));
+            };
+            if !matches!(mode.as_str(), "PAIRWISE" | "SENDER_KEYS") || !matches!(devices.as_str(), "MASTER_ONLY" | "ALL") {
+                return Err(AppError::BadRequest("invalid_group_encryption_policy".into()));
+            }
+            let members: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM group_members WHERE group_id = ?1", params![group_id], |row| row.get(0),
+            )?;
+            if mode == "PAIRWISE" && members > ADAPTIVE_PAIRWISE_LIMIT {
+                return Err(AppError::Conflict("group_pairwise_limit".into()));
+            }
+            let updated = conn.execute(
+                "UPDATE groups SET encryption_mode = ?2, delivery_devices = ?3, epoch = epoch + 1, updated_at = ?4
+                 WHERE group_id = ?1 AND (encryption_mode != ?2 OR delivery_devices != ?3)",
+                params![group_id, mode, devices, now],
+            )?;
+            if updated > 0 {
+                if devices == "MASTER_ONLY" {
+                    conn.execute(
+                        "DELETE FROM offline_envelopes WHERE group_id = ?1 AND NOT EXISTS (
+                            SELECT 1 FROM devices d WHERE d.public_id = offline_envelopes.recipient_id
+                            AND d.device_id = offline_envelopes.target_device_id AND d.role = 'master' AND d.revoked = 0
+                        )",
+                        params![group_id],
+                    )?;
+                }
+                record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_ENCRYPTION", &format!("{mode}:{devices}"), now)?;
             }
         }
 
@@ -765,14 +821,16 @@ pub async fn update_group(
         }
 
         if req.avatar_spec.is_some() {
-            let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
+            let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
         }
         if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
-            let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
+            let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
         }
 
-        fetch_group_snapshot_conn(conn, &group_id)?
-            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+        let snapshot = fetch_group_snapshot_conn(&conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        conn.commit()?;
+        Ok(snapshot)
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
@@ -995,6 +1053,7 @@ pub async fn manage_group_member(
                 if !direct_group_invite_allowed(conn, &actor_id, &target_id)? {
                     return Err(AppError::Forbidden("group_invite_restricted".to_string()));
                 }
+                check_explicit_group_capacity(conn, &group_id, &target_id)?;
                 conn.execute(
                     "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
                      VALUES(?1, ?2, 'MEMBER', ?3)",
@@ -1454,6 +1513,7 @@ pub async fn join_by_invite(
             return Ok((group_id, true, snap));
         }
 
+        check_explicit_group_capacity(&conn, &group_id, &actor_id)?;
         let inserted = conn.execute(
             "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
              VALUES(?1, ?2, 'MEMBER', ?3)",
@@ -1821,6 +1881,7 @@ pub async fn decide_join_request(
             params![group_id, target_id],
         )?;
         if req.approve {
+            check_explicit_group_capacity(&conn, &group_id, &target_id)?;
             let inserted = conn.execute(
                 "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
                  VALUES(?1, ?2, 'MEMBER', ?3)",

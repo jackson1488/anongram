@@ -2289,10 +2289,11 @@ pub async fn relay_send_http(
         &meta,
     )?;
 
-    let (delivered_count, queued_count) = if req.envelope.get("type").and_then(Value::as_str) == Some("group_envelope") {
+    let (delivered_count, queued_count, already_accepted) = if req.envelope.get("type").and_then(Value::as_str) == Some("group_envelope") {
         crate::handlers::ws::deliver_group_envelope(&state, &public_id, &sender_device_id, &req.envelope)?
     } else {
         crate::handlers::ws::deliver_multi_envelope(&state, &public_id, &sender_device_id, &req.envelope)
+            .map(|(delivered, queued)| (delivered, queued, false))
             .map_err(|err| {
                 if err.starts_with("forbidden_") || err == "device_revoked" {
                     AppError::Forbidden(err.to_string())
@@ -2304,6 +2305,7 @@ pub async fn relay_send_http(
 
     Ok(Json(json!({
         "status": "ok",
+        "alreadyAccepted": already_accepted,
         "delivered": delivered_count > 0,
         "deliveredCount": delivered_count,
         "queuedCount": queued_count

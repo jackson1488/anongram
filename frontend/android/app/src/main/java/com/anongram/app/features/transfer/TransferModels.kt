@@ -136,6 +136,7 @@ object TransferProgressRegistry {
 object TransferChatFilter {
     fun isTransferEligible(meta: PersistedChatMeta, acceptSecretChats: Boolean): Boolean {
         if (meta.isDeleted) return false
+        if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[meta.chatId]?.deliveryDevices == "MASTER_ONLY") return false
         val t = meta.chatType.trim().lowercase()
         val idLower = meta.chatId.trim().lowercase()
         if (t == "otp" || t == "otp_pad" || idLower.startsWith("otp")) {

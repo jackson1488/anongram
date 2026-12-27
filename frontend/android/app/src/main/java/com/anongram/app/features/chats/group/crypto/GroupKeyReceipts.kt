@@ -28,11 +28,21 @@ internal object GroupKeyReceipts {
             arrayOf(group,epoch.toString(),sender,token))?.use { it.moveToFirst() } == true
 
     @Synchronized
-    fun pending(group: String, epoch: Int, sender: String): JSONObject? {
+    fun pending(group: String, epoch: Int, sender: String, keepMessageId: Boolean = false): JSONObject? {
         val db = database() ?: return null
         val raw = db.query("SELECT frame FROM group_key_receipts WHERE gid=? AND epoch=? AND sender=? AND frame IS NOT NULL",
             arrayOf(group,epoch.toString(),sender)).use { if (it.moveToFirst()) it.getString(0) else null }
-        return raw?.let { JSONObject(it).put("clientMsgId",UUID.randomUUID().toString()) }
+        return raw?.let { JSONObject(it).apply { if (!keepMessageId) put("clientMsgId", UUID.randomUUID().toString()) } }
+    }
+
+    @Synchronized
+    fun relayAccepted(group: String, epoch: Int, sender: String, messageId: String) {
+        if (messageId.isBlank()) return
+        val frame = pending(group, epoch, sender, keepMessageId = true) ?: return
+        if (frame.optString("clientMsgId") == messageId) {
+            database()?.execSQL("UPDATE group_key_receipts SET frame = NULL WHERE gid=? AND epoch=? AND sender=?",
+                arrayOf(group, epoch, sender))
+        }
     }
 
     @Synchronized

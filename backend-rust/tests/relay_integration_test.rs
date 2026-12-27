@@ -2310,6 +2310,18 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
     assert_eq!(added["group"]["encryptionMode"].as_str().unwrap(), "SENDER_KEYS");
     assert_eq!(added["group"]["epoch"].as_i64().unwrap(), 2);
 
+    let nonce = fetch_challenge(&client, &base_url, owner_id, "group_update").await;
+    let cannot_switch = client.post(format!("{base_url}/api/v1/groups/update"))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(owner_sk, "group_update", owner_id, &nonce, &group_id),
+            "encryptionMode": "PAIRWISE", "deliveryDevices": "MASTER_ONLY"
+        }))
+        .send().await.unwrap();
+    assert_eq!(cannot_switch.status().as_u16(), 409);
+    let rejected: Value = cannot_switch.json().await.unwrap();
+    assert_eq!(rejected["error"], "group_pairwise_limit");
+
     // Remove 21st member -> stays SENDER_KEYS (no downgrade), epoch increments to 3
     let nonce = fetch_challenge(&client, &base_url, owner_id, "group_member").await;
     let sig = sign_auth(owner_sk, "group_member", owner_id, &nonce, &format!("{group_id}:remove"));
@@ -2625,5 +2637,26 @@ async fn limited_invite_approval_and_group_slow_mode() {
             assert!((1..=30).contains(&result["retryAfterSeconds"].as_i64().unwrap()));
         }
     }
+
+    let nonce = fetch_challenge(&client, &srv.base_url, member_id, "group_update").await;
+    let denied = client.post(format!("{}/api/v1/groups/update", srv.base_url))
+        .json(&json!({
+            "publicId": member_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(member_key, "group_update", member_id, &nonce, group_id),
+            "encryptionMode": "SENDER_KEYS", "deliveryDevices": "MASTER_ONLY"
+        }))
+        .send().await.unwrap();
+    assert_eq!(denied.status().as_u16(), 403);
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
+    let switched: Value = client.post(format!("{}/api/v1/groups/update", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_update", &owner_id, &nonce, group_id),
+            "encryptionMode": "SENDER_KEYS", "deliveryDevices": "MASTER_ONLY"
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(switched["group"]["epoch"], group_epoch + 1);
+    assert_eq!(switched["group"]["deliveryDevices"], "MASTER_ONLY");
+    assert_eq!(switched["group"]["encryptionMode"], "SENDER_KEYS");
 
 }

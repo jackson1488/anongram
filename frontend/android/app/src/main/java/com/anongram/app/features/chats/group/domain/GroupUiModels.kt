@@ -164,6 +164,7 @@ data class GroupDetailsUi(
     val showAddMembersBanner: Boolean = true,
     val appearance: GroupAppearanceUi = GroupAppearanceUi(),
     val encryptionMode: String = "PAIRWISE",
+    val deliveryDevices: String = "LEGACY",
     val epoch: Int = 1,
     val joinApprovalRequired: Boolean = false,
     val recentActionsPublic: Boolean = false,
