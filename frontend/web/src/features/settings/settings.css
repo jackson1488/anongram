@@ -1,6 +1,7 @@
 .ag-settings-detail {
   flex: 1;
   min-height: 0;
+  width: 100%;
   display: flex;
   flex-direction: column;
   background: var(--ag-bg);
@@ -485,6 +486,25 @@
     width: 100%;
   }
 
+  .ag-left-pane .ag-settings-detail,
+  .ag-left-pane .ag-settings-main-pane,
+  .ag-left-pane .ag-settings-scroll,
+  .ag-left-pane .ag-settings-main-scroll {
+    background: transparent;
+  }
+
+  .ag-left-pane .ag-settings-scroll {
+    padding: 12px 12px 28px;
+  }
+
+  .ag-left-pane .ag-settings-scroll > *:not(.ag-qr-card),
+  .ag-left-pane .ag-settings-content {
+    max-width: none;
+    width: 100%;
+    margin-left: 0;
+    margin-right: 0;
+  }
+
   .ag-scroll-list:has(> .ag-settings-group) {
     padding: 6px 0 24px;
   }
@@ -589,6 +609,9 @@
 .ag-settings-main-pane {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   background: var(--ag-bg);
 }
 
@@ -816,6 +839,10 @@
   font-size: 13px;
   color: var(--ag-text-secondary);
   line-height: 1.35;
+  max-width: 100%;
+  padding: 0 8px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Аккаунты Card */

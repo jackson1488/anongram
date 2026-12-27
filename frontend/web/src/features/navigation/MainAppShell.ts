@@ -460,9 +460,9 @@ export function createAppShell(): HTMLElement {
     // ---------------- Resizer + Right pane (desktop only: ALWAYS chat room or empty stage) ----------------
     if (desktop) {
       const MIN_W = 300;
-      const MAX_W = 640;
+      const maxPaneWidth = () => Math.max(MIN_W, Math.floor(window.innerWidth * 0.5));
       const applyWidth = (w: number) => {
-        const clamped = Math.max(MIN_W, Math.min(MAX_W, Math.round(w)));
+        const clamped = Math.max(MIN_W, Math.min(maxPaneWidth(), Math.round(w)));
         leftPane.style.width = `${clamped}px`;
         return clamped;
       };
@@ -676,6 +676,12 @@ export function createAppShell(): HTMLElement {
     if (now !== wasDesktop) {
       wasDesktop = now;
       render();
+      return;
+    }
+    if (now && leftPaneRef) {
+      const maxW = Math.max(300, Math.floor(window.innerWidth * 0.5));
+      const current = leftPaneRef.getBoundingClientRect().width;
+      if (current > maxW) leftPaneRef.style.width = `${maxW}px`;
     }
   };
 

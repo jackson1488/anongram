@@ -326,6 +326,7 @@
   .ag-left-pane {
     position: relative;
     width: 380px;
+    height: calc(100% - 20px);
     flex-shrink: 0;
     margin: 10px 0 10px 10px;
     border-radius: 24px;
@@ -338,8 +339,18 @@
     z-index: 8;
   }
 
-  .ag-left-pane > .ag-settings-detail {
+  .ag-left-pane > .ag-settings-detail,
+  .ag-left-pane > .ag-settings-main-pane,
+  .ag-left-pane .ag-settings-detail,
+  .ag-left-pane .ag-settings-main-pane,
+  .ag-left-pane .ag-settings-scroll,
+  .ag-left-pane .ag-settings-main-scroll {
     background: transparent;
+  }
+
+  .ag-left-pane .ag-settings-header,
+  .ag-left-pane .ag-chat-header.ag-settings-header {
+    background: color-mix(in srgb, var(--ag-surface) 72%, transparent);
   }
 
   .ag-left-pane .ag-settings-back.ag-mobile-only {
@@ -384,7 +395,7 @@
 
   .ag-left-pane {
     min-width: 300px;
-    max-width: 640px;
+    max-width: 50vw;
   }
 
   /* Telegram Web style compact centered floating glass chat header pill on desktop */
