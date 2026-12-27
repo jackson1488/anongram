@@ -345,7 +345,6 @@ fun GroupInviteLinksScreen(
                                         onClick = {
                                             primaryMenuExpanded = false
                                             onResetPrimaryLink()
-                                            Toast.makeText(context, strings.linkResetToast, Toast.LENGTH_SHORT).show()
                                         }
                                     )
                                 }

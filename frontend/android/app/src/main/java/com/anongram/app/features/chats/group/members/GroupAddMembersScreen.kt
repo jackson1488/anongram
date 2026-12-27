@@ -403,7 +403,7 @@ fun GroupAddMembersScreen(
                             adding = true
                             try {
                                 val chosen = notInGroup.filter { it.id in selectedIds }
-                                val restricted = chosen.filter { isContactInviteRestricted(it) }
+                                val restricted = chosen.filter { isContactInviteRestricted(it) }.toMutableList()
                                 val allowed = chosen.filterNot { isContactInviteRestricted(it) }
                                 val failed = mutableListOf<Contact>()
                                 val added = mutableListOf<Contact>()
@@ -414,7 +414,9 @@ fun GroupAddMembersScreen(
                                         avatarUri = contact.avatarUri, isOnline = contact.isOnline,
                                         role = GroupMemberRole.MEMBER
                                     ))
-                                    if (result.isSuccess) added.add(contact) else failed.add(contact)
+                                    if (result.isSuccess) added.add(contact)
+                                    else if (result.exceptionOrNull()?.message.orEmpty().contains("group_invite_restricted")) restricted.add(contact)
+                                    else failed.add(contact)
                                 }
                                 if (added.isNotEmpty()) Toast.makeText(context,
                                     "${added.joinToString { it.name }} — ${strings.addedToGroupToast}", Toast.LENGTH_SHORT).show()

@@ -681,6 +681,16 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
+    private suspend fun showInviteError(context: Context) {
+        val message = if (com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+            com.anongram.app.core.i18n.AppLanguage.EN)
+            com.anongram.app.features.chats.group.i18n.GroupStringsEn.inviteNetworkError
+        else com.anongram.app.features.chats.group.i18n.GroupStringsRu.inviteNetworkError
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun createInviteLink(
         groupId: String,
         expireSeconds: Long?,
@@ -701,6 +711,7 @@ object DbGroupRepository : IGroupRepository {
             scope.launch {
                 GroupRemoteApi.createInvite(ctx, groupId, label.trim(), requireApproval, usageLimit, expireSeconds)
                     .onSuccess { upsertFromServerSnapshot(it) }
+                    .onFailure { showInviteError(ctx) }
             }
         }
         return link
@@ -717,6 +728,7 @@ object DbGroupRepository : IGroupRepository {
             scope.launch {
                 GroupRemoteApi.createInvite(ctx, groupId, "primary", false, null, null, isPrimary = true)
                     .onSuccess { upsertFromServerSnapshot(it) }
+                    .onFailure { showInviteError(ctx) }
             }
         }
         return newPrimary
