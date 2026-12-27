@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.anongram.app.core.navigation.deferBackSwipeWhile
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -233,6 +234,7 @@ fun GroupProfileScreen(
         }
     }
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
+    val tabsScroll = rememberScrollState()
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -496,7 +498,8 @@ fun GroupProfileScreen(
                         Row(
                             modifier = barModifier
                                 .border(0.6.dp, scheme.islandBorder, RoundedCornerShape(24.dp))
-                                .horizontalScroll(rememberScrollState())
+                                .deferBackSwipeWhile { tabsScroll.canScrollBackward }
+                                .horizontalScroll(tabsScroll)
                                 .padding(horizontal = 6.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -537,12 +540,14 @@ fun GroupProfileScreen(
                 item(key = "tabs_pager") {
                     HorizontalPager(
                         state = pagerState,
+                        key = { tabs[it] },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .deferBackSwipeWhile { pagerState.currentPage > 0 || pagerState.canScrollBackward }
                             .heightIn(min = 520.dp),
                         verticalAlignment = Alignment.Top
                     ) { pageIdx ->
-                        val pageTab = tabs[pageIdx]
+                        val pageTab = tabs.getOrNull(pageIdx) ?: return@HorizontalPager
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(8.dp)

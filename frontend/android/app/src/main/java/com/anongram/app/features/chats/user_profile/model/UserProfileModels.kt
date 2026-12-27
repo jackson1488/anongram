@@ -53,9 +53,9 @@ data class UserProfileBuckets(
         if (media.isNotEmpty()) add(UserProfileTab.MEDIA)
         if (files.isNotEmpty()) add(UserProfileTab.FILES)
         if (links.isNotEmpty()) add(UserProfileTab.LINKS)
-        if (gifs.isNotEmpty()) add(UserProfileTab.GIF)
-        if (voice.isNotEmpty()) add(UserProfileTab.VOICE)
         if (audio.isNotEmpty()) add(UserProfileTab.AUDIO)
+        if (voice.isNotEmpty()) add(UserProfileTab.VOICE)
+        if (gifs.isNotEmpty()) add(UserProfileTab.GIF)
     }
 }
 

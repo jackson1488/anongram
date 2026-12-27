@@ -2,6 +2,10 @@ package com.anongram.app.features.chats.saved
 
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.MessageDirection
+import com.anongram.app.features.chats.messages.domain.MessageAttachment
+import com.anongram.app.features.chats.user_profile.model.UserProfileBuckets
+import com.anongram.app.features.chats.user_profile.model.UserProfileAudioItem
+import com.anongram.app.features.chats.user_profile.model.UserProfileTab
 import com.anongram.app.features.chats.saved.domain.*
 import com.anongram.app.features.transfer.TransferArchiveSerializer
 import org.junit.Assert.*
@@ -39,6 +43,26 @@ class SavedMessagesTest {
         assertTrue(external.savedTags.isEmpty())
         assertEquals(0L,external.savedUpdatedAt)
         assertNull(msg.withoutSavedOrigin().savedOrigin)
+    }
+
+    @Test fun removingTheLastVoiceMessageRemovesItsTab() {
+        val voice=ChatMessage("voice",MessageDirection.OUTGOING,"",1,
+            attachment=MessageAttachment.Voice("0:03",listOf(1,2)))
+        val note=ChatMessage("note",MessageDirection.OUTGOING,"note",2)
+        assertEquals(listOf(SavedMediaTab.CHATS,SavedMediaTab.VOICE),availableSavedTabs(listOf(note,voice)))
+        assertEquals(listOf(SavedMediaTab.CHATS),availableSavedTabs(listOf(note)))
+        val item=UserProfileAudioItem(voice,"voice","0:03",null,true)
+        assertEquals(listOf(UserProfileTab.VOICE),UserProfileBuckets(voice=listOf(item)).availableTabs())
+        assertTrue(UserProfileBuckets().availableTabs().isEmpty())
+    }
+
+    @Test fun stickersDoNotCreateAGifTab() {
+        val sticker=ChatMessage("sticker",MessageDirection.OUTGOING,"",1,
+            attachment=MessageAttachment.Sticker("test",1))
+        val gif=ChatMessage("gif",MessageDirection.OUTGOING,"",2,
+            attachment=MessageAttachment.Photo("gif",1))
+        assertEquals(listOf(SavedMediaTab.CHATS),availableSavedTabs(listOf(sticker)))
+        assertTrue(SavedMediaTab.GIF in availableSavedTabs(listOf(gif)))
     }
 
     @Test fun concurrentRevisionOrderingIsDeterministic() {

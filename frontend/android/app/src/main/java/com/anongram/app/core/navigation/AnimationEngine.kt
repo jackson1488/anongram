@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -109,7 +111,9 @@ fun Modifier.swipeBackGesture(
         val dragStart by rememberUpdatedState(onDragStart)
         val dragProgress by rememberUpdatedState(onDragProgress)
         val dragEnd by rememberUpdatedState(onDragEnd)
-        pointerInput(edgeOnly, captureInitialPass, gestureKey) {
+        val regions = LocalBackSwipeRegions.current
+        val coordinates = remember { arrayOfNulls<LayoutCoordinates>(1) }
+        onGloballyPositioned { coordinates[0] = it }.pointerInput(edgeOnly, captureInitialPass, gestureKey, regions) {
             val touchSlop = viewConfiguration.touchSlop
             val edgeLimitPx = 42.dp.toPx()
             val flingMinDistance = 48.dp.toPx()
@@ -119,6 +123,10 @@ fun Modifier.swipeBackGesture(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
                 if (SwipeBackGestureLock.isLocked) return@awaitEachGesture
+                val layout = coordinates[0]
+                if (layout != null && layout.isAttached && regions?.owns(layout.localToRoot(down.position)) == true) {
+                    return@awaitEachGesture
+                }
                 if (edgeOnly && down.position.x > edgeLimitPx) return@awaitEachGesture
                 val velocity = VelocityTracker().apply { addPosition(down.uptimeMillis, down.position) }
                 var totalDx = 0f

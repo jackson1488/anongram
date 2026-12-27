@@ -40,6 +40,9 @@ import com.anongram.app.core.navigation.NavigationTransitionConfig
 import com.anongram.app.core.navigation.PhysicsSprings
 import com.anongram.app.core.navigation.TransitionType
 import com.anongram.app.core.navigation.swipeBackGesture
+import com.anongram.app.core.navigation.BackSwipeRegions
+import com.anongram.app.core.navigation.LocalBackSwipeRegions
+import androidx.compose.runtime.CompositionLocalProvider
 import com.anongram.app.core.theme.ThemeController
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import kotlin.coroutines.cancellation.CancellationException
@@ -702,6 +705,8 @@ fun MainAppShell(
                         initializer { ChatMessagesViewModel(session.id, messagesRepository, chatsRepository) }
                     }
                 )
+                val chatBackRegions = remember(session.id, shortcutNavigationKey) { BackSwipeRegions() }
+                CompositionLocalProvider(LocalBackSwipeRegions provides chatBackRegions) {
                 AnonGramTransitionScreen(
                     progress = detailProgress.value,
                     isExit = isDetailExiting,
@@ -721,7 +726,7 @@ fun MainAppShell(
                             }
                         },
                         onDragEnd = { shouldClose ->
-                            if (shouldClose) closeSession()
+                            if (shouldClose && !isChatChildOverlayOpen) closeSession()
                             else if(!returnToSavedDirectly)scope.snapBackOverlay(detailProgress, navConfig) { isDetailExiting = false }
                         }
                     )
@@ -742,6 +747,7 @@ fun MainAppShell(
                         onChildOverlayOpenChange = { isChatChildOverlayOpen = it }
                     )
                     }
+                }
                 }
             }
         }

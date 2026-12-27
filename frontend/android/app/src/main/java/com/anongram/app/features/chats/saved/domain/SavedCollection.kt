@@ -29,6 +29,9 @@ fun savedMessagesFor(messages: List<ChatMessage>, key: String): List<ChatMessage
 
 enum class SavedMediaTab { CHATS, MEDIA, FILES, LINKS, MUSIC, VOICE, GIF }
 
+fun availableSavedTabs(messages: List<ChatMessage>): List<SavedMediaTab> =
+    SavedMediaTab.entries.filter { tab -> tab == SavedMediaTab.CHATS || messages.any { it.matchesSavedTab(tab) } }
+
 fun ChatMessage.matchesSavedTab(tab: SavedMediaTab): Boolean = when(tab) {
     SavedMediaTab.CHATS -> true
     SavedMediaTab.MEDIA -> attachment is MessageAttachment.Photo || attachment is MessageAttachment.MediaAlbum || attachment is MessageAttachment.VideoCircle
@@ -36,7 +39,13 @@ fun ChatMessage.matchesSavedTab(tab: SavedMediaTab): Boolean = when(tab) {
     SavedMediaTab.LINKS -> linkPreview != null || Regex("https?://").containsMatchIn(text)
     SavedMediaTab.MUSIC -> attachment is MessageAttachment.Music || attachment is MessageAttachment.MusicGroup
     SavedMediaTab.VOICE -> attachment is MessageAttachment.Voice || attachment is MessageAttachment.VideoCircle
-    SavedMediaTab.GIF -> attachment is MessageAttachment.Sticker
+    SavedMediaTab.GIF -> when(val item=attachment) {
+        is MessageAttachment.Photo -> item.label.contains("gif",ignoreCase=true) || item.uri?.endsWith(".gif",ignoreCase=true)==true
+        is MessageAttachment.File -> item.name.endsWith(".gif",ignoreCase=true)
+        is MessageAttachment.FileGroup -> item.items.any { it.name.endsWith(".gif",ignoreCase=true) }
+        is MessageAttachment.MediaAlbum -> item.items.any { it.uri.endsWith(".gif",ignoreCase=true) }
+        else -> false
+    }
 }
 
 fun ChatMessage.matchesSavedQuery(query: String): Boolean = query.isBlank() ||

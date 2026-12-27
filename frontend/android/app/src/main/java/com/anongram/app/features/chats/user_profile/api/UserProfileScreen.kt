@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.anongram.app.core.navigation.deferBackSwipeWhile
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -250,21 +251,12 @@ fun UserProfileScreen(
     }
 
     val buckets = remember(messages) { extractProfileBuckets(messages) }
-    val availableTabs = remember(buckets) {
-        buildList {
-            add(UserProfileTab.MEDIA)
-            add(UserProfileTab.FILES)
-            add(UserProfileTab.LINKS)
-            add(UserProfileTab.AUDIO)
-            add(UserProfileTab.VOICE)
-            if (buckets.gifs.isNotEmpty()) add(UserProfileTab.GIF)
-        }
-    }
+    val availableTabs = remember(buckets) { buckets.availableTabs() }
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { availableTabs.size.coerceAtLeast(1) }
     )
-    val selectedTab = availableTabs.getOrElse(pagerState.currentPage) { UserProfileTab.MEDIA }
+    val selectedTab = availableTabs.getOrNull(pagerState.currentPage) ?: availableTabs.firstOrNull() ?: UserProfileTab.MEDIA
 
     val listState = rememberLazyListState()
     val isCollapsed by remember {
@@ -285,7 +277,7 @@ fun UserProfileScreen(
         isQrOverlayOpen || isEncryptionVerificationOpen || isDirectP2pOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
         isNewContactSheetOpen || isShareContactPickerOpen || isNoteEditorOpen || isShortcutPreviewOpen
 
-    LaunchedEffect(hasInnerModal) {
+    androidx.compose.runtime.SideEffect {
         onInnerModalOpenChange(hasInnerModal)
     }
 
@@ -564,11 +556,13 @@ fun UserProfileScreen(
                         ) {
                             HorizontalPager(
                                 state = pagerState,
+                                key = { availableTabs[it] },
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .deferBackSwipeWhile { pagerState.currentPage > 0 || pagerState.canScrollBackward }
                                     .nestedScroll(pagerToOuterNestedScroll)
                             ) { pageIdx ->
-                                val pageTab = availableTabs[pageIdx]
+                                val pageTab = availableTabs.getOrNull(pageIdx) ?: return@HorizontalPager
                                 val tabListState = rememberLazyListState()
                                 var isFastDragging by remember { mutableStateOf(false) }
                                 var showFastBar by remember { mutableStateOf(false) }

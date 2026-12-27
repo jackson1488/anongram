@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -235,8 +236,12 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     val swipeEnabled = enableSwipeBack && canGoBack &&
         (navConfig.allowFullWidthSwipe || keepSwipeBackAvailable)
     val visibleProgress = if (dragging && trackFinger) dragProgress else progress.value
+    val parentRegions = LocalBackSwipeRegions.current
+    val ownRegions = remember(parentRegions) { BackSwipeRegions(parentRegions) }
+    Box(modifier.fillMaxSize().deferBackSwipeWhile { canGoBack }) {
+    CompositionLocalProvider(LocalBackSwipeRegions provides ownRegions) {
     Box(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .swipeBackGesture(
                 enabled = swipeEnabled,
@@ -282,5 +287,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                 }
             }
         }
+    }
+    }
     }
 }

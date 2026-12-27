@@ -27,6 +27,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -407,10 +411,20 @@ fun SavedOverlayHost(
     val collections=remember(messages) { savedCollections(messages) }
     val notes=collections.firstOrNull{it.key==SAVED_NOTES} ?: SavedCollection(SAVED_NOTES,null,"",emptyList())
     val ordered=listOf(notes)+collections.filterNot{it.key==SAVED_NOTES}
-    var tab by remember { mutableStateOf(SavedMediaTab.CHATS) }
-    val catalogChatsListState=rememberLazyListState()
+    val tabs=remember(messages) { availableSavedTabs(messages) }
+    val pagerState=rememberPagerState(pageCount={tabs.size})
+    val tab=tabs.getOrNull(pagerState.currentPage) ?: SavedMediaTab.CHATS
+    val tabsScroll=rememberLazyListState()
+    LaunchedEffect(tab,tabs) {
+        val index=tabs.indexOf(tab)
+        if(index>=0 && tabsScroll.layoutInfo.visibleItemsInfo.none { it.index==index }) {
+            tabsScroll.animateScrollToItem(index)
+        }
+    }
     val catalogSearchListState=rememberLazyListState()
-    val catalogMediaListState=rememberLazyListState()
+    val scope=rememberCoroutineScope()
+    var profileInnerBack by remember { mutableStateOf(false) }
+    LaunchedEffect(ui.route) { if(ui.route!=SavedRoute.PROFILE) profileInnerBack=false }
     var sidebarQuery by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf<Boolean?>(null) }
     var tagMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -423,12 +437,13 @@ fun SavedOverlayHost(
     Box(modifier.fillMaxSize()) {
         AnonGramSubScreenTransitionHost(
             targetState=ui.route, depthOf=ui::depthOf,
-            canGoBack=ui.hasInnerRoute && !ui.catalogSearching && !ui.sidebarOpen && canNavigateBack,
+            canGoBack=ui.hasInnerRoute && !ui.catalogSearching && !ui.sidebarOpen && canNavigateBack && !profileInnerBack,
             onBack=back, previousState=ui.previousRoute,
             enableSwipeBack=ui.hasInnerRoute,
-            swipeEdgeOnly=ui.route==SavedRoute.PROFILE,
-            captureSwipeInitialPass=ui.route!=SavedRoute.PROFILE,
-            gestureBackState=ui.gestureBackRoute
+            swipeEdgeOnly=false,
+            captureSwipeInitialPass=true,
+            gestureBackState=ui.gestureBackRoute,
+            keepSwipeBackAvailable=true
         ) { route ->
             when(route) {
                 SavedRoute.CHAT -> chatContent(SAVED_ALL)
@@ -450,12 +465,13 @@ fun SavedOverlayHost(
                             }
                         }
                         if(!ui.catalogSearching) LazyRow(Modifier.fillMaxWidth().padding(horizontal=6.dp)
-                            .clip(RoundedCornerShape(24.dp)).background(s.card).padding(4.dp),
-                            horizontalArrangement=Arrangement.spacedBy(4.dp)) {
-                            items(SavedMediaTab.entries){ item ->
+                            .clip(RoundedCornerShape(24.dp)).background(s.card).padding(4.dp)
+                            .deferBackSwipeWhile { tabsScroll.canScrollBackward },
+                            state=tabsScroll,horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                            items(tabs,key={it}){ item ->
                                 Text(t.tab(item),color=if(tab==item)s.accent else s.textSecondary,
                                     modifier=Modifier.clip(RoundedCornerShape(20.dp)).then(if(tab==item)Modifier.background(s.accent.copy(alpha=.14f))else Modifier)
-                                        .clickable{tab=item}.padding(horizontal=12.dp,vertical=10.dp))
+                                        .clickable{scope.launch { val index=tabs.indexOf(item); if(index>=0)pagerState.animateScrollToPage(index) }}.padding(horizontal=12.dp,vertical=10.dp))
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -474,11 +490,26 @@ fun SavedOverlayHost(
                                     Text(t.noResults,color=s.textSecondary,modifier=Modifier.padding(16.dp))
                                 }
                             }
-                        } else if(tab==SavedMediaTab.CHATS||ui.catalogSearching) LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp),state=catalogChatsListState) {
-                            items(ordered,key={it.key}){c->SourceRow(c,collections,sessions,false){keyboard?.hide();ui.select(c.key)}}
-                        } else LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp),state=catalogMediaListState) {
-                            items(messages.asReversed().filter{it.matchesSavedTab(tab)},key={it.id}){m->
-                                MessageRow(m,collections,sessions,{select(m)},{tagMessage=m;tagsInput=m.savedTags.joinToString(", ")})
+                        } else if(ui.catalogSearching) {
+                            LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp),state=catalogSearchListState) {
+                                items(ordered,key={it.key}){c->SourceRow(c,collections,sessions,false){keyboard?.hide();ui.select(c.key)}}
+                            }
+                        } else {
+                            HorizontalPager(
+                                state=pagerState,key={tabs[it]},
+                                modifier=Modifier.fillMaxSize().deferBackSwipeWhile { pagerState.currentPage > 0 || pagerState.canScrollBackward }
+                            ) { page ->
+                                val pageTab=tabs.getOrNull(page) ?: return@HorizontalPager
+                                val pageMessages=remember(messages,pageTab) { messages.asReversed().filter { it.matchesSavedTab(pageTab) } }
+                                LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp)) {
+                                    if(pageTab==SavedMediaTab.CHATS) {
+                                        items(ordered,key={it.key}){c->SourceRow(c,collections,sessions,false){keyboard?.hide();ui.select(c.key)}}
+                                    } else {
+                                        items(pageMessages,key={it.id}){m->
+                                            MessageRow(m,collections,sessions,{select(m)},{tagMessage=m;tagsInput=m.savedTags.joinToString(", ")})
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -488,10 +519,11 @@ fun SavedOverlayHost(
                         val contacts by InMemoryContactRepository.contactsFlow.collectAsState()
                         GroupProfileHost(session=peer,messages=emptyList(),contacts=contacts,activeSessions=sessions,
                             onOpenTargetSession=onOpenTargetSession,onLeaveGroup=back,onClose=back,
+                            onInnerScreenActiveChange={profileInnerBack=it},
                             onOpenChat={back();onOpenTargetSession(peer)})
                     } else UserProfileScreen(session=peer,messages=emptyList(),selfDestruct=SelfDestruct.OFF,onBack=back,
                         onToggleMute={},onSetSelfDestruct={},onOpenKeyVerification={},onOpenMediaMessage={_,_->},
-                        activeSessions=sessions)
+                        activeSessions=sessions,onInnerModalOpenChange={profileInnerBack=it})
                 }
             }
         }

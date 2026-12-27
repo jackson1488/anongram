@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import com.anongram.app.core.navigation.deferBackSwipeWhile
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -104,6 +105,7 @@ internal fun UserProfileTabBar(
 ) {
     if (tabs.isEmpty()) return
     val scheme = LocalAnonGramScheme.current
+    val tabsScroll = rememberScrollState()
 
     Box(
         modifier = modifier
@@ -124,7 +126,8 @@ internal fun UserProfileTabBar(
                     )
                 )
                 .border(0.6.dp, scheme.islandBorder, RoundedCornerShape(24.dp))
-                .horizontalScroll(rememberScrollState())
+                .deferBackSwipeWhile { tabsScroll.canScrollBackward }
+                .horizontalScroll(tabsScroll)
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically
