@@ -162,7 +162,7 @@ object DbGroupRepository : IGroupRepository {
         runCatching {
             val membersByGroup = mutableMapOf<String, MutableList<GroupMemberUi>>()
             db.query(
-                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}') FROM group_members ORDER BY joined_at ASC",
+                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}'), admin_rights_json FROM group_members ORDER BY joined_at ASC",
                 emptyArray()
             ).use { mc ->
                 while (mc.moveToNext()) {
@@ -175,7 +175,8 @@ object DbGroupRepository : IGroupRepository {
                             role = role,
                             customTag = mc.getString(4).takeIf { it.isNotBlank() },
                             avatarUri = mc.getString(5).takeIf { it.isNotBlank() },
-                            customPermissions = GroupRemoteApi.parsePermissionsOrNull(mc.getString(6))
+                            customPermissions = GroupRemoteApi.parsePermissionsOrNull(mc.getString(6)),
+                            adminPermissions = if (role == GroupMemberRole.ADMIN) GroupRemoteApi.parseAdminPermissions(mc.getString(7)) else null
                         )
                     )
                 }
@@ -311,6 +312,7 @@ object DbGroupRepository : IGroupRepository {
                     put("role", m.role.name)
                     put("custom_title", m.customTag.orEmpty())
                     put("avatar_ref", m.avatarUri.orEmpty())
+                    put("admin_rights_json", m.adminPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
                     put("restricted_rights_json", m.customPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
                     put("joined_at", now)
                 }
@@ -647,6 +649,20 @@ object DbGroupRepository : IGroupRepository {
                 GroupRemoteApi.manageMember(ctx, groupId, "update", memberId, customTitle = cleanTag.orEmpty())
                     .onSuccess { upsertFromServerSnapshot(it) }
             }
+        }
+    }
+
+    fun saveAdminPermissions(groupId: String, memberId: String, permissions: GroupPermissionsUi?, tag: String?, promote: Boolean) {
+        val ctx = appContext ?: return
+        scope.launch {
+            val rightsJson = JSONObject().apply {
+                put("addMembers", permissions?.addMembers == true)
+                put("changeGroupInfo", permissions?.changeGroupInfo == true)
+            }.toString()
+            GroupRemoteApi.manageMember(
+                context = ctx, groupId = groupId, action = if (promote) "promote" else "update",
+                targetPublicId = memberId, customTitle = tag.orEmpty(), adminRightsJson = rightsJson
+            ).onSuccess { upsertFromServerSnapshot(it) }
         }
     }
 

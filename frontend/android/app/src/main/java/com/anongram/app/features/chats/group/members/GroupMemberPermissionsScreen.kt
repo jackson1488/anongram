@@ -98,8 +98,15 @@ fun GroupMemberPermissionsScreen(
         }
     }
 
-    var perms by remember(member.id) { mutableStateOf(member.customPermissions ?: group.permissions) }
-    var hasCustomPerms by remember(member.id) { mutableStateOf(member.customPermissions != null) }
+    val editingAdmin = promoteToAdminMode || member.role == GroupMemberRole.ADMIN
+    var perms by remember(member.id, editingAdmin) {
+        mutableStateOf(if (editingAdmin) member.adminPermissions
+            ?: GroupPermissionsUi(addMembers = false, changeGroupInfo = false)
+        else member.customPermissions ?: group.permissions)
+    }
+    var hasCustomPerms by remember(member.id, editingAdmin) {
+        mutableStateOf(editingAdmin || member.customPermissions != null)
+    }
     var mediaExpanded by remember { mutableStateOf(true) }
     var tag by remember(member.id, promoteToAdminMode) {
         mutableStateOf(member.customTag ?: if (promoteToAdminMode) strings.roleAdmin else "")
@@ -322,6 +329,14 @@ fun GroupMemberPermissionsScreen(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp)
                         )
+                        if (editingAdmin) {
+                            MemberPermSwitch(strings.permAddMembers, perms.addMembers) {
+                                if (isViewerOwner) perms = perms.copy(addMembers = it)
+                            }
+                            MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) {
+                                if (isViewerOwner) perms = perms.copy(changeGroupInfo = it)
+                            }
+                        } else {
                         MemberPermSwitch(strings.permSendText, perms.sendText) {
                             hasCustomPerms = true
                             perms = perms.copy(sendText = it)
@@ -409,6 +424,7 @@ fun GroupMemberPermissionsScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -499,7 +515,7 @@ fun GroupMemberPermissionsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(22.dp))
                             .background(scheme.accent)
-                            .clickable {
+                            .clickable(enabled = isViewerOwner) {
                                 val resolvedTag = tag.trim().ifBlank { if (promoteToAdminMode) strings.roleAdmin else null }
                                 onSave(if (hasCustomPerms) perms else null, resolvedTag)
                                 if (!promoteToAdminMode) onBack()

@@ -142,8 +142,8 @@ fun GroupEditScreen(
         }?.role ?: if (group.members.firstOrNull()?.id == "self_owner") GroupMemberRole.OWNER else GroupMemberRole.MEMBER
     }
     val isViewerOwner = myRole == GroupMemberRole.OWNER
-    val isViewerPrivileged = isViewerOwner || myRole == GroupMemberRole.ADMIN
-    val canEditInfo = isViewerPrivileged || group.permissions.changeGroupInfo
+    val adminPermissions = group.members.firstOrNull { it.id.equals(myPublicId, ignoreCase = true) }?.adminPermissions
+    val canEditInfo = isViewerOwner || (myRole == GroupMemberRole.ADMIN && adminPermissions?.changeGroupInfo == true)
     val reactionsLabel = when (group.reactionsMode) {
         GroupReactionsMode.ALL -> strings.reactionsAll
         GroupReactionsMode.SOME -> strings.reactionsSome
@@ -292,7 +292,7 @@ fun GroupEditScreen(
                 }
                 }
 
-                if (isViewerPrivileged) {
+                if (isViewerOwner) {
                     // Карточка 2: Тип группы, История чата, Темы
                     item(key = "card_type_history") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

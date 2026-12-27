@@ -16,6 +16,17 @@ use crate::state::AppState;
 
 const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
 
+fn administrator_has_right(conn: &Connection, group: &str, actor: &str, right: &str) -> Result<bool, AppError> {
+    let rights: Option<String> = conn.query_row(
+        "SELECT admin_rights_json FROM group_members WHERE group_id = ?1 AND public_id = ?2 AND role = 'ADMIN'",
+        params![group, actor],
+        |row| row.get(0),
+    ).optional()?;
+    Ok(rights.and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get(right).and_then(Value::as_bool))
+        .unwrap_or(false))
+}
+
 // The relay does not have a verified copy of private contact lists.
 fn direct_group_invite_allowed(conn: &Connection, actor: &str, target: &str) -> Result<bool, AppError> {
     let account: Option<(String, String)> = conn.query_row(
@@ -637,8 +648,16 @@ pub async fn update_group(
         let Some(role) = role else {
             return Err(AppError::Forbidden("not_group_member".to_string()));
         };
-        if role != "OWNER" && role != "ADMIN" {
-            return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+        if role != "OWNER" {
+            let owner_settings = req.group_type.is_some() || req.public_username.is_some()
+                || req.history_visibility.is_some() || req.permissions_json.is_some()
+                || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some()
+                || req.reactions_mode.is_some() || req.join_approval_required.is_some()
+                || req.apply_to_existing_links.is_some() || req.recent_actions_public.is_some()
+                || req.protect_content.is_some();
+            if owner_settings || !administrator_has_right(conn, &group_id, &actor_id, "changeGroupInfo")? {
+                return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+            }
         }
 
         if let Some(ref title) = req.title {
@@ -964,7 +983,9 @@ pub async fn manage_group_member(
                 removed = Some(actor_id.clone());
             }
             "add" => {
-                if actor_role != "OWNER" && actor_role != "ADMIN" {
+                if actor_role != "OWNER"
+                    && !administrator_has_right(conn, &group_id, &actor_id, "addMembers")?
+                {
                     return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
                 }
                 if target_id.is_empty() {
@@ -980,7 +1001,7 @@ pub async fn manage_group_member(
                 )?;
             }
             "remove" => {
-                if actor_role != "OWNER" && actor_role != "ADMIN" {
+                if actor_role != "OWNER" {
                     return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
                 }
                 let target_role: Option<String> = conn
@@ -1020,7 +1041,7 @@ pub async fn manage_group_member(
                         "MEMBER"
                     };
                     conn.execute(
-                        "UPDATE group_members SET role = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        "UPDATE group_members SET role = ?3, admin_rights_json = CASE WHEN ?3 = 'ADMIN' THEN admin_rights_json ELSE '{}' END WHERE group_id = ?1 AND public_id = ?2",
                         params![group_id, target_id, next_role],
                     )?;
                 } else if action == "promote" {
@@ -1074,7 +1095,9 @@ pub async fn manage_group_member(
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
             }
             "promote" | "demote" | "restrict" | "set_role" | "update" => {
-                let et = if req.custom_title.is_some() { "MEMBER_TAG" } else { "ADMIN_RIGHTS" };
+                let et = if req.admin_rights_json.is_some() || matches!(action.as_str(), "promote" | "demote") {
+                    "ADMIN_RIGHTS"
+                } else if req.custom_title.is_some() { "MEMBER_TAG" } else { "MEMBER_RIGHTS" };
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
             }
             _ => {}
@@ -1190,7 +1213,9 @@ pub async fn create_invite(
                 |r| r.get(0),
             )
             .optional()?;
-        if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+        if role.as_deref() != Some("OWNER")
+            && !administrator_has_right(conn, &group_id, &actor_id, "addMembers")?
+        {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
         let is_primary = req.is_primary;
@@ -1480,7 +1505,9 @@ pub async fn revoke_invite(
                 |r| r.get(0),
             )
             .optional()?;
-        if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+        if role.as_deref() != Some("OWNER")
+            && !administrator_has_right(conn, &group_id, &actor_id, "addMembers")?
+        {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
         conn.execute(
@@ -1770,7 +1797,9 @@ pub async fn decide_join_request(
                 |r| r.get(0),
             )
             .optional()?;
-        if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
+        if role.as_deref() != Some("OWNER")
+            && !administrator_has_right(&conn, &group_id, &actor_id, "addMembers")?
+        {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
         let req_invite_code: Option<String> = conn
@@ -1826,6 +1855,20 @@ pub async fn decide_join_request(
 #[cfg(test)]
 mod invite_policy_tests {
     use super::*;
+
+    #[test]
+    fn administrator_rights_follow_the_current_grants() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE group_members(group_id TEXT, public_id TEXT, role TEXT, admin_rights_json TEXT);
+            INSERT INTO group_members VALUES('group', 'actor', 'ADMIN', '{}');").unwrap();
+        assert!(!administrator_has_right(&db, "group", "actor", "addMembers").unwrap());
+        db.execute("UPDATE group_members SET admin_rights_json = ?1",
+            [r#"{"addMembers":true}"#]).unwrap();
+        assert!(administrator_has_right(&db, "group", "actor", "addMembers").unwrap());
+        assert!(!administrator_has_right(&db, "group", "actor", "changeGroupInfo").unwrap());
+        db.execute("UPDATE group_members SET role = 'MEMBER'", []).unwrap();
+        assert!(!administrator_has_right(&db, "group", "actor", "addMembers").unwrap());
+    }
 
     #[test]
     fn direct_invites_respect_nobody_and_blocked() {

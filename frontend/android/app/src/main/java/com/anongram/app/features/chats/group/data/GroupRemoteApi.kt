@@ -188,7 +188,8 @@ object GroupRemoteApi {
         targetPublicId: String,
         role: GroupMemberRole? = null,
         customTitle: String? = null,
-        restrictedRightsJson: String? = null
+        restrictedRightsJson: String? = null,
+        adminRightsJson: String? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/member",
@@ -200,6 +201,7 @@ object GroupRemoteApi {
         put("targetPublicId", targetPublicId)
         role?.let { put("role", it.name) }
         customTitle?.let { put("customTitle", it) }
+        adminRightsJson?.let { put("adminRightsJson", it) }
         restrictedRightsJson?.let { put("restrictedRightsJson", it) }
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
@@ -446,7 +448,8 @@ object GroupRemoteApi {
                 role = role,
                 customTag = m.optString("customTitle").takeIf { it.isNotBlank() },
                 avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) },
-                customPermissions = parsePermissionsOrNull(m.optString("restrictedRightsJson"))
+                customPermissions = parsePermissionsOrNull(m.optString("restrictedRightsJson")),
+                adminPermissions = parseAdminPermissions(m.optString("adminRightsJson"))
             )
         }
         val invitesArr = obj.optJSONArray("invites") ?: JSONArray()
@@ -538,6 +541,15 @@ object GroupRemoteApi {
             protectContent = obj.optBoolean("protectContent", false),
             pendingJoinRequests = joinRequests,
             recentActionsRevision = obj.optLong("recentActionsRevision")
+        )
+    }
+
+    fun parseAdminPermissions(raw: String): GroupPermissionsUi {
+        val rights = runCatching { JSONObject(raw) }.getOrNull()
+        return GroupPermissionsUi(
+            addMembers = rights?.optBoolean("addMembers") == true,
+            changeGroupInfo = rights?.optBoolean("changeGroupInfo") == true,
+            pinMessages = false
         )
     }
 

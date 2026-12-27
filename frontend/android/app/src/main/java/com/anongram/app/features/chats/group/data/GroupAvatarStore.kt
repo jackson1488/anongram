@@ -130,7 +130,9 @@ object GroupAvatarStore {
                     is ProfileAvatar.Emoji -> encodeSingle(primaryAvatar)
                     else -> ProfileAvatarStore.encodeContactAvatarSpec(primaryAvatar, ctx) ?: return@launch
                 }
-                GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = transportSpec)
+                val confirmed = GroupRemoteApi.updateGroup(ctx, groupId, avatarSpec = transportSpec)
+                    .getOrNull() ?: return@launch
+                DbGroupRepository.upsertFromServerSnapshot(confirmed)
                 if (!emitServiceAction.isNullOrBlank()) {
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
                         context = ctx,

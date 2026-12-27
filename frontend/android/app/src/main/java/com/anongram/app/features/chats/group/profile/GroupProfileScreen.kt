@@ -153,11 +153,9 @@ fun GroupProfileScreen(
     }
     val isViewerOwner = myViewerRole == GroupMemberRole.OWNER
     val isViewerPrivileged = isViewerOwner || myViewerRole == GroupMemberRole.ADMIN
-    val effectiveViewerPerms = remember(group, myViewerId) {
-        com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, myViewerId)
-    }
-    val canEditGroupInfo = isViewerPrivileged || effectiveViewerPerms.changeGroupInfo
-    val canAddGroupMembers = isViewerPrivileged || effectiveViewerPerms.addMembers
+    val adminPermissions = group.members.firstOrNull { it.id.equals(myViewerId, ignoreCase = true) }?.adminPermissions
+    val canEditGroupInfo = isViewerOwner || (myViewerRole == GroupMemberRole.ADMIN && adminPermissions?.changeGroupInfo == true)
+    val canAddGroupMembers = isViewerOwner || (myViewerRole == GroupMemberRole.ADMIN && adminPermissions?.addMembers == true)
     val canViewRecentActions = isViewerPrivileged || group.recentActionsPublic
 
     var isHeroExpanded by remember { mutableStateOf(false) }
