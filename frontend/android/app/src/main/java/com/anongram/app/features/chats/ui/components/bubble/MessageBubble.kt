@@ -138,6 +138,7 @@ internal fun MessageBubble(
     groupSenderName: String? = null,
     groupSenderAvatarSpec: String? = null,
     groupSenderRoleTag: String? = null,
+    groupSenderTagColor: Int = -1,
     searchQuery: String = "",
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
@@ -688,7 +689,7 @@ internal fun MessageBubble(
                                             if (!groupSenderRoleTag.isNullOrBlank()) {
                                                 Text(
                                                     text = groupSenderRoleTag,
-                                                    color = scheme.textSecondary,
+                                                    color = com.anongram.app.features.chats.group.members.groupTagColor(groupSenderTagColor),
                                                     fontSize = 11.sp,
                                                     maxLines = 1
                                                 )

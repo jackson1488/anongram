@@ -217,6 +217,7 @@ object AnonGramGroupsDb {
                 display_name TEXT NOT NULL DEFAULT '',
                 role TEXT NOT NULL DEFAULT 'MEMBER',
                 custom_title TEXT NOT NULL DEFAULT '',
+                tag_color INTEGER NOT NULL DEFAULT -1,
                 avatar_ref TEXT NOT NULL DEFAULT '',
                 is_anonymous INTEGER NOT NULL DEFAULT 0,
                 admin_rights_json TEXT NOT NULL DEFAULT '{}',
@@ -226,6 +227,8 @@ object AnonGramGroupsDb {
             )
             """.trimIndent()
         )
+        runCatching { db.execSQL("ALTER TABLE group_members ADD COLUMN tag_color INTEGER NOT NULL DEFAULT -1") }
+
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members (group_id)")
 
         db.execSQL(

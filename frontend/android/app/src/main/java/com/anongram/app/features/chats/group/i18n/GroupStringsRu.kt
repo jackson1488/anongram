@@ -77,6 +77,7 @@ object GroupStringsRu : GroupStrings {
     override val removeFromGroup = "Удалить из группы"
     override val addAdminTitle = "Добавить администратора"
     override val memberPermissionsHeader = "Пользователю разрешено:"
+    override val memberTagColor = "Цвет тега"
     override val memberTagPlaceholder = "Тег (необязательно)"
     override val memberTagFooter = "Вы можете указать тег, который будет отображаться рядом с именем участника."
     override val memberTagPreviewSample = "Пример сообщения в чате"

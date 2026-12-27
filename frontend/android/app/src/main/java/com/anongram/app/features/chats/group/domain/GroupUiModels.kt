@@ -38,7 +38,8 @@ data class GroupMemberUi(
     val avatarUri: String? = null,
     val avatarResId: Int? = null,
     val customPermissions: GroupPermissionsUi? = null,
-    val adminPermissions: GroupPermissionsUi? = null
+    val adminPermissions: GroupPermissionsUi? = null,
+    val tagColor: Int = -1
 )
 
 /**

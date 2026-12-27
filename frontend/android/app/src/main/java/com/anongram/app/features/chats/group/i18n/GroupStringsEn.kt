@@ -68,6 +68,7 @@ object GroupStringsEn : GroupStrings {
     override val removeFromGroup = "Remove from group"
     override val addAdminTitle = "Add Admin"
     override val memberPermissionsHeader = "What can this user do?"
+    override val memberTagColor = "Tag color"
     override val memberTagPlaceholder = "Tag (optional)"
     override val memberTagFooter = "You can set a custom tag shown next to this member's name."
     override val memberTagPreviewSample = "Sample message in chat"

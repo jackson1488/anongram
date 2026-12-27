@@ -400,9 +400,9 @@ fun GroupProfileHost(
                         member = candidate,
                         isViewerOwner = isViewerOwner,
                         promoteToAdminMode = true,
-                        onSave = { perms, newTag ->
+                        onSave = { perms, newTag, tagColor ->
                             com.anongram.app.features.chats.group.data.DbGroupRepository.saveAdminPermissions(
-                                group.groupId, candidate.id, perms, newTag, promote = true
+                                group.groupId, candidate.id, perms, newTag, tagColor, promote = true
                             )
                             backStack = backStack.filterNot { it == GroupSubScreen.ADD_ADMIN || it == GroupSubScreen.ADD_ADMIN_RIGHTS }
                             currentScreen = backStack.lastOrNull() ?: GroupSubScreen.ADMINS
@@ -442,10 +442,10 @@ fun GroupProfileHost(
                         group = group,
                         member = targetMember,
                         isViewerOwner = isViewerOwner,
-                        onSave = { perms, newTag ->
+                        onSave = { perms, newTag, tagColor ->
                             if (targetMember.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN) {
                                 com.anongram.app.features.chats.group.data.DbGroupRepository.saveAdminPermissions(
-                                    group.groupId, targetMember.id, perms, newTag, promote = false
+                                    group.groupId, targetMember.id, perms, newTag, tagColor, promote = false
                                 )
                             } else {
                                 repository.updateMemberPermissionsAndTag(group.groupId, targetMember.id, perms, newTag)

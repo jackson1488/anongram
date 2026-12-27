@@ -168,7 +168,7 @@ object DbGroupRepository : IGroupRepository {
         runCatching {
             val membersByGroup = mutableMapOf<String, MutableList<GroupMemberUi>>()
             db.query(
-                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}'), admin_rights_json FROM group_members ORDER BY joined_at ASC",
+                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}'), admin_rights_json, tag_color FROM group_members ORDER BY joined_at ASC",
                 emptyArray()
             ).use { mc ->
                 while (mc.moveToNext()) {
@@ -182,7 +182,8 @@ object DbGroupRepository : IGroupRepository {
                             customTag = mc.getString(4).takeIf { it.isNotBlank() },
                             avatarUri = mc.getString(5).takeIf { it.isNotBlank() },
                             customPermissions = GroupRemoteApi.parsePermissionsOrNull(mc.getString(6)),
-                            adminPermissions = if (role == GroupMemberRole.ADMIN) GroupRemoteApi.parseAdminPermissions(mc.getString(7)) else null
+                            adminPermissions = if (role == GroupMemberRole.ADMIN) GroupRemoteApi.parseAdminPermissions(mc.getString(7)) else null,
+                            tagColor = mc.getInt(8)
                         )
                     )
                 }
@@ -319,6 +320,7 @@ object DbGroupRepository : IGroupRepository {
                     put("display_name", m.name)
                     put("role", m.role.name)
                     put("custom_title", m.customTag.orEmpty())
+                    put("tag_color", m.tagColor)
                     put("avatar_ref", m.avatarUri.orEmpty())
                     put("admin_rights_json", m.adminPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
                     put("restricted_rights_json", m.customPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
@@ -692,7 +694,7 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
-    fun saveAdminPermissions(groupId: String, memberId: String, permissions: GroupPermissionsUi?, tag: String?, promote: Boolean) {
+    fun saveAdminPermissions(groupId: String, memberId: String, permissions: GroupPermissionsUi?, tag: String?, tagColor: Int, promote: Boolean) {
         val ctx = appContext ?: return
         scope.launch {
             val rightsJson = JSONObject().apply {
@@ -702,7 +704,7 @@ object DbGroupRepository : IGroupRepository {
             }.toString()
             GroupRemoteApi.manageMember(
                 context = ctx, groupId = groupId, action = if (promote) "promote" else "update",
-                targetPublicId = memberId, customTitle = tag.orEmpty(), adminRightsJson = rightsJson
+                targetPublicId = memberId, customTitle = tag.orEmpty(), adminRightsJson = rightsJson, tagColor = tagColor
             ).onSuccess { upsertFromServerSnapshot(it) }
         }
     }

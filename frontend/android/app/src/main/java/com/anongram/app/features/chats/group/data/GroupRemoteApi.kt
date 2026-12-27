@@ -202,7 +202,8 @@ object GroupRemoteApi {
         role: GroupMemberRole? = null,
         customTitle: String? = null,
         restrictedRightsJson: String? = null,
-        adminRightsJson: String? = null
+        adminRightsJson: String? = null,
+        tagColor: Int? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/member",
@@ -214,6 +215,7 @@ object GroupRemoteApi {
         put("targetPublicId", targetPublicId)
         role?.let { put("role", it.name) }
         customTitle?.let { put("customTitle", it) }
+        tagColor?.let { put("tagColor", it) }
         adminRightsJson?.let { put("adminRightsJson", it) }
         restrictedRightsJson?.let { put("restrictedRightsJson", it) }
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
@@ -460,6 +462,7 @@ object GroupRemoteApi {
                 name = m.optString("displayName").ifBlank { m.optString("publicId").take(10) },
                 role = role,
                 customTag = m.optString("customTitle").takeIf { it.isNotBlank() },
+                tagColor = m.optInt("tagColor", -1),
                 avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) },
                 customPermissions = parsePermissionsOrNull(m.optString("restrictedRightsJson")),
                 adminPermissions = parseAdminPermissions(m.optString("adminRightsJson"))

@@ -75,6 +75,7 @@ interface GroupStrings {
     val removeFromGroup: String
     val addAdminTitle: String
     val memberPermissionsHeader: String
+    val memberTagColor: String
     val memberTagPlaceholder: String
     val memberTagFooter: String
     val memberTagPreviewSample: String

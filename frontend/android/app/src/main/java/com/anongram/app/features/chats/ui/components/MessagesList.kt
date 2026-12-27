@@ -475,6 +475,7 @@ internal fun MessagesList(
                     groupSenderName = resolvedSenderName,
                     groupSenderAvatarSpec = resolvedSenderAvatar,
                     groupSenderRoleTag = groupRoleLabel,
+                    groupSenderTagColor = groupMember?.tagColor ?: -1,
                     searchQuery = searchQuery,
                     isSelectionMode = isSelectionMode,
                     isSelected = isBubbleSelected,

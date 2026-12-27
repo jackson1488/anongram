@@ -80,7 +80,7 @@ fun GroupMemberPermissionsScreen(
     member: GroupMemberUi,
     isViewerOwner: Boolean = false,
     promoteToAdminMode: Boolean = false,
-    onSave: (permissions: GroupPermissionsUi?, customTag: String?) -> Unit,
+    onSave: (permissions: GroupPermissionsUi?, customTag: String?, tagColor: Int) -> Unit,
     onTransferOwnership: () -> Unit = {},
     onRemoveFromGroup: () -> Unit,
     onBack: () -> Unit,
@@ -109,8 +109,9 @@ fun GroupMemberPermissionsScreen(
     }
     var mediaExpanded by remember { mutableStateOf(true) }
     var tag by remember(member.id, promoteToAdminMode) {
-        mutableStateOf(member.customTag ?: if (promoteToAdminMode) strings.roleAdmin else "")
+        mutableStateOf(member.customTag.orEmpty())
     }
+    var tagColor by remember(member.id) { mutableStateOf(member.tagColor) }
     var showTransferConfirm by remember { mutableStateOf(false) }
     val defaultRoleTag = when {
         promoteToAdminMode -> strings.roleAdmin.lowercase()
@@ -249,7 +250,7 @@ fun GroupMemberPermissionsScreen(
                                                 Spacer(Modifier.width(12.dp))
                                                 Text(
                                                     text = previewTag,
-                                                    color = scheme.textMuted,
+                                                    color = groupTagColor(tagColor),
                                                     fontSize = 12.sp,
                                                     fontWeight = FontWeight.Medium
                                                 )
@@ -283,7 +284,10 @@ fun GroupMemberPermissionsScreen(
                                     }
                                     BasicTextField(
                                         value = tag,
-                                        onValueChange = { tag = it.take(16) },
+                                        onValueChange = {
+                                            val count = it.codePointCount(0, it.length).coerceAtMost(24)
+                                            tag = it.substring(0, it.offsetByCodePoints(0, count))
+                                        },
                                         singleLine = true,
                                         textStyle = TextStyle(color = scheme.textPrimary, fontSize = 15.sp),
                                         cursorBrush = SolidColor(scheme.accent),
@@ -303,6 +307,26 @@ fun GroupMemberPermissionsScreen(
                             }
                         }
 
+                        if (editingAdmin) {
+                            Text(strings.memberTagColor, color = scheme.textPrimary, modifier = Modifier.padding(horizontal = 10.dp))
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                for (choice in -1..5) {
+                                    Box(
+                                        Modifier.size(30.dp).clip(CircleShape)
+                                            .background(groupTagColor(choice))
+                                            .clickable(enabled = isViewerOwner, onClickLabel = strings.memberTagColor) { tagColor = choice }
+                                            .border(
+                                                width = if (tagColor == choice) 2.dp else 0.dp,
+                                                color = if (tagColor == choice) scheme.textPrimary else androidx.compose.ui.graphics.Color.Transparent,
+                                                shape = CircleShape
+                                            )
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = strings.memberTagFooter,
                             color = scheme.textSecondary,
@@ -519,8 +543,8 @@ fun GroupMemberPermissionsScreen(
                             .clip(RoundedCornerShape(22.dp))
                             .background(scheme.accent)
                             .clickable(enabled = isViewerOwner) {
-                                val resolvedTag = tag.trim().ifBlank { if (promoteToAdminMode) strings.roleAdmin else null }
-                                onSave(if (hasCustomPerms) perms else null, resolvedTag)
+                                val resolvedTag = tag.trim().takeIf { it.isNotBlank() }
+                                onSave(if (hasCustomPerms) perms else null, resolvedTag, tagColor)
                                 if (!promoteToAdminMode) onBack()
                             }
                             .padding(horizontal = 18.dp, vertical = 9.dp),
@@ -597,4 +621,13 @@ private fun MemberPermSwitch(
             )
         )
     }
+}
+
+
+@Composable
+internal fun groupTagColor(index: Int): androidx.compose.ui.graphics.Color {
+    val scheme = LocalAnonGramScheme.current
+    return if (index in 0..5) {
+        com.anongram.app.core.theme.AnonGramThemes.rainbowColors.getOrNull(index) ?: scheme.accent
+    } else scheme.accent
 }

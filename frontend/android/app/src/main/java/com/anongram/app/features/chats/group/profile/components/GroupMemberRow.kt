@@ -147,13 +147,13 @@ fun GroupMemberRow(
                         ) {
                             Text(
                                 text = member.customTag,
-                                color = scheme.textSecondary,
+                                color = com.anongram.app.features.chats.group.members.groupTagColor(member.tagColor),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         }
                     }
-                    if (roleLabel != null) {
+                    if (roleLabel != null && member.customTag.isNullOrBlank()) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(14.dp))

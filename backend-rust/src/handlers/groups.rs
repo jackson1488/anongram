@@ -174,6 +174,8 @@ pub struct ManageGroupMemberRequest {
     #[serde(default)]
     pub custom_title: Option<String>,
     #[serde(default)]
+    pub tag_color: Option<i64>,
+    #[serde(default)]
     pub is_anonymous: Option<bool>,
     #[serde(default)]
     pub admin_rights_json: Option<String>,
@@ -372,7 +374,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "SELECT gm.public_id, COALESCE(NULLIF(a.display_name, ''), gm.display_name),
                 gm.role, gm.custom_title, gm.is_anonymous,
                 gm.admin_rights_json, gm.restricted_rights_json, gm.joined_at,
-                CASE WHEN COALESCE(a.hide_avatar, 0) = 0 THEN COALESCE(a.avatar_spec, '') ELSE '' END
+                CASE WHEN COALESCE(a.hide_avatar, 0) = 0 THEN COALESCE(a.avatar_spec, '') ELSE '' END, gm.tag_color
          FROM group_members gm
          LEFT JOIN accounts a ON a.public_id = gm.public_id
          WHERE gm.group_id = ?1
@@ -390,6 +392,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
                 "restrictedRightsJson": r.get::<_, String>(6)?,
                 "joinedAt": r.get::<_, i64>(7)?,
                 "avatarSpec": r.get::<_, String>(8)?,
+                "tagColor": r.get::<_, i64>(9)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1155,7 +1158,13 @@ pub async fn manage_group_member(
                 if let Some(ref title) = req.custom_title {
                     conn.execute(
                         "UPDATE group_members SET custom_title = ?3 WHERE group_id = ?1 AND public_id = ?2",
-                        params![group_id, target_id, title.trim()],
+                        params![group_id, target_id, title.trim().chars().filter(|ch| !ch.is_control()).take(24).collect::<String>()],
+                    )?;
+                }
+                if let Some(color) = req.tag_color {
+                    conn.execute(
+                        "UPDATE group_members SET tag_color = ?3 WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id, color.clamp(-1, 5)],
                     )?;
                 }
                 if let Some(anon) = req.is_anonymous {
@@ -1194,7 +1203,7 @@ pub async fn manage_group_member(
             "promote" | "demote" | "restrict" | "set_role" | "update" => {
                 let et = if req.admin_rights_json.is_some() || matches!(action.as_str(), "promote" | "demote") {
                     "ADMIN_RIGHTS"
-                } else if req.custom_title.is_some() { "MEMBER_TAG" } else { "MEMBER_RIGHTS" };
+                } else if req.custom_title.is_some() || req.tag_color.is_some() { "MEMBER_TAG" } else { "MEMBER_RIGHTS" };
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
             }
             _ => {}
