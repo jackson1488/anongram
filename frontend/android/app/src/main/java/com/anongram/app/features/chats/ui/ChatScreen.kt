@@ -575,20 +575,7 @@ fun ChatScreen(
     val isScreenshotBlockedForScreen = isGroupSession &&
         (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.blockScreenshots == true)
 
-    val captureWindow = remember(context) { findChatActivity(context)?.window }
-    androidx.compose.runtime.DisposableEffect(isScreenshotBlockedForScreen, captureWindow) {
-        val window = captureWindow
-        val hadSecureBefore = window != null &&
-            (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
-        if (isScreenshotBlockedForScreen && window != null) {
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-            if (isScreenshotBlockedForScreen && !hadSecureBefore && window != null) {
-                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            }
-        }
-    }
+    com.anongram.app.core.ui.SecureWindowCapture(isScreenshotBlockedForScreen)
 
     CompositionLocalProvider(
         com.anongram.app.core.theme.LocalAnonGramScheme provides effectiveScheme,
@@ -1512,11 +1499,4 @@ fun ChatScreen(
     } else chatContent(SAVED_ALL)
     }
     }
-}
-
-
-private tailrec fun findChatActivity(context: android.content.Context): android.app.Activity? = when (context) {
-    is android.app.Activity -> context
-    is android.content.ContextWrapper -> if (context.baseContext === context) null else findChatActivity(context.baseContext)
-    else -> null
 }

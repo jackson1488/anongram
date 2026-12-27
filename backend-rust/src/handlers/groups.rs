@@ -33,8 +33,11 @@ fn group_member_right(
     if role == "OWNER" {
         return Ok(true);
     }
-    if role == "ADMIN" && administrator_has_right(conn, group, actor, right)? {
-        return Ok(true);
+    if role == "ADMIN" {
+        let granted = administrator_has_right(conn, group, actor, right)?;
+        if granted || right == "addMembers" {
+            return Ok(granted);
+        }
     }
     let (defaults, restrictions): (String, String) = conn.query_row(
         "SELECT g.permissions_json, gm.restricted_rights_json

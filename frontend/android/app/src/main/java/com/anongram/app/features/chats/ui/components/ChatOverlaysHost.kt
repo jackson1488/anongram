@@ -543,7 +543,7 @@ private fun ChatMessageActionAndSettingsOverlays(
             (it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
                 it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
     } == true
-    val copyRestricted = groupDetails?.protectContent == true && !isGroupPrivileged
+    val copyRestricted = LocalChatProtectContent.current
 
     state.actionMenuFor?.let { message ->
         MessageContextMenu(
@@ -621,7 +621,10 @@ private fun ChatMessageActionAndSettingsOverlays(
         )
     }
 
-    forwardingMessageIds?.let { idsToForward ->
+    LaunchedEffect(copyRestricted, forwardingMessageIds) {
+        if (copyRestricted && forwardingMessageIds != null) onCloseForward()
+    }
+    forwardingMessageIds?.takeUnless { copyRestricted }?.let { idsToForward ->
         val itemsToForward = idsToForward.mapNotNull { key ->
             val msgId = when {
                 "#photo_" in key -> key.substringBefore("#photo_")

@@ -88,7 +88,7 @@ fun GroupAddMembersScreen(
     group: GroupDetailsUi,
     contacts: List<Contact>,
     onAddMember: suspend (GroupMemberUi) -> Result<Unit>,
-    onOpenInviteLinks: () -> Unit,
+    onOpenInviteLinks: (() -> Unit)?,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -156,39 +156,41 @@ fun GroupAddMembersScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                item(key = "actions_card") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(scheme.card)
-                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                            .clickable(onClick = onOpenInviteLinks)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+                if (onOpenInviteLinks != null) {
+                    item(key = "actions_card") {
+                        Row(
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(scheme.accent.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable(onClick = onOpenInviteLinks)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Link,
-                                contentDescription = strings.inviteViaLink,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(20.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.accent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Link,
+                                    contentDescription = strings.inviteViaLink,
+                                    tint = scheme.accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = strings.inviteViaLink,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
                             )
                         }
-                        Spacer(Modifier.width(14.dp))
-                        Text(
-                            text = strings.inviteViaLink,
-                            color = scheme.textPrimary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
                     }
                 }
 

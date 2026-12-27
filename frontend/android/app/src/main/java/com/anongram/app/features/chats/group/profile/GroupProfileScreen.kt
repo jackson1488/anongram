@@ -158,7 +158,10 @@ fun GroupProfileScreen(
     val adminPermissions = group.members.firstOrNull { it.id.equals(myViewerId, ignoreCase = true) }?.adminPermissions
     val canEditGroupInfo = isViewerOwner || (group.members.any { it.id.equals(myViewerId, ignoreCase = true) } &&
         com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, myViewerId).changeGroupInfo)
-    val canAddGroupMembers = isViewerOwner || (myViewerRole == GroupMemberRole.ADMIN && adminPermissions?.addMembers == true)
+    val canManageInviteLinks = isViewerOwner || (myViewerRole == GroupMemberRole.ADMIN && adminPermissions?.addMembers == true)
+    val canAddGroupMembers = canManageInviteLinks || (myViewerRole == GroupMemberRole.MEMBER &&
+        group.members.any { it.id.equals(myViewerId, ignoreCase = true) } &&
+        com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, myViewerId).addMembers)
     val canViewRecentActions = isViewerPrivileged || group.recentActionsPublic
 
     var isHeroExpanded by remember { mutableStateOf(false) }
@@ -252,7 +255,7 @@ fun GroupProfileScreen(
                             isHeroExpanded = isHeroExpanded,
                             expandProgress = pullProgress.value,
                             canEditGroupInfo = canEditGroupInfo,
-                            canInviteLinks = canAddGroupMembers,
+                            canInviteLinks = canManageInviteLinks,
                             canViewRecentActions = canViewRecentActions,
                             isOwner = isViewerOwner,
                             profileColorIndex = group.appearance.profileColorIndex,

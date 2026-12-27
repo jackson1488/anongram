@@ -97,6 +97,18 @@ fun GroupProfileHost(
             it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
     }
 
+    val canManageInviteLinks = viewerIsOwner || group.members.any {
+        it.id.equals(viewerId, ignoreCase = true) &&
+            it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN &&
+            it.adminPermissions?.addMembers == true
+    }
+    val effectivePermissions = viewerId?.let {
+        com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, it)
+    }
+    com.anongram.app.core.ui.SecureWindowCapture(
+        group.protectContent || effectivePermissions?.blockScreenshots == true
+    )
+
     var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
     var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
     var selectedMemberProfileId by remember(session.id, initialMemberProfileId) { mutableStateOf(initialMemberProfileId) }
@@ -189,7 +201,9 @@ fun GroupProfileHost(
                     group = group,
                     contacts = contacts,
                     onAddMember = { member -> com.anongram.app.features.chats.group.data.DbGroupRepository.addMemberConfirmed(group.groupId, member) },
-                    onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
+                    onOpenInviteLinks = if (canManageInviteLinks) {
+                        { navigateTo(GroupSubScreen.INVITE_LINKS) }
+                    } else null,
                     onBack = ::popBack
                 )
             }

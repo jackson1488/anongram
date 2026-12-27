@@ -3,7 +3,6 @@ package com.anongram.app.features.settings.security.ui.components
 import android.app.Activity
 import android.content.Context
 import android.os.Build
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.draw.blur
 import androidx.biometric.BiometricManager
@@ -50,7 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -143,18 +141,7 @@ fun PasscodeLockOverlay(
         }
     }
 
-    // Запрет скриншотов действует только пока экран код-пароля в фокусе (в Recents снимаем, чтобы работал блюр без серого экрана)
-    DisposableEffect(hasWindowFocus) {
-        val window = (context as? Activity)?.window
-        if (hasWindowFocus) {
-            window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-        onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        }
-    }
+    com.anongram.app.core.ui.SecureWindowCapture(hasWindowFocus)
 
     val biometricsEnabled = remember(mode) {
         mode == PasscodeScreenMode.UNLOCK &&
