@@ -62,7 +62,8 @@ internal fun ChatMessagesBody(
     onStartForward: (List<String>) -> Unit,
     onOpenFullTextMessage: (ChatMessage) -> Unit,
     onOpenGeoViewer: (ChatMessage) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenGroupMember: ((String) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -124,6 +125,7 @@ internal fun ChatMessagesBody(
                 peerName = session.title,
                 listState = listState,
                 groupDetails = groupDetailsForChat,
+                onOpenGroupMember = onOpenGroupMember,
                 isPeerTyping = state.isPeerTyping,
                 typingPeers = state.typingGroupPeers,
                 typingSenderName = state.typingSenderName,

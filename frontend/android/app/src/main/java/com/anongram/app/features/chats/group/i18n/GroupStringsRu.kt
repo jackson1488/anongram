@@ -205,6 +205,8 @@ object GroupStringsRu : GroupStrings {
     override val appearanceWallpaperTitle = "Обои в группе"
     override val appearanceWallpaperFooter = "Вы можете установить в группе обои, которые будут видны всем, кто её просматривает."
     override val appearanceNoWallpaper = "Без обоев"
+    override fun actionWallpaperUpdated(actor: String) = "$actor изменил(а) обои группы"
+    override fun actionAppearanceUpdated(actor: String) = "$actor изменил(а) оформление группы"
     override val appearanceApplyChanges = "Применить изменения"
     override val appearanceNone = "Нет"
     override val transferOwnership = "Передать права владельца"

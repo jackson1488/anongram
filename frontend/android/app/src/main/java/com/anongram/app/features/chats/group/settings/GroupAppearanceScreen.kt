@@ -166,16 +166,7 @@ fun GroupAppearanceScreen(
         }
     }
 
-    val previewWallpaper: ResolvedWallpaper? = remember(wallpaperId) {
-        when {
-            wallpaperId.isBlank() -> ResolvedWallpaper.Empty
-            wallpaperId == "custom_editor" -> null // читаем из WallpaperBackground(chatId)
-            else -> {
-                val preset = ThemePreset.find(wallpaperId)
-                ResolvedWallpaper(source = WallpaperSource.Theme(preset.id))
-            }
-        }
-    }
+    val previewWallpaper = remember(wallpaperId) { resolveGroupWallpaper(wallpaperId) }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
@@ -621,7 +612,7 @@ fun GroupAppearanceScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .settingsGlassPill(hazeState, CircleShape, animState.glassBlurEnabled)
+                            .settingsGlassPill(hazeState, CircleShape, animState.glassBlurEnabled && headerScrollFraction > 0f)
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center
                     ) {
@@ -644,7 +635,7 @@ fun GroupAppearanceScreen(
                             .size(40.dp)
                             .onGloballyPositioned { toggleOrigin = it.boundsInRoot().center }
                             .clip(CircleShape)
-                            .settingsGlassPill(hazeState, CircleShape, animState.glassBlurEnabled)
+                            .settingsGlassPill(hazeState, CircleShape, animState.glassBlurEnabled && headerScrollFraction > 0f)
                             .clickable {
                                 val nextThemeId = if (scheme.isDark) {
                                     AnonGramThemes.AnonVioletLight.id
@@ -855,4 +846,11 @@ private fun AppearanceOptionRow(
             fontWeight = FontWeight.Medium
         )
     }
+}
+
+
+internal fun resolveGroupWallpaper(wallpaperId: String): ResolvedWallpaper? = when {
+    wallpaperId.isBlank() -> ResolvedWallpaper.Empty
+    wallpaperId == "custom_editor" -> null
+    else -> ResolvedWallpaper(source = WallpaperSource.Theme(ThemePreset.find(wallpaperId).id))
 }

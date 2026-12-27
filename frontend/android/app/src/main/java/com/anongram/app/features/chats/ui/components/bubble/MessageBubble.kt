@@ -137,6 +137,7 @@ internal fun MessageBubble(
     isGroupChat: Boolean = false,
     groupSenderName: String? = null,
     groupSenderAvatarSpec: String? = null,
+    onOpenGroupSender: (() -> Unit)? = null,
     groupSenderRoleTag: String? = null,
     groupSenderTagColor: Int = -1,
     searchQuery: String = "",
@@ -588,6 +589,7 @@ internal fun MessageBubble(
                                         .padding(end = 6.dp, top = 2.dp)
                                         .size(28.dp)
                                         .clip(CircleShape)
+                                        .then(if (onOpenGroupSender != null && !isSelectionMode) Modifier.clickable(onClick = onOpenGroupSender) else Modifier)
                                         .background(scheme.accent.copy(alpha = 0.85f)),
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -685,6 +687,7 @@ internal fun MessageBubble(
                                                 maxLines = 1,
                                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f, fill = false)
+                                                    .then(if (onOpenGroupSender != null && !isSelectionMode) Modifier.clickable(onClick = onOpenGroupSender) else Modifier)
                                             )
                                             if (!groupSenderRoleTag.isNullOrBlank()) {
                                                 Text(

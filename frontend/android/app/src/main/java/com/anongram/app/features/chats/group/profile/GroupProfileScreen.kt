@@ -129,7 +129,8 @@ fun GroupProfileScreen(
     onRemoveMember: (memberId: String) -> Unit,
     onLeaveGroup: () -> Unit,
     modifier: Modifier = Modifier,
-    onCreateShortcut: (() -> Unit)? = null
+    onCreateShortcut: (() -> Unit)? = null,
+    onOpenMemberProfile: ((com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
@@ -523,7 +524,8 @@ fun GroupProfileScreen(
                                                     onRemove = { onRemoveMember(member.id) },
                                                     onClick = if (canManageMembers && member.role != GroupMemberRole.OWNER && onOpenMemberPermissions != null) {
                                                         { onOpenMemberPermissions(member) }
-                                                    } else null
+                                                    } else null,
+                                                    onOpenProfile = onOpenMemberProfile?.let { open -> { open(member) } }
                                                 )
                                                 if (idx < group.members.lastIndex) {
                                                     HorizontalDivider(

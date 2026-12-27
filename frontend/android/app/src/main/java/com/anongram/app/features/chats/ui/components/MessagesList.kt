@@ -140,7 +140,8 @@ internal fun MessagesList(
     onPlayVoice: (ChatMessage) -> Unit = {},
     onPlayMusic: (ChatTrack) -> Unit = {},
     onOpenFullTextMessage: (ChatMessage) -> Unit = {},
-    onOpenGeoViewer: (ChatMessage) -> Unit = {}
+    onOpenGeoViewer: (ChatMessage) -> Unit = {},
+    onOpenGroupMember: ((String) -> Unit)? = null
 ) {
     val knownIds = remember { HashSet<String>() }
     val animatingIds = remember { mutableStateMapOf<String, Boolean>() }
@@ -476,6 +477,9 @@ internal fun MessagesList(
                     groupSenderAvatarSpec = resolvedSenderAvatar,
                     groupSenderRoleTag = groupRoleLabel,
                     groupSenderTagColor = groupMember?.tagColor ?: -1,
+                    onOpenGroupSender = groupMember?.id?.takeIf { memberId ->
+                        senderPid != null && memberId.removePrefix("dm_").equals(senderPid, ignoreCase = true)
+                    }?.let { memberId -> onOpenGroupMember?.let { open -> { open(memberId) } } },
                     searchQuery = searchQuery,
                     isSelectionMode = isSelectionMode,
                     isSelected = isBubbleSelected,

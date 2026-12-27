@@ -1,5 +1,9 @@
 package com.anongram.app.features.chats.group.profile.components
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -50,11 +54,14 @@ fun GroupMemberRow(
     onSetRole: ((GroupMemberRole) -> Unit)? = null,
     onRemove: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenProfile: (() -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val showManagement = canManage && member.role != GroupMemberRole.OWNER &&
+        (onSetRole != null || onRemove != null || onClick != null)
 
     val roleLabel = when (member.role) {
         GroupMemberRole.OWNER -> strings.roleOwner
@@ -66,13 +73,14 @@ fun GroupMemberRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable {
-                    if (canManage && member.role != GroupMemberRole.OWNER && (onSetRole != null || onRemove != null)) {
-                        menuExpanded = true
-                    } else {
-                        onClick?.invoke()
+                .then(
+                    when {
+                        onOpenProfile != null -> Modifier.clickable(onClick = onOpenProfile)
+                        showManagement -> Modifier.clickable { menuExpanded = true }
+                        onClick != null -> Modifier.clickable(onClick = onClick)
+                        else -> Modifier
                     }
-                }
+                )
                 .padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -171,9 +179,14 @@ fun GroupMemberRow(
                     }
                 }
             }
+            if (showManagement && onOpenProfile != null) {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = strings.permissions, tint = scheme.textSecondary)
+                }
+            }
         }
 
-        if (canManage && member.role != GroupMemberRole.OWNER) {
+        if (showManagement) {
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },

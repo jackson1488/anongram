@@ -196,6 +196,8 @@ object GroupStringsEn : GroupStrings {
     override val appearanceWallpaperTitle = "Group wallpaper"
     override val appearanceWallpaperFooter = "You can set a wallpaper in the group that will be visible to everyone viewing it."
     override val appearanceNoWallpaper = "No wallpaper"
+    override fun actionWallpaperUpdated(actor: String) = "$actor changed the group wallpaper"
+    override fun actionAppearanceUpdated(actor: String) = "$actor changed the group appearance"
     override val appearanceApplyChanges = "Apply changes"
     override val appearanceNone = "None"
     override val transferOwnership = "Transfer ownership"

@@ -10,9 +10,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
-import com.anongram.app.core.navigation.resolveNavigationConfig
-import com.anongram.app.core.navigation.swipeBackGesture
-import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
 import com.anongram.app.features.chats.group.GroupChatSession
 import com.anongram.app.features.chats.group.data.InMemoryGroupRepository
 import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
@@ -48,7 +45,8 @@ enum class GroupSubScreen(val depth: Int) {
     MEMBERS(2),
     ADD_ADMIN(3),
     ADD_ADMIN_RIGHTS(4),
-    MEMBER_PERMISSIONS(3)
+    MEMBER_PERMISSIONS(3),
+    MEMBER_PROFILE(1)
 }
 
 /**
@@ -69,7 +67,8 @@ fun GroupProfileHost(
     onLeaveGroup: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    onOpenChat: (() -> Unit)? = null
+    onOpenChat: (() -> Unit)? = null,
+    initialMemberProfileId: String? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val currentProfileAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
@@ -100,6 +99,7 @@ fun GroupProfileHost(
 
     var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
     var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
+    var selectedMemberProfileId by remember(session.id, initialMemberProfileId) { mutableStateOf(initialMemberProfileId) }
     var selectedMemberForPermsId by remember(session.id) { mutableStateOf<String?>(null) }
 
     fun navigateTo(target: GroupSubScreen) {
@@ -116,9 +116,6 @@ fun GroupProfileHost(
         }
     }
 
-    val animState by AnimationsSettingsStore.state.collectAsState()
-    val navConfig = remember(animState) { resolveNavigationConfig(animState) }
-
     LaunchedEffect(backStack.size) {
         onInnerScreenActiveChange(backStack.size > 1)
     }
@@ -129,6 +126,8 @@ fun GroupProfileHost(
         depthOf = { it.depth },
         canGoBack = backStack.size > 1,
         onBack = ::popBack,
+        swipeEdgeOnly = false,
+        captureSwipeInitialPass = true,
         modifier = modifier.fillMaxSize()
     ) { screen ->
         when (screen) {
@@ -147,6 +146,10 @@ fun GroupProfileHost(
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
                     onOpenJoinRequests = { navigateTo(GroupSubScreen.JOIN_REQUESTS) },
                     onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
+                    onOpenMemberProfile = { member ->
+                        selectedMemberProfileId = member.id
+                        navigateTo(GroupSubScreen.MEMBER_PROFILE)
+                    },
                     onOpenMemberPermissions = { m ->
                         selectedMemberForPermsId = m.id
                         navigateTo(GroupSubScreen.MEMBER_PERMISSIONS)
@@ -160,6 +163,21 @@ fun GroupProfileHost(
                         onLeaveGroup()
                     }
                 )
+            }
+
+            GroupSubScreen.MEMBER_PROFILE -> {
+                val member = group.members.firstOrNull { it.id == selectedMemberProfileId }
+                if (member != null) {
+                    val memberId = member.id.removePrefix("dm_")
+                    val peerChat = activeSessions.firstOrNull { it.id == "dm_$memberId" }
+                    com.anongram.app.features.chats.group.profile.GroupMemberProfileScreen(
+                        member = member,
+                        onBack = ::popBack,
+                        onOpenChat = peerChat?.let { chat -> { onOpenTargetSession(chat) } }
+                    )
+                } else {
+                    LaunchedEffect(Unit) { popBack() }
+                }
             }
 
             GroupSubScreen.SHORTCUT -> {

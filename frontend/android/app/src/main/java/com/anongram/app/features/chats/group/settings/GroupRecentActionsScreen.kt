@@ -181,14 +181,7 @@ fun GroupRecentActionsScreen(
     }
 
     val groupWallpaperOverride = remember(liveGroup.appearance.wallpaperId) {
-        val wid = liveGroup.appearance.wallpaperId
-        if (wid.isNotBlank() && wid != "custom_editor") {
-            com.anongram.app.features.wallpapers.model.ResolvedWallpaper(
-                source = com.anongram.app.features.wallpapers.model.WallpaperSource.Theme(
-                    com.anongram.app.features.wallpapers.model.ThemePreset.find(wid).id
-                )
-            )
-        } else null
+        resolveGroupWallpaper(liveGroup.appearance.wallpaperId)
     }
 
     LaunchedEffect(group.groupId, liveGroup.recentActionsRevision, isViewerPrivileged, liveGroup.recentActionsPublic) {
@@ -956,6 +949,8 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
     return when (ev.eventType) {
         "GROUP_INFO" -> when (ev.summary) {
             "avatar_updated" -> if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
+            "wallpaper_updated" -> localized.actionWallpaperUpdated(actor)
+            "appearance_updated" -> localized.actionAppearanceUpdated(actor)
             "group_created" -> if (isRu) "$actor создал(а) группу" else "$actor created the group"
             else -> if (isRu) "$actor обновил(а) настройки группы" else "$actor updated group settings"
         }

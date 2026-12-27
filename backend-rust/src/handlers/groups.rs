@@ -778,10 +778,27 @@ pub async fn update_group(
             )?;
         }
         if let Some(ref appearance) = req.appearance_json {
-            conn.execute(
-                "UPDATE groups SET appearance_json = ?2, updated_at = ?3 WHERE group_id = ?1",
-                params![group_id, appearance.trim(), now],
+            let previous: String = conn.query_row(
+                "SELECT appearance_json FROM groups WHERE group_id = ?1",
+                params![group_id],
+                |row| row.get(0),
             )?;
+            let previous = serde_json::from_str::<serde_json::Value>(&previous).unwrap_or_default();
+            let next = serde_json::from_str::<serde_json::Value>(appearance)
+                .map_err(|_| AppError::BadRequest("invalid_group_appearance".to_string()))?;
+            if !next.is_object() {
+                return Err(AppError::BadRequest("invalid_group_appearance".to_string()));
+            }
+            if previous != next {
+                conn.execute(
+                    "UPDATE groups SET appearance_json = ?2, updated_at = ?3 WHERE group_id = ?1",
+                    params![group_id, appearance.trim(), now],
+                )?;
+                let wallpaper_changed = previous["wallpaperId"].as_str().unwrap_or_default()
+                    != next["wallpaperId"].as_str().unwrap_or_default();
+                let summary = if wallpaper_changed { "wallpaper_updated" } else { "appearance_updated" };
+                record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", summary, now)?;
+            }
         }
         if let Some(ref gtype) = req.group_type {
             let normalized = if gtype.eq_ignore_ascii_case("PUBLIC") {
@@ -863,7 +880,7 @@ pub async fn update_group(
         if req.avatar_spec.is_some() {
             let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
         }
-        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
+        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
             let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
         }
 

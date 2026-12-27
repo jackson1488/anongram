@@ -209,6 +209,8 @@ interface GroupStrings {
     val appearanceWallpaperTitle: String
     val appearanceWallpaperFooter: String
     val appearanceNoWallpaper: String
+    fun actionWallpaperUpdated(actor: String): String
+    fun actionAppearanceUpdated(actor: String): String
     val appearanceApplyChanges: String
     val appearanceNone: String
     val transferOwnership: String

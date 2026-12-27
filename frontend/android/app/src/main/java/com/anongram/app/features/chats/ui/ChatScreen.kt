@@ -293,6 +293,10 @@ fun ChatScreen(
     var isMusicSheetOpen by remember { mutableStateOf(false) }
     var isFullEditorOpen by remember { mutableStateOf(false) }
     var isUserProfileOpen by remember { mutableStateOf(false) }
+    var groupMemberProfileId by remember(session.id) { mutableStateOf<String?>(null) }
+    var groupProfileInitialScreen by remember(session.id) {
+        mutableStateOf(com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE)
+    }
     var isChatThemeSheetOpen by remember { mutableStateOf(false) }
     var isDirectP2pOpen by remember { mutableStateOf(false) }
     LaunchedEffect(session.id, session.fingerprint) {
@@ -607,17 +611,10 @@ fun ChatScreen(
         if(hasSavedSources && animSettings.glassBlurEnabled)HazeState() else null
     }
     Box(Modifier.fillMaxSize().graphicsLayer { translationX = if(isActiveScope)-size.width*.62f*sidebarProgress else 0f }) {
-        val groupWallpaperOverride = remember(activeGroupForScreen, isGroupSession) {
-            if (isGroupSession) {
-                val wid = activeGroupForScreen?.appearance?.wallpaperId.orEmpty()
-                if (wid.isNotBlank() && wid != "custom_editor") {
-                    com.anongram.app.features.wallpapers.model.ResolvedWallpaper(
-                        source = com.anongram.app.features.wallpapers.model.WallpaperSource.Theme(
-                            com.anongram.app.features.wallpapers.model.ThemePreset.find(wid).id
-                        )
-                    )
-                } else null
-            } else null
+        val groupWallpaperOverride = activeGroupForScreen?.appearance?.wallpaperId?.let { wallpaperId ->
+            remember(wallpaperId) {
+                com.anongram.app.features.chats.group.settings.resolveGroupWallpaper(wallpaperId)
+            }
         }
         WallpaperBackground(
             chatId = session.id,
@@ -658,6 +655,11 @@ fun ChatScreen(
                 viewingMediaMessage = message
             },
             onOpenDirectPeer = onOpenDirectPeer,
+            onOpenGroupMember = { memberId ->
+                groupMemberProfileId = memberId
+                groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.MEMBER_PROFILE
+                isUserProfileOpen = true
+            },
             onOpenTargetSession = onOpenTargetSession,
             onStartForward = { ids -> forwardingMessageIds = ids },
             onOpenFullTextMessage = { msg -> fullTextMessageModal = msg },
@@ -1057,9 +1059,6 @@ fun ChatScreen(
                 .align(Alignment.TopCenter)
         )
 
-        var groupProfileInitialScreen by remember(session.id) {
-            mutableStateOf(com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE)
-        }
         var showGroupAddBanner by remember(session.id) { mutableStateOf(true) }
 
         ChatFloatingTopHeader(
@@ -1256,8 +1255,9 @@ fun ChatScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .swipeBackGesture(
-                            enabled = !isProfileInnerModalOpen,
-                            edgeOnly = true,
+                            enabled = isUserProfileOpen && !isProfileInnerModalOpen && profileBaseConfig.allowFullWidthSwipe,
+                            edgeOnly = false,
+                            captureInitialPass = !isGroupSession,
                             onDragStart = { profileIsExiting = true },
                             onDragProgress = { p -> jumpScope.launch { profileSwipeOffset.snapTo(p) } },
                             onDragEnd = { shouldClose ->
@@ -1286,6 +1286,7 @@ fun ChatScreen(
                             activeSessions = activeSessions,
                             onOpenTargetSession = onOpenTargetSession,
                             initialScreen = groupProfileInitialScreen,
+                            initialMemberProfileId = groupMemberProfileId,
                             onInnerScreenActiveChange = { isProfileInnerModalOpen = it },
                             onLeaveGroup = {
                                 isUserProfileOpen = false
