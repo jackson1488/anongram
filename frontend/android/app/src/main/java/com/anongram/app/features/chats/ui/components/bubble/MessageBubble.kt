@@ -438,11 +438,14 @@ internal fun MessageBubble(
                 }
             }
 
-            Box(
+            // Measure accessories before the bubble. The weighted content is allowed to
+            // wrap, so even a one-word Saved message keeps its arrow immediately alongside
+            // it, with a gap, while tall media and albums center the button automatically.
+            Row(
                 modifier = Modifier
-                    .fillMaxWidth(if(showSavedSource)1f else if (isStandaloneCircle) 0.98f else 0.84f)
+                    .fillMaxWidth(if (showSavedSource) 1f else if (isStandaloneCircle) 0.98f else 0.84f)
                     .align(if (isIncoming) Alignment.TopStart else Alignment.TopEnd)
-                    .then(if(showSavedSource)Modifier.padding(start=if(isIncoming)46.dp else 8.dp,end=46.dp)else Modifier)
+                    .then(if (showSavedSource) Modifier.padding(horizontal = 4.dp) else Modifier)
                     .graphicsLayer { translationX = incomingShiftPx }
                     .combinedClickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -457,13 +460,26 @@ internal fun MessageBubble(
                         },
                         onLongClick = onLongClick
                     ),
-                contentAlignment = if (isIncoming) Alignment.TopStart else Alignment.TopEnd
+                horizontalArrangement = if (isIncoming) Arrangement.Start else Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-
+                if (showSavedSource && savedOrigin != null) {
+                    if (isIncoming) {
+                        com.anongram.app.features.chats.saved.ui.SavedOriginAvatar(
+                            savedOrigin, Modifier.align(Alignment.Bottom).padding(bottom = 2.dp)
+                        )
+                    } else {
+                        com.anongram.app.features.chats.saved.ui.SavedSourceButton(
+                            savedOrigin, Modifier.align(Alignment.CenterVertically), mirror = true
+                        )
+                    }
+                    Spacer(Modifier.width(5.dp))
+                }
+                val contentModifier = if (showSavedSource) Modifier.weight(1f, fill = false) else Modifier
                 Column(
                     horizontalAlignment = if (isIncoming) Alignment.Start else Alignment.End,
                     modifier = if (deleteCaptureLayer != null && snapshotRegistry != null) {
-                        Modifier
+                        contentModifier
                             .drawWithContent {
                                 deleteCaptureLayer.record { this@drawWithContent.drawContent() }
                                 drawLayer(deleteCaptureLayer)
@@ -476,7 +492,7 @@ internal fun MessageBubble(
                                     isIncoming = isIncoming
                                 )
                             }
-                    } else Modifier
+                    } else contentModifier
                 ) {
                     if(savedOrigin!=null && (message.isStickerOnly || isStandaloneCircle)) {
                         com.anongram.app.features.chats.saved.ui.SavedOriginHeader(savedOrigin)
@@ -968,12 +984,12 @@ internal fun MessageBubble(
                         onToggle = onToggleReaction
                     )
                 }
-            }
-            if(showSavedSource && savedOrigin!=null) {
-                if(isIncoming) com.anongram.app.features.chats.saved.ui.SavedOriginAvatar(
-                    savedOrigin,Modifier.align(Alignment.BottomStart).padding(start=6.dp,bottom=4.dp))
-                com.anongram.app.features.chats.saved.ui.SavedSourceButton(
-                    savedOrigin,Modifier.align(Alignment.BottomEnd).padding(end=6.dp,bottom=4.dp))
+                if (showSavedSource && savedOrigin != null && isIncoming) {
+                    Spacer(Modifier.width(5.dp))
+                    com.anongram.app.features.chats.saved.ui.SavedSourceButton(
+                        savedOrigin, Modifier.align(Alignment.CenterVertically)
+                    )
+                }
             }
         }
         }

@@ -36,6 +36,8 @@ import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.List
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -243,13 +245,14 @@ fun SavedOriginAvatar(origin: SavedOrigin, modifier: Modifier=Modifier) {
 
 /** Keep visible for unavailable originals too: tapping gives the standard bottom toast. */
 @Composable
-fun SavedSourceButton(origin: SavedOrigin, modifier: Modifier=Modifier) {
+fun SavedSourceButton(origin: SavedOrigin, modifier: Modifier=Modifier, mirror: Boolean=false) {
     val actions=LocalSavedOriginActions.current ?: return
     val t=SavedI18n.current
     val s=LocalAnonGramScheme.current
-    IconButton(onClick={actions.openOriginal(origin)},modifier=modifier.size(34.dp).clip(CircleShape)
+    IconButton(onClick={actions.openOriginal(origin)},modifier=modifier.size(28.dp).clip(CircleShape)
         .background(s.islandBg).border(1.dp,s.islandBorder,CircleShape)) {
-        Icon(Icons.AutoMirrored.Filled.ArrowForward,t.source,tint=s.textPrimary,modifier=Modifier.size(19.dp))
+        Icon(if(mirror)Icons.AutoMirrored.Filled.ArrowBack else Icons.AutoMirrored.Filled.ArrowForward,
+            t.source,tint=s.textPrimary,modifier=Modifier.size(15.dp))
     }
 }
 
@@ -325,22 +328,32 @@ private fun SourceRow(c: SavedCollection, collections:List<SavedCollection>, ses
 }
 
 @Composable
-private fun SavedMenu(ui:SavedUiState,onClear:()->Unit,onShortcut:()->Unit) {
+private fun SavedMenu(
+    ui: SavedUiState, catalog: Boolean, onClear: (Boolean) -> Unit, onShortcut: () -> Unit,
+    onWallpaper: () -> Unit
+) {
     val s=LocalAnonGramScheme.current; val t=SavedI18n.current
     var open by remember { mutableStateOf(false) }
     Box {
-        IconButton(onClick={open=true},modifier=Modifier.size(42.dp)) { Icon(Icons.Outlined.MoreVert,t.more,tint=s.textPrimary) }
+        IconButton(onClick={open=true},modifier=Modifier.size(44.dp).clip(CircleShape)
+            .background(s.islandBg).border(1.dp,s.islandBorder,CircleShape)) {
+            Icon(Icons.Outlined.MoreVert,t.more,tint=s.textPrimary)
+        }
         DropdownMenu(expanded=open,onDismissRequest={open=false},modifier=Modifier.widthIn(max=230.dp).background(s.card)) {
             DropdownMenuItem(
-                text={Text(if(ui.chatsMode)t.messageMode else t.chatMode,color=s.textPrimary,fontSize=14.sp)},
-                leadingIcon={Icon(if(ui.chatsMode)Icons.Outlined.List else Icons.Outlined.Forum,null,tint=s.textPrimary)},
-                onClick={open=false;ui.switchViewMode(!ui.chatsMode)})
+                text={Text(if(catalog)t.messageMode else t.chatMode,color=s.textPrimary,fontSize=14.sp)},
+                leadingIcon={Icon(if(catalog)Icons.Outlined.List else Icons.Outlined.Forum,null,tint=s.textPrimary)},
+                onClick={open=false;ui.switchViewMode(!catalog)})
+            if(!catalog) DropdownMenuItem(
+                text={Text(t.wallpaper,color=s.textPrimary,fontSize=14.sp)},
+                leadingIcon={Icon(Icons.Outlined.Wallpaper,null,tint=s.textPrimary)},
+                onClick={open=false;ui.sidebarOpen=false;onWallpaper()})
             DropdownMenuItem(text={Text(t.shortcut,color=s.textPrimary,fontSize=14.sp)},
                 leadingIcon={Icon(Icons.Outlined.AddToHomeScreen,null,tint=s.textPrimary)},
                 onClick={open=false;ui.sidebarOpen=false;onShortcut()})
-            DropdownMenuItem(text={Text(t.deleteAll,color=s.textPrimary,fontSize=14.sp)},
-                leadingIcon={Icon(Icons.Outlined.DeleteOutline,null,tint=s.textPrimary)},
-                onClick={open=false;onClear()})
+            DropdownMenuItem(text={Text(if(catalog)t.delete else t.clear,color=s.textPrimary,fontSize=14.sp)},
+                leadingIcon={Icon(if(catalog)Icons.Outlined.DeleteOutline else Icons.Outlined.DeleteSweep,null,tint=s.textPrimary)},
+                onClick={open=false;onClear(catalog)})
         }
     }
 }
@@ -365,9 +378,11 @@ fun SavedOverlayHost(
     ui: SavedUiState, messages: List<ChatMessage>, sessions: List<IChatSession>,
     sidebarProgress: Float,
     onExit: () -> Unit, onJump: (ChatMessage) -> Unit,
-    onClear: () -> Unit, onShortcut: () -> Unit, onTags: (String,Set<String>) -> Unit,
-    onOpenTargetSession: (IChatSession) -> Unit,
-    modifier: Modifier = Modifier
+    onClear: (Boolean) -> Unit, onShortcut: () -> Unit, onTags: (String,Set<String>) -> Unit,
+    onOpenTargetSession: (IChatSession) -> Unit, onWallpaper: () -> Unit,
+    canNavigateBack: Boolean = true,
+    modifier: Modifier = Modifier,
+    chatContent: @Composable () -> Unit
 ) {
     val s=LocalAnonGramScheme.current; val t=SavedI18n.current
     val collections=remember(messages) { savedCollections(messages) }
@@ -375,22 +390,23 @@ fun SavedOverlayHost(
     val ordered=listOf(notes)+collections.filterNot{it.key==SAVED_NOTES}
     var tab by remember { mutableStateOf(SavedMediaTab.CHATS) }
     var sidebarQuery by remember { mutableStateOf("") }
-    var confirmClear by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf<Boolean?>(null) }
     var tagMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var tagsInput by remember { mutableStateOf("") }
     val keyboard=LocalSoftwareKeyboardController.current
     val closeCatalogSearch={keyboard?.hide();ui.setCatalogSearch(false)}
     val back={if(ui.route==SavedRoute.CATALOG&&ui.catalogSearching)closeCatalogSearch() else ui.back(onExit)}
-    val requestClear={ui.sidebarOpen=false;confirmClear=true}
+    val requestClear: (Boolean)->Unit = { deleteChat -> ui.sidebarOpen=false;confirmClear=deleteChat }
     val select: (ChatMessage)->Unit = { m -> keyboard?.hide();ui.select(m.savedCollectionKey());onJump(m) }
     Box(modifier.fillMaxSize()) {
         AnonGramSubScreenTransitionHost(
-            targetState=ui.route, depthOf={if(it==SavedRoute.CHAT)0 else if(it==SavedRoute.CATALOG)1 else 2},
-            canGoBack=ui.route!=SavedRoute.CHAT && !ui.catalogSearching, onBack=back, previousState=ui.previousRoute,
-            enableSwipeBack=ui.route!=SavedRoute.CHAT
+            targetState=ui.route, depthOf=ui::depthOf,
+            canGoBack=ui.hasInnerRoute && !ui.catalogSearching && !ui.sidebarOpen && canNavigateBack,
+            onBack=back, previousState=ui.previousRoute,
+            enableSwipeBack=ui.hasInnerRoute
         ) { route ->
             when(route) {
-                SavedRoute.CHAT -> Box(Modifier.fillMaxSize())
+                SavedRoute.CHAT -> chatContent()
                 SavedRoute.CATALOG -> AnonGramScreenSurface {
                     Column(Modifier.fillMaxSize().padding(horizontal=6.dp)) {
                         AnimatedSavedHeader(ui.catalogSearching,ui.catalogQuery,ui::updateCatalogQuery,back) {
@@ -399,11 +415,11 @@ fun SavedOverlayHost(
                                     Text(t.title,color=s.textPrimary,fontWeight=FontWeight.SemiBold,fontSize=19.sp)
                                     Text(t.count(collections.count{it.sourceId!=null}),color=s.textSecondary,fontSize=12.sp)
                                 }
-                                Row(Modifier.height(50.dp).clip(RoundedCornerShape(26.dp)).background(s.islandBg)
-                                    .border(1.dp,s.islandBorder,RoundedCornerShape(26.dp)),verticalAlignment=Alignment.CenterVertically) {
-                                    IconButton(onClick={ui.setCatalogSearch(true)},modifier=Modifier.size(44.dp)){
+                                Row(horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
+                                    IconButton(onClick={ui.setCatalogSearch(true)},modifier=Modifier.size(44.dp).clip(CircleShape)
+                                        .background(s.islandBg).border(1.dp,s.islandBorder,CircleShape)){
                                         Icon(Icons.Outlined.Search,t.search,tint=s.textPrimary)}
-                                    SavedMenu(ui,requestClear,onShortcut)
+                                    SavedMenu(ui,true,requestClear,onShortcut,onWallpaper)
                                 }
                             }
                         }
@@ -453,7 +469,7 @@ fun SavedOverlayHost(
                 }
             }
         }
-        if(sidebarProgress>.001f) {
+        if(ui.route==SavedRoute.CHAT && sidebarProgress>.001f) {
             Box(Modifier.fillMaxSize().clickable{ui.sidebarOpen=false})
             Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.62f)
                 .graphicsLayer { translationX=size.width*(1f-sidebarProgress) }
@@ -469,7 +485,7 @@ fun SavedOverlayHost(
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     SavedAvatar(modifier=Modifier.size(40.dp)); Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)){Text(t.title,color=s.textPrimary,fontWeight=FontWeight.Bold);Text(t.count(collections.count{it.sourceId!=null}),color=s.textSecondary,fontSize=12.sp)}
-                    SavedMenu(ui,requestClear,onShortcut)
+                    SavedMenu(ui,false,requestClear,onShortcut,onWallpaper)
                 }
                 Spacer(Modifier.height(10.dp));SearchBox(sidebarQuery,{sidebarQuery=it})
                 Spacer(Modifier.height(8.dp))
@@ -478,10 +494,13 @@ fun SavedOverlayHost(
                 LazyColumn { items(entries,key={it.key}){c->SourceRow(c,collections,sessions,ui.scope==c.key,true){ui.select(c.key)}} }
             }
         }
-        if(confirmClear) AlertDialog(onDismissRequest={confirmClear=false},title={Text(t.deleteAll)},text={Text(t.deleteAllWarning)},
-            containerColor=s.card,titleContentColor=s.textPrimary,textContentColor=s.textSecondary,
-            confirmButton={TextButton(onClick={confirmClear=false;onClear()}){Text(t.deleteAll,color=s.accent)}},
-            dismissButton={TextButton(onClick={confirmClear=false}){Text(t.cancel,color=s.textPrimary)}})
+        confirmClear?.let { deleteChat ->
+            val action=if(deleteChat)t.delete else t.clear
+            AlertDialog(onDismissRequest={confirmClear=null},title={Text(action)},text={Text(t.deleteAllWarning)},
+                containerColor=s.card,titleContentColor=s.textPrimary,textContentColor=s.textSecondary,
+                confirmButton={TextButton(onClick={confirmClear=null;onClear(deleteChat)}){Text(action,color=s.accent)}},
+                dismissButton={TextButton(onClick={confirmClear=null}){Text(t.cancel,color=s.textPrimary)}})
+        }
         tagMessage?.let { m ->
             AlertDialog(onDismissRequest={tagMessage=null},title={Text(t.tags)},text={OutlinedTextField(tagsInput,{tagsInput=it},label={Text(t.tagHint)})},
                 confirmButton={TextButton(onClick={onTags(m.id,tagsInput.split(',').map{it.trim()}.filter{it.isNotBlank()}.toSet());tagMessage=null}){Text(t.confirm)}},

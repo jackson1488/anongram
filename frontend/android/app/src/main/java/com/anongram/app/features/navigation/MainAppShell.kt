@@ -273,11 +273,36 @@ fun MainAppShell(
     var isLocalAiExiting by remember { mutableStateOf(false) }
     var isLocalAiModulesExiting by remember { mutableStateOf(false) }
 
+    data class SavedSourceBackTarget(
+        val savedSession: IChatSession,
+        val sourceChatId: String,
+        val position: com.anongram.app.features.chats.saved.state.SavedReturnPosition
+    )
+    var savedSourceBackTarget by remember(currentAccountKey) { mutableStateOf<SavedSourceBackTarget?>(null) }
+
+    fun replaceDetailSession(session: IChatSession) {
+        isDetailExiting=false
+        selectedSession=session
+        scope.launch { detailProgress.snapTo(0f) }
+    }
+
     fun openSession(session: IChatSession) {
         chatsViewModel.clearSelection()
         chatsViewModel.markRead(session.id)
         isDetailExiting = false
-        scope.openOverlay(detailProgress, navConfig) { selectedSession = session }
+        val prev=selectedSession
+        if(prev?.id=="0" && session.id!="0") {
+            val pending=com.anongram.app.features.chats.saved.state.SavedJumpBus.pending.value
+            savedSourceBackTarget=pending?.takeIf{it.chatId==session.id &&
+                it.accountScope==com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope}
+                ?.returnPosition?.let{SavedSourceBackTarget(prev,session.id,it)}
+            // Stay inside the detail surface. Re-entering the root overlay here
+            // would reveal the main chat list behind the transition.
+            replaceDetailSession(session)
+        } else {
+            if(prev?.id!=session.id)savedSourceBackTarget=null
+            scope.openOverlay(detailProgress, navConfig) { selectedSession = session }
+        }
         val peerPid = when {
             session.id.startsWith("dm_") -> session.id.removePrefix("dm_")
             else -> session.fingerprint.removePrefix("0x")
@@ -339,11 +364,21 @@ fun MainAppShell(
         isCreateGroupOpen = false
         isQuickNewContactOpen = false
         selectedSession = null
+        savedSourceBackTarget=null
+        com.anongram.app.features.chats.saved.state.SavedJumpBus.restorePosition.value=null
         shortcutNavigationKey++
         openSession(target)
     }
 
     fun closeSession() {
+        val backTarget=savedSourceBackTarget
+        savedSourceBackTarget=null
+        if(backTarget!=null && selectedSession?.id==backTarget.sourceChatId &&
+            backTarget.position.accountScope==com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope) {
+            com.anongram.app.features.chats.saved.state.SavedJumpBus.restorePosition.value=backTarget.position
+            replaceDetailSession(backTarget.savedSession)
+            return
+        }
         chatsViewModel.refresh()
         isDetailExiting = true
         scope.closeOverlay(detailProgress, navConfig) {
@@ -488,7 +523,8 @@ fun MainAppShell(
         !navConfig.enableMiniCardCombo &&
         !navConfig.enablePredictiveBackCombo
     val usePredictiveBack = navConfig.transitionType != TransitionType.INSTANT && !isPureSwipeOrParallax
-    BackHandler(enabled = hasTransitionOverlay && !usePredictiveBack) {
+    val returnToSavedDirectly=savedSourceBackTarget?.sourceChatId==selectedSession?.id && savedSourceBackTarget!=null
+    BackHandler(enabled = hasTransitionOverlay && (!usePredictiveBack || returnToSavedDirectly)) {
         when {
             isLocalAiModulesOpen -> closeLocalAiModules()
             isLocalAiOpen -> closeLocalAi()
@@ -499,7 +535,7 @@ fun MainAppShell(
             else -> closeSession()
         }
     }
-    PredictiveBackHandler(enabled = hasTransitionOverlay && usePredictiveBack) { backEvents ->
+    PredictiveBackHandler(enabled = hasTransitionOverlay && usePredictiveBack && !returnToSavedDirectly) { backEvents ->
         val (activeProgress, setExiting, onFinish) = when {
             isLocalAiModulesOpen -> Triple(localAiModulesProgress, { v: Boolean -> isLocalAiModulesExiting = v }, ::closeLocalAiModules)
             isLocalAiOpen -> Triple(localAiProgress, { v: Boolean -> isLocalAiExiting = v }, ::closeLocalAi)
@@ -630,12 +666,12 @@ fun MainAppShell(
                                 initializer { ChatMessagesViewModel(session.id, messagesRepository, chatsRepository) }
                             }
                         )
-                        androidx.compose.runtime.key(shortcutNavigationKey) {
+                        androidx.compose.runtime.key(currentAccountKey,session.id,shortcutNavigationKey) {
                         ChatScreen(
                             session = session,
                             viewModel = chatMessagesViewModel,
                             onBack = { closeSession() },
-                            activeSessions = chatsState.sessions,
+                            activeSessions = if(session.id=="0")(chatsState.sessions+chatsState.archivedSessions).distinctBy{it.id} else chatsState.sessions,
                             onOpenTargetSession = { target -> openSession(target) },
                             onOpenDirectPeer = { name, handleOrPhone, onReady ->
                                 scope.launch {
@@ -667,7 +703,7 @@ fun MainAppShell(
                     isExit = isDetailExiting,
                     config = navConfig,
                     modifier = Modifier.swipeBackGesture(
-                        enabled = navConfig.allowFullWidthSwipe && !isChatChildOverlayOpen,
+                        enabled = navConfig.allowFullWidthSwipe && !isChatChildOverlayOpen && !returnToSavedDirectly,
                         onDragStart = { isDetailExiting = true },
                         onDragProgress = { p -> scope.launch { detailProgress.snapTo(p) } },
                         onDragEnd = { shouldClose ->
@@ -676,12 +712,12 @@ fun MainAppShell(
                         }
                     )
                 ) {
-                    androidx.compose.runtime.key(shortcutNavigationKey) {
+                    androidx.compose.runtime.key(currentAccountKey,session.id,shortcutNavigationKey) {
                     ChatScreen(
                         session = session,
                         viewModel = chatMessagesViewModel,
                         onBack = { closeSession() },
-                        activeSessions = chatsState.sessions,
+                        activeSessions = if(session.id=="0")(chatsState.sessions+chatsState.archivedSessions).distinctBy{it.id} else chatsState.sessions,
                         onOpenTargetSession = { target -> openSession(target) },
                         onOpenDirectPeer = { name, handleOrPhone, onReady ->
                             scope.launch {

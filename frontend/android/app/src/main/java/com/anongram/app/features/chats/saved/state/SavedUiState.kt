@@ -23,7 +23,14 @@ class SavedUiState(private val context: Context, accountScope: String) {
     var catalogSearching by mutableStateOf(false); private set
     var catalogQuery by mutableStateOf(""); private set
     private var profileReturn = SavedRoute.CHAT
-    private var catalogFromChat = false
+    /** Preference selects the root screen; browsing another screen never changes it. */
+    private val rootRoute: SavedRoute get() = if(chatsMode) SavedRoute.CATALOG else SavedRoute.CHAT
+    val hasInnerRoute: Boolean get() = route != rootRoute
+    fun depthOf(value: SavedRoute): Int = when(value) {
+        SavedRoute.PROFILE -> 2
+        rootRoute -> 0
+        else -> 1
+    }
 
     fun startSidebarDrag(fromOpen: Boolean) {
         sidebarDragProgress = if (fromOpen) 1f else 0f
@@ -50,10 +57,7 @@ class SavedUiState(private val context: Context, accountScope: String) {
     }
     fun catalog() {
         sidebarOpen = false
-        if (route != SavedRoute.CATALOG) {
-            catalogFromChat = true
-            navigate(SavedRoute.CATALOG)
-        }
+        navigate(SavedRoute.CATALOG)
     }
     fun profile(session: IChatSession) {
         profileReturn = route
@@ -66,7 +70,7 @@ class SavedUiState(private val context: Context, accountScope: String) {
         chatsMode = value
         prefs.edit().putBoolean(prefKey, value).apply()
         sidebarOpen = false
-        catalogFromChat = false
+        sidebarDragProgress = null
         scope = SAVED_ALL
         navigate(if (value) SavedRoute.CATALOG else SavedRoute.CHAT)
     }
@@ -75,8 +79,7 @@ class SavedUiState(private val context: Context, accountScope: String) {
             sidebarOpen -> sidebarOpen = false
             route == SavedRoute.CATALOG && catalogSearching -> setCatalogSearch(false)
             route == SavedRoute.PROFILE -> navigate(profileReturn)
-            route == SavedRoute.CATALOG && (catalogFromChat || !chatsMode) -> navigate(SavedRoute.CHAT)
-            route == SavedRoute.CHAT && chatsMode -> { catalogFromChat = false; navigate(SavedRoute.CATALOG) }
+            hasInnerRoute -> navigate(rootRoute)
             else -> onExit()
         }
     }
@@ -87,10 +90,26 @@ class SavedUiState(private val context: Context, accountScope: String) {
     }
 }
 
-data class SavedJumpRequest(val accountScope: String, val chatId: String, val messageId: String)
+data class SavedReturnPosition(
+    val accountScope: String,
+    val collectionKey: String,
+    val messageId: String?,
+    val index: Int,
+    val scrollOffset: Int
+)
+data class SavedJumpRequest(
+    val accountScope: String, val chatId: String, val messageId: String,
+    val returnPosition: SavedReturnPosition? = null
+)
 object SavedJumpBus {
     val pending = MutableStateFlow<SavedJumpRequest?>(null)
     val openSavedRequested = MutableStateFlow(false)
+    val restorePosition = MutableStateFlow<SavedReturnPosition?>(null)
+    fun consumeRestore(accountScope: String): SavedReturnPosition? {
+        val request=restorePosition.value?.takeIf{it.accountScope==accountScope} ?: return null
+        restorePosition.value=null
+        return request
+    }
     fun consume(accountScope: String, chatId: String): SavedJumpRequest? {
         val request = pending.value?.takeIf { it.accountScope == accountScope && it.chatId == chatId } ?: return null
         pending.value = null

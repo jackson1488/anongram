@@ -24,6 +24,7 @@ import com.anongram.app.features.chats.saved.state.SavedUiState
 import com.anongram.app.features.chats.saved.state.SavedRoute
 import com.anongram.app.features.chats.saved.state.SavedJumpBus
 import com.anongram.app.features.chats.saved.state.SavedJumpRequest
+import com.anongram.app.features.chats.saved.state.SavedReturnPosition
 import com.anongram.app.features.chats.saved.ui.*
 import com.anongram.app.features.chats.saved.i18n.SavedI18n
 import kotlinx.coroutines.flow.first
@@ -114,11 +115,25 @@ fun ChatScreen(
     modifier: Modifier = Modifier
 ) {
     val fullState by viewModel.uiState.collectAsState()
-    val listState = rememberLazyListState()
     val context = LocalContext.current
     val accountScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
     val isSavedChat = session.id == SAVED_CHAT_ID
-    val savedUi = remember(accountScope, session.id) { SavedUiState(context.applicationContext, accountScope) }
+    val initialSavedReturn=remember(accountScope,session.id) {
+        if(isSavedChat)SavedJumpBus.restorePosition.value?.takeIf{it.accountScope==accountScope} else null
+    }
+    val initialSourceJump=remember(accountScope,session.id) {
+        SavedJumpBus.pending.value?.takeIf{it.accountScope==accountScope && it.chatId==session.id}
+    }
+    val initialSourceIndex=initialSourceJump?.let{request->fullState.messages.asReversed().indexOfFirst{it.id==request.messageId}}
+        ?.coerceAtLeast(0) ?: 0
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex=initialSavedReturn?.index ?: initialSourceIndex,
+        initialFirstVisibleItemScrollOffset=initialSavedReturn?.scrollOffset ?: 0)
+    val savedUi = remember(accountScope, session.id) {
+        SavedUiState(context.applicationContext,accountScope).apply {
+            initialSavedReturn?.let{select(it.collectionKey)}
+        }
+    }
     val filteredMessages = remember(fullState.messages, savedUi.scope, isSavedChat) {
         if (isSavedChat) savedMessagesFor(fullState.messages, savedUi.scope) else fullState.messages
     }
@@ -128,12 +143,25 @@ fun ChatScreen(
         pinnedId = fullState.pinnedId?.takeIf { id -> filteredMessages.any { it.id == id } }
             ?: fullState.pinnedIds.firstOrNull { id -> filteredMessages.any { it.id == id } }
     ) else fullState
+    var savedRestorePending by remember(accountScope,session.id) { mutableStateOf(initialSavedReturn) }
+    LaunchedEffect(initialSavedReturn) {
+        if(initialSavedReturn!=null)SavedJumpBus.consumeRestore(accountScope)
+    }
+    LaunchedEffect(savedRestorePending,state.messages.size,savedUi.route) {
+        val request=savedRestorePending ?: return@LaunchedEffect
+        if(savedUi.route!=SavedRoute.CHAT || state.messages.isEmpty())return@LaunchedEffect
+        val located=state.messages.asReversed().indexOfFirst{it.id==request.messageId}
+        listState.scrollToItem(if(located>=0)located else request.index.coerceIn(0,state.messages.lastIndex),request.scrollOffset)
+        savedRestorePending=null
+    }
     val savedScope = androidx.compose.runtime.rememberCoroutineScope()
     val savedStrings = SavedI18n.current
     var pendingSavedJump by remember(session.id) { mutableStateOf<String?>(null) }
+    var isDirectSourceJump by remember(session.id) { mutableStateOf(false) }
     val pendingJumpRequest by SavedJumpBus.pending.collectAsState()
     LaunchedEffect(session.id, pendingJumpRequest) {
         val request = SavedJumpBus.consume(accountScope,session.id) ?: return@LaunchedEffect
+        isDirectSourceJump=true
         viewModel.ensureSearchMatchLoaded(request.messageId)
         pendingSavedJump = request.messageId
     }
@@ -142,8 +170,12 @@ fun ChatScreen(
         val index = state.messages.asReversed().indexOfFirst { it.id == id }
         if (index >= 0) {
             viewModel.highlightMessage(id)
-            runCatching { listState.animateScrollAndCenterItem(index) }
+            runCatching {
+                if(isDirectSourceJump)listState.scrollToItem(index)
+                else listState.animateScrollAndCenterItem(index)
+            }
             pendingSavedJump = null
+            isDirectSourceJump=false
         }
     }
     val pendingSavedForward by com.anongram.app.features.chats.tools.forward.PendingForwardStore.state.collectAsState()
@@ -162,7 +194,7 @@ fun ChatScreen(
     val animatedSidebarProgress by animateFloatAsState(
         targetValue=if(isSavedChat) drawerDrag ?: if(savedUi.sidebarOpen)1f else 0f else 0f,
         animationSpec=if(drawerDrag!=null)snap() else spring(),label="savedSidebar")
-    val sidebarProgress = if(isSavedChat) drawerDrag ?: animatedSidebarProgress else 0f
+    val sidebarProgress = if(isSavedChat && savedUi.route==SavedRoute.CHAT) drawerDrag ?: animatedSidebarProgress else 0f
     val savedGroups by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
     fun originProfile(origin: SavedOrigin): IChatSession? {
         val authorId=origin.authorId?.removePrefix("dm_")?.removePrefix("0x")
@@ -198,7 +230,10 @@ fun ChatScreen(
                     runCatching { com.anongram.app.core.db.schema.chats.ChatsDbDao.hasMessageInChat(target.id,origin.messageId) }.getOrDefault(false)
                 }
                 if(exists) {
-                    SavedJumpBus.pending.value=SavedJumpRequest(accountScope,target.id,origin.messageId)
+                    val returnPosition=SavedReturnPosition(accountScope,savedUi.scope,
+                        state.messages.asReversed().getOrNull(listState.firstVisibleItemIndex)?.id,
+                        listState.firstVisibleItemIndex,listState.firstVisibleItemScrollOffset)
+                    SavedJumpBus.pending.value=SavedJumpRequest(accountScope,target.id,origin.messageId,returnPosition)
                     onOpenTargetSession(target)
                 } else com.anongram.app.core.ui.AnonToastController.show(savedStrings.unavailable)
             }
@@ -250,9 +285,11 @@ fun ChatScreen(
         com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
         viewModel.refreshMessages()
     }
-    LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen, savedUi.route, savedUi.sidebarOpen, isShortcutPreviewOpen) {
+    LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen, savedUi.route, savedUi.sidebarOpen,
+        isShortcutPreviewOpen,savedUi.chatsMode,savedUi.catalogSearching,state.isSearchOpen,state.isSelectionMode,isWallpaperOpen) {
         onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null || isDirectP2pOpen || isShortcutPreviewOpen ||
-            (isSavedChat && (savedUi.route != SavedRoute.CHAT || savedUi.sidebarOpen || savedUi.chatsMode)))
+            (isSavedChat && (savedUi.hasInnerRoute || savedUi.sidebarOpen || savedUi.catalogSearching ||
+                state.isSearchOpen || state.isSelectionMode || isWallpaperOpen)))
     }
     var fullTextMessageModal by remember { mutableStateOf<ChatMessage?>(null) }
     var actionMenuAnchorTopY by remember { mutableFloatStateOf(0f) }
@@ -363,7 +400,7 @@ fun ChatScreen(
             }
     }
 
-    val hasInnerBackTarget = isShortcutPreviewOpen || (isSavedChat && (savedUi.sidebarOpen || savedUi.route != SavedRoute.CHAT || savedUi.chatsMode)) || fullTextMessageModal != null ||
+    val hasChatLocalBackTarget = isShortcutPreviewOpen || fullTextMessageModal != null ||
         isFullEditorOpen ||
         state.videoReviewDraft != null ||
         state.voiceReviewDraft != null ||
@@ -385,6 +422,8 @@ fun ChatScreen(
         state.isNotificationsOpen ||
         state.isKeyCheckOpen ||
         state.editing != null
+    val hasInnerBackTarget = hasChatLocalBackTarget ||
+        (isSavedChat && (savedUi.sidebarOpen || savedUi.hasInnerRoute || savedUi.catalogSearching))
 
     val focusManager = LocalFocusManager.current
 
@@ -518,6 +557,7 @@ fun ChatScreen(
                 !savedUi.sidebarOpen && !state.isSelectionMode && !state.isSearchOpen && !isShortcutPreviewOpen)
             .background(effectiveScheme.background)
     ) {
+    val chatContent: @Composable () -> Unit = {
     Box(Modifier.fillMaxSize().graphicsLayer { translationX = -size.width * .62f * sidebarProgress }) {
         val groupWallpaperOverride = remember(activeGroupForScreen, isGroupSession) {
             if (isGroupSession) {
@@ -1385,20 +1425,27 @@ fun ChatScreen(
             )
         }
     }
+    }
     if (isSavedChat) {
         SavedOverlayHost(
             ui=savedUi,messages=fullState.messages,sessions=activeSessions,sidebarProgress=sidebarProgress,
             onExit=onBack,onJump={pendingSavedJump=it.id},
-            onClear={viewModel.clearHistory(false)},
+            onClear={deleteChat->
+                viewModel.clearHistory(false)
+                if(deleteChat)onBack() else savedUi.select(SAVED_ALL)
+            },
             onShortcut={isShortcutPreviewOpen=true},
             onTags=viewModel::setSavedTags,onOpenTargetSession=onOpenTargetSession,
-            modifier=Modifier.zIndex(36f)
+            onWallpaper={attachPermissionCoordinator.openWallpaperFlow{isWallpaperOpen=true}},
+            canNavigateBack=!hasChatLocalBackTarget,
+            modifier=Modifier.zIndex(36f),
+            chatContent=chatContent
         )
         com.anongram.app.features.chats.shortcuts.ui.ChatShortcutPreviewHost(
             session=session,visible=isShortcutPreviewOpen,onClose={isShortcutPreviewOpen=false},
             modifier=Modifier.zIndex(45f)
         )
-    }
+    } else chatContent()
     }
     }
 }
