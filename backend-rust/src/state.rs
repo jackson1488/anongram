@@ -4,13 +4,27 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::db::{now_unix, Db};
 use crate::error::AppError;
 use crate::rate_limit::RateLimiter;
 
 pub type DeviceKey = (String, String);
+type ContactInviteChecks = Mutex<HashMap<String, (DeviceKey, oneshot::Sender<bool>)>>;
+
+struct ContactInviteCleanup<'a> {
+    id: &'a str,
+    checks: &'a ContactInviteChecks,
+}
+
+impl Drop for ContactInviteCleanup<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut checks) = self.checks.lock() {
+            checks.remove(self.id);
+        }
+    }
+}
 
 #[derive(Clone)]
 struct DeviceSession {
@@ -25,6 +39,7 @@ pub struct WsHub {
     next_conn_id: Arc<AtomicU64>,
     devices: Arc<Mutex<HashMap<DeviceKey, DeviceSession>>>,
     link_watchers: Arc<Mutex<HashMap<String, Vec<mpsc::UnboundedSender<String>>>>>,
+    invite_checks: Arc<ContactInviteChecks>,
 }
 
 impl Default for WsHub {
@@ -39,6 +54,51 @@ impl WsHub {
             next_conn_id: Arc::new(AtomicU64::new(1)),
             devices: Arc::new(Mutex::new(HashMap::new())),
             link_watchers: Arc::new(Mutex::new(HashMap::new())),
+            invite_checks: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn confirm_contact_invite(&self, device: DeviceKey, actor: &str) -> bool {
+        let request_id = crate::crypto_auth::random_hex(16);
+        let (tx, rx) = oneshot::channel();
+        if let Ok(mut checks) = self.invite_checks.lock() {
+            if checks.len() >= 2048 {
+                return false;
+            }
+            checks.insert(request_id.clone(), (device.clone(), tx));
+        } else {
+            return false;
+        }
+        let _cleanup = ContactInviteCleanup { id: &request_id, checks: &self.invite_checks };
+        let request = json!({
+            "type": "group_invite_contact_check",
+            "requestId": request_id,
+            "actorPublicId": actor,
+        }).to_string();
+        if self.send_to_device(&device.0, &device.1, &request) {
+            // Keep the wait within the Android WebSocket-to-HTTP fallback budget.
+            tokio::time::timeout(std::time::Duration::from_millis(750), rx)
+                .await.ok().and_then(Result::ok).unwrap_or(false)
+        } else {
+            false
+        }
+    }
+
+    pub fn resolve_contact_invite(
+        &self,
+        request_id: &str,
+        public_id: &str,
+        device_id: &str,
+        allowed: bool,
+    ) {
+        if let Ok(mut checks) = self.invite_checks.lock() {
+            if checks.get(request_id).is_some_and(|(expected, _)| {
+                expected.0 == public_id && expected.1 == device_id
+            }) {
+                if let Some((_, tx)) = checks.remove(request_id) {
+                    let _ = tx.send(allowed);
+                }
+            }
         }
     }
 
@@ -304,5 +364,29 @@ impl AppState {
         })
         .to_string();
         Ok(self.ws_hub.broadcast_all(&frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn contact_invite_uses_the_addressed_recipient_device_once() {
+        let hub = WsHub::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        hub.register_device("recipient", "master", tx);
+        let request_hub = hub.clone();
+        let pending = tokio::spawn(async move {
+            request_hub.confirm_contact_invite(("recipient".into(), "master".into()), "inviter").await
+        });
+
+        let frame = serde_json::from_str::<serde_json::Value>(&rx.recv().await.unwrap()).unwrap();
+        let request_id = frame["requestId"].as_str().unwrap();
+        assert_eq!(frame["actorPublicId"], "inviter");
+        hub.resolve_contact_invite(request_id, "recipient", "master", true);
+        assert!(pending.await.unwrap());
+        hub.resolve_contact_invite(request_id, "recipient", "master", false);
+        assert!(hub.invite_checks.lock().unwrap().is_empty());
     }
 }

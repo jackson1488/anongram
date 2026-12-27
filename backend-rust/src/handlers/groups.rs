@@ -48,14 +48,21 @@ fn group_member_right(
     Ok(flag(&restrictions, right).or_else(|| flag(&defaults, right)).unwrap_or(true))
 }
 
-// The relay does not have a verified copy of private contact lists.
-fn direct_group_invite_allowed(conn: &Connection, actor: &str, target: &str) -> Result<bool, AppError> {
+fn direct_group_invite_allowed(
+    conn: &Connection,
+    actor: &str,
+    target: &str,
+    recipient_confirmed: bool,
+) -> Result<bool, AppError> {
     let account: Option<(String, String)> = conn.query_row(
         "SELECT status, invite_policy FROM accounts WHERE public_id = ?1",
         params![target], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
     let Some((status, policy)) = account else { return Ok(false) };
-    if status != "active" || !policy.eq_ignore_ascii_case("EVERYBODY") { return Ok(false) }
+    if status != "active" || !(policy.eq_ignore_ascii_case("EVERYBODY")
+        || (recipient_confirmed && policy.eq_ignore_ascii_case("CONTACTS"))) {
+        return Ok(false);
+    }
     let blocked: Option<i64> = conn.query_row(
         "SELECT blocked FROM peer_acl WHERE owner_id = ?1 AND target_id = ?2",
         params![target, actor], |row| row.get(0),
@@ -63,6 +70,25 @@ fn direct_group_invite_allowed(conn: &Connection, actor: &str, target: &str) -> 
     Ok(blocked.unwrap_or(0) == 0)
 }
 
+
+
+async fn confirm_contact_invite(state: &AppState, actor: &str, target: &str) -> Result<bool, AppError> {
+    let master_device = state.db.with_conn(|conn| {
+        Ok(conn.query_row(
+            "SELECT d.device_id FROM devices d JOIN accounts a ON a.public_id = d.public_id
+             WHERE a.public_id = ?1 AND a.status = 'active' AND a.invite_policy = 'CONTACTS'
+               AND d.role = 'master' AND d.revoked = 0
+               AND NOT EXISTS (SELECT 1 FROM peer_acl WHERE owner_id = ?1 AND target_id = ?2 AND blocked = 1)
+             ORDER BY d.added_at DESC LIMIT 1",
+            params![target, actor],
+            |row| row.get::<_, String>(0),
+        ).optional()?)
+    })?;
+    match master_device {
+        Some(device) => Ok(state.ws_hub.confirm_contact_invite((target.to_owned(), device), actor).await),
+        None => Ok(false),
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -657,7 +683,7 @@ pub async fn create_group(
             if member_id.is_empty() || member_id == actor_id {
                 continue;
             }
-            if direct_group_invite_allowed(conn, &actor_id, &member_id)? {
+            if direct_group_invite_allowed(conn, &actor_id, &member_id, false)? {
                 conn.execute(
                     "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
                      VALUES(?1, ?2, 'MEMBER', ?3)",
@@ -1070,6 +1096,23 @@ pub async fn manage_group_member(
     let raw_target = req.target_public_id.trim();
     let stripped_target = raw_target.strip_prefix("dm_").or_else(|| raw_target.strip_prefix("DM_")).unwrap_or(raw_target);
     let target_id = normalize_hex_id(stripped_target);
+    let action = req.action.trim().to_ascii_lowercase();
+    let recipient_confirmed = if action == "add" && !target_id.is_empty() && target_id != actor_id {
+        let authorized = state.db.with_conn(|conn| {
+            let role = conn.query_row(
+                "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id],
+                |row| row.get::<_, String>(0),
+            ).optional()?;
+            match role {
+                Some(role) => group_member_right(conn, &group_id, &actor_id, &role, "addMembers"),
+                None => Ok(false),
+            }
+        })?;
+        authorized && confirm_contact_invite(&state, &actor_id, &target_id).await?
+    } else {
+        false
+    };
     let now = now_unix();
 
     let (snapshot, removed_member) = state.db.with_conn(|conn| {
@@ -1084,7 +1127,6 @@ pub async fn manage_group_member(
             return Err(AppError::Forbidden("not_group_member".to_string()));
         };
 
-        let action = req.action.trim().to_ascii_lowercase();
         let mut removed = None::<String>;
 
         match action.as_str() {
@@ -1099,15 +1141,13 @@ pub async fn manage_group_member(
                 removed = Some(actor_id.clone());
             }
             "add" => {
-                if actor_role != "OWNER"
-                    && !administrator_has_right(conn, &group_id, &actor_id, "addMembers")?
-                {
+                if !group_member_right(conn, &group_id, &actor_id, &actor_role, "addMembers")? {
                     return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
                 }
                 if target_id.is_empty() {
                     return Err(AppError::BadRequest("missing_target_public_id".to_string()));
                 }
-                if !direct_group_invite_allowed(conn, &actor_id, &target_id)? {
+                if !direct_group_invite_allowed(conn, &actor_id, &target_id, recipient_confirmed)? {
                     return Err(AppError::Forbidden("group_invite_restricted".to_string()));
                 }
                 check_explicit_group_capacity(conn, &group_id, &target_id)?;
@@ -2004,14 +2044,15 @@ mod invite_policy_tests {
         db.execute_batch("CREATE TABLE accounts(public_id TEXT, status TEXT, invite_policy TEXT);\
             CREATE TABLE peer_acl(owner_id TEXT, target_id TEXT, blocked INTEGER);\
             INSERT INTO accounts VALUES('target', 'active', 'EVERYBODY');").unwrap();
-        assert!(direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        assert!(direct_group_invite_allowed(&db, "actor", "target", false).unwrap());
         db.execute("UPDATE accounts SET invite_policy = 'NOBODY'", []).unwrap();
-        assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        assert!(!direct_group_invite_allowed(&db, "actor", "target", false).unwrap());
         db.execute("UPDATE accounts SET invite_policy = 'CONTACTS'", []).unwrap();
-        assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        assert!(!direct_group_invite_allowed(&db, "actor", "target", false).unwrap());
+        assert!(direct_group_invite_allowed(&db, "actor", "target", true).unwrap());
         db.execute("UPDATE accounts SET invite_policy = 'EVERYBODY'", []).unwrap();
         db.execute("INSERT INTO peer_acl VALUES('target', 'actor', 1)", []).unwrap();
-        assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
-        assert!(!direct_group_invite_allowed(&db, "actor", "missing").unwrap());
+        assert!(!direct_group_invite_allowed(&db, "actor", "target", false).unwrap());
+        assert!(!direct_group_invite_allowed(&db, "actor", "missing", true).unwrap());
     }
 }

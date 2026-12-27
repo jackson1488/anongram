@@ -44,7 +44,7 @@ struct PendingChallenge {
     expires_at: i64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct AuthSession {
     public_id: String,
     device_id: String,
@@ -364,9 +364,26 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
             }
 
             "group_command" => {
+                if let Some(session) = authed.clone() {
+                    let command_state = state.clone();
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        let reply = handle_group_command(&command_state, &session, &val).await;
+                        let _ = tx.send(reply.to_string());
+                    });
+                }
+            }
+
+            "group_invite_contact_result" => {
                 if let Some(ref session) = authed {
-                    let reply = handle_group_command(&state, session, &val).await;
-                    let _ = tx.send(reply.to_string());
+                    if let Some(request_id) = val.get("requestId").and_then(Value::as_str) {
+                        state.ws_hub.resolve_contact_invite(
+                            request_id,
+                            &session.public_id,
+                            &session.device_id,
+                            val.get("allowed").and_then(Value::as_bool) == Some(true),
+                        );
+                    }
                 }
             }
 

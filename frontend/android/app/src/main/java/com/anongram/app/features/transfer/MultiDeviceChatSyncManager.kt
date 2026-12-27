@@ -3039,6 +3039,31 @@ object MultiDeviceChatSyncManager {
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
         val msgType = envelope.optString("type")
+        if (msgType == "group_invite_contact_check") {
+            val requestId = envelope.optString("requestId")
+            val actor = envelope.optString("actorPublicId")
+            val credentials = loadCredentials(context) ?: return
+            if (requestId.isBlank() || actor.isBlank() || !credentials.isMaster) return
+            val peers = com.anongram.app.features.chats.direct.PeerPresenceStore
+            val privacy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore
+            val blockedUsers = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore
+            val allowed = AnonGramEncryptedDb.isUnlocked() && run {
+                privacy.load(context)
+                blockedUsers.ensureInitialized(context)
+                val isContact = InMemoryContactRepository().getAllForExport().any {
+                    peers.matchesPeer(it.publicIdHex.ifBlank { it.id }, actor)
+                }
+                isContact && blockedUsers.blockedIds.value.none { peers.matchesPeer(it, actor) } &&
+                    privacy.isAllowedForPeer(
+                        com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.INVITES, actor, isContact
+                    )
+            }
+            clientRef.get()?.enqueueJson(JSONObject()
+                .put("type", "group_invite_contact_result")
+                .put("requestId", requestId)
+                .put("allowed", allowed))
+            return
+        }
         if (msgType == "group_command_result") {
             pendingGroupCommands.remove(envelope.optString("requestId"))?.complete(envelope)
             return

@@ -62,12 +62,12 @@ import java.util.UUID
 /**
  * Проверяет, запретил ли контакт прямое добавление в группы (`invitePolicy == NOBODY` или `CONTACTS` вне контактов).
  */
-fun isContactInviteRestricted(contact: Contact): Boolean {
+fun isContactInviteRestricted(contact: Contact, checkContactsOnServer: Boolean = false): Boolean {
     val cleanId = contact.publicIdHex.ifBlank { contact.id }
         .trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
     val state = PeerPresenceStore.peerStates.value[cleanId]
     val policy = state?.invitePolicy?.uppercase() ?: "EVERYBODY"
-    return policy == "NOBODY" || policy == "CONTACTS"
+    return policy == "NOBODY" || (policy == "CONTACTS" && !checkContactsOnServer)
 }
 
 /**

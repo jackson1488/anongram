@@ -403,8 +403,10 @@ fun GroupAddMembersScreen(
                             adding = true
                             try {
                                 val chosen = notInGroup.filter { it.id in selectedIds }
-                                val restricted = chosen.filter { isContactInviteRestricted(it) }.toMutableList()
-                                val allowed = chosen.filterNot { isContactInviteRestricted(it) }
+                                val (restrictedContacts, allowed) = chosen.partition {
+                                    isContactInviteRestricted(it, checkContactsOnServer = true)
+                                }
+                                val restricted = restrictedContacts.toMutableList()
                                 val failed = mutableListOf<Contact>()
                                 val added = mutableListOf<Contact>()
                                 allowed.forEach { contact ->
