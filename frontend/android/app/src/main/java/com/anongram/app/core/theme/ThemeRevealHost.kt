@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlin.math.hypot
 
 /**
@@ -74,24 +77,36 @@ fun ThemeRevealHost(
     var oldSnapshot by remember { mutableStateOf<ImageBitmap?>(null) }
     var revealOrigin by remember { mutableStateOf(Offset.Zero) }
     val revealProgress = remember { Animatable(0f) }
+    val revealRequest = remember { object { var generation = 0L; var job: Job? = null } }
 
     val trigger = remember(scope, graphicsLayer) {
         ThemeRevealTrigger { origin, applyTheme ->
-            scope.launch {
-                val captured = runCatching { graphicsLayer.toImageBitmap() }.getOrNull()
-                if (captured == null) {
+            val generation = ++revealRequest.generation
+            revealRequest.job?.cancel()
+            // A superseded reveal must not draw a stale blue/violet snapshot
+            // over the newest selection or clear that selection's animation.
+            oldSnapshot = null
+            revealRequest.job = scope.launch {
+                try {
+                    val captured = runCatching { graphicsLayer.toImageBitmap() }.getOrNull()
+                    ensureActive()
+                    if (generation != revealRequest.generation) return@launch
+                    if (captured == null) {
+                        applyTheme()
+                        return@launch
+                    }
+                    revealOrigin = origin
+                    revealProgress.snapTo(0f)
+                    oldSnapshot = captured
                     applyTheme()
-                    return@launch
+                    withFrameNanos { }
+                    revealProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
+                    )
+                } finally {
+                    if (generation == revealRequest.generation) oldSnapshot = null
                 }
-                oldSnapshot = captured
-                revealOrigin = origin
-                revealProgress.snapTo(0f)
-                applyTheme()
-                revealProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing)
-                )
-                oldSnapshot = null
             }
         }
     }

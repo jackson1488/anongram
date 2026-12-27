@@ -77,8 +77,10 @@ fun WallpaperBackground(
 
     // Если передан previewWallpaper (например, в окне выбора темы), используем его для живого превью
     val resolvedState = remember(provider, chatId) { provider.observe(chatId) }
-        .collectAsState(initial = ResolvedWallpaper.Default)
-    val resolved = previewWallpaper ?: resolvedState.value
+        .collectAsState(initial = provider.currentResolved(chatId))
+    // Newly composed Saved collections start from the cached wallpaper, not a
+    // violet adaptive preset. A cold load uses the theme's flat background only.
+    val resolved = previewWallpaper ?: resolvedState.value ?: ResolvedWallpaper.Empty
 
     // Параллакс-движение при наклоне устройства
     val (tiltX, tiltY) = rememberAccelerometerTilt(enabled = resolved.motion)

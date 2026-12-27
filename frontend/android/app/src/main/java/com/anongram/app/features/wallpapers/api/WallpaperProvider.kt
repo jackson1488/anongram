@@ -15,6 +15,9 @@ interface WallpaperProvider {
      */
     fun observe(chatId: String): Flow<ResolvedWallpaper>
 
+    /** Current cached resolution, or null while disk state is loading. */
+    fun currentResolved(chatId: String): ResolvedWallpaper? = null
+
     /**
      * Сброс персональных обоев чата (возврат к общим или дефолтным).
      */

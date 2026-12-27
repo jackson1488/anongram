@@ -124,7 +124,9 @@ fun MainAppShell(
     val audioController = remember { ChatAudioController.getInstance(context) }
     val audioPlayerState by audioController.state.collectAsState()
 
-    val scheme by themeController.scheme.collectAsState()
+    // Read precisely the same palette as the activity, not a second flow
+    // collector that can momentarily lag behind during a theme change.
+    val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
     val animState by AnimationsSettingsStore.state.collectAsState()
     val activeAccountId by MultiAccountStore.activeAccountId.collectAsState()
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -133,6 +135,8 @@ fun MainAppShell(
             com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(context)
             MultiAccountStore.ensureInitialized(context)
             ProfileAvatarStore.ensureLoaded(context)
+            com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
+            com.anongram.app.features.wallpapers.api.WallpaperModule.getProvider(context)
         }
     }
 

@@ -34,11 +34,13 @@ class ThemePickerViewModel(
     private val _uiState = MutableStateFlow(ThemePickerUiState())
     val uiState: StateFlow<ThemePickerUiState> = _uiState.asStateFlow()
 
+    private var userSelected = false
+
     init {
         viewModelScope.launch {
             val current = repository.getWallpaper(chatId) ?: repository.getWallpaper(null)
             val initialSource = current?.source ?: WallpaperSource.Theme("crypto_mesh")
-            _uiState.update { it.copy(selectedSource = initialSource) }
+            if (!userSelected) _uiState.update { it.copy(selectedSource = initialSource) }
         }
     }
 
@@ -46,6 +48,7 @@ class ThemePickerViewModel(
      * Выбрать тему и сразу показать живое превью на фоне чата.
      */
     fun selectTheme(preset: ThemePreset) {
+        userSelected = true
         val newSource = WallpaperSource.Theme(preset.id)
         _uiState.update { it.copy(selectedSource = newSource) }
         // Мгновенное живое превью для фона чата
@@ -64,6 +67,7 @@ class ThemePickerViewModel(
      * Выбрать режим «Без темы» (явно пустой тёмный фон).
      */
     fun selectNone() {
+        userSelected = true
         val newSource = WallpaperSource.None
         _uiState.update { it.copy(selectedSource = newSource) }
         repository.setPreview(

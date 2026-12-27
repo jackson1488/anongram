@@ -9,7 +9,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -55,94 +58,73 @@ class LocalWallpaperRepository(
 ) : WallpaperRepository {
 
     private val mutex = Mutex()
-    // Карта кэша: chatId (или "__common__" для null) -> Wallpaper
-    private val _wallpapersState = MutableStateFlow<Map<String, Wallpaper>>(emptyMap())
-    // Карта живого превью для открытых экранов/диалогов выбора
-    private val _previewState = MutableStateFlow<Map<String, ResolvedWallpaper>>(emptyMap())
+    private val state = MutableStateFlow(WallpaperSnapshot())
 
     init {
-        scope.launch {
-            loadInitial()
-        }
+        scope.launch { loadInitial() }
     }
 
     private suspend fun loadInitial() = mutex.withLock {
-        val list = storage.getAll()
-        val map = list.associateBy { it.chatId ?: KEY_COMMON }
-        _wallpapersState.value = map
+        val list = try {
+            storage.getAll()
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val loaded = list.associateBy { it.chatId ?: WallpaperSnapshot.COMMON }
+        state.update { it.copy(wallpapers = loaded, loaded = true) }
     }
 
     override fun setPreview(chatId: String, preview: ResolvedWallpaper?) {
-        val next = _previewState.value.toMutableMap()
-        if (preview == null) {
-            next.remove(chatId)
-        } else {
-            next[chatId] = preview
-        }
-        _previewState.value = next
-    }
-
-    override fun observe(chatId: String): Flow<ResolvedWallpaper> {
-        return kotlinx.coroutines.flow.combine(_wallpapersState, _previewState) { wallpapers, previews ->
-            previews[chatId] ?: resolveFromMap(chatId, wallpapers)
+        state.update { current ->
+            current.copy(previews = if (preview == null) current.previews - chatId
+                else current.previews + (chatId to preview))
         }
     }
 
-    override suspend fun getResolved(chatId: String): ResolvedWallpaper {
-        val preview = _previewState.value[chatId]
-        if (preview != null) return preview
-        val map = _wallpapersState.value
-        return resolveFromMap(chatId, map)
-    }
+    override fun currentResolved(chatId: String): ResolvedWallpaper? = state.value.resolve(chatId)
+
+    override fun observe(chatId: String): Flow<ResolvedWallpaper> =
+        state.map { it.resolve(chatId) }.filterNotNull().distinctUntilChanged()
+
+    override suspend fun getResolved(chatId: String): ResolvedWallpaper =
+        currentResolved(chatId) ?: observe(chatId).first()
 
     override suspend fun getWallpaper(chatId: String?): Wallpaper? {
-        val key = chatId ?: KEY_COMMON
-        return _wallpapersState.value[key] ?: storage.getWallpaper(chatId)
+        val key = chatId ?: WallpaperSnapshot.COMMON
+        return state.value.wallpapers[key] ?: storage.getWallpaper(chatId)
     }
 
     override suspend fun saveWallpaper(wallpaper: Wallpaper) {
         mutex.withLock {
             storage.saveWallpaper(wallpaper)
-            val key = wallpaper.chatId ?: KEY_COMMON
-            val next = _wallpapersState.value.toMutableMap()
-            next[key] = wallpaper
-            _wallpapersState.value = next
+            val key = wallpaper.chatId ?: WallpaperSnapshot.COMMON
+            state.update { it.copy(wallpapers = it.wallpapers + (key to wallpaper)) }
         }
     }
 
     override suspend fun reset(chatId: String) {
         mutex.withLock {
             storage.deleteForChat(chatId)
-            val next = _wallpapersState.value.toMutableMap()
-            next.remove(chatId)
-            _wallpapersState.value = next
+            state.update { it.copy(wallpapers = it.wallpapers - chatId) }
         }
     }
 
-    private fun resolveFromMap(chatId: String, map: Map<String, Wallpaper>): ResolvedWallpaper {
-        // 1. Приоритет: Обои конкретного чата
-        val chatWp = map[chatId]
-        if (chatWp != null) {
-            return when (chatWp.source) {
-                is WallpaperSource.None -> ResolvedWallpaper.Empty // Явно пустой фон, общие не применять!
-                else -> chatWp.toResolved()
-            }
-        }
+}
 
-        // 2. Приоритет: Общие обои (chatId = null)
-        val commonWp = map[KEY_COMMON]
-        if (commonWp != null) {
-            return when (commonWp.source) {
-                is WallpaperSource.None -> ResolvedWallpaper.Empty
-                else -> commonWp.toResolved()
-            }
-        }
-
-        // 3. Дефолт
-        return ResolvedWallpaper.Default
+/** Persisted and preview state must be observed together, never as two independent flows. */
+internal data class WallpaperSnapshot(
+    val wallpapers: Map<String, Wallpaper> = emptyMap(),
+    val previews: Map<String, ResolvedWallpaper> = emptyMap(),
+    val loaded: Boolean = false
+) {
+    fun resolve(chatId: String): ResolvedWallpaper? {
+        previews[chatId]?.let { return it }
+        if (!loaded) return null
+        val wallpaper = wallpapers[chatId] ?: wallpapers[COMMON] ?: return ResolvedWallpaper.Default
+        return if (wallpaper.source is WallpaperSource.None) ResolvedWallpaper.Empty else wallpaper.toResolved()
     }
 
-    companion object {
-        private const val KEY_COMMON = "__common__"
-    }
+    companion object { const val COMMON = "__common__" }
 }

@@ -121,6 +121,17 @@ fun ChatScreen(
     val fullState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val accountScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
+    val themeDbEvent by com.anongram.app.core.db.AnonGramEncryptedDb.scopeStateFlow.collectAsState()
+    val chatThemeSnapshot by com.anongram.app.core.theme.PerChatThemeStore.state.collectAsState()
+    LaunchedEffect(context, themeDbEvent.epoch) {
+        com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
+    }
+    // Do not paint a chat with the global violet palette until its persisted
+    // custom palette is known. The app shell normally preloads this snapshot.
+    if (themeDbEvent.unlocked && !chatThemeSnapshot.isReadyFor(themeDbEvent)) {
+        Box(modifier.fillMaxSize().background(com.anongram.app.core.theme.LocalAnonGramScheme.current.background))
+        return
+    }
     val isSavedChat = session.id == SAVED_CHAT_ID
     val initialSavedReturn=remember(accountScope,session.id) {
         if(isSavedChat)SavedJumpBus.restorePosition.value?.takeIf{it.accountScope==accountScope} else null
@@ -300,7 +311,6 @@ fun ChatScreen(
     var isChatThemeSheetOpen by remember { mutableStateOf(false) }
     var isDirectP2pOpen by remember { mutableStateOf(false) }
     LaunchedEffect(session.id, session.fingerprint) {
-        com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
         viewModel.refreshMessages()
     }
     LaunchedEffect(isSavedChat,savedUi.route) {
@@ -502,8 +512,7 @@ fun ChatScreen(
     val imeMetrics = rememberChatImeMetrics(state, isReplaceAttachOpen = isReplaceAttachSheetOpen)
     val isCircleOverlayActive = state.recording.mode == RecordMode.CIRCLE || state.videoReviewDraft != null
     val globalScheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
-    val perChatThemes by com.anongram.app.core.theme.PerChatThemeStore.themesFlow.collectAsState()
-    val perChatSpec = perChatThemes[session.id]
+    val perChatSpec = chatThemeSnapshot.themes[session.id].takeIf { chatThemeSnapshot.scope == accountScope }
     val scheme = remember(perChatSpec, globalScheme, session.id, session.title) {
         perChatSpec?.let {
             com.anongram.app.core.theme.ThemePaletteEngine.buildScheme("chat_${session.id}", session.title, it)
@@ -525,7 +534,9 @@ fun ChatScreen(
         !state.deleteDialogFor.isNullOrEmpty() ||
         viewingMediaMessage != null
 
-    val effectiveScheme = com.anongram.app.core.theme.rememberLiveRainbowScheme(scheme)
+    // The global palette is already animated by AnonGramTheme. Only a
+    // genuine per-chat override needs its own animation.
+    val effectiveScheme = if (perChatSpec != null) com.anongram.app.core.theme.rememberLiveRainbowScheme(scheme) else scheme
     val revealedSpoilersMap = remember(session.id) { androidx.compose.runtime.mutableStateMapOf<String, Set<Int>>() }
     val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
     val isGroupSession = session is com.anongram.app.features.chats.group.GroupChatSession

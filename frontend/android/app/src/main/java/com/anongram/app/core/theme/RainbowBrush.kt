@@ -153,15 +153,15 @@ fun rememberRainbowBorderBrush(scheme: AnonGramScheme): Brush {
 fun rememberLiveRainbowScheme(baseScheme: AnonGramScheme): AnonGramScheme {
     if (!baseScheme.isRainbow || !baseScheme.isRainbowLive) return baseScheme
 
-    var step by remember(baseScheme.id) { mutableIntStateOf(0) }
-    LaunchedEffect(baseScheme.id) {
+    var step by remember(baseScheme.id, baseScheme.spec) { mutableIntStateOf(0) }
+    LaunchedEffect(baseScheme.id, baseScheme.spec) {
         while (true) {
             delay(900L)
             step = (step + 1) % AnonGramThemes.rainbowColors.size
         }
     }
 
-    return remember(baseScheme.id, step) {
+    return remember(baseScheme, step) {
         val palette = AnonGramThemes.rainbowColors
         val primaryAccent = palette[(step + 4) % palette.size]
         val secondaryAccent = palette[(step + 6) % palette.size]
