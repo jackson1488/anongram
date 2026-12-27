@@ -208,7 +208,7 @@ private fun SavedMenu(ui:SavedUiState,onWallpaper:()->Unit,onClear:()->Unit,onDe
     Box {
         IconButton(onClick={open=true}) { Icon(Icons.Outlined.MoreVert,t.more,tint=s.textPrimary) }
         DropdownMenu(expanded=open,onDismissRequest={open=false},modifier=Modifier.background(s.card)) {
-            DropdownMenuItem(text={Text(if(ui.chatsMode)t.messageMode else t.chatMode)},onClick={open=false;ui.setChatsMode(!ui.chatsMode)})
+            DropdownMenuItem(text={Text(if(ui.chatsMode)t.messageMode else t.chatMode)},onClick={open=false;ui.switchViewMode(!ui.chatsMode)})
             DropdownMenuItem(text={Text(t.wallpaper)},onClick={open=false;ui.sidebarOpen=false;onWallpaper()})
             DropdownMenuItem(text={Text(t.shortcut)},onClick={open=false;onShortcut()})
             DropdownMenuItem(text={Text(t.clear)},onClick={open=false;onClear()})

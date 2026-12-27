@@ -46,7 +46,7 @@ class SavedUiState(private val context: Context, accountScope: String) {
         sidebarOpen = false
         navigate(SavedRoute.PROFILE)
     }
-    fun setChatsMode(value: Boolean) {
+    fun switchViewMode(value: Boolean) {
         chatsMode = value
         prefs.edit().putBoolean(prefKey, value).apply()
         sidebarOpen = false
