@@ -2275,6 +2275,17 @@ async fn groups_lifecycle_adaptive_threshold_and_ownership_transfer() {
     assert_eq!(created["group"]["memberCount"].as_u64().unwrap(), 20);
     assert_eq!(created["group"]["encryptionMode"].as_str().unwrap(), "PAIRWISE");
     assert_eq!(created["group"]["epoch"].as_i64().unwrap(), 1);
+    let invite_code = created["group"]["invites"].as_array().unwrap().iter()
+        .find(|item| item["isPrimary"] == true).unwrap()["code"].as_str().unwrap();
+    let preview = client.get(format!("{base_url}/api/v1/groups/invite/{invite_code}"))
+        .send().await.unwrap();
+    assert_eq!(preview.status().as_u16(), 200);
+    let preview: Value = preview.json().await.unwrap();
+    assert_eq!(preview["groupId"], group_id);
+    assert_eq!(preview["title"], "Secret Squad");
+    let invalid = client.get(format!("{base_url}/api/v1/groups/invite/not-an-invite"))
+        .send().await.unwrap();
+    assert_eq!(invalid.status().as_u16(), 404);
 
     // Add 21st member -> auto-upgrade to SENDER_KEYS, epoch 2
     let member21_id = &accounts[20].0;
