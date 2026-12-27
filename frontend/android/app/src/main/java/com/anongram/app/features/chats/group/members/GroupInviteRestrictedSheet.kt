@@ -221,14 +221,14 @@ fun GroupInviteRestrictedSheet(
                                         .align(Alignment.BottomEnd)
                                         .size(18.dp)
                                         .clip(CircleShape)
-                                        .background(Color(0xFF34C759))
+                                        .background(scheme.accent)
                                         .border(1.5.dp, scheme.card, CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = Color.White,
+                                        tint = scheme.onAccent,
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
@@ -265,7 +265,7 @@ fun GroupInviteRestrictedSheet(
                     }
                     onDismiss()
                 },
-                enabled = selectedIds.isNotEmpty(),
+                enabled = selectedIds.isNotEmpty() && inviteUrl.isNotBlank(),
                 shape = RoundedCornerShape(24.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = scheme.accent,

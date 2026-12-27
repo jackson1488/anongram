@@ -86,6 +86,8 @@ interface GroupStrings {
     val inviteViaLink: String
     val contactsInGroup: String
     val otherContacts: String
+    val addMembersFailed: String
+    val inviteNetworkError: String
     val addedToGroupToast: String
 
     // Изменить группу

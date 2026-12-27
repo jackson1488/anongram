@@ -76,6 +76,34 @@ fun LinkPreviewCard(
     val scheme = LocalAnonGramScheme.current
     val strings = InAppBrowserI18n.current
 
+    if (preview.isGroupInvite) {
+        val avatar = remember(preview.inviteAvatarSpec) {
+            preview.inviteAvatarSpec.takeIf { it.isNotBlank() }
+                ?.let { com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(it) }
+                ?.takeIf { it !is com.anongram.app.features.profile.avatar.ProfileAvatar.None }
+        }
+        Row(
+            modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                .background(scheme.surface).clickable(onClick = onClick).padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(Modifier.size(44.dp).clip(CircleShape).background(scheme.accent.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center) {
+                if (avatar != null) {
+                    com.anongram.app.features.profile.avatar.ProfileAvatarView(
+                        avatar = avatar, displayName = preview.title, modifier = Modifier.fillMaxSize())
+                } else {
+                    Text(preview.title.take(1).uppercase(), color = scheme.accent,
+                        fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(preview.title, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        return
+    }
+
     val thumb by produceState<ImageBitmap?>(initialValue = thumbCache.get(preview.imageUrl), preview.imageUrl) {
         if (preview.imageUrl.isBlank()) {
             value = null

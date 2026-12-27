@@ -48,6 +48,7 @@ import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.features.chats.group.data.DbGroupRepository
 import com.anongram.app.features.chats.group.data.GroupRemoteApi
 import com.anongram.app.features.chats.group.domain.GroupDetailsUi
+import com.anongram.app.features.chats.group.i18n.GroupI18n
 import com.anongram.app.features.chats.group.domain.GroupType
 import com.anongram.app.features.profile.avatar.ProfileAvatar
 import com.anongram.app.features.profile.avatar.ProfileAvatarStore
@@ -88,6 +89,7 @@ fun GroupJoinPreviewSheet(
     val scheme = LocalAnonGramScheme.current
     val lang by LanguageSettingsStore.language.collectAsState()
     val isRu = lang != AppLanguage.EN
+    val groupStrings = GroupI18n.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -116,13 +118,14 @@ fun GroupJoinPreviewSheet(
                 val rawErr = err.message.orEmpty()
                 errorText = when {
                     rawErr.contains("invite_expired", true) ->
-                        if (isRu) "Срок действия ссылки истёк" else "This invite link has expired"
+                        groupStrings.inviteExpiredError
                     rawErr.contains("invite_limit_reached", true) ->
-                        if (isRu) "Лимит переходов по ссылке исчерпан" else "Invite link usage limit reached"
+                        groupStrings.inviteLimitError
                     rawErr.contains("invite_revoked", true) ->
-                        if (isRu) "Ссылка была сброшена или отозвана" else "Invite link has been revoked"
-                    else ->
-                        if (isRu) "Ссылка недействительна или истекла" else "Invite link is invalid or expired"
+                        groupStrings.inviteRevokedError
+                    rawErr.contains("invite_not_found", true) || rawErr.contains("invalid_invite_code", true) ->
+                        groupStrings.inviteInvalidError
+                    else -> groupStrings.inviteNetworkError
                 }
             }
         isLoading = false

@@ -16,6 +16,22 @@ use crate::state::AppState;
 
 const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
 
+// The relay does not have a verified copy of private contact lists.
+fn direct_group_invite_allowed(conn: &Connection, actor: &str, target: &str) -> Result<bool, AppError> {
+    let account: Option<(String, String)> = conn.query_row(
+        "SELECT status, invite_policy FROM accounts WHERE public_id = ?1",
+        params![target], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional()?;
+    let Some((status, policy)) = account else { return Ok(false) };
+    if status != "active" || policy.eq_ignore_ascii_case("NOBODY") { return Ok(false) }
+    let blocked: Option<i64> = conn.query_row(
+        "SELECT blocked FROM peer_acl WHERE owner_id = ?1 AND target_id = ?2",
+        params![target, actor], |row| row.get(0),
+    ).optional()?;
+    Ok(blocked.unwrap_or(0) == 0)
+}
+
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupAuthFields {
@@ -563,14 +579,7 @@ pub async fn create_group(
             if member_id.is_empty() || member_id == actor_id {
                 continue;
             }
-            let exists: Option<String> = conn
-                .query_row(
-                    "SELECT status FROM accounts WHERE public_id = ?1",
-                    params![member_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if matches!(exists.as_deref(), Some("active")) {
+            if direct_group_invite_allowed(conn, &actor_id, &member_id)? {
                 conn.execute(
                     "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
                      VALUES(?1, ?2, 'MEMBER', ?3)",
@@ -953,6 +962,9 @@ pub async fn manage_group_member(
                 }
                 if target_id.is_empty() {
                     return Err(AppError::BadRequest("missing_target_public_id".to_string()));
+                }
+                if !direct_group_invite_allowed(conn, &actor_id, &target_id)? {
+                    return Err(AppError::Forbidden("group_invite_restricted".to_string()));
                 }
                 conn.execute(
                     "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
@@ -1763,4 +1775,24 @@ pub async fn decide_join_request(
 
     broadcast_group_update(&state, &group_id, &snapshot);
     Ok(Json(json!({ "status": "ok", "group": snapshot })))
+}
+
+#[cfg(test)]
+mod invite_policy_tests {
+    use super::*;
+
+    #[test]
+    fn direct_invites_respect_nobody_and_blocked() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE accounts(public_id TEXT, status TEXT, invite_policy TEXT);\
+            CREATE TABLE peer_acl(owner_id TEXT, target_id TEXT, blocked INTEGER);\
+            INSERT INTO accounts VALUES('target', 'active', 'EVERYBODY');").unwrap();
+        assert!(direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        db.execute("UPDATE accounts SET invite_policy = 'NOBODY'", []).unwrap();
+        assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        db.execute("UPDATE accounts SET invite_policy = 'EVERYBODY'", []).unwrap();
+        db.execute("INSERT INTO peer_acl VALUES('target', 'actor', 1)", []).unwrap();
+        assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        assert!(!direct_group_invite_allowed(&db, "actor", "missing").unwrap());
+    }
 }

@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.security.SecureRandom
 import java.util.UUID
 
 /**
@@ -363,13 +362,7 @@ object DbGroupRepository : IGroupRepository {
             groupType = if (session.isPublic) GroupType.PUBLIC else GroupType.PRIVATE,
             slowModeSeconds = session.slowModeSec,
             members = listOf(owner),
-            inviteLinks = listOf(
-                GroupInviteLinkUi(
-                    id = "primary_${session.id}",
-                    url = generateInviteUrl(),
-                    isPrimary = true
-                )
-            ),
+            inviteLinks = emptyList(),
             showAddMembersBanner = true
         )
         upsertFromServerSnapshot(created)
@@ -401,7 +394,7 @@ object DbGroupRepository : IGroupRepository {
             title = cleanTitle,
             selfDestruct = draft.selfDestruct,
             members = members,
-            inviteLinks = listOf(GroupInviteLinkUi(id = "primary_$id", url = generateInviteUrl(), isPrimary = true)),
+            inviteLinks = emptyList(),
             showAddMembersBanner = true,
             encryptionMode = encryptionMode,
             epoch = 1
@@ -559,33 +552,19 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
+    suspend fun addMemberConfirmed(groupId: String, member: GroupMemberUi): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        val target = member.id.removePrefix("dm_").removePrefix("p2p_").lowercase()
+        return GroupRemoteApi.manageMember(ctx, groupId, "add", target).map { snapshot ->
+            upsertFromServerSnapshot(snapshot)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                context = ctx, groupId = groupId, serviceAction = "MEMBER_ADDED", targetName = member.name
+            )
+        }
+    }
+
     override fun addMembers(groupId: String, members: List<GroupMemberUi>) {
-        if (members.isEmpty()) return
-        val normalized = members.map { it.copy(id = it.id.removePrefix("dm_").lowercase()) }
-        update(groupId) { current ->
-            val existingIds = current.members.mapTo(mutableSetOf()) { it.id }
-            val toAdd = normalized.filter { it.id !in existingIds && it.id.isNotBlank() }
-            val nextMembers = current.members + toAdd
-            val nextMode = if (nextMembers.size > 20 || current.encryptionMode == "SENDER_KEYS") "SENDER_KEYS" else "PAIRWISE"
-            val nextEpoch = Math.addExact(current.epoch, toAdd.size)
-            current.copy(members = nextMembers, encryptionMode = nextMode, epoch = nextEpoch)
-        }
-        appContext?.let { ctx ->
-            scope.launch {
-                normalized.forEach { m ->
-                    GroupRemoteApi.manageMember(ctx, groupId, "add", m.id)
-                        .onSuccess {
-                            upsertFromServerSnapshot(it)
-                            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
-                                context = ctx,
-                                groupId = groupId,
-                                serviceAction = "MEMBER_ADDED",
-                                targetName = m.name
-                            )
-                        }
-                }
-            }
-        }
+        scope.launch { members.forEach { addMemberConfirmed(groupId, it) } }
     }
 
     override fun removeMember(groupId: String, memberId: String) {
@@ -711,14 +690,13 @@ object DbGroupRepository : IGroupRepository {
     ): GroupInviteLinkUi {
         val link = GroupInviteLinkUi(
             id = UUID.randomUUID().toString().take(8),
-            url = generateInviteUrl(),
+            url = "",
             label = label.trim(),
             isPrimary = false,
             expireSeconds = expireSeconds,
             usageLimit = usageLimit,
             requireApproval = requireApproval
         )
-        update(groupId) { it.copy(inviteLinks = it.inviteLinks + link) }
         appContext?.let { ctx ->
             scope.launch {
                 GroupRemoteApi.createInvite(ctx, groupId, label.trim(), requireApproval, usageLimit, expireSeconds)
@@ -731,14 +709,10 @@ object DbGroupRepository : IGroupRepository {
     override fun resetPrimaryInviteLink(groupId: String): GroupInviteLinkUi {
         val newPrimary = GroupInviteLinkUi(
             id = "primary_${UUID.randomUUID().toString().take(6)}",
-            url = generateInviteUrl(),
+            url = "",
             label = "primary",
             isPrimary = true
         )
-        update(groupId) { current ->
-            val oldOthers = current.inviteLinks.filterNot { it.isPrimary }
-            current.copy(inviteLinks = listOf(newPrimary) + oldOthers)
-        }
         appContext?.let { ctx ->
             scope.launch {
                 GroupRemoteApi.createInvite(ctx, groupId, "primary", false, null, null, isPrimary = true)
@@ -839,12 +813,5 @@ object DbGroupRepository : IGroupRepository {
             map + (groupId to next)
         }
         updated?.let { persistGroupToDb(it) }
-    }
-
-    private fun generateInviteUrl(): String {
-        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-        val rng = SecureRandom()
-        val token = buildString { repeat(16) { append(alphabet[rng.nextInt(alphabet.length)]) } }
-        return "https://api.anongram.kairat.engineer/+$token"
     }
 }

@@ -155,7 +155,7 @@ fun CreateGroupFlowHost(
                         if (restricted.isNotEmpty()) {
                             val details = repository.groupsFlow.value[createdSession.id]
                             val url = details?.inviteLinks?.firstOrNull { !it.isRevoked }?.url
-                                ?: "https://api.anongram.kairat.engineer/+${createdSession.id}"
+                                ?: ""
                             pendingRestrictedContacts = restricted
                             pendingInviteUrl = url
                             pendingCreatedSession = finalSession
@@ -167,6 +167,12 @@ fun CreateGroupFlowHost(
                 )
             }
         }
+    }
+
+    LaunchedEffect(pendingRestrictedContacts, pendingCreatedSession, repository.groupsFlow.collectAsState().value) {
+        val groupId = pendingCreatedSession?.id ?: return@LaunchedEffect
+        val current = repository.groupsFlow.value[groupId]
+        pendingInviteUrl = current?.inviteLinks?.firstOrNull { !it.isRevoked && it.url.isNotBlank() }?.url.orEmpty()
     }
 
     if (pendingRestrictedContacts.isNotEmpty()) {

@@ -157,7 +157,7 @@ fun GroupProfileHost(
                 GroupAddMembersScreen(
                     group = group,
                     contacts = contacts,
-                    onAddMember = { member -> repository.addMembers(group.groupId, listOf(member)) },
+                    onAddMember = { member -> com.anongram.app.features.chats.group.data.DbGroupRepository.addMemberConfirmed(group.groupId, member) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
                     onBack = ::popBack
                 )

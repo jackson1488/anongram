@@ -74,6 +74,10 @@ object LinkPreviewFetcher {
         val url = normalizeUrl(rawUrl)
         if (isPrivateOrOnion(url)) return null
 
+        val groupLink = extractGroupLookupKey(url) != null
+        if (groupLink) return withContext(Dispatchers.IO) {
+            networkSemaphore.withPermit { runCatching { fetchGroupInvitePreview(context, url) }.getOrNull() }
+        }
         ramCache.get(url)?.let { return it }
         val lastFail = failedCache.get(url)
         if (lastFail != null && System.currentTimeMillis() - lastFail < 5 * 60_000L) return null
@@ -107,7 +111,7 @@ object LinkPreviewFetcher {
         }
     }
 
-    private fun extractGroupLookupKey(url: String): String? {
+    fun extractGroupLookupKey(url: String): String? {
         val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return null
         val host = uri.host?.lowercase().orEmpty()
         if (host != "api.anongram.kairat.engineer" && host != "anongram.kairat.engineer" && host != "anongram.me") {

@@ -78,6 +78,8 @@ object GroupStringsEn : GroupStrings {
     override val inviteViaLink = "Invite via Link"
     override val contactsInGroup = "Contacts in this group"
     override val otherContacts = "Your contacts"
+    override val addMembersFailed = "Could not add members. Check your connection and group permissions."
+    override val inviteNetworkError = "Could not load the link. Check your connection and try again."
     override val addedToGroupToast = "Member added to group"
 
     override val editTitle = "Edit"

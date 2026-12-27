@@ -42,6 +42,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,12 +87,14 @@ import dev.chrisbanes.haze.hazeSource
 fun GroupAddMembersScreen(
     group: GroupDetailsUi,
     contacts: List<Contact>,
-    onAddMember: (GroupMemberUi) -> Unit,
+    onAddMember: suspend (GroupMemberUi) -> Result<Unit>,
     onOpenInviteLinks: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var adding by remember { mutableStateOf(false) }
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
     val density = LocalDensity.current
@@ -134,7 +138,7 @@ fun GroupAddMembersScreen(
     val inviteUrl = remember(group.inviteLinks, group.publicHandle) {
         group.inviteLinks.firstOrNull { !it.isRevoked }?.url
             ?: group.publicHandle.takeIf { it.isNotBlank() }?.let { "https://api.anongram.kairat.engineer/$it" }
-            ?: "https://api.anongram.kairat.engineer/+${group.groupId}"
+            ?: ""
     }
 
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
@@ -395,35 +399,34 @@ fun GroupAddMembersScreen(
             ) {
                 Button(
                     onClick = {
-                        val chosen = notInGroup.filter { it.id in selectedIds }
-                        val restricted = chosen.filter { isContactInviteRestricted(it) }
-                        val allowed = chosen.filterNot { isContactInviteRestricted(it) }
-                        allowed.forEach { contact ->
-                            onAddMember(
-                                GroupMemberUi(
-                                    id = contact.id,
-                                    name = contact.name,
-                                    handle = contact.handle,
-                                    avatarUri = contact.avatarUri,
-                                    isOnline = contact.isOnline,
-                                    role = GroupMemberRole.MEMBER
-                                )
-                            )
-                        }
-                        if (allowed.isNotEmpty()) {
-                            Toast.makeText(
-                                context,
-                                "${allowed.joinToString { it.name }} — ${strings.addedToGroupToast}",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                        selectedIds = emptySet()
-                        if (restricted.isNotEmpty()) {
-                            restrictedToInvite = restricted
-                        } else {
-                            onBack()
+                        if (!adding) scope.launch {
+                            adding = true
+                            try {
+                                val chosen = notInGroup.filter { it.id in selectedIds }
+                                val restricted = chosen.filter { isContactInviteRestricted(it) }
+                                val allowed = chosen.filterNot { isContactInviteRestricted(it) }
+                                val failed = mutableListOf<Contact>()
+                                val added = mutableListOf<Contact>()
+                                allowed.forEach { contact ->
+                                    val result = onAddMember(GroupMemberUi(
+                                        id = contact.publicIdHex.ifBlank { contact.id },
+                                        name = contact.name, handle = contact.handle,
+                                        avatarUri = contact.avatarUri, isOnline = contact.isOnline,
+                                        role = GroupMemberRole.MEMBER
+                                    ))
+                                    if (result.isSuccess) added.add(contact) else failed.add(contact)
+                                }
+                                if (added.isNotEmpty()) Toast.makeText(context,
+                                    "${added.joinToString { it.name }} — ${strings.addedToGroupToast}", Toast.LENGTH_SHORT).show()
+                                if (failed.isNotEmpty()) Toast.makeText(context,
+                                    strings.addMembersFailed, Toast.LENGTH_LONG).show()
+                                selectedIds = failed.map { it.id }.toSet()
+                                if (restricted.isNotEmpty()) restrictedToInvite = restricted
+                                else if (failed.isEmpty()) onBack()
+                            } finally { adding = false }
                         }
                     },
+                    enabled = !adding,
                     shape = RoundedCornerShape(24.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = scheme.accent,
