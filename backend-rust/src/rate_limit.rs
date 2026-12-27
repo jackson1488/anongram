@@ -26,7 +26,7 @@ struct QuotaBucket {
     total_bytes: u64,
 }
 
-/// Zero-IP-Leak in-memory Rate Limiter & WebSocket concurrency guard.
+/// Zero-IP-Leak in-memory Rate Limiter.
 ///
 /// Raw client IP addresses are NEVER stored in RAM, SQLite, or logs:
 /// every IP is immediately hashed with a 256-bit random salt rotated every 24h (`SHA-256(ip || daily_salt)`).
@@ -35,27 +35,6 @@ pub struct RateLimiter {
     salt: Arc<Mutex<SaltState>>,
     windows: Arc<Mutex<HashMap<String, WindowBucket>>>,
     byte_quotas: Arc<Mutex<HashMap<String, QuotaBucket>>>,
-    ws_per_ip: Arc<Mutex<HashMap<String, usize>>>,
-}
-
-/// RAII guard that decrements the active WebSocket counter for a hashed IP on drop.
-pub struct WsConnGuard {
-    limiter: RateLimiter,
-    ip_hash: String,
-}
-
-impl Drop for WsConnGuard {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.limiter.ws_per_ip.lock() {
-            if let Some(cnt) = guard.get_mut(&self.ip_hash) {
-                if *cnt <= 1 {
-                    guard.remove(&self.ip_hash);
-                } else {
-                    *cnt -= 1;
-                }
-            }
-        }
-    }
 }
 
 impl Default for RateLimiter {
@@ -75,7 +54,6 @@ impl RateLimiter {
             })),
             windows: Arc::new(Mutex::new(HashMap::new())),
             byte_quotas: Arc::new(Mutex::new(HashMap::new())),
-            ws_per_ip: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -187,33 +165,6 @@ impl RateLimiter {
         bucket.entries.push_back((now, add_bytes));
         bucket.total_bytes = bucket.total_bytes.saturating_add(add_bytes);
         Ok(())
-    }
-
-    /// Acquires a concurrent WebSocket slot for `ip_hash` (max `max_conns` per hashed IP).
-    pub fn acquire_ws_slot(&self, ip_hash: String, max_conns: usize) -> Result<WsConnGuard, AppError> {
-        let now = now_unix();
-        let mut guard = match self.ws_per_ip.lock() {
-            Ok(g) => g,
-            Err(_) => {
-                return Ok(WsConnGuard {
-                    limiter: self.clone(),
-                    ip_hash,
-                })
-            }
-        };
-        let entry = guard.entry(ip_hash.clone()).or_insert(0);
-        if *entry >= max_conns {
-            return Err(AppError::TooManyRequests {
-                message: "too_many_ws_connections".to_string(),
-                locked_until: now + 15,
-                retry_after_seconds: 15,
-            });
-        }
-        *entry += 1;
-        Ok(WsConnGuard {
-            limiter: self.clone(),
-            ip_hash,
-        })
     }
 
     /// Prunes idle buckets to keep RAM bounded even under distributed IP scans.

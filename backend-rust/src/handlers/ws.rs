@@ -5,7 +5,6 @@ use axum::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
-    http::HeaderMap,
     response::IntoResponse,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -26,7 +25,6 @@ use crate::state::AppState;
 
 const WS_CHALLENGE_TTL_SECS: i64 = 60;
 const OFFLINE_ENVELOPE_TTL_SECS: i64 = 7 * 24 * 3600;
-const MAX_WS_CONNS_PER_IP: usize = 6;
 const WS_AUTH_TIMEOUT_SECS: i64 = 10;
 const WS_MAX_FRAME_BYTES: usize = 512 * 1024;
 const WS_MAX_FRAMES_PER_10S: usize = 60;
@@ -54,27 +52,17 @@ struct AuthSession {
     presence_active: bool,
 }
 
-/// `GET /ws` WebSocket upgrade entrypoint (max 6 concurrent sockets per hashed IP).
+/// `GET /ws` WebSocket upgrade entrypoint.
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
-    headers: HeaderMap,
     State(state): State<AppState>,
 ) -> impl IntoResponse {
-    let ip_hash = state.rate_limiter.hash_client_ip(&headers, None);
-    let ws_guard = match state.rate_limiter.acquire_ws_slot(ip_hash, MAX_WS_CONNS_PER_IP) {
-        Ok(g) => g,
-        Err(err) => return err.into_response(),
-    };
     ws.max_message_size(WS_MAX_FRAME_BYTES)
-        .on_upgrade(move |socket| handle_socket(socket, state, ws_guard))
+        .on_upgrade(move |socket| handle_socket(socket, state))
         .into_response()
 }
 
-async fn handle_socket(
-    socket: WebSocket,
-    state: AppState,
-    _ws_guard: crate::rate_limit::WsConnGuard,
-) {
+async fn handle_socket(socket: WebSocket, state: AppState) {
     let (mut ws_sender, mut ws_receiver) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
 

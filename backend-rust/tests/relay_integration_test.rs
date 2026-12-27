@@ -2469,33 +2469,18 @@ async fn prekey_auth_and_public_attestation_are_separate() {
 }
 
 #[tokio::test]
-async fn test_shared_ip_websocket_limit_and_slot_release() {
+async fn test_more_than_six_websockets_on_shared_ip() {
     let srv = spawn_test_server().await;
     let mut sockets = Vec::new();
-    for _ in 0..6 {
-        let (socket, _) = connect_async(&srv.ws_url).await.expect("first six connections must succeed");
+    for _ in 0..12 {
+        let (socket, _) = connect_async(&srv.ws_url).await.expect("shared IP connection must succeed");
         sockets.push(socket);
     }
-    let err = connect_async(&srv.ws_url).await.expect_err("seventh connection from the same IP must be rejected");
-    match err {
-        tokio_tungstenite::tungstenite::Error::Http(response) => assert_eq!(response.status().as_u16(), 429),
-        other => panic!("expected HTTP 429, got {other:?}"),
-    }
-    sockets.pop().unwrap().close(None).await.unwrap();
-    let mut reconnected = false;
-    for _ in 0..30 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok((socket, _)) = connect_async(&srv.ws_url).await {
-            sockets.push(socket);
-            reconnected = true;
-            break;
-        }
-    }
-    assert!(reconnected, "closing a socket must release an IP slot");
+    assert_eq!(sockets.len(), 12);
 }
 
 #[tokio::test]
-async fn test_six_device_delivery_shared_ip_five_online_one_offline() {
+async fn test_six_device_delivery_shared_ip_all_online() {
     let srv = spawn_test_server().await;
     let client = Client::new();
     let (_, alice_sk, alice_dev, alice_id, _, _) =
@@ -2515,7 +2500,7 @@ async fn test_six_device_delivery_shared_ip_five_online_one_offline() {
     }
     let (mut sender, mut sender_rx) = ws_connect_and_auth(&srv.ws_url, &alice_id, &hex::encode(alice_dev), &alice_sk, true).await;
     let mut active = Vec::new();
-    for (index, (id, sk)) in devices.iter().take(5).enumerate() {
+    for (index, (id, sk)) in devices.iter().enumerate() {
         active.push(ws_connect_and_auth(&srv.ws_url, &bob_id, id, sk, index == 0).await);
     }
     let wraps: Vec<Value> = devices.iter().map(|(id, _)| json!({"targetDeviceId": id, "wrappedCekB64": BASE64.encode(id.as_bytes())})).collect();
@@ -2523,19 +2508,11 @@ async fn test_six_device_delivery_shared_ip_five_online_one_offline() {
         "shieldLevel":"pq_hybrid", "ciphertextB64":BASE64.encode(b"test ciphertext")}).to_string())).await.unwrap();
     let ack = tokio::time::timeout(Duration::from_secs(4), sender_rx.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
     let ack: Value = serde_json::from_str(&ack).unwrap();
-    assert_eq!(ack["deliveredCount"], 5);
-    assert_eq!(ack["queuedCount"], 1);
+    assert_eq!(ack["deliveredCount"], 6);
+    assert_eq!(ack["queuedCount"], 0);
     for (index, (_, rx)) in active.iter_mut().enumerate() {
         let frame = tokio::time::timeout(Duration::from_secs(4), rx.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
         let frame: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(frame["targetDeviceId"], devices[index].0);
     }
-    assert!(connect_async(&srv.ws_url).await.is_err(), "sender and five recipients consume all six shared-IP slots");
-    let (mut removed_tx, _) = active.pop().unwrap();
-    removed_tx.close().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let (_, mut last_rx) = ws_connect_and_auth(&srv.ws_url, &bob_id, &devices[5].0, &devices[5].1, false).await;
-    let frame = tokio::time::timeout(Duration::from_secs(4), last_rx.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
-    let frame: Value = serde_json::from_str(&frame).unwrap();
-    assert_eq!(frame["targetDeviceId"], devices[5].0);
 }
