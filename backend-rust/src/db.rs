@@ -266,6 +266,19 @@ impl Db {
             );
             CREATE INDEX IF NOT EXISTS idx_group_invite_uses_code ON group_invite_uses(code, joined_at DESC);
 
+            CREATE TABLE IF NOT EXISTS group_send_receipts (
+                group_id TEXT NOT NULL,
+                public_id TEXT NOT NULL,
+                client_message_id TEXT NOT NULL,
+                accepted_at INTEGER NOT NULL,
+                is_control INTEGER NOT NULL,
+                PRIMARY KEY(group_id, public_id, client_message_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_group_send_receipts_sender_time
+                ON group_send_receipts(group_id, public_id, accepted_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_group_send_receipts_expiry
+                ON group_send_receipts(accepted_at);
+
             CREATE TABLE IF NOT EXISTS group_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 group_id TEXT NOT NULL,
@@ -509,6 +522,11 @@ impl Db {
                        AND d.revoked = 1
                  )",
                 [],
+            )?;
+
+            conn.execute(
+                "DELETE FROM group_send_receipts WHERE accepted_at < ?1",
+                params![now - 7 * 86400],
             )?;
 
             // Auto-burn accounts inactive longer than their configured inactivity_ttl_secs

@@ -332,6 +332,19 @@ fun ChatScreen(
             it.id.trim().lowercase().removePrefix("dm_") == myPublicIdForScreen
         }?.role
     }
+    val groupSendDeadlines by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.groupSendDeadlines.collectAsState()
+    val groupSendDeadline = groupSendDeadlines[myPublicIdForScreen to session.id] ?: 0L
+    val slowModeSecondsLeft by androidx.compose.runtime.produceState(0L, groupSendDeadline, activeGroupForScreen?.slowModeSeconds, myRoleInGroup) {
+        value = 0L
+        if ((activeGroupForScreen?.slowModeSeconds ?: 0) == 0 ||
+            myRoleInGroup != com.anongram.app.features.chats.group.domain.GroupMemberRole.MEMBER) return@produceState
+        while (true) {
+            val ms = groupSendDeadline - android.os.SystemClock.elapsedRealtime()
+            value = ((ms + 999L) / 1000L).coerceAtLeast(0L)
+            if (value == 0L) break
+            kotlinx.coroutines.delay(250)
+        }
+    }
     val isGroupPrivilegedForScreen = myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
         myRoleInGroup == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
     val effectivePermsForScreen = remember(activeGroupForScreen, myPublicIdForScreen) {
@@ -664,7 +677,7 @@ fun ChatScreen(
                 }
             }
 
-            if (!canSendAnythingInGroup) {
+            if (!canSendAnythingInGroup || slowModeSecondsLeft > 0) {
                 Box(
                     modifier = Modifier
                         .zIndex(3f)
@@ -684,7 +697,9 @@ fun ChatScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = groupStrings.groupMessagingRestrictedBanner,
+                            text = if (slowModeSecondsLeft > 0) {
+                                String.format(groupStrings.slowModeWaitToast, slowModeSecondsLeft)
+                            } else groupStrings.groupMessagingRestrictedBanner,
                             color = scheme.textSecondary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,

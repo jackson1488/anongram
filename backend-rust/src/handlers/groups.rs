@@ -787,6 +787,7 @@ fn physical_delete_group_conn(conn: &Connection, group_id: &str) -> Result<(), A
     conn.execute("DELETE FROM group_invites WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_events WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM group_send_receipts WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM pending_group_read_receipts WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM groups WHERE group_id = ?1", params![group_id])?;

@@ -16,7 +16,8 @@ import java.nio.charset.StandardCharsets
  */
 class HttpApiException(
     val statusCode: Int,
-    override val message: String
+    override val message: String,
+    val retryAfterSeconds: Long = 0
 ) : Exception(message)
 
 /**
@@ -1455,7 +1456,8 @@ object AuthRemoteApi {
             val code = conn.responseCode
             val raw = readStream(if (code in 200..299) conn.inputStream else conn.errorStream)
             if (code !in 200..299) {
-                throw HttpApiException(code, parseErrorMessage(raw, code))
+                val retry = if (code == 429) runCatching { JSONObject(raw).optLong("retryAfterSeconds") }.getOrDefault(0L) else 0L
+                throw HttpApiException(code, parseErrorMessage(raw, code), retry)
             }
             if (raw.isBlank()) JSONObject() else JSONObject(raw)
         } finally {

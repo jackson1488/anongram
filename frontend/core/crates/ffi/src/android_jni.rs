@@ -609,7 +609,7 @@ fn verified_group(sender: &str, group: &str, level: &str, raw: &[u8]) -> Option<
     };
     if public_id_of(&master) != sender
         || group.contains('|')
-        || !matches!(level, "pq_v2_pairwise" | "pq_v2_sender_key")
+        || !matches!(level, "pq_v2_pairwise" | "pq_v2_sender_key" | "pq_v2_group_control")
     {
         return None;
     }

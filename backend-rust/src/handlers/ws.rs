@@ -1481,6 +1481,8 @@ fn handle_group_envelope(
         Ok((delivered_count, queued_count)) => {
             let mut ack = json!({
                 "type": "ack",
+                "groupId": val.get("groupId"),
+                "groupControl": val.get("shieldLevel").and_then(Value::as_str) == Some("pq_v2_group_control"),
                 "delivered": delivered_count > 0,
                 "deliveredCount": delivered_count,
                 "queuedCount": queued_count
@@ -1493,7 +1495,14 @@ fn handle_group_envelope(
             let _ = tx.send(ack.to_string());
         }
         Err(err) => {
-            let mut err_obj = json!({ "error": err });
+            let mut err_obj = match err {
+                AppError::TooManyRequests { message, locked_until, retry_after_seconds } =>
+                    json!({"error": message, "lockedUntil": locked_until, "retryAfterSeconds": retry_after_seconds}),
+                AppError::BadRequest(message) | AppError::Conflict(message) | AppError::Forbidden(message) =>
+                    json!({"error": message}),
+                _ => json!({"error": "group_delivery_unavailable"}),
+            };
+            err_obj["groupId"] = val.get("groupId").cloned().unwrap_or(Value::Null);
             if !client_msg_id.is_empty() {
                 if let Some(m) = err_obj.as_object_mut() {
                     m.insert("clientMsgId".to_string(), json!(client_msg_id));
@@ -1509,7 +1518,7 @@ pub(crate) fn deliver_group_envelope(
     sender_id: &str,
     sender_device_id: &str,
     val: &Value,
-) -> Result<(usize, usize), &'static str> {
+) -> Result<(usize, usize), AppError> {
     let group_id = val
         .get("groupId")
         .and_then(Value::as_str)
@@ -1534,9 +1543,16 @@ pub(crate) fn deliver_group_envelope(
         .trim()
         .to_string();
 
-    if group_id.is_empty() || ciphertext_b64.is_empty() {
-        return Err("invalid_group_envelope");
+    if group_id.is_empty() || ciphertext_b64.is_empty() || client_msg_id.is_empty()
+        || client_msg_id.len() > 128
+        || !matches!(shield_level, "pq_v2_pairwise" | "pq_v2_sender_key" | "pq_v2_group_control")
+    {
+        return Err(AppError::BadRequest("invalid_group_envelope".into()));
     }
+    let is_control = shield_level == "pq_v2_group_control";
+    let now = now_unix();
+    let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
+    let chat_tag = format!("group:{group_id}");
 
     let mut per_recipient_wraps = std::collections::HashMap::<String, String>::new();
     if let Some(arr) = val.get("wraps").and_then(Value::as_array) {
@@ -1557,102 +1573,88 @@ pub(crate) fn deliver_group_envelope(
         }
     }
 
-    let member_devices: Vec<(String, String)> = state
-        .db
-        .with_conn(|conn| {
-            let is_member: Option<String> = conn
-                .query_row(
-                    "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
-                    params![group_id, sender_id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if is_member.is_none() {
-                return Err(AppError::Forbidden("not_group_member".to_string()));
+    let queued = state.db.with_conn(|connection| {
+        let tx = connection.transaction()?;
+        let membership: Option<(String, i64, i64)> = tx.query_row(
+            "SELECT gm.role, g.epoch, g.slow_mode_seconds FROM group_members gm
+             JOIN groups g ON g.group_id = gm.group_id WHERE gm.group_id = ?1 AND gm.public_id = ?2",
+            params![group_id, sender_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        let Some((role, epoch, slow_mode)) = membership else {
+            return Err(AppError::Forbidden("not_group_member".into()));
+        };
+        if val.get("epoch").and_then(Value::as_i64) != Some(epoch) {
+            return Err(AppError::Conflict("stale_group_epoch".into()));
+        }
+        let last_accepted: Option<i64> = tx.query_row(
+            "SELECT accepted_at FROM group_send_receipts
+             WHERE group_id = ?1 AND public_id = ?2 AND client_message_id = ?3",
+            params![group_id, sender_id, client_msg_id],
+            |row| row.get(0),
+        ).optional()?;
+        if last_accepted.is_some() {
+            return Ok((true, Vec::new()));
+        }
+        let slow_mode_applies = !is_control && slow_mode > 0 && !matches!(role.as_str(), "OWNER" | "ADMIN");
+        if slow_mode_applies {
+            let last: Option<i64> = tx.query_row(
+                "SELECT MAX(accepted_at) FROM group_send_receipts WHERE group_id = ?1 AND public_id = ?2 AND is_control = 0",
+                params![group_id, sender_id], |row| row.get(0),
+            )?;
+            if let Some(until) = last.map(|last| last.saturating_add(slow_mode)).filter(|until| *until > now) {
+                return Err(AppError::TooManyRequests {
+                    message: "group_slow_mode".into(), locked_until: until, retry_after_seconds: until - now,
+                });
             }
-            let epoch: i64 = conn.query_row("SELECT epoch FROM groups WHERE group_id = ?1", params![group_id], |r|r.get(0))?;
-            if val.get("epoch").and_then(Value::as_i64) != Some(epoch) {
-                return Err(AppError::Conflict("stale_group_epoch".into()));
-            }
-            let mut stmt = conn.prepare(
-                "SELECT gm.public_id, d.device_id
-                 FROM group_members gm
+        }
+        let devices: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT gm.public_id, d.device_id FROM group_members gm
                  JOIN devices d ON d.public_id = gm.public_id
                  WHERE gm.group_id = ?1 AND d.revoked = 0",
             )?;
-            let rows = stmt
-                .query_map(params![group_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            let rows = stmt.query_map(params![group_id], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
-        })
-        .map_err(|err| match err {
-            AppError::Conflict(_) => "stale_group_epoch",
-            AppError::Forbidden(_) => "not_group_member",
-            _ => "group_delivery_unavailable",
-        })?;
-
-    let now = now_unix();
-    let expires_at = now + OFFLINE_ENVELOPE_TTL_SECS;
-    let chat_tag = format!("group:{group_id}");
-    let mut delivered_count = 0usize;
-    let mut queued_count = 0usize;
-
-    for (recipient_id, target_device_id) in member_devices {
-        if recipient_id == sender_id && target_device_id == sender_device_id {
-            continue;
-        }
-        let wrapped_cek = per_recipient_wraps
-            .get(&recipient_id)
-            .map(|s| s.as_str())
-            .unwrap_or(default_wrapped);
-        if wrapped_cek.is_empty() && shield_level == "pq_v2_pairwise" {
-            continue;
-        }
-
-        let seq_res = state.db.with_conn(|conn| {
-            if !client_msg_id.is_empty() {
-                let existing: Option<i64> = conn
-                    .query_row(
-                        "SELECT id FROM offline_envelopes
-                         WHERE sender_id = ?1 AND recipient_id = ?2 AND target_device_id = ?3 AND client_msg_id = ?4
-                         LIMIT 1",
-                        params![sender_id, recipient_id, target_device_id, client_msg_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(existing_id) = existing {
-                    return Ok(existing_id);
-                }
-            }
-            conn.execute(
-                "INSERT INTO offline_envelopes(
-                    recipient_id, target_device_id, sender_id, sender_device_id,
-                    shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at,
-                    client_msg_tag, chat_tag, client_msg_id, group_id
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?12)",
-                params![
-                    recipient_id,
-                    target_device_id,
-                    sender_id,
-                    sender_device_id,
-                    shield_level,
-                    wrapped_cek,
-                    ciphertext_b64,
-                    now,
-                    expires_at,
-                    chat_tag,
-                    client_msg_id,
-                    group_id
-                ],
-            )?;
-            Ok(conn.last_insert_rowid())
-        });
-
-        let Ok(seq) = seq_res else {
-            continue;
+            rows
         };
-        queued_count += 1;
-
+        let mut queued = Vec::new();
+        for (recipient, device) in devices {
+            if recipient == sender_id && device == sender_device_id {
+                continue;
+            }
+            let wrap = per_recipient_wraps.get(&recipient).map(String::as_str).unwrap_or(default_wrapped);
+            if wrap.is_empty() && (shield_level == "pq_v2_pairwise" || is_control) {
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO offline_envelopes(
+                    recipient_id, target_device_id, sender_id, sender_device_id, shield_level,
+                    wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_tag,
+                    chat_tag, client_msg_id, group_id
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?12)",
+                params![recipient, device, sender_id, sender_device_id, shield_level, wrap,
+                    ciphertext_b64, now, expires_at, chat_tag, client_msg_id, group_id],
+            )?;
+            queued.push((tx.last_insert_rowid(), recipient, device, wrap.to_string()));
+        }
+        if !queued.is_empty() {
+            tx.execute(
+                "INSERT INTO group_send_receipts(group_id, public_id, client_message_id, accepted_at, is_control)
+                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                params![group_id, sender_id, client_msg_id, now, is_control],
+            )?;
+        }
+        tx.commit()?;
+        Ok((false, queued))
+    })?;
+    let (already_accepted, frames) = queued;
+    if already_accepted {
+        return Ok((0, 0));
+    }
+    let queued_count = frames.len();
+    let mut delivered_count = 0;
+    for (seq, recipient_id, target_device_id, wrapped_cek) in frames {
         let mut outbound = json!({
             "type": "envelope",
             "serverSeq": seq,

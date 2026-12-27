@@ -2289,25 +2289,18 @@ pub async fn relay_send_http(
         &meta,
     )?;
 
-    let deliver = match req.envelope.get("type").and_then(Value::as_str) {
-        Some("group_envelope") => crate::handlers::ws::deliver_group_envelope,
-        _ => crate::handlers::ws::deliver_multi_envelope,
+    let (delivered_count, queued_count) = if req.envelope.get("type").and_then(Value::as_str) == Some("group_envelope") {
+        crate::handlers::ws::deliver_group_envelope(&state, &public_id, &sender_device_id, &req.envelope)?
+    } else {
+        crate::handlers::ws::deliver_multi_envelope(&state, &public_id, &sender_device_id, &req.envelope)
+            .map_err(|err| {
+                if err.starts_with("forbidden_") || err == "device_revoked" {
+                    AppError::Forbidden(err.to_string())
+                } else {
+                    AppError::BadRequest(err.to_string())
+                }
+            })?
     };
-    let (delivered_count, queued_count) = deliver(
-        &state,
-        &public_id,
-        &sender_device_id,
-        &req.envelope,
-    )
-    .map_err(|e| {
-        if e.starts_with("forbidden_") || e == "device_revoked" || e == "not_group_member" {
-            AppError::Forbidden(e.to_string())
-        } else if e == "stale_group_epoch" {
-            AppError::Conflict(e.to_string())
-        } else {
-            AppError::BadRequest(e.to_string())
-        }
-    })?;
 
     Ok(Json(json!({
         "status": "ok",

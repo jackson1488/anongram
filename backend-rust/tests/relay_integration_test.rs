@@ -2529,7 +2529,7 @@ async fn test_six_device_delivery_shared_ip_all_online() {
 }
 
 #[tokio::test]
-async fn one_use_group_invite_allows_only_one_approval() {
+async fn limited_invite_approval_and_group_slow_mode() {
     let srv = spawn_test_server().await;
     let client = Client::new();
     let (owner, _, _, owner_id, _, _) =
@@ -2566,9 +2566,10 @@ async fn one_use_group_invite_allows_only_one_approval() {
             }))
             .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
         assert_eq!(response["status"], "pending_approval");
-        applicants.push(id);
+        applicants.push((id, key));
     }
-    for (index, id) in applicants.iter().enumerate() {
+    let mut group_epoch = 0;
+    for (index, (id, _)) in applicants.iter().enumerate() {
         let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "groups_join_decide").await;
         let response = client
             .post(format!("{}/api/v1/groups/join-requests/decide", srv.base_url))
@@ -2581,6 +2582,7 @@ async fn one_use_group_invite_allows_only_one_approval() {
         if index == 0 {
             let result: Value = response.error_for_status().unwrap().json().await.unwrap();
             assert_eq!(result["group"]["memberCount"], 2);
+            group_epoch = result["group"]["epoch"].as_i64().unwrap();
             assert!(result["group"]["recentActionsRevision"].as_i64().unwrap()
                 > created["group"]["recentActionsRevision"].as_i64().unwrap());
         } else {
@@ -2589,4 +2591,39 @@ async fn one_use_group_invite_allows_only_one_approval() {
             assert_eq!(result["error"], "invite_limit_reached");
         }
     }
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
+    client.post(format!("{}/api/v1/groups/update", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "slowModeSeconds": 30, "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_update", &owner_id, &nonce, group_id)
+        }))
+        .send().await.unwrap().error_for_status().unwrap();
+
+    let (member_id, member_key) = &applicants[0];
+    for (id, level, expected) in [
+        ("message-one", "pq_v2_pairwise", 200),
+        ("message-one", "pq_v2_pairwise", 200),
+        ("key-envelope", "pq_v2_group_control", 200),
+        ("message-two", "pq_v2_pairwise", 429),
+    ] {
+        let nonce = fetch_challenge(&client, &srv.base_url, member_id, "relay_send").await;
+        let response = client.post(format!("{}/api/v1/relay/send", srv.base_url))
+            .json(&json!({
+                "publicId": member_id, "nonce": nonce,
+                "signature": sign_auth(member_key, "relay_send", member_id, &nonce, "master"),
+                "envelope": {
+                    "type": "group_envelope", "groupId": group_id, "epoch": group_epoch,
+                    "clientMsgId": id, "shieldLevel": level,
+                    "ciphertextB64": BASE64.encode(b"test envelope"),
+                    "wraps": [{"recipientId": owner_id, "wrappedCekB64": BASE64.encode(b"test wrap")}]
+                }
+            })).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), expected, "{id}");
+        let result: Value = response.json().await.unwrap();
+        if expected == 429 {
+            assert_eq!(result["error"], "group_slow_mode");
+            assert!((1..=30).contains(&result["retryAfterSeconds"].as_i64().unwrap()));
+        }
+    }
+
 }
