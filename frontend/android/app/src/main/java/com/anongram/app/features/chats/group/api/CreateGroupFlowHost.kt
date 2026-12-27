@@ -119,7 +119,7 @@ fun CreateGroupFlowHost(
                         }
                         val initialMembers = allowed.map { c ->
                             GroupMemberUi(
-                                id = c.id,
+                                id = c.publicIdHex.ifBlank { c.id },
                                 name = c.name,
                                 handle = c.handle,
                                 avatarUri = c.avatarUri,
@@ -129,7 +129,7 @@ fun CreateGroupFlowHost(
                         }
                         val draft = GroupCreateDraft(
                             title = groupTitle.trim(),
-                            memberIds = allowed.map { it.id },
+                            memberIds = allowed.map { it.publicIdHex.ifBlank { it.id } },
                             initialMembers = initialMembers,
                             selfDestruct = selfDestruct,
                             initialAvatar = selectedAvatar

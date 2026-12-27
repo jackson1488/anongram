@@ -2,6 +2,7 @@ package com.anongram.app.features.chats.group.members
 
 import android.content.Context
 import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -85,8 +86,11 @@ fun sendGroupInviteLinkDm(context: Context, contact: Contact, inviteUrl: String)
         epochMs = now,
         status = MessageStatus.SENDING
     )
-    MultiDeviceChatSyncManager.publishMessageUpsert(dmChatId, msg, forceRetry = true)
-    MultiDeviceChatSyncManager.flushPendingOutboxNow(context.applicationContext, forceHttp = true)
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO).launch {
+        com.anongram.app.core.db.schema.chats.ChatsDbDao.upsertMessage(dmChatId, msg)
+        MultiDeviceChatSyncManager.publishMessageUpsert(dmChatId, msg, forceRetry = true)
+        MultiDeviceChatSyncManager.flushPendingOutboxNow(context.applicationContext, forceHttp = true)
+    }
 }
 
 /**
