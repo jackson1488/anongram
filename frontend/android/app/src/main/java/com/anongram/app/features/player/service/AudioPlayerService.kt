@@ -28,6 +28,7 @@ import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.chats.media.player.AudioMetadataHelper
 import com.anongram.app.features.chats.media.player.ChatAudioController
 import com.anongram.app.features.chats.media.player.ChatPlayerState
+import com.anongram.app.features.chats.media.player.ChatTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -154,8 +155,8 @@ class AudioPlayerService : Service() {
             if (isOut) {
                 identity?.nickname?.takeIf { it.isNotBlank() } ?: "AnonGram"
             } else {
-                track.chatTitle.ifBlank {
-                    track.title.ifBlank { if (isEn) "Voice message" else "Голосовое сообщение" }
+                track.title.ifBlank {
+                    track.chatTitle.ifBlank { if (isEn) "Voice message" else "Голосовое сообщение" }
                 }
             }
         } else {
@@ -182,7 +183,7 @@ class AudioPlayerService : Service() {
             val fallbackUri = identity?.avatarUri
             iconLoadJob = serviceScope.launch(Dispatchers.IO) {
                 val decoded: Bitmap? = if (isVoice || track.isVideoCircle) {
-                    val live = resolveLiveAvatarBitmap(isOut = isOut, chatId = track.chatId, fallbackUri = fallbackUri)
+                    val live = resolveMessageAvatarBitmap(track, isOut, fallbackUri)
                     val base = live ?: AudioMetadataHelper.generateAvatarBitmap(title, isOutgoing = isOut)
                     base?.let { cropBitmapToCircle(it, targetPx = 192) }
                 } else {
@@ -246,6 +247,36 @@ class AudioPlayerService : Service() {
             val notification = buildNotification(state, title, artist, largeIcon)
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+    private fun resolveMessageAvatarBitmap(track: ChatTrack, outgoing: Boolean, fallbackUri: String?): Bitmap? {
+        if (outgoing) return resolveLiveAvatarBitmap(true, track.chatId, fallbackUri)
+        val sender = track.senderId?.trim()?.lowercase()?.removePrefix("dm_")?.removePrefix("p2p_")
+        val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[track.chatId]
+        val presenceId = sender ?: track.chatId.removePrefix("dm_").removePrefix("p2p_")
+        val peer = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[presenceId]
+        if (peer?.peerHidesAvatar == true) return null
+        val specs = listOf(
+            peer?.avatarSpec,
+            sender?.let { com.anongram.app.features.contacts.data.InMemoryContactRepository.findByKeyOrId(it)?.avatarUri },
+            group?.members?.firstOrNull { it.id.equals(sender, ignoreCase = true) }?.avatarUri,
+            track.senderAvatarSpec
+        )
+        for (spec in specs.filterNotNull().filter { it.isNotBlank() }.distinct()) {
+            val image = runCatching {
+                when (val avatar = com.anongram.app.features.profile.avatar.ProfileAvatarStore.parseContactAvatarSpec(spec)) {
+                    is com.anongram.app.features.profile.avatar.ProfileAvatar.Photo ->
+                        com.anongram.app.features.profile.avatar.decodeAvatarBitmap(this, avatar.uriString)
+                    is com.anongram.app.features.profile.avatar.ProfileAvatar.Video ->
+                        com.anongram.app.features.profile.avatar.extractAvatarVideoFrameBitmap(
+                            this, avatar.uriString, avatar.uri, avatar.thumbnailFrameMs
+                        )
+                    else -> null
+                }
+            }.getOrNull()
+            if (image != null) return image
+        }
+        return if (group == null) resolveLiveAvatarBitmap(false, track.chatId, null) else null
     }
 
     private fun resolveLiveAvatarBitmap(isOut: Boolean, chatId: String, fallbackUri: String?): Bitmap? = runCatching {

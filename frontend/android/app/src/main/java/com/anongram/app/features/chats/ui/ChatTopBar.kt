@@ -193,7 +193,7 @@ internal fun ChatTopBar(
                     com.anongram.app.features.profile.avatar.ProfileAvatarView(
                         avatar = groupPrimaryAvatar,
                         displayName = displayTitle,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(34.dp).clip(CircleShape)
                     )
                 } else if (isPeerDeleted) {
                     com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(

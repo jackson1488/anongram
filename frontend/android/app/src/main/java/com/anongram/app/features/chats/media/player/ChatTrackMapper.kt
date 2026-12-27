@@ -18,7 +18,7 @@ internal fun buildVideoCircleTrack(
     val path = vc.uri?.takeIf { it.isNotBlank() } ?: return null
     val f = File(path)
     val isOut = message.direction == MessageDirection.OUTGOING
-    val name = if (isOut) "Вы" else peerTitle
+    val name = if (isOut) "Вы" else message.senderName?.takeIf { it.isNotBlank() } ?: peerTitle
     return ChatTrack(
         id = "circle_${message.id}",
         messageId = message.id,
@@ -32,7 +32,9 @@ internal fun buildVideoCircleTrack(
         isOutgoing = isOut,
         chatTitle = peerTitle,
         chatAvatarSeed = peerTitle.hashCode(),
-        isVideoCircle = true
+        isVideoCircle = true,
+        senderId = message.senderId,
+        senderAvatarSpec = message.senderAvatarUri
     )
 }
 
@@ -55,7 +57,7 @@ internal fun buildVoiceQueue(
                 }
             }.getOrDefault(15_000L)
             val isOut = msg.direction == MessageDirection.OUTGOING
-            val name = if (isOut) "Вы" else peerTitle
+            val name = if (isOut) "Вы" else msg.senderName?.takeIf { it.isNotBlank() } ?: peerTitle
             val voiceUri = if (!v.uri.isNullOrBlank()) {
                 val f = File(v.uri)
                 if (f.exists()) Uri.fromFile(f) else Uri.parse(v.uri)
@@ -72,7 +74,9 @@ internal fun buildVoiceQueue(
                 isVoice = true,
                 isOutgoing = isOut,
                 chatTitle = peerTitle,
-                chatAvatarSeed = peerTitle.hashCode()
+                chatAvatarSeed = peerTitle.hashCode(),
+                senderId = msg.senderId,
+                senderAvatarSpec = msg.senderAvatarUri
             )
         }
     val current = tracks.firstOrNull { it.id == "voice_${targetMessage.id}" } ?: tracks.firstOrNull()

@@ -28,7 +28,9 @@ data class ChatTrack(
     val sizeLabel: String = "3.7 MB",
     val albumArtBitmap: Bitmap? = null,
     /** Видеосообщение (кружок): звук и картинка идут через общий плеер, видео рисуется в TextureView кружка */
-    val isVideoCircle: Boolean = false
+    val isVideoCircle: Boolean = false,
+    val senderId: String? = null,
+    val senderAvatarSpec: String? = null
 )
 
 @Immutable

@@ -1000,7 +1000,7 @@ pub async fn manage_group_member(
                 removed = Some(target_id.clone());
             }
             "promote" | "demote" | "restrict" | "update" => {
-                if actor_role != "OWNER" && actor_role != "ADMIN" {
+                if actor_role != "OWNER" {
                     return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
                 }
                 let target_role: Option<String> = conn
