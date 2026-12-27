@@ -143,8 +143,8 @@ fun GroupEditScreen(
         }?.role ?: if (group.members.firstOrNull()?.id == "self_owner") GroupMemberRole.OWNER else GroupMemberRole.MEMBER
     }
     val isViewerOwner = myRole == GroupMemberRole.OWNER
-    val adminPermissions = group.members.firstOrNull { it.id.equals(myPublicId, ignoreCase = true) }?.adminPermissions
-    val canEditInfo = isViewerOwner || (myRole == GroupMemberRole.ADMIN && adminPermissions?.changeGroupInfo == true)
+    val canEditInfo = isViewerOwner || (group.members.any { it.id.equals(myPublicId, ignoreCase = true) } &&
+        com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, myPublicId).changeGroupInfo)
     val reactionsLabel = when (group.reactionsMode) {
         GroupReactionsMode.ALL -> strings.reactionsAll
         GroupReactionsMode.SOME -> strings.reactionsSome

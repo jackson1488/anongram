@@ -220,7 +220,7 @@ internal fun PinnedMessagesScreen(
             }
 
             // Нижняя плавающая кнопка «Открепить все сообщения» (Фото 5)
-            if (pinnedMessages.isNotEmpty()) {
+            if (pinnedMessages.isNotEmpty() && com.anongram.app.features.chats.ui.components.LocalChatCanPin.current) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

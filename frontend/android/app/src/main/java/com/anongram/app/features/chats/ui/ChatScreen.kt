@@ -580,6 +580,9 @@ fun ChatScreen(
         LocalMessageSnapshotRegistry provides snapshotRegistry,
         com.anongram.app.features.chats.ui.components.bubble.LocalChatRevealedSpoilers provides revealedSpoilersMap,
         com.anongram.app.features.chats.ui.components.LocalChatProtectContent provides isProtectContentRestricted,
+        com.anongram.app.features.chats.ui.components.LocalChatCanPin provides (
+            !isGroupSession || effectivePermsForScreen?.pinMessages == true
+        ),
         LocalSavedOriginActions provides savedActions
     ) {
     Box(

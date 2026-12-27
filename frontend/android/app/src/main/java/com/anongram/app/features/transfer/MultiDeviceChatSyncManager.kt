@@ -3015,8 +3015,34 @@ object MultiDeviceChatSyncManager {
         }
     }
 
+    private val pendingGroupCommands =
+        java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.CompletableDeferred<JSONObject>>()
+
+    internal suspend fun sendGroupCommandOverWs(path: String, body: JSONObject): JSONObject? {
+        val client = clientRef.get() ?: return null
+        if (!isWsReady()) return null
+        val requestId = java.util.UUID.randomUUID().toString()
+        val reply = kotlinx.coroutines.CompletableDeferred<JSONObject>()
+        pendingGroupCommands[requestId] = reply
+        return try {
+            client.enqueueJson(JSONObject().apply {
+                put("type", "group_command")
+                put("requestId", requestId)
+                put("path", path)
+                put("body", body)
+            })
+            kotlinx.coroutines.withTimeoutOrNull(1500L) { reply.await() }
+        } finally {
+            pendingGroupCommands.remove(requestId)
+        }
+    }
+
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
         val msgType = envelope.optString("type")
+        if (msgType == "group_command_result") {
+            pendingGroupCommands.remove(envelope.optString("requestId"))?.complete(envelope)
+            return
+        }
         val feedbackGroupId = envelope.optString("groupId")
         if (feedbackGroupId.isNotBlank() && (msgType == "ack" || envelope.has("error"))) {
             val credentials = loadCredentials(context) ?: return
@@ -4030,6 +4056,13 @@ object MultiDeviceChatSyncManager {
                     isSelfSync = isSelfSync,
                     senderId = senderId
                 )
+                val pinGroup = targetChatId?.let {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[it]
+                }
+                if (pinGroup != null && (!pinGroup.members.any { it.id.equals(senderId, ignoreCase = true) } ||
+                    !com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(pinGroup, senderId).pinMessages)) {
+                    return@withLock null
+                }
                 if (targetChatId != null && !targetChatId.startsWith("otp_")) {
                     val arr = body.optJSONArray("pinnedIds")
                     val ids = ArrayList<String>()

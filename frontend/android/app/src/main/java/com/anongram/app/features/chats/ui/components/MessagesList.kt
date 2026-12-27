@@ -87,6 +87,7 @@ internal val LocalAutoTranslateIncoming = compositionLocalOf { false }
 
 /** Флаг запрета копирования/сохранения/пересылки контента в защищённой группе */
 internal val LocalChatProtectContent = compositionLocalOf { false }
+internal val LocalChatCanPin = compositionLocalOf { true }
 
 /** Окно между сообщениями одной группы — 2dp, между группами — 8dp. */
 private const val GROUP_GAP_MS = 5 * 60_000L

@@ -72,6 +72,15 @@ object GroupRemoteApi {
                 bodyBuilder()
             }
 
+            val ws = com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupCommandOverWs(path, payload)
+            if (ws != null) {
+                val result = ws.optJSONObject("body") ?: error("invalid_group_command_response")
+                val status = ws.optInt("status", 500)
+                if (status in 200..299) return@runCatching result
+                if (result.optString("error") != "unsupported_group_command") error("http_${status}:$result")
+            }
+            // The fallback uses the same signed nonce, so an already-applied
+            // socket operation cannot be applied a second time.
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -563,7 +572,7 @@ object GroupRemoteApi {
         return GroupPermissionsUi(
             addMembers = rights?.optBoolean("addMembers") == true,
             changeGroupInfo = rights?.optBoolean("changeGroupInfo") == true,
-            pinMessages = false
+            pinMessages = rights?.optBoolean("pinMessages") == true
         )
     }
 

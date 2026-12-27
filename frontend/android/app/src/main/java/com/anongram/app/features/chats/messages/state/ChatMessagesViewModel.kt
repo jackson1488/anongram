@@ -1102,6 +1102,15 @@ class ChatMessagesViewModel(
 
     // --- Закреплённое сообщение (шаг 12) ---
 
+    private fun canChangePins(): Boolean {
+        val groups = com.anongram.app.features.chats.group.data.DbGroupRepository
+        val group = groups.groupsFlow.value[sessionId] ?: return true
+        val context = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull() ?: return false
+        val actor = com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId ?: return false
+        return group.members.any { it.id.equals(actor, ignoreCase = true) } &&
+            groups.effectivePermissionsFor(group, actor).pinMessages
+    }
+
     fun togglePinMessage(messageId: String) {
         if (_uiState.value.pinnedIds.contains(messageId)) {
             unpinMessage(messageId)
@@ -1111,6 +1120,7 @@ class ChatMessagesViewModel(
     }
 
     fun pinMessage(messageId: String) {
+        if (!canChangePins()) return
         val state = _uiState.value
         if (!state.pinnedIds.contains(messageId) && state.pinnedIds.size >= MAX_PINNED_LIMIT) {
             showLimitWarning("Нельзя закрепить больше 99 сообщений. Достигнут лимит")
@@ -1142,6 +1152,7 @@ class ChatMessagesViewModel(
     }
 
     fun unpinMessage(messageId: String) {
+        if (!canChangePins()) return
         var nextPinned = emptyList<String>()
         _uiState.update { state ->
             val pinned = state.pinnedIds.filter { it != messageId }
@@ -1166,6 +1177,7 @@ class ChatMessagesViewModel(
     }
 
     fun unpinAllMessages() {
+        if (!canChangePins()) return
         _uiState.update { it.copy(pinnedIds = emptyList(), pinnedId = null, pinnedIndex = 0, isPinnedMessagesScreenOpen = false) }
         persistAndSyncPinned(emptyList())
     }

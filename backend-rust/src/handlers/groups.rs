@@ -27,6 +27,27 @@ fn administrator_has_right(conn: &Connection, group: &str, actor: &str, right: &
         .unwrap_or(false))
 }
 
+fn group_member_right(
+    conn: &Connection, group: &str, actor: &str, role: &str, right: &str,
+) -> Result<bool, AppError> {
+    if role == "OWNER" {
+        return Ok(true);
+    }
+    if role == "ADMIN" && administrator_has_right(conn, group, actor, right)? {
+        return Ok(true);
+    }
+    let (defaults, restrictions): (String, String) = conn.query_row(
+        "SELECT g.permissions_json, gm.restricted_rights_json
+         FROM groups g JOIN group_members gm ON gm.group_id = g.group_id
+         WHERE g.group_id = ?1 AND gm.public_id = ?2",
+        params![group, actor], |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    fn flag(raw: &str, right: &str) -> Option<bool> {
+        serde_json::from_str::<Value>(raw).ok()?.get(right)?.as_bool()
+    }
+    Ok(flag(&restrictions, right).or_else(|| flag(&defaults, right)).unwrap_or(true))
+}
+
 // The relay does not have a verified copy of private contact lists.
 fn direct_group_invite_allowed(conn: &Connection, actor: &str, target: &str) -> Result<bool, AppError> {
     let account: Option<(String, String)> = conn.query_row(
@@ -692,7 +713,7 @@ pub async fn update_group(
                 || req.reactions_mode.is_some() || req.join_approval_required.is_some()
                 || req.apply_to_existing_links.is_some() || req.recent_actions_public.is_some()
                 || req.protect_content.is_some();
-            if owner_settings || !administrator_has_right(&conn, &group_id, &actor_id, "changeGroupInfo")? {
+            if owner_settings || !group_member_right(&conn, &group_id, &actor_id, &role, "changeGroupInfo")? {
                 return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
             }
         }
@@ -1802,8 +1823,11 @@ pub async fn log_group_event(
                 |r| r.get(0),
             )
             .optional()?;
-        if is_member.is_none() {
-            return Err(AppError::Forbidden("not_group_member".to_string()));
+        let role = is_member.ok_or_else(|| AppError::Forbidden("not_group_member".into()))?;
+        if req.event_type.trim() == "MSG_PINNED" &&
+            !group_member_right(conn, &group_id, &actor_id, &role, "pinMessages")?
+        {
+            return Err(AppError::Forbidden("insufficient_group_rights".into()));
         }
         record_group_event(
             conn,

@@ -94,8 +94,8 @@ object DbGroupRepository : IGroupRepository {
         if (member?.role == GroupMemberRole.ADMIN) {
             return permissions.copy(
                 addMembers = member.adminPermissions?.addMembers == true,
-                changeGroupInfo = member.adminPermissions?.changeGroupInfo == true,
-                pinMessages = member.adminPermissions?.pinMessages == true
+                changeGroupInfo = permissions.changeGroupInfo || member.adminPermissions?.changeGroupInfo == true,
+                pinMessages = permissions.pinMessages || member.adminPermissions?.pinMessages == true
             )
         }
         return permissions
@@ -698,6 +698,7 @@ object DbGroupRepository : IGroupRepository {
             val rightsJson = JSONObject().apply {
                 put("addMembers", permissions?.addMembers == true)
                 put("changeGroupInfo", permissions?.changeGroupInfo == true)
+                put("pinMessages", permissions?.pinMessages == true)
             }.toString()
             GroupRemoteApi.manageMember(
                 context = ctx, groupId = groupId, action = if (promote) "promote" else "update",

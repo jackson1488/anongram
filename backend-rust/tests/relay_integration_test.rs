@@ -2581,7 +2581,7 @@ async fn test_six_device_delivery_shared_ip_all_online() {
 async fn limited_invite_approval_and_group_slow_mode() {
     let srv = spawn_test_server().await;
     let client = Client::new();
-    let (owner, _, _, owner_id, _, _) =
+    let (owner, owner_device_key, owner_device, owner_id, _, _) =
         register_identity(&client, &srv.base_url, None, "invite_owner").await;
     let owner_key = owner.master_signing_key();
     let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_create").await;
@@ -2594,13 +2594,35 @@ async fn limited_invite_approval_and_group_slow_mode() {
         .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
     let group_id = created["group"]["groupId"].as_str().unwrap();
     let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_invite_create").await;
-    let invite = client
-        .post(format!("{}/api/v1/groups/invite/create", srv.base_url))
-        .json(&json!({
-            "publicId": owner_id, "groupId": group_id, "requiresApproval": true, "maxUses": 1,
-            "nonce": nonce, "signature": sign_auth(&owner_key, "group_invite_create", &owner_id, &nonce, group_id)
-        }))
-        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    let owner_device_id = hex::encode(owner_device);
+    let (mut ws, mut ws_rx) = ws_connect_and_auth(
+        &srv.ws_url, &owner_id, &owner_device_id, &owner_device_key, true,
+    ).await;
+    let request_id = "52dbcbf2-d579-4985-bc27-53afff183609";
+    let payload = json!({
+        "publicId": owner_id, "deviceId": owner_device_id, "groupId": group_id,
+        "requiresApproval": true, "maxUses": 1, "nonce": nonce,
+        "signature": sign_auth(&owner_key, "group_invite_create", &owner_id, &nonce, group_id)
+    });
+    ws.send(WsMsg::Text(json!({
+        "type": "group_command", "requestId": request_id,
+        "path": "/api/v1/groups/invite/create", "body": payload
+    }).to_string())).await.unwrap();
+    let invite: Value = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame: Value = serde_json::from_str(
+                &ws_rx.next().await.unwrap().unwrap().into_text().unwrap()
+            ).unwrap();
+            if frame["type"] == "group_command_result" {
+                assert_eq!(frame["requestId"], request_id);
+                assert_eq!(frame["status"], 200);
+                break frame["body"].clone();
+            }
+        }
+    }).await.unwrap();
+    let duplicate = client.post(format!("{}/api/v1/groups/invite/create", srv.base_url))
+        .json(&payload).send().await.unwrap();
+    assert!(!duplicate.status().is_success(), "HTTP fallback must not consume the nonce twice");
     let code = invite["inviteUrl"].as_str().unwrap().rsplit_once("/+").unwrap().1;
     let mut applicants = Vec::new();
     for _ in 0..2 {

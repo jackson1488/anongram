@@ -310,11 +310,13 @@ internal fun MessageContextMenu(
                             onClick = { onShare(); onDismiss() }
                         )
                     }
-                    ContextMenuRow(
-                        icon = Icons.Outlined.PushPin,
-                        label = if (isPinned) strings.unpin else strings.pin,
-                        onClick = { onPin(); onDismiss() }
-                    )
+                    if (com.anongram.app.features.chats.ui.components.LocalChatCanPin.current) {
+                        ContextMenuRow(
+                            icon = Icons.Outlined.PushPin,
+                            label = if (isPinned) strings.unpin else strings.pin,
+                            onClick = { onPin(); onDismiss() }
+                        )
+                    }
                     if (devicePerms.canDeleteMessages) {
                         HorizontalDivider(
                             color = scheme.divider,

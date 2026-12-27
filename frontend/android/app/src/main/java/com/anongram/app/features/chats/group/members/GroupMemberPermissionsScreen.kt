@@ -101,7 +101,7 @@ fun GroupMemberPermissionsScreen(
     val editingAdmin = promoteToAdminMode || member.role == GroupMemberRole.ADMIN
     var perms by remember(member.id, editingAdmin) {
         mutableStateOf(if (editingAdmin) member.adminPermissions
-            ?: GroupPermissionsUi(addMembers = false, changeGroupInfo = false)
+            ?: GroupPermissionsUi(addMembers = false, changeGroupInfo = false, pinMessages = false)
         else member.customPermissions ?: group.permissions)
     }
     var hasCustomPerms by remember(member.id, editingAdmin) {
@@ -335,6 +335,9 @@ fun GroupMemberPermissionsScreen(
                             }
                             MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) {
                                 if (isViewerOwner) perms = perms.copy(changeGroupInfo = it)
+                            }
+                            MemberPermSwitch(strings.permPinMessages, perms.pinMessages || group.permissions.pinMessages) {
+                                if (isViewerOwner && !group.permissions.pinMessages) perms = perms.copy(pinMessages = it)
                             }
                         } else {
                         MemberPermSwitch(strings.permSendText, perms.sendText) {

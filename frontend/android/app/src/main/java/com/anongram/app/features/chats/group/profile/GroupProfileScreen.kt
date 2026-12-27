@@ -155,7 +155,8 @@ fun GroupProfileScreen(
     val isViewerOwner = myViewerRole == GroupMemberRole.OWNER
     val isViewerPrivileged = isViewerOwner || myViewerRole == GroupMemberRole.ADMIN
     val adminPermissions = group.members.firstOrNull { it.id.equals(myViewerId, ignoreCase = true) }?.adminPermissions
-    val canEditGroupInfo = isViewerOwner || (myViewerRole == GroupMemberRole.ADMIN && adminPermissions?.changeGroupInfo == true)
+    val canEditGroupInfo = isViewerOwner || (group.members.any { it.id.equals(myViewerId, ignoreCase = true) } &&
+        com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, myViewerId).changeGroupInfo)
     val canAddGroupMembers = isViewerOwner || (myViewerRole == GroupMemberRole.ADMIN && adminPermissions?.addMembers == true)
     val canViewRecentActions = isViewerPrivileged || group.recentActionsPublic
 

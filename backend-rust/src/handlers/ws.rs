@@ -363,6 +363,13 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
                 handle_multi_envelope(&state, sess, &val, &tx);
             }
 
+            "group_command" => {
+                if let Some(ref session) = authed {
+                    let reply = handle_group_command(&state, session, &val).await;
+                    let _ = tx.send(reply.to_string());
+                }
+            }
+
             "group_envelope" => {
                 let Some(ref sess) = authed else {
                     let _ = tx.send(json!({ "error": "unauthenticated" }).to_string());
@@ -1466,6 +1473,62 @@ pub(crate) fn deliver_multi_envelope(
     }
 
     Ok((delivered_count, queued_count))
+}
+
+async fn handle_group_command(state: &AppState, session: &AuthSession, frame: &Value) -> Value {
+    let id = frame.get("requestId").and_then(Value::as_str).unwrap_or("");
+    let mut response = json!({"type": "group_command_result", "requestId": id});
+    let mut reply = |status: u16, body: Value| {
+        response["status"] = json!(status);
+        response["body"] = body;
+        response.clone()
+    };
+    if !id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-') || id.len() != 36 {
+        return reply(400, json!({"error": "invalid_group_command_id"}));
+    }
+    let Some(body) = frame.get("body") else {
+        return reply(400, json!({"error": "missing_group_command_body"}));
+    };
+    if body.get("publicId").and_then(Value::as_str).map(normalize_hex_id).as_deref() != Some(session.public_id.as_str()) ||
+        body.get("deviceId").and_then(Value::as_str).map(normalize_hex_id).as_deref() != Some(session.device_id.as_str()) {
+        return reply(403, json!({"error": "group_command_session_mismatch"}));
+    }
+    if let Err(err) = state.rate_limiter.check_rate("group_ws", &session.public_id, 60, 60) {
+        let http = err.into_response();
+        let status = http.status().as_u16();
+        let bytes = axum::body::to_bytes(http.into_body(), WS_MAX_FRAME_BYTES).await.unwrap_or_default();
+        return reply(status, serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"error": "group_command_rate_limit"})));
+    }
+    macro_rules! run_group {
+        ($handler:ident) => {
+            match serde_json::from_value(body.clone()) {
+                Ok(value) => crate::handlers::groups::$handler(State(state.clone()), axum::Json(value)).await.into_response(),
+                Err(_) => AppError::BadRequest("invalid_group_command_body".into()).into_response(),
+            }
+        };
+    }
+    let http = match frame.get("path").and_then(Value::as_str).unwrap_or("") {
+        "/api/v1/groups/create" => run_group!(create_group),
+        "/api/v1/groups/update" => run_group!(update_group),
+        "/api/v1/groups/delete" => run_group!(delete_group),
+        "/api/v1/groups/snapshot" => run_group!(get_group_snapshot),
+        "/api/v1/groups/my" => run_group!(list_my_groups),
+        "/api/v1/groups/member" => run_group!(manage_group_member),
+        "/api/v1/groups/transfer-ownership" => run_group!(transfer_ownership),
+        "/api/v1/groups/invite/create" => run_group!(create_invite),
+        "/api/v1/groups/invite/join" => run_group!(join_by_invite),
+        "/api/v1/groups/invite/revoke" => run_group!(revoke_invite),
+        "/api/v1/groups/recent-actions" => run_group!(get_recent_actions),
+        "/api/v1/groups/event" => run_group!(log_group_event),
+        "/api/v1/groups/join-requests/decide" => run_group!(decide_join_request),
+        _ => return reply(404, json!({"error": "unsupported_group_command"})),
+    };
+    let status = http.status().as_u16();
+    let bytes = axum::body::to_bytes(http.into_body(), WS_MAX_FRAME_BYTES).await.unwrap_or_default();
+    match serde_json::from_slice(&bytes) {
+        Ok(body) => reply(status, body),
+        Err(_) => reply(500, json!({"error": "invalid_group_command_response"})),
+    }
 }
 
 fn handle_group_envelope(
