@@ -2567,7 +2567,7 @@ async fn limited_invite_approval_and_group_slow_mode() {
     let code = invite["inviteUrl"].as_str().unwrap().rsplit_once("/+").unwrap().1;
     let mut applicants = Vec::new();
     for _ in 0..2 {
-        let (seed, _, _, id, _, _) = register_identity(&client, &srv.base_url, None, "invite_applicant").await;
+        let (seed, _, device, id, _, _) = register_identity(&client, &srv.base_url, None, "invite_applicant").await;
         let key = seed.master_signing_key();
         let nonce = fetch_challenge(&client, &srv.base_url, &id, "group_invite_join").await;
         let response = client
@@ -2578,10 +2578,10 @@ async fn limited_invite_approval_and_group_slow_mode() {
             }))
             .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
         assert_eq!(response["status"], "pending_approval");
-        applicants.push((id, key));
+        applicants.push((id, key, hex::encode(device)));
     }
     let mut group_epoch = 0;
-    for (index, (id, _)) in applicants.iter().enumerate() {
+    for (index, (id, _, _)) in applicants.iter().enumerate() {
         let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "groups_join_decide").await;
         let response = client
             .post(format!("{}/api/v1/groups/join-requests/decide", srv.base_url))
@@ -2611,7 +2611,7 @@ async fn limited_invite_approval_and_group_slow_mode() {
         }))
         .send().await.unwrap().error_for_status().unwrap();
 
-    let (member_id, member_key) = &applicants[0];
+    let (member_id, member_key, member_device) = &applicants[0];
     for (id, level, expected) in [
         ("message-one", "pq_v2_pairwise", 200),
         ("message-one", "pq_v2_pairwise", 200),
@@ -2647,6 +2647,14 @@ async fn limited_invite_approval_and_group_slow_mode() {
         }))
         .send().await.unwrap();
     assert_eq!(denied.status().as_u16(), 403);
+    let linked_device = HybridSigningKey::generate();
+    client.post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "liteAuthTokenHex": "invite_owner",
+            "newDeviceIdHex": hex::encode([0x9bu8; 16]),
+            "newDevicePkHex": hex::encode(linked_device.verifying_key().ed25519)
+        }))
+        .send().await.unwrap().error_for_status().unwrap();
     let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
     let switched: Value = client.post(format!("{}/api/v1/groups/update", srv.base_url))
         .json(&json!({
@@ -2658,5 +2666,30 @@ async fn limited_invite_approval_and_group_slow_mode() {
     assert_eq!(switched["group"]["epoch"], group_epoch + 1);
     assert_eq!(switched["group"]["deliveryDevices"], "MASTER_ONLY");
     assert_eq!(switched["group"]["encryptionMode"], "SENDER_KEYS");
+
+    for (policy, count) in [("MASTER_ONLY", 1), ("ALL", 2)] {
+        let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
+        let policy_snapshot: Value = client.post(format!("{}/api/v1/groups/update", srv.base_url))
+            .json(&json!({
+                "publicId": owner_id, "groupId": group_id, "nonce": nonce,
+                "signature": sign_auth(&owner_key, "group_update", &owner_id, &nonce, group_id),
+                "encryptionMode": "SENDER_KEYS", "deliveryDevices": policy, "slowModeSeconds": 0
+            }))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let epoch = policy_snapshot["group"]["epoch"].as_i64().unwrap();
+        let nonce = fetch_challenge(&client, &srv.base_url, member_id, "relay_send").await;
+        let routed: Value = client.post(format!("{}/api/v1/relay/send", srv.base_url))
+            .json(&json!({
+                "publicId": member_id, "deviceIdHex": member_device, "nonce": nonce,
+                "signature": sign_auth(member_key, "relay_send", member_id, &nonce, member_device),
+                "envelope": {
+                    "type": "group_envelope", "groupId": group_id, "epoch": epoch,
+                    "clientMsgId": format!("device-policy-{policy}"), "shieldLevel": "pq_v2_sender_key",
+                    "ciphertextB64": BASE64.encode(b"test ciphertext")
+                }
+            }))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(routed["queuedCount"], count, "{policy}");
+    }
 
 }
