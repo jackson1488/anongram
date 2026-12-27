@@ -1,5 +1,7 @@
 package com.anongram.app.features.chats.group.domain
 
+import com.anongram.app.features.chats.messages.domain.MessageAttachment
+
 import com.anongram.app.features.chats.messages.state.SelfDestruct
 import com.anongram.app.features.profile.avatar.ProfileAvatar
 
@@ -78,6 +80,27 @@ data class GroupPermissionsUi(
         ).count { it }
 
     val totalRulesCount: Int get() = 17
+
+    fun allowsMessage(text: String, attachment: MessageAttachment?): Boolean {
+        if (text.isNotBlank() && !sendText) return false
+        if (!embedLinks && Regex("""https?://|www[.]""", RegexOption.IGNORE_CASE).containsMatchIn(text)) return false
+        return when (attachment) {
+            null -> sendText
+            is MessageAttachment.Voice -> sendVoiceMessages
+            is MessageAttachment.VideoCircle -> sendVideoMessages
+            is MessageAttachment.Sticker -> sendStickersAndGifs
+            is MessageAttachment.Photo ->
+                if (attachment.isVideo) sendVideos else sendPhotos
+            is MessageAttachment.MediaAlbum ->
+                attachment.items.all { if (it.isVideo) sendVideos else sendPhotos }
+            is MessageAttachment.Music,
+            is MessageAttachment.MusicGroup -> sendMusic
+            is MessageAttachment.File,
+            is MessageAttachment.FileGroup -> sendFiles
+            is MessageAttachment.Geo,
+            is MessageAttachment.Contact -> sendContactsAndGeo
+        }
+    }
 
     fun withAllMedia(enabled: Boolean): GroupPermissionsUi = copy(
         sendPhotos = enabled,

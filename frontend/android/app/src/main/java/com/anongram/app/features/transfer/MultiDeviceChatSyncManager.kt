@@ -2810,8 +2810,6 @@ object MultiDeviceChatSyncManager {
                 }
                 if (amIMember) {
                     com.anongram.app.features.chats.group.data.DbGroupRepository.upsertJoinedGroupFromServerSnapshot(snap)
-                } else {
-                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(snap)
                 }
             }
             return
@@ -4926,6 +4924,17 @@ object MultiDeviceChatSyncManager {
         val creds = loadCredentials(appCtx) ?: return
         val group = groupOverride ?: com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
         if (group.deliveryDevices == "MASTER_ONLY" && !creds.isMaster) return
+        if (body.optString("kind") == "chat_msg_upsert") {
+            val envelope = body.optJSONObject("msg") ?: return
+            val payload = envelope.optString("payloadRaw", "{}")
+            val parsed = runCatching { JSONObject(payload) }.getOrNull() ?: return
+            if (!parsed.optBoolean("isSystemEvent")) {
+                val permissions = com.anongram.app.features.chats.group.data.DbGroupRepository
+                    .effectivePermissionsFor(group, creds.publicId)
+                val attachment = parsed.optJSONObject("attachment")?.let { ChatsDbDao.decodeAttachmentJson(it) }
+                if (!permissions.allowsMessage(envelope.optString("text"), attachment)) return
+            }
+        }
         if (body.optString("kind") == "chat_msg_upsert" && creds.isMaster && group.deliveryDevices == "LEGACY") {
             val copy = JSONObject(body.toString())
             copy.optJSONObject("msg")?.put("direction",MessageDirection.OUTGOING.name)

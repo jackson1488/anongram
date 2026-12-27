@@ -489,6 +489,17 @@ class ChatMessagesViewModel(
 
     // --- Отправка, доставка, правки ---
 
+    private fun canSendGroupContent(chatId: String, text: String, attachment: MessageAttachment?): Boolean {
+        val groups = com.anongram.app.features.chats.group.data.DbGroupRepository
+        val group = groups.groupsFlow.value[chatId] ?: return true
+        val ctx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull() ?: return false
+        val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx)
+        if (group.deliveryDevices == "MASTER_ONLY" && !vault.isMasterDevice()) return false
+        val publicId = vault.loadIdentity()?.publicId ?: return false
+        if (group.members.none { it.id.equals(publicId, ignoreCase = true) }) return false
+        return groups.effectivePermissionsFor(group, publicId).allowsMessage(text, attachment)
+    }
+
     fun send() {
         val state = _uiState.value
         val text = state.input.trim()
@@ -499,21 +510,7 @@ class ChatMessagesViewModel(
             return
         }
         if (text.isEmpty()) return
-        val groupMeta = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
-        if (groupMeta != null) {
-            val appCtx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
-            val myId = appCtx?.let { com.anongram.app.features.auth.data.crypto.KeystoreVault(it).loadIdentity()?.publicId }.orEmpty()
-            val myRole = groupMeta.members.firstOrNull { it.id == myId }?.role
-            val isPrivileged = myRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER ||
-                myRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN
-            val effectivePerms = com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(groupMeta, myId)
-            if (!isPrivileged && !effectivePerms.sendText) {
-                appCtx?.let { android.widget.Toast.makeText(it, "Отправка сообщений ограничена", android.widget.Toast.LENGTH_SHORT).show() }
-                return
-            }
-            if (appCtx != null && groupMeta.deliveryDevices == "MASTER_ONLY" &&
-                !com.anongram.app.features.auth.data.crypto.KeystoreVault(appCtx).isMasterDevice()) return
-        }
+        if (!canSendGroupContent(sessionId, text, null)) return
         com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L
@@ -581,29 +578,7 @@ class ChatMessagesViewModel(
     }
 
     fun sendAttachment(attachment: MessageAttachment, caption: String = "") {
-        val groupMeta = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
-        if (groupMeta != null) {
-            val appCtx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
-            val effective = appCtx?.let {
-                com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsForSelf(it, sessionId)
-            }
-            if (effective != null) {
-                val allowed = when (attachment) {
-                    is MessageAttachment.Voice -> effective.sendVoiceMessages
-                    is MessageAttachment.VideoCircle -> effective.sendVideoMessages
-                    is MessageAttachment.Sticker -> effective.sendStickersAndGifs
-                    is MessageAttachment.Photo -> if (attachment.isVideo) effective.sendVideos else effective.sendPhotos
-                    is MessageAttachment.MediaAlbum -> attachment.items.all { if (it.isVideo) effective.sendVideos else effective.sendPhotos }
-                    is MessageAttachment.Music, is MessageAttachment.MusicGroup -> effective.sendMusic
-                    is MessageAttachment.File, is MessageAttachment.FileGroup -> effective.sendFiles
-                    is MessageAttachment.Geo, is MessageAttachment.Contact -> effective.sendContactsAndGeo
-                }
-                if (!allowed) {
-                    appCtx.let { android.widget.Toast.makeText(it, "Отправка этого типа сообщений ограничена", android.widget.Toast.LENGTH_SHORT).show() }
-                    return
-                }
-            }
-        }
+        if (!canSendGroupContent(sessionId, caption, attachment)) return
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
@@ -1335,7 +1310,7 @@ class ChatMessagesViewModel(
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val initialStatus = initialOutgoingStatus(sessionId)
-            val copies = messages.map { original ->
+            val copies = messages.filter { canSendGroupContent(sessionId, it.text, it.attachment) }.map { original ->
                 original.copy(
                     id = "fwd_${System.nanoTime()}_${original.id}",
                     direction = MessageDirection.OUTGOING,
@@ -1379,6 +1354,7 @@ class ChatMessagesViewModel(
                     id = "contact_${System.nanoTime()}_$targetId",
                     status = initialOutgoingStatus(targetId)
                 )
+                if (!canSendGroupContent(targetId, perTargetMsg.text, perTargetMsg.attachment)) return@forEach
                 repository.addMessage(targetId, perTargetMsg)
                 if (targetId == sessionId) {
                     _uiState.update { it.copy(messages = it.messages + perTargetMsg) }

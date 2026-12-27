@@ -67,7 +67,7 @@ fun isContactInviteRestricted(contact: Contact): Boolean {
         .trim().lowercase().removePrefix("dm_").removePrefix("p2p_")
     val state = PeerPresenceStore.peerStates.value[cleanId]
     val policy = state?.invitePolicy?.uppercase() ?: "EVERYBODY"
-    return policy == "NOBODY"
+    return policy == "NOBODY" || policy == "CONTACTS"
 }
 
 /**

@@ -34,7 +34,7 @@ fn direct_group_invite_allowed(conn: &Connection, actor: &str, target: &str) -> 
         params![target], |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
     let Some((status, policy)) = account else { return Ok(false) };
-    if status != "active" || policy.eq_ignore_ascii_case("NOBODY") { return Ok(false) }
+    if status != "active" || !policy.eq_ignore_ascii_case("EVERYBODY") { return Ok(false) }
     let blocked: Option<i64> = conn.query_row(
         "SELECT blocked FROM peer_acl WHERE owner_id = ?1 AND target_id = ?2",
         params![target, actor], |row| row.get(0),
@@ -1956,6 +1956,8 @@ mod invite_policy_tests {
             INSERT INTO accounts VALUES('target', 'active', 'EVERYBODY');").unwrap();
         assert!(direct_group_invite_allowed(&db, "actor", "target").unwrap());
         db.execute("UPDATE accounts SET invite_policy = 'NOBODY'", []).unwrap();
+        assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
+        db.execute("UPDATE accounts SET invite_policy = 'CONTACTS'", []).unwrap();
         assert!(!direct_group_invite_allowed(&db, "actor", "target").unwrap());
         db.execute("UPDATE accounts SET invite_policy = 'EVERYBODY'", []).unwrap();
         db.execute("INSERT INTO peer_acl VALUES('target', 'actor', 1)", []).unwrap();

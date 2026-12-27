@@ -89,10 +89,16 @@ object DbGroupRepository : IGroupRepository {
                 it.id.trim().lowercase().removePrefix("dm_") == cleanPid
             }
         } else null
-        if (member?.role == GroupMemberRole.OWNER || member?.role == GroupMemberRole.ADMIN) {
-            return GroupPermissionsUi()
+        if (member?.role == GroupMemberRole.OWNER) return GroupPermissionsUi()
+        val permissions = member?.customPermissions ?: group.permissions
+        if (member?.role == GroupMemberRole.ADMIN) {
+            return permissions.copy(
+                addMembers = member.adminPermissions?.addMembers == true,
+                changeGroupInfo = member.adminPermissions?.changeGroupInfo == true,
+                pinMessages = member.adminPermissions?.pinMessages == true
+            )
         }
-        return member?.customPermissions ?: group.permissions
+        return permissions
     }
 
     fun effectivePermissionsForSelf(context: Context, chatId: String): GroupPermissionsUi? {
