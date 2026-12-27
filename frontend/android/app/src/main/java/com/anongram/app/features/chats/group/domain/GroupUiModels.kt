@@ -144,6 +144,8 @@ data class GroupJoinRequestUi(
     val createdAtSec: Long = 0L
 )
 
+data class GroupJoinEventUi(val id: Long, val memberId: String, val displayName: String, val createdAtSec: Long)
+
 data class GroupDetailsUi(
     val groupId: String,
     val title: String,
@@ -169,7 +171,8 @@ data class GroupDetailsUi(
     val joinApprovalRequired: Boolean = false,
     val recentActionsPublic: Boolean = false,
     val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList(),
-    val recentActionsRevision: Long = 0
+    val recentActionsRevision: Long = 0,
+    val memberJoinEvents: List<GroupJoinEventUi> = emptyList()
 ) {
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }

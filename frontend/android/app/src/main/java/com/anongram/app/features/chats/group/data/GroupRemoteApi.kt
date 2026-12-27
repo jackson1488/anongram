@@ -525,6 +525,14 @@ object GroupRemoteApi {
                 createdAtSec = jr.optLong("createdAt", 0L)
             )
         }
+        val events = obj.optJSONArray("memberJoinEvents") ?: JSONArray()
+        val memberJoinEvents = (0 until events.length()).mapNotNull { index ->
+            val event = events.optJSONObject(index) ?: return@mapNotNull null
+            val id = event.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+            com.anongram.app.features.chats.group.domain.GroupJoinEventUi(
+                id, event.optString("memberId"), event.optString("displayName"), event.optLong("createdAt")
+            )
+        }
         return GroupDetailsUi(
             groupId = gid,
             title = obj.optString("title"),
@@ -545,7 +553,8 @@ object GroupRemoteApi {
             recentActionsPublic = obj.optBoolean("recentActionsPublic", false),
             protectContent = obj.optBoolean("protectContent", false),
             pendingJoinRequests = joinRequests,
-            recentActionsRevision = obj.optLong("recentActionsRevision")
+            recentActionsRevision = obj.optLong("recentActionsRevision"),
+            memberJoinEvents = memberJoinEvents
         )
     }
 

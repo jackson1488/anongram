@@ -104,6 +104,9 @@ private val ALL_EVENT_TYPES = setOf(
     "ADMIN_RIGHTS",
     "MEMBER_BANNED",
     "MEMBER_JOINED",
+    "MEMBER_JOINED_VIA_LINK",
+    "MEMBER_RIGHTS",
+    "JOIN_REQUEST_REJECTED",
     "MEMBER_LEFT",
     "MEMBER_TAG",
     "GROUP_INFO",
@@ -580,6 +583,9 @@ private fun RecentActionsFilterSheet(
         listOf(
             "ADMIN_RIGHTS" to if (isRu) "Новые права админов" else "New admin rights",
             "MEMBER_BANNED" to if (isRu) "Новые исключения" else "New restrictions",
+            "MEMBER_JOINED_VIA_LINK" to strings.groupInviteJoinFilter,
+            "MEMBER_RIGHTS" to strings.groupMemberRightsChanged,
+            "JOIN_REQUEST_REJECTED" to strings.groupJoinRequestRejected,
             "MEMBER_JOINED" to if (isRu) "Новые участники" else "New members",
             "MEMBER_LEFT" to if (isRu) "Вышедшие участники" else "Members left",
             "MEMBER_TAG" to if (isRu) "Изменения тегов" else "Tag changes"
@@ -946,18 +952,29 @@ private fun FilterCheckCircle(checked: Boolean) {
 
 private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: Boolean): String {
     val actor = ev.actorName.ifBlank { ev.actorId.take(8) }
+    val localized = if (isRu) GroupStringsRu else GroupStringsEn
     return when (ev.eventType) {
         "GROUP_INFO" -> when (ev.summary) {
             "avatar_updated" -> if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
             "group_created" -> if (isRu) "$actor создал(а) группу" else "$actor created the group"
             else -> if (isRu) "$actor обновил(а) настройки группы" else "$actor updated group settings"
         }
+        "MEMBER_JOINED_VIA_LINK" -> {
+            if (ev.summary == ev.actorId) localized.serviceMemberJoinedViaLink(actor)
+            else "$actor · ${localized.groupInviteJoinFilter}"
+        }
         "MEMBER_JOINED" -> if (isRu) "$actor добавил(а) участника" else "$actor added a member"
         "MEMBER_LEFT" -> if (isRu) "$actor покинул(а) группу" else "$actor left the group"
         "MEMBER_BANNED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
         "ADMIN_RIGHTS" -> if (isRu) "$actor изменил(а) права администратора" else "$actor updated admin rights"
         "MEMBER_TAG" -> if (isRu) "$actor изменил(а) тег участника" else "$actor changed a member's tag"
-        "GROUP_ENCRYPTION" -> if (isRu) GroupStringsRu.groupEncryptionChanged else GroupStringsEn.groupEncryptionChanged
+        "GROUP_ENCRYPTION" -> {
+            val mode = if (ev.summary.startsWith("SENDER_KEYS:")) localized.senderKeysMode else localized.pairwiseMode
+            val devices = if (ev.summary.endsWith(":MASTER_ONLY")) localized.groupMasterOnly else localized.groupAllDevices
+            "$actor · ${localized.groupEncryptionChanged} · $mode · $devices"
+        }
+        "MEMBER_RIGHTS" -> "$actor · ${localized.groupMemberRightsChanged}"
+        "JOIN_REQUEST_REJECTED" -> "$actor · ${localized.groupJoinRequestRejected}"
         "INVITE_LINKS" -> if (ev.summary == "invite_revoked") {
             if (isRu) "$actor отозвал(а) пригласительную ссылку" else "$actor revoked an invite link"
         } else {

@@ -459,6 +459,21 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         |row| row.get(0),
     )?;
 
+    let member_join_events: Vec<Value> = {
+        let mut stmt = conn.prepare(
+            "SELECT e.id, e.summary, COALESCE(NULLIF(a.display_name, ''), e.summary), e.created_at
+             FROM group_events e LEFT JOIN accounts a ON a.public_id = e.summary
+             WHERE e.group_id = ?1 AND e.event_type = 'MEMBER_JOINED_VIA_LINK'
+             ORDER BY e.id DESC LIMIT 32",
+        )?;
+        let events = stmt.query_map(params![group_id], |row| Ok(json!({
+            "id": row.get::<_, i64>(0)?,
+            "memberId": row.get::<_, String>(1)?,
+            "displayName": row.get::<_, String>(2)?,
+            "createdAt": row.get::<_, i64>(3)?,
+        })))?.collect::<Result<Vec<_>, _>>()?;
+        events
+    };
     Ok(Some(json!({
         "groupId": group_id,
         "title": title,
@@ -479,6 +494,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "joinApprovalRequired": join_approval_required != 0,
         "recentActionsPublic": recent_actions_public != 0,
         "recentActionsRevision": recent_actions_revision,
+        "memberJoinEvents": member_join_events,
         "protectContent": protect_content != 0,
         "pendingJoinRequests": join_requests,
         "memberCount": members.len(),
@@ -1529,7 +1545,7 @@ pub async fn join_by_invite(
                 params![matched_invite_code],
             )?;
         }
-        let _ = record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &actor_id, now);
+        record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED_VIA_LINK", &actor_id, now)?;
         maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
         let snap = fetch_group_snapshot_conn(&conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
@@ -1898,7 +1914,7 @@ pub async fn decide_join_request(
                 )?;
             }
             if inserted > 0 {
-                record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now)?;
+                record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED_VIA_LINK", &target_id, now)?;
                 maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
             }
         } else {

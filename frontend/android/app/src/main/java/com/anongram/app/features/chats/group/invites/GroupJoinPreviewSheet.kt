@@ -271,11 +271,13 @@ fun GroupJoinPreviewSheet(
                                         when (outcome) {
                                             is GroupRemoteApi.JoinInviteOutcome.Joined -> {
                                                 DbGroupRepository.upsertJoinedGroupFromServerSnapshot(outcome.group)
-                                                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
-                                                    context = context,
-                                                    groupId = outcome.group.groupId,
-                                                    serviceAction = "MEMBER_JOINED_LINK"
-                                                )
+                                                if (outcome.group.recentActionsRevision == 0L) {
+                                                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
+                                                        context = context,
+                                                        groupId = outcome.group.groupId,
+                                                        serviceAction = "MEMBER_JOINED_LINK"
+                                                    )
+                                                }
                                                 onJoined(outcome.group)
                                             }
                                             is GroupRemoteApi.JoinInviteOutcome.PendingApproval -> {

@@ -348,10 +348,36 @@ object DbGroupRepository : IGroupRepository {
 
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
+        val current = _groupsFlow.value[group.groupId]
+        if (current != null && (current.epoch > group.epoch ||
+            current.recentActionsRevision > group.recentActionsRevision && group.recentActionsRevision > 0L)) return
         _groupsFlow.update { it + (group.groupId to group) }
         persistGroupToDb(group)
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
         com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(group, primarySpec)
+        val ctx = appContext
+        if (ctx != null && (group.deliveryDevices != "MASTER_ONLY" || KeystoreVault(ctx).isMasterDevice())) {
+            val cleared = ChatsDbDao.getChatClearedBefore(group.groupId)
+            val notices = group.memberJoinEvents.mapNotNull { event ->
+                val id = "group_join_${event.id}"
+                if (event.createdAtSec * 1000L <= cleared || ChatsDbDao.isMessageDeletedTombstone(group.groupId, id)) return@mapNotNull null
+                com.anongram.app.features.chats.messages.domain.ChatMessage(
+                    id = id,
+                    direction = com.anongram.app.features.chats.messages.domain.MessageDirection.INCOMING,
+                    text = "",
+                    epochMs = event.createdAtSec * 1000L,
+                    status = com.anongram.app.features.chats.messages.domain.MessageStatus.READ,
+                    senderId = event.memberId,
+                    senderName = event.displayName,
+                    isSystemEvent = true,
+                    serviceAction = "MEMBER_JOINED_LINK"
+                )
+            }
+            if (notices.isNotEmpty()) {
+                ChatsDbDao.upsertMessagesBatch(group.groupId, notices)
+                ChatsDbDao.notifyChatUpdated(group.groupId)
+            }
+        }
     }
 
     override fun ensureGroup(session: GroupChatSession, ownerName: String): GroupDetailsUi {

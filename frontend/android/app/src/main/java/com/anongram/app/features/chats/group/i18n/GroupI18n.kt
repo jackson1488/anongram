@@ -125,6 +125,9 @@ interface GroupStrings {
     val pairwiseMemberLimit: String
     val groupEncryptionSaveFailed: String
     val groupMasterOnlyHere: String
+    val groupInviteJoinFilter: String
+    val groupJoinRequestRejected: String
+    val groupMemberRightsChanged: String
     val groupEncryptionChanged: String
     val protectContent: String
     val protectContentFooter: String
