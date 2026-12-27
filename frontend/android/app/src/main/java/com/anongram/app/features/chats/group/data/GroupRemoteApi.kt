@@ -536,7 +536,8 @@ object GroupRemoteApi {
             joinApprovalRequired = obj.optBoolean("joinApprovalRequired", false),
             recentActionsPublic = obj.optBoolean("recentActionsPublic", false),
             protectContent = obj.optBoolean("protectContent", false),
-            pendingJoinRequests = joinRequests
+            pendingJoinRequests = joinRequests,
+            recentActionsRevision = obj.optLong("recentActionsRevision")
         )
     }
 

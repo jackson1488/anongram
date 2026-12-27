@@ -185,8 +185,9 @@ fun GroupRecentActionsScreen(
         } else null
     }
 
-    LaunchedEffect(group.groupId) {
-        isLoading = true
+    LaunchedEffect(group.groupId, liveGroup.recentActionsRevision, isViewerPrivileged, liveGroup.recentActionsPublic) {
+        if (!isViewerPrivileged && !liveGroup.recentActionsPublic) return@LaunchedEffect
+        isLoading = events.isEmpty()
         GroupRemoteApi.fetchRecentActions(context, group.groupId)
             .onSuccess { events = it }
         isLoading = false

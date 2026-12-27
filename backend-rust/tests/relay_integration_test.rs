@@ -2527,3 +2527,66 @@ async fn test_six_device_delivery_shared_ip_all_online() {
         assert_eq!(frame["targetDeviceId"], devices[index].0);
     }
 }
+
+#[tokio::test]
+async fn one_use_group_invite_allows_only_one_approval() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let (owner, _, _, owner_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "invite_owner").await;
+    let owner_key = owner.master_signing_key();
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_create").await;
+    let created = client
+        .post(format!("{}/api/v1/groups/create", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "title": "One-use approval",
+            "nonce": nonce, "signature": sign_auth(&owner_key, "group_create", &owner_id, &nonce, "One-use approval")
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    let group_id = created["group"]["groupId"].as_str().unwrap();
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_invite_create").await;
+    let invite = client
+        .post(format!("{}/api/v1/groups/invite/create", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "requiresApproval": true, "maxUses": 1,
+            "nonce": nonce, "signature": sign_auth(&owner_key, "group_invite_create", &owner_id, &nonce, group_id)
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+    let code = invite["inviteUrl"].as_str().unwrap().rsplit_once("/+").unwrap().1;
+    let mut applicants = Vec::new();
+    for _ in 0..2 {
+        let (seed, _, _, id, _, _) = register_identity(&client, &srv.base_url, None, "invite_applicant").await;
+        let key = seed.master_signing_key();
+        let nonce = fetch_challenge(&client, &srv.base_url, &id, "group_invite_join").await;
+        let response = client
+            .post(format!("{}/api/v1/groups/invite/join", srv.base_url))
+            .json(&json!({
+                "publicId": id, "code": code, "nonce": nonce,
+                "signature": sign_auth(&key, "group_invite_join", &id, &nonce, code)
+            }))
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap();
+        assert_eq!(response["status"], "pending_approval");
+        applicants.push(id);
+    }
+    for (index, id) in applicants.iter().enumerate() {
+        let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "groups_join_decide").await;
+        let response = client
+            .post(format!("{}/api/v1/groups/join-requests/decide", srv.base_url))
+            .json(&json!({
+                "publicId": owner_id, "groupId": group_id, "targetPublicId": id,
+                "approve": true, "nonce": nonce,
+                "signature": sign_auth(&owner_key, "groups_join_decide", &owner_id, &nonce, &format!("{group_id}:{id}"))
+            }))
+            .send().await.unwrap();
+        if index == 0 {
+            let result: Value = response.error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(result["group"]["memberCount"], 2);
+            assert!(result["group"]["recentActionsRevision"].as_i64().unwrap()
+                > created["group"]["recentActionsRevision"].as_i64().unwrap());
+        } else {
+            assert_eq!(response.status().as_u16(), 410);
+            let result: Value = response.json().await.unwrap();
+            assert_eq!(result["error"], "invite_limit_reached");
+        }
+    }
+}

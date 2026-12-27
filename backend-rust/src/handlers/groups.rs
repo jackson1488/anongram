@@ -435,6 +435,12 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         })?
         .collect::<Result<Vec<_>, _>>()?;
 
+    let recent_actions_revision: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM group_events WHERE group_id = ?1",
+        params![group_id],
+        |row| row.get(0),
+    )?;
+
     Ok(Some(json!({
         "groupId": group_id,
         "title": title,
@@ -453,6 +459,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "ownerId": owner_id,
         "joinApprovalRequired": join_approval_required != 0,
         "recentActionsPublic": recent_actions_public != 0,
+        "recentActionsRevision": recent_actions_revision,
         "protectContent": protect_content != 0,
         "pendingJoinRequests": join_requests,
         "memberCount": members.len(),
@@ -741,7 +748,7 @@ pub async fn update_group(
         if req.avatar_spec.is_some() {
             let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
         }
-        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() {
+        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.appearance_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
             let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
         }
 
@@ -1231,6 +1238,7 @@ pub async fn create_invite(
                 now
             ],
         )?;
+        record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "INVITE_LINKS", "invite_created", now)?;
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
     })?;
@@ -1335,7 +1343,8 @@ pub async fn join_by_invite(
     let actor_id = verify_group_actor(&state, &req.auth, "group_invite_join", &code)?;
     let now = now_unix();
 
-    let (group_id, pending, snapshot) = state.db.with_conn(|conn| {
+    let (group_id, pending, snapshot) = state.db.with_conn(|connection| {
+        let conn = connection.transaction()?;
         let username_lookup = code.trim_start_matches('@').to_ascii_lowercase();
         let row: Option<(String, i64, i64, i64, i64, i64)> = if !code.starts_with('@') {
             conn.query_row(
@@ -1382,7 +1391,7 @@ pub async fn join_by_invite(
             )
             .optional()?;
         if already_member.is_some() {
-            let snap = fetch_group_snapshot_conn(conn, &group_id)?
+            let snap = fetch_group_snapshot_conn(&conn, &group_id)?
                 .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
             return Ok((group_id, false, snap));
         }
@@ -1413,8 +1422,9 @@ pub async fn join_by_invite(
                  VALUES(?1, ?2, ?3, ?4, ?5)",
                 params![group_id, actor_id, disp, matched_invite_code, now],
             )?;
-            let snap = fetch_group_snapshot_conn(conn, &group_id)?
+            let snap = fetch_group_snapshot_conn(&conn, &group_id)?
                 .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+            conn.commit()?;
             return Ok((group_id, true, snap));
         }
 
@@ -1433,10 +1443,11 @@ pub async fn join_by_invite(
                 params![matched_invite_code],
             )?;
         }
-        let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &actor_id, now);
-        maybe_upgrade_encryption_mode(conn, &group_id, now)?;
-        let snap = fetch_group_snapshot_conn(conn, &group_id)?
+        let _ = record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &actor_id, now);
+        maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
+        let snap = fetch_group_snapshot_conn(&conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        conn.commit()?;
         Ok((group_id, false, snap))
     })?;
 
@@ -1714,6 +1725,28 @@ pub struct DecideJoinRequest {
     pub approve: bool,
 }
 
+fn validate_invite_usage(conn: &Connection, group_id: &str, code: &str, now: i64) -> Result<(), AppError> {
+    let invite = conn.query_row(
+        "SELECT revoked, expires_at, max_uses, uses FROM group_invites WHERE group_id = ?1 AND code = ?2",
+        params![group_id, code],
+        |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?)),
+    ).optional()?;
+    let Some((revoked, expires_at, max_uses, uses)) = invite else {
+        return Err(AppError::NotFound("invite_not_found".into()));
+    };
+    if revoked {
+        return Err(AppError::Gone("invite_revoked".into()));
+    }
+    let expires_at = if expires_at > 10_000_000_000 { expires_at / 1000 } else { expires_at };
+    if expires_at > 0 && now > expires_at {
+        return Err(AppError::Gone("invite_expired".into()));
+    }
+    if max_uses > 0 && uses >= max_uses {
+        return Err(AppError::Gone("invite_limit_reached".into()));
+    }
+    Ok(())
+}
+
 /// `POST /api/v1/groups/join-requests/decide`
 pub async fn decide_join_request(
     State(state): State<AppState>,
@@ -1728,7 +1761,8 @@ pub async fn decide_join_request(
     let actor_id = verify_group_actor(&state, &req.auth, "groups_join_decide", &extra)?;
     let now = now_unix();
 
-    let snapshot = state.db.with_conn(|conn| {
+    let snapshot = state.db.with_conn(|connection| {
+        let conn = connection.transaction()?;
         let role: Option<String> = conn
             .query_row(
                 "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
@@ -1739,13 +1773,19 @@ pub async fn decide_join_request(
         if !matches!(role.as_deref(), Some("OWNER" | "ADMIN")) {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
-        let req_invite_code: String = conn
+        let req_invite_code: Option<String> = conn
             .query_row(
                 "SELECT COALESCE(invite_code, '') FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
                 params![group_id, target_id],
                 |r| r.get(0),
             )
-            .unwrap_or_default();
+            .optional()?;
+        let Some(req_invite_code) = req_invite_code else {
+            return Err(AppError::NotFound("join_request_not_found".into()));
+        };
+        if req.approve && !req_invite_code.is_empty() {
+            validate_invite_usage(&conn, &group_id, &req_invite_code, now)?;
+        }
         conn.execute(
             "DELETE FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2",
             params![group_id, target_id],
@@ -1766,11 +1806,17 @@ pub async fn decide_join_request(
                     params![req_invite_code],
                 )?;
             }
-            let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now);
-            maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+            if inserted > 0 {
+                record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now)?;
+                maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
+            }
+        } else {
+            record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "JOIN_REQUEST_REJECTED", &target_id, now)?;
         }
-        fetch_group_snapshot_conn(conn, &group_id)?
-            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+        let snapshot = fetch_group_snapshot_conn(&conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        conn.commit()?;
+        Ok(snapshot)
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);

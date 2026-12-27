@@ -166,7 +166,8 @@ data class GroupDetailsUi(
     val epoch: Int = 1,
     val joinApprovalRequired: Boolean = false,
     val recentActionsPublic: Boolean = false,
-    val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList()
+    val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList(),
+    val recentActionsRevision: Long = 0
 ) {
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }
