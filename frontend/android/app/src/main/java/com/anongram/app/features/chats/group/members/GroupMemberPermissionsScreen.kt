@@ -209,7 +209,7 @@ fun GroupMemberPermissionsScreen(
                         if (editingAdmin) {
                             AdminPermissionRows(
                                 permissions = perms,
-                                groupPermissions = group.permissions,
+                                inheritedPermissions = member.customPermissions ?: group.permissions,
                                 enabled = isViewerOwner,
                                 onInherited = { showInheritedPermission = true },
                                 onChange = { perms = it }
@@ -588,15 +588,15 @@ fun GroupMemberPermissionsScreen(
 @Composable
 private fun AdminPermissionRows(
     permissions: GroupPermissionsUi,
-    groupPermissions: GroupPermissionsUi,
+    inheritedPermissions: GroupPermissionsUi,
     enabled: Boolean,
     onInherited: () -> Unit,
     onChange: (GroupPermissionsUi) -> Unit
 ) {
     val strings = GroupI18n.current
-    MemberPermSwitch(strings.permChangeGroupInfo, permissions.changeGroupInfo || groupPermissions.changeGroupInfo,
-        enabled = enabled && !groupPermissions.changeGroupInfo,
-        onInherited = onInherited.takeIf { enabled && groupPermissions.changeGroupInfo }
+    MemberPermSwitch(strings.permChangeGroupInfo, permissions.changeGroupInfo || inheritedPermissions.changeGroupInfo,
+        enabled = enabled && !inheritedPermissions.changeGroupInfo,
+        onInherited = onInherited.takeIf { enabled && inheritedPermissions.changeGroupInfo }
     ) { onChange(permissions.copy(changeGroupInfo = it)) }
     PendingAdminPermissionRow(PendingGroupAdminPermission.DELETE_MESSAGES, strings.adminDeleteMessagesRight, permissions, enabled, onChange)
     PendingAdminPermissionRow(PendingGroupAdminPermission.BAN_MEMBERS, strings.adminBanMembersRight, permissions, enabled, onChange)
@@ -606,9 +606,9 @@ private fun AdminPermissionRows(
     MemberPermSwitch(strings.adminInviteLinksRight, permissions.addMembers, enabled = enabled) {
         onChange(permissions.copy(addMembers = it))
     }
-    MemberPermSwitch(strings.permPinMessages, permissions.pinMessages || groupPermissions.pinMessages,
-        enabled = enabled && !groupPermissions.pinMessages,
-        onInherited = onInherited.takeIf { enabled && groupPermissions.pinMessages }
+    MemberPermSwitch(strings.permPinMessages, permissions.pinMessages || inheritedPermissions.pinMessages,
+        enabled = enabled && !inheritedPermissions.pinMessages,
+        onInherited = onInherited.takeIf { enabled && inheritedPermissions.pinMessages }
     ) { onChange(permissions.copy(pinMessages = it)) }
     PendingAdminPermissionRow(PendingGroupAdminPermission.EDIT_MEMBER_TAGS, strings.adminEditTagsRight, permissions, enabled, onChange)
     PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_GREETINGS, strings.adminGreetingsRight, permissions, enabled, onChange)

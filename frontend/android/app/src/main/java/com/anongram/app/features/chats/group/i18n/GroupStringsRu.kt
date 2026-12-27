@@ -90,7 +90,7 @@ object GroupStringsRu : GroupStrings {
     override val adminAnonymousRight = "Анонимность"
     override val adminFutureRight = "Скоро"
     override val adminInheritedRightTitle = "Право уже действует в группе"
-    override val adminInheritedRightMessage = "Это действие разрешено всем участникам. Измените его в общих разрешениях группы."
+    override val adminInheritedRightMessage = "Это действие уже доступно по общим или индивидуальным разрешениям. Измените их, чтобы настроить отдельное право администратора."
     override val adminPaletteDescription = "Палитра тега"
     override val adminTagUseThemeColor = "Цвет темы"
     override val memberPermissionsHeader = "Пользователю разрешено:"

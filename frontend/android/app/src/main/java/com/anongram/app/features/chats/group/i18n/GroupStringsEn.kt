@@ -81,7 +81,7 @@ object GroupStringsEn : GroupStrings {
     override val adminAnonymousRight = "Anonymous administrator"
     override val adminFutureRight = "Coming soon"
     override val adminInheritedRightTitle = "Permission already applies"
-    override val adminInheritedRightMessage = "All members can do this. To change it, open the group permissions."
+    override val adminInheritedRightMessage = "This action is already allowed by group or individual permissions. Change those permissions to set a separate administrator grant."
     override val adminPaletteDescription = "Tag palette"
     override val adminTagUseThemeColor = "Theme color"
     override val memberPermissionsHeader = "What can this user do?"
