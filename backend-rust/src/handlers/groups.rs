@@ -588,26 +588,44 @@ fn maybe_upgrade_encryption_mode(conn: &Connection, group_id: &str, now: i64) ->
     Ok(())
 }
 
-fn broadcast_group_update(state: &AppState, group_id: &str, snapshot: &Value) {
-    let member_ids: Vec<String> = state
-        .db
-        .with_conn(|conn| {
-            let mut stmt = conn.prepare("SELECT public_id FROM group_members WHERE group_id = ?1")?;
-            let ids = stmt
-                .query_map(params![group_id], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(ids)
-        })
-        .unwrap_or_default();
+fn group_snapshot_for_viewer(snapshot: &Value, viewer_id: &str) -> Value {
+    let mut view = snapshot.clone();
+    let viewer = snapshot["members"].as_array().and_then(|members| {
+        members.iter().find(|member| member["publicId"].as_str() == Some(viewer_id))
+    });
+    let role = viewer.and_then(|member| member["role"].as_str());
+    if role.is_none() {
+        return Value::Null;
+    }
+    if role == Some("OWNER") {
+        return view;
+    }
+    let can_manage_invites = role == Some("ADMIN") && viewer
+        .and_then(|member| member["adminRightsJson"].as_str())
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .and_then(|rights| rights["addMembers"].as_bool())
+        .unwrap_or(false);
+    if can_manage_invites {
+        if let Some(invites) = view["invites"].as_array_mut() {
+            invites.retain(|invite| invite["isPrimary"].as_bool() == Some(true)
+                || invite["createdBy"].as_str() == Some(viewer_id));
+        }
+    } else {
+        view["invites"] = json!([]);
+        view["pendingJoinRequests"] = json!([]);
+    }
+    view
+}
 
-    let frame = json!({
-        "type": "group_updated",
-        "groupId": group_id,
-        "group": snapshot
-    })
-    .to_string();
-    for member_id in member_ids {
-        state.ws_hub.send_to_account_devices(&member_id, &frame);
+fn broadcast_group_update(state: &AppState, group_id: &str, snapshot: &Value) {
+    let Some(members) = snapshot["members"].as_array() else { return };
+    for member_id in members.iter().filter_map(|member| member["publicId"].as_str()) {
+        let frame = json!({
+            "type": "group_updated",
+            "groupId": group_id,
+            "group": group_snapshot_for_viewer(snapshot, member_id),
+        }).to_string();
+        state.ws_hub.send_to_account_devices(member_id, &frame);
     }
 }
 
@@ -711,7 +729,7 @@ pub async fn create_group(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "created", "group": snapshot })))
+    Ok(Json(json!({ "status": "created", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 /// `POST /api/v1/groups/update`
@@ -920,7 +938,7 @@ pub async fn update_group(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "updated", "group": snapshot })))
+    Ok(Json(json!({ "status": "updated", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 fn physical_delete_group_conn(conn: &Connection, group_id: &str) -> Result<(), AppError> {
@@ -1055,7 +1073,7 @@ pub async fn get_group_snapshot(
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
     })?;
-    Ok(Json(json!({ "group": snapshot })))
+    Ok(Json(json!({ "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 /// `POST /api/v1/groups/my`
@@ -1077,7 +1095,7 @@ pub async fn list_my_groups(
         let mut out = Vec::with_capacity(ids.len());
         for gid in ids {
             if let Some(snap) = fetch_group_snapshot_conn(conn, &gid)? {
-                out.push(snap);
+                out.push(group_snapshot_for_viewer(&snap, &actor_id));
             }
         }
         Ok(out)
@@ -1171,8 +1189,10 @@ pub async fn manage_group_member(
                         |r| r.get(0),
                     )
                     .optional()?;
-                if target_role.as_deref() == Some("OWNER") {
-                    return Err(AppError::Forbidden("cannot_remove_owner".to_string()));
+                match target_role.as_deref() {
+                    Some("OWNER") => return Err(AppError::Forbidden("cannot_remove_owner".into())),
+                    None => return Err(AppError::NotFound("group_member_not_found".into())),
+                    _ => {}
                 }
                 conn.execute(
                     "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
@@ -1191,8 +1211,10 @@ pub async fn manage_group_member(
                         |r| r.get(0),
                     )
                     .optional()?;
-                if target_role.as_deref() == Some("OWNER") {
-                    return Err(AppError::Forbidden("cannot_modify_owner_role".to_string()));
+                match target_role.as_deref() {
+                    Some("OWNER") => return Err(AppError::Forbidden("cannot_modify_owner_role".into())),
+                    None => return Err(AppError::NotFound("group_member_not_found".into())),
+                    _ => {}
                 }
                 if !req.role.trim().is_empty() && !req.role.eq_ignore_ascii_case("OWNER") {
                     let next_role = if req.role.eq_ignore_ascii_case("ADMIN") {
@@ -1291,7 +1313,7 @@ pub async fn manage_group_member(
         .to_string();
         state.ws_hub.send_to_account_devices(&removed_id, &notice);
     }
-    Ok(Json(json!({ "status": "ok", "group": snapshot })))
+    Ok(Json(json!({ "status": "ok", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 /// `POST /api/v1/groups/transfer-ownership`
@@ -1355,7 +1377,7 @@ pub async fn transfer_ownership(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "transferred", "group": snapshot })))
+    Ok(Json(json!({ "status": "transferred", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 /// `POST /api/v1/groups/invite/create`
@@ -1386,6 +1408,9 @@ pub async fn create_invite(
         }
         let is_primary = req.is_primary;
         if is_primary {
+            if role.as_deref() != Some("OWNER") {
+                return Err(AppError::Forbidden("insufficient_group_rights".into()));
+            }
             conn.execute(
                 "UPDATE group_invites SET revoked = 1 WHERE group_id = ?1 AND (is_primary = 1 OR label = 'primary')",
                 params![group_id],
@@ -1439,7 +1464,7 @@ pub async fn create_invite(
         "status": "created",
         "code": code,
         "inviteUrl": format!("https://api.anongram.kairat.engineer/+{}", code),
-        "group": snapshot
+        "group": group_snapshot_for_viewer(&snapshot, &actor_id)
     })))
 }
 
@@ -1647,7 +1672,7 @@ pub async fn join_by_invite(
     if pending {
         Ok(Json(json!({ "status": "pending_approval", "groupId": group_id })))
     } else {
-        Ok(Json(json!({ "status": "joined", "group": snapshot })))
+        Ok(Json(json!({ "status": "joined", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
     }
 }
 
@@ -1677,17 +1702,22 @@ pub async fn revoke_invite(
         {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
-        conn.execute(
-            "UPDATE group_invites SET revoked = 1 WHERE group_id = ?1 AND code = ?2",
-            params![group_id, code],
+        let revoked = conn.execute(
+            "UPDATE group_invites SET revoked = 1
+             WHERE group_id = ?1 AND code = ?2 AND revoked = 0
+               AND (?3 OR (created_by = ?4 AND is_primary = 0))",
+            params![group_id, code, role.as_deref() == Some("OWNER"), actor_id],
         )?;
+        if revoked == 0 {
+            return Err(AppError::NotFound("invite_not_found".into()));
+        }
         let _ = record_group_event(conn, &group_id, &actor_id, "GROUP_SETTINGS", "INVITE_LINKS", "invite_revoked", now_unix());
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "revoked", "group": snapshot })))
+    Ok(Json(json!({ "status": "revoked", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 #[derive(Deserialize)]
@@ -1883,8 +1913,16 @@ pub async fn log_group_event(
         return Err(AppError::BadRequest("invalid_group_id".to_string()));
     }
     let actor_id = verify_group_actor(&state, &req.auth, "groups_event", &group_id)?;
+    let event_type = req.event_type.trim();
+    let summary = req.summary.trim();
+    if req.category.trim() != "MESSAGES" || !matches!(event_type, "MSG_PINNED" | "MSG_DELETED") {
+        return Err(AppError::BadRequest("unsupported_group_message_event".into()));
+    }
+    if summary.is_empty() || summary.len() > 128 || summary.chars().any(char::is_control) {
+        return Err(AppError::BadRequest("invalid_group_event_summary".into()));
+    }
     let now = now_unix();
-    state.db.with_conn(|conn| {
+    let snapshot = state.db.with_conn(|conn| {
         let is_member: Option<String> = conn
             .query_row(
                 "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2 LIMIT 1",
@@ -1893,22 +1931,26 @@ pub async fn log_group_event(
             )
             .optional()?;
         let role = is_member.ok_or_else(|| AppError::Forbidden("not_group_member".into()))?;
-        if req.event_type.trim() == "MSG_PINNED" &&
-            !group_member_right(conn, &group_id, &actor_id, &role, "pinMessages")?
-        {
+        let can_log = match event_type {
+            "MSG_PINNED" => group_member_right(conn, &group_id, &actor_id, &role, "pinMessages")?,
+            _ => role == "OWNER",
+        };
+        if !can_log {
             return Err(AppError::Forbidden("insufficient_group_rights".into()));
         }
         record_group_event(
             conn,
             &group_id,
             &actor_id,
-            req.category.trim(),
-            req.event_type.trim(),
-            req.summary.trim(),
+            "MESSAGES",
+            event_type,
+            summary,
             now,
         )?;
-        Ok(())
+        fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".into()))
     })?;
+    broadcast_group_update(&state, &group_id, &snapshot);
     Ok(Json(json!({ "status": "logged" })))
 }
 
@@ -2020,7 +2062,7 @@ pub async fn decide_join_request(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "ok", "group": snapshot })))
+    Ok(Json(json!({ "status": "ok", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
 }
 
 #[cfg(test)]
@@ -2039,6 +2081,34 @@ mod invite_policy_tests {
         assert!(!administrator_has_right(&db, "group", "actor", "changeGroupInfo").unwrap());
         db.execute("UPDATE group_members SET role = 'MEMBER'", []).unwrap();
         assert!(!administrator_has_right(&db, "group", "actor", "addMembers").unwrap());
+    }
+
+    #[test]
+    fn private_group_snapshot_requires_current_invite_permissions() {
+        let snapshot = json!({
+            "members": [
+                {"publicId": "owner", "role": "OWNER"},
+                {"publicId": "manager", "role": "ADMIN", "adminRightsJson": r#"{"addMembers":true}"#},
+                {"publicId": "admin", "role": "ADMIN", "adminRightsJson": "{}"},
+                {"publicId": "member", "role": "MEMBER", "adminRightsJson": r#"{"addMembers":true}"#}
+            ],
+            "invites": [
+                {"code": "primary", "isPrimary": true, "createdBy": "owner"},
+                {"code": "owned", "isPrimary": false, "createdBy": "owner"},
+                {"code": "delegated", "isPrimary": false, "createdBy": "manager"}
+            ],
+            "pendingJoinRequests": [{"publicId": "candidate"}]
+        });
+        assert!(group_snapshot_for_viewer(&snapshot, "former_member").is_null());
+        assert_eq!(group_snapshot_for_viewer(&snapshot, "owner")["invites"], snapshot["invites"]);
+        let manager = group_snapshot_for_viewer(&snapshot, "manager");
+        assert_eq!(manager["invites"], json!([snapshot["invites"][0], snapshot["invites"][2]]));
+        assert_eq!(manager["pendingJoinRequests"], snapshot["pendingJoinRequests"]);
+        for viewer in ["admin", "member"] {
+            let view = group_snapshot_for_viewer(&snapshot, viewer);
+            assert_eq!(view["invites"], json!([]));
+            assert_eq!(view["pendingJoinRequests"], json!([]));
+        }
     }
 
     #[test]
