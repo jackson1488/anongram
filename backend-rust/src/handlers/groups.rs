@@ -27,6 +27,16 @@ fn administrator_has_right(conn: &Connection, group: &str, actor: &str, right: &
         .unwrap_or(false))
 }
 
+fn check_member_removal_target(is_owner: bool, target_role: Option<&str>) -> Result<(), AppError> {
+    match target_role {
+        None => Err(AppError::NotFound("group_member_not_found".into())),
+        Some("OWNER") => Err(AppError::Forbidden("cannot_remove_owner".into())),
+        Some("MEMBER") => Ok(()),
+        Some("ADMIN") if is_owner => Ok(()),
+        _ => Err(AppError::Forbidden("insufficient_group_rights".into())),
+    }
+}
+
 fn group_member_right(
     conn: &Connection, group: &str, actor: &str, role: &str, right: &str,
 ) -> Result<bool, AppError> {
@@ -1190,14 +1200,7 @@ pub async fn manage_group_member(
                         |r| r.get(0),
                     )
                     .optional()?;
-                match target_role.as_deref() {
-                    Some("OWNER") => return Err(AppError::Forbidden("cannot_remove_owner".into())),
-                    None => return Err(AppError::NotFound("group_member_not_found".into())),
-                    Some(role) if !is_owner && role != "MEMBER" => {
-                        return Err(AppError::Forbidden("insufficient_group_rights".into()));
-                    }
-                    _ => {}
-                }
+                check_member_removal_target(is_owner, target_role.as_deref())?;
                 conn.execute(
                     "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
                     params![group_id, target_id],
@@ -2085,6 +2088,16 @@ mod invite_policy_tests {
         assert!(!administrator_has_right(&db, "group", "actor", "changeGroupInfo").unwrap());
         db.execute("UPDATE group_members SET role = 'MEMBER'", []).unwrap();
         assert!(!administrator_has_right(&db, "group", "actor", "addMembers").unwrap());
+    }
+
+    #[test]
+    fn delegated_removal_is_limited_to_ordinary_members() {
+        assert!(check_member_removal_target(false, Some("MEMBER")).is_ok());
+        assert!(check_member_removal_target(false, Some("ADMIN")).is_err());
+        assert!(check_member_removal_target(false, Some("OWNER")).is_err());
+        assert!(check_member_removal_target(false, None).is_err());
+        assert!(check_member_removal_target(true, Some("ADMIN")).is_ok());
+        assert!(check_member_removal_target(true, Some("OWNER")).is_err());
     }
 
     #[test]
