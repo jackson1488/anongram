@@ -540,7 +540,7 @@ class ChatMessagesViewModel(
             _uiState.update { s ->
                 s.copy(messages = s.messages + message, input = "", replyTo = null, replyToSubIndex = null)
             }
-            if (groupMeta != null) {
+            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
                     val msgJson = org.json.JSONObject().apply {
                         put("id", message.id)
