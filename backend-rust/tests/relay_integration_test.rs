@@ -2493,3 +2493,49 @@ async fn test_shared_ip_websocket_limit_and_slot_release() {
     }
     assert!(reconnected, "closing a socket must release an IP slot");
 }
+
+#[tokio::test]
+async fn test_six_device_delivery_shared_ip_five_online_one_offline() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let (_, alice_sk, alice_dev, alice_id, _, _) =
+        register_identity(&client, &srv.base_url, Some("six_sender"), "six_a").await;
+    let (_, bob_sk, bob_dev, bob_id, _, _) =
+        register_identity(&client, &srv.base_url, Some("six_recipient"), "six_b").await;
+    let mut devices = vec![(hex::encode(bob_dev), bob_sk)];
+    for n in 1..6u8 {
+        let sk = HybridSigningKey::generate();
+        let id = hex::encode([n; 16]);
+        let response = client.post(format!("{}/api/v1/account/recover-lite", srv.base_url))
+            .json(&json!({"publicId": bob_id, "liteAuthTokenHex": "six_b", "newDeviceIdHex": id,
+                "newDevicePkHex": hex::encode(sk.verifying_key().ed25519)}))
+            .send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 200, "link device {n}");
+        devices.push((id, sk));
+    }
+    let (mut sender, mut sender_rx) = ws_connect_and_auth(&srv.ws_url, &alice_id, &hex::encode(alice_dev), &alice_sk, true).await;
+    let mut active = Vec::new();
+    for (index, (id, sk)) in devices.iter().take(5).enumerate() {
+        active.push(ws_connect_and_auth(&srv.ws_url, &bob_id, id, sk, index == 0).await);
+    }
+    let wraps: Vec<Value> = devices.iter().map(|(id, _)| json!({"targetDeviceId": id, "wrappedCekB64": BASE64.encode(id.as_bytes())})).collect();
+    sender.send(WsMsg::Text(json!({"type":"multi_envelope", "recipientId":bob_id, "wraps":wraps,
+        "shieldLevel":"pq_hybrid", "ciphertextB64":BASE64.encode(b"test ciphertext")}).to_string())).await.unwrap();
+    let ack = tokio::time::timeout(Duration::from_secs(4), sender_rx.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+    let ack: Value = serde_json::from_str(&ack).unwrap();
+    assert_eq!(ack["deliveredCount"], 5);
+    assert_eq!(ack["queuedCount"], 1);
+    for (index, (_, rx)) in active.iter_mut().enumerate() {
+        let frame = tokio::time::timeout(Duration::from_secs(4), rx.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+        let frame: Value = serde_json::from_str(&frame).unwrap();
+        assert_eq!(frame["targetDeviceId"], devices[index].0);
+    }
+    assert!(connect_async(&srv.ws_url).await.is_err(), "sender and five recipients consume all six shared-IP slots");
+    let (mut removed_tx, _) = active.pop().unwrap();
+    removed_tx.close().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (_, mut last_rx) = ws_connect_and_auth(&srv.ws_url, &bob_id, &devices[5].0, &devices[5].1, false).await;
+    let frame = tokio::time::timeout(Duration::from_secs(4), last_rx.next()).await.unwrap().unwrap().unwrap().into_text().unwrap();
+    let frame: Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(frame["targetDeviceId"], devices[5].0);
+}
