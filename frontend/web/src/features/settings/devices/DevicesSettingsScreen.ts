@@ -95,7 +95,10 @@ function currentDeviceIdOf(identity: AnonIdentity): string {
   return (identity.deviceIdHex || masterDeviceIdOf(identity) || '').trim().toLowerCase();
 }
 
-async function buildDevicesReadHeaders(identity: AnonIdentity): Promise<Record<string, string> | undefined> {
+async function buildDevicesReadHeaders(
+  identity: AnonIdentity,
+  deviceIdOverride?: string,
+): Promise<Record<string, string> | undefined> {
   const ts = String(Math.floor(Date.now() / 1000));
   const publicId = identity.publicId.trim().toLowerCase();
   try {
@@ -103,7 +106,7 @@ async function buildDevicesReadHeaders(identity: AnonIdentity): Promise<Record<s
       const sig = await signHybridAuth(identity.seedPhrase, 'devices_list', publicId, ts, publicId);
       return {
         'X-AnonGram-PublicId': publicId,
-        'X-AnonGram-DeviceId': currentDeviceIdOf(identity) || 'master',
+        'X-AnonGram-DeviceId': (deviceIdOverride || currentDeviceIdOf(identity) || 'master').trim().toLowerCase(),
         'X-AnonGram-Ts': ts,
         'X-AnonGram-Sig': sig.ed25519Hex,
       };
@@ -181,9 +184,26 @@ function passportEntriesFromServer(
   return entries.filter((entry) => /^[0-9a-f]{32}$/.test(entry.deviceIdHex) && /^[0-9a-f]{64}$/.test(entry.ed25519VkHex));
 }
 
-async function loadPassportDevices(identity: AnonIdentity): Promise<PassportDeviceEntry[]> {
+async function loadOwnerDeviceList(identity: AnonIdentity) {
   const headers = await buildDevicesReadHeaders(identity);
-  const listed = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
+  if (!headers) throw new Error('devices_list_auth_missing');
+  let listed = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
+  const ownerView =
+    typeof listed.sessionAutoTerminateSecs === 'number' ||
+    listed.devices.some((d) => typeof d.deviceName === 'string');
+  if (!ownerView && hasMasterSeed(identity)) {
+    const retryHeaders = await buildDevicesReadHeaders(identity, 'master');
+    if (retryHeaders) listed = await AuthRemoteApi.getAccountDevices(identity.publicId, retryHeaders);
+  }
+  const confirmedOwner =
+    typeof listed.sessionAutoTerminateSecs === 'number' ||
+    listed.devices.some((d) => typeof d.deviceName === 'string');
+  if (!confirmedOwner) throw new Error('devices_list_auth_failed');
+  return listed;
+}
+
+async function loadPassportDevices(identity: AnonIdentity): Promise<PassportDeviceEntry[]> {
+  const listed = await loadOwnerDeviceList(identity);
   return passportEntriesFromServer(identity, listed.devices, listed.revokedDevices);
 }
 
@@ -267,7 +287,18 @@ export function createDevicesSettingsScreen(): HTMLElement {
 
     try {
       const headers = await buildDevicesReadHeaders(identity);
-      const res = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
+      if (!headers) throw new Error('devices_list_auth_missing');
+      let res = await AuthRemoteApi.getAccountDevices(identity.publicId, headers);
+      const ownerView = (listed: typeof res) =>
+        typeof listed.sessionAutoTerminateSecs === 'number' ||
+        listed.devices.some((d) => typeof d.deviceName === 'string');
+      if (!ownerView(res) && hasMasterSeed(identity)) {
+        const retryHeaders = await buildDevicesReadHeaders(identity, 'master');
+        if (retryHeaders) {
+          res = await AuthRemoteApi.getAccountDevices(identity.publicId, retryHeaders);
+        }
+      }
+      if (!ownerView(res)) throw new Error('devices_list_auth_failed');
       if (disposed) return;
       remoteDevices = res.devices.filter((d) => !d.revoked);
       revokedDevices = res.revokedDevices ?? [];
@@ -303,17 +334,18 @@ export function createDevicesSettingsScreen(): HTMLElement {
       return;
     }
 
-    busyDeviceId = deviceIdHex;
+    const target = deviceIdHex.trim().toLowerCase();
+    busyDeviceId = target;
     render();
 
     try {
       const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'device_revoke');
-      const passport = await AuthRemoteApi.fetchPassport(identity.publicId).catch(() => null);
-      const currentVersion = typeof passport?.version === 'number' ? passport.version : 1;
-      const nextVersion = Math.max(2, currentVersion + 1);
+      const passport = await AuthRemoteApi.fetchPassport(identity.publicId);
+      if (typeof passport.version !== 'number') throw new Error('missing_passport_version');
+      const nextVersion = passport.version + 1;
       const cleanHandle = identity.username ? identity.username.replace(/^@+/, '') : null;
       const devices = (await loadPassportDevices(identity)).map((device) =>
-        device.deviceIdHex === deviceIdHex.trim().toLowerCase() ? { ...device, revoked: true } : device,
+        device.deviceIdHex === target ? { ...device, revoked: true } : device,
       );
 
       const passportBlobBase64 = await buildSignedPassportBase64(
@@ -328,20 +360,24 @@ export function createDevicesSettingsScreen(): HTMLElement {
         'device_revoke',
         identity.publicId,
         nonce,
-        deviceIdHex,
+        target,
       );
 
       await AuthRemoteApi.revokeDevice({
         publicId: identity.publicId,
-        revokedDeviceIdHex: deviceIdHex,
+        revokedDeviceIdHex: target,
         nonce,
         ed25519Hex: sig.ed25519Hex,
         mldsaBase64: sig.mldsaBase64,
         passportBlobBase64,
       });
 
-      showToast(s.sessionTerminatedToast);
       await loadDevices();
+      if (remoteDevices === null) throw new Error(s.devicesListAuthFailed);
+      if (remoteDevices.some((d) => d.deviceIdHex.trim().toLowerCase() === target && !d.revoked)) {
+        throw new Error(s.devicesRevokeStillActive);
+      }
+      showToast(s.sessionTerminatedToast);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`${s.devicesRevokeFailed}: ${msg}`);
@@ -367,9 +403,9 @@ export function createDevicesSettingsScreen(): HTMLElement {
 
     try {
       const nonce = await AuthRemoteApi.fetchChallenge(identity.publicId, 'device_revoke_others');
-      const passport = await AuthRemoteApi.fetchPassport(identity.publicId).catch(() => null);
-      const currentVersion = typeof passport?.version === 'number' ? passport.version : 1;
-      const nextVersion = Math.max(2, currentVersion + 1);
+      const passport = await AuthRemoteApi.fetchPassport(identity.publicId);
+      if (typeof passport.version !== 'number') throw new Error('missing_passport_version');
+      const nextVersion = passport.version + 1;
       const cleanHandle = identity.username ? identity.username.replace(/^@+/, '') : null;
       const keep = keepDeviceIdHex.trim().toLowerCase();
       const masterId = masterDeviceIdOf(identity);
@@ -391,20 +427,25 @@ export function createDevicesSettingsScreen(): HTMLElement {
         'device_revoke_others',
         identity.publicId,
         nonce,
-        keepDeviceIdHex,
+        keep,
       );
 
       await AuthRemoteApi.revokeOtherDevices({
         publicId: identity.publicId,
-        keepDeviceIdHex,
+        keepDeviceIdHex: keep,
         nonce,
         ed25519Hex: sig.ed25519Hex,
         mldsaBase64: sig.mldsaBase64,
         passportBlobBase64,
       });
 
-      showToast(s.sessionTerminatedToast);
       await loadDevices();
+      if (remoteDevices === null) throw new Error(s.devicesListAuthFailed);
+      const leftover = remoteDevices.filter(
+        (d) => !d.revoked && d.deviceIdHex.trim().toLowerCase() !== keep && d.role !== 'master',
+      );
+      if (leftover.length > 0) throw new Error(s.devicesRevokeStillActive);
+      showToast(s.sessionTerminatedToast);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       showToast(`${s.devicesRevokeFailed}: ${msg}`);
@@ -743,11 +784,19 @@ export function createDevicesSettingsScreen(): HTMLElement {
       onToggleAcceptCalls: (next) => applySheetPolicy(dev.id, { acceptCalls: next }),
       onOpenRemoteControl: () => openRemoteControl(dev.id),
       onTerminate: () => {
-        if (dev.isFromServer) void handleRevokeDevice(dev.id);
-        else {
-          settingsStore.terminateSession(dev.id);
-          showToast(SettingsI18n.current.sessionTerminatedToast);
+        if (dev.isFromServer) {
+          void handleRevokeDevice(dev.id);
+          return;
         }
+        void (async () => {
+          await loadDevices();
+          const match = remoteDevices?.find((d) => d.deviceIdHex.trim().toLowerCase() === dev.id.trim().toLowerCase());
+          if (match) {
+            await handleRevokeDevice(match.deviceIdHex);
+            return;
+          }
+          showToast(SettingsI18n.current.devicesListAuthFailed);
+        })();
       },
     });
   };
@@ -1042,12 +1091,16 @@ export function createDevicesSettingsScreen(): HTMLElement {
             class: 'ag-dev-action is-danger',
             disabled: revokingOthers ? 'true' : undefined,
             onClick: () => {
-              if (remoteDevices !== null && currentDeviceId) {
-                void handleRevokeOthers(currentDeviceId);
-              } else if (window.confirm(s.terminateOthersConfirm)) {
-                settingsStore.terminateOtherSessions();
-                showToast(s.sessionTerminatedToast);
-              }
+              void (async () => {
+                if (remoteDevices === null || !currentDeviceId) {
+                  await loadDevices();
+                }
+                if (remoteDevices !== null && currentDeviceId) {
+                  void handleRevokeOthers(currentDeviceId);
+                  return;
+                }
+                showToast(s.devicesListAuthFailed);
+              })();
             },
           },
           revokingOthers ? '…' : s.terminateOthersBtn,

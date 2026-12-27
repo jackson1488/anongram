@@ -62,6 +62,19 @@ function isValidRealIdentity(id: AnonIdentity | null): id is AnonIdentity {
   return hasSeed24 || hasDeviceKey;
 }
 
+function withDeviceIds(id: AnonIdentity): AnonIdentity {
+  if (!Array.isArray(id.seedPhrase) || id.seedPhrase.length !== 24) return id;
+  try {
+    const derived = NativeCryptoBridge.deriveIdentity24(id.seedPhrase.join(' '));
+    const masterDeviceIdHex = (id.masterDeviceIdHex || derived.masterDeviceIdHex || '').trim().toLowerCase();
+    const deviceIdHex = (id.deviceIdHex || masterDeviceIdHex).trim().toLowerCase();
+    if (id.masterDeviceIdHex === masterDeviceIdHex && id.deviceIdHex === deviceIdHex) return id;
+    return { ...id, masterDeviceIdHex, deviceIdHex };
+  } catch {
+    return id;
+  }
+}
+
 class AuthStore {
   private status: AuthStatus = 'loading';
   private currentIdentity: AnonIdentity | null = null;
@@ -75,10 +88,12 @@ class AuthStore {
   hydrateFromVault(): void {
     const saved = kvStore.getJson<AnonIdentity | null>(KEY_IDENTITY, null);
     if (isValidRealIdentity(saved)) {
-      this.currentIdentity = saved;
+      const repaired = withDeviceIds(saved);
+      this.currentIdentity = repaired;
       this.status = 'authenticated';
-      setAccountScope(saved.publicId);
-      multiAccountStore.remember(saved);
+      setAccountScope(repaired.publicId);
+      kvStore.setJson(KEY_IDENTITY, repaired);
+      multiAccountStore.remember(repaired);
     } else {
       if (saved) {
         kvStore.remove(KEY_IDENTITY);
@@ -109,6 +124,7 @@ class AuthStore {
   }
 
   confirmIdentity(identity: AnonIdentity): void {
+    identity = withDeviceIds(identity);
     this.currentIdentity = identity;
     this.status = 'authenticated';
     setAccountScope(identity.publicId);
@@ -153,11 +169,22 @@ class AuthStore {
     const { identity, handle, password } = params;
     const handleNorm = handle ? handle.replace(/^@+/, '').toLowerCase() : '';
     const nonce = await ApiClient.fetchChallenge(identity.publicId, 'register');
+    const masterDeviceIdHex = (identity.masterDeviceIdHex || identity.publicId.slice(0, 32)).trim().toLowerCase();
+    const masterVk = (identity.masterVkHex || identity.ed25519PublicKey || '').trim().toLowerCase();
     const passportBlobBase64 = await buildSignedPassportBase64(
       identity.seedPhrase,
       1,
       identity.displayName,
       handleNorm || null,
+      masterDeviceIdHex && masterVk
+        ? [{
+            deviceIdHex: masterDeviceIdHex,
+            ed25519VkHex: masterVk,
+            mldsaVkBase64: identity.mldsaVkBase64 ?? '',
+            addedAt: Math.floor(Date.now() / 1000),
+            revoked: false,
+          }]
+        : [],
     );
     const sig = await signHybridAuth(
       identity.seedPhrase,
@@ -182,6 +209,7 @@ class AuthStore {
       liteAuthTokenHex,
       deviceIdHex: identity.masterDeviceIdHex || identity.publicId.slice(0, 32),
       deviceName: 'AnonGram Web',
+      platform: 'web',
     });
   }
 

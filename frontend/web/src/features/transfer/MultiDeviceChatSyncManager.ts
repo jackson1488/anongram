@@ -430,10 +430,128 @@ async function sendEncryptedBody(
       if (chatId && msgId) frame.clientMsgTag = await sha256Tag(`msg|${chatId}|${msgId}`);
       if (chatId) frame.chatTag = await sha256Tag(`chat|${chatId}`);
     }
-    return relayWsClient.send(frame);
+    if (relayWsClient.send(frame)) return true;
+    return sendEnvelopeHttpFallback(identity, frame);
   } finally {
     seed.fill(0);
   }
+}
+
+async function signRelayAction(
+  identity: AnonIdentity,
+  action: 'relay_send' | 'relay_pull',
+  frameType = '',
+): Promise<{ nonce: string; ed25519Hex: string; mldsaBase64: string; deviceIdHex: string } | null> {
+  const me = resolveSessionCreds(identity);
+  if (!me) return null;
+  const master = isMaster(identity);
+  const deviceIdHex = master && frameType !== 'group_envelope' ? '' : me.deviceId;
+  const actorTag = deviceIdHex || 'master';
+  const nonce = await AuthRemoteApi.fetchChallenge(me.publicId, action);
+  if (master) {
+    const { signHybridAuth } = await import('../../core/crypto/identity');
+    const sig = await signHybridAuth(identity.seedPhrase, action, me.publicId, nonce, actorTag);
+    return { nonce, ed25519Hex: sig.ed25519Hex, mldsaBase64: sig.mldsaBase64, deviceIdHex };
+  }
+  if (!identity.deviceSeedHex) return null;
+  const { signDeviceAuthHex } = await import('../../core/crypto/identity');
+  return {
+    nonce,
+    ed25519Hex: signDeviceAuthHex(identity.deviceSeedHex, action, me.publicId, nonce, actorTag),
+    mldsaBase64: '',
+    deviceIdHex,
+  };
+}
+
+async function sendEnvelopeHttpFallback(identity: AnonIdentity, frame: Record<string, unknown>): Promise<boolean> {
+  try {
+    const signed = await signRelayAction(identity, 'relay_send', typeof frame.type === 'string' ? frame.type : '');
+    if (!signed) return false;
+    await AuthRemoteApi.sendRelayEnvelope({
+      publicId: identity.publicId.trim().toLowerCase(),
+      deviceIdHex: signed.deviceIdHex,
+      envelope: frame,
+      nonce: signed.nonce,
+      ed25519Hex: signed.ed25519Hex,
+      mldsaBase64: signed.mldsaBase64,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let pullInFlight = false;
+
+export async function pullMissedEnvelopes(): Promise<void> {
+  const identity = authStore.identity;
+  if (!identity || pullInFlight) return;
+  pullInFlight = true;
+  try {
+    let pendingAcks: number[] | undefined;
+    let pages = 0;
+    while (pages < 25) {
+      pages += 1;
+      const signed = await signRelayAction(identity, 'relay_pull');
+      if (!signed) return;
+      const page = await AuthRemoteApi.pullRelayEnvelopes({
+        publicId: identity.publicId.trim().toLowerCase(),
+        deviceIdHex: signed.deviceIdHex,
+        nonce: signed.nonce,
+        ed25519Hex: signed.ed25519Hex,
+        mldsaBase64: signed.mldsaBase64,
+        sinceSeq: 0,
+        ackSeqs: pendingAcks,
+      });
+      pendingAcks = undefined;
+      if (page.envelopes.length === 0) break;
+      const acked: number[] = [];
+      for (const envelope of page.envelopes) {
+        const event = { type: 'envelope', ...envelope } as RelayWsEvent;
+        let processed = false;
+        if (typeof event.groupId === 'string') {
+          relayWsClient.dispatchLocal(event);
+          processed = true;
+        } else {
+          processed = await handleEnvelope(event);
+        }
+        if (processed && typeof event.serverSeq === 'number' && event.serverSeq > 0) {
+          acked.push(event.serverSeq);
+        }
+      }
+      if (acked.length === 0) break;
+      if (relayWsClient.getStatus() === 'connected') {
+        relayWsClient.send({ type: 'ack_envelopes', seqs: acked });
+      } else {
+        pendingAcks = acked;
+      }
+      if (!page.hasMore) break;
+    }
+    if (pendingAcks && pendingAcks.length > 0) {
+      const signed = await signRelayAction(identity, 'relay_pull');
+      if (!signed) return;
+      await AuthRemoteApi.pullRelayEnvelopes({
+        publicId: identity.publicId.trim().toLowerCase(),
+        deviceIdHex: signed.deviceIdHex,
+        nonce: signed.nonce,
+        ed25519Hex: signed.ed25519Hex,
+        mldsaBase64: signed.mldsaBase64,
+        sinceSeq: 0,
+        ackSeqs: pendingAcks,
+      });
+    }
+  } catch {
+    // Socket sync remains the primary path.
+  } finally {
+    pullInFlight = false;
+  }
+}
+
+export async function sendRelayFrame(frame: Record<string, unknown>): Promise<boolean> {
+  if (relayWsClient.send(frame)) return true;
+  const identity = authStore.identity;
+  if (!identity) return false;
+  return sendEnvelopeHttpFallback(identity, frame);
 }
 
 export async function sendChatMessage(recipientId: string, msg: ChatMessage): Promise<boolean> {
@@ -443,15 +561,15 @@ export async function sendChatMessage(recipientId: string, msg: ChatMessage): Pr
   const body = buildUpsertBody(identity, clean, msg);
   const peerTargets = await fetchPeerTargets(clean);
   const siblingTargets = await fetchSiblingTargets(identity);
-  let ok = false;
+  let peerOk = false;
   if (peerTargets.length > 0) {
-    ok = (await sendEncryptedBody(clean, body, 'anongram/p2p-sync/v1', peerTargets)) || ok;
+    peerOk = await sendEncryptedBody(clean, body, 'anongram/p2p-sync/v1', peerTargets);
   }
   if (siblingTargets.length > 0) {
     const selfBody = { ...body, chatId: wireChatId(clean) };
-    ok = (await sendEncryptedBody(identity.publicId.toLowerCase(), selfBody, 'anongram/md-sync/v1', siblingTargets)) || ok;
+    void sendEncryptedBody(identity.publicId.toLowerCase(), selfBody, 'anongram/md-sync/v1', siblingTargets);
   }
-  return ok;
+  return peerOk;
 }
 
 export async function sendDeleteForAll(recipientId: string, messageIds: string[]): Promise<boolean> {
@@ -627,11 +745,11 @@ function decodeIncomingAttachment(
   };
 }
 
-async function handleEnvelope(event: RelayWsEvent): Promise<void> {
+async function handleEnvelope(event: RelayWsEvent): Promise<boolean> {
   const identity = authStore.identity;
-  if (!identity) return;
+  if (!identity) return false;
   const me = resolveSessionCreds(identity);
-  if (!me) return;
+  if (!me) return false;
 
   const senderId = typeof event.senderId === 'string' ? event.senderId.trim().toLowerCase() : '';
   const senderDeviceId = typeof event.senderDeviceId === 'string' ? event.senderDeviceId.trim().toLowerCase() : '';
@@ -640,18 +758,18 @@ async function handleEnvelope(event: RelayWsEvent): Promise<void> {
   const shieldLevel = typeof event.shieldLevel === 'string' ? event.shieldLevel : '';
   const serverSeq = typeof event.serverSeq === 'number' ? event.serverSeq : undefined;
 
-  if (!senderId || !ciphertextB64) return;
+  if (!senderId || !ciphertextB64) return false;
 
   if (shieldLevel !== 'dr_v1' || !wrappedCekB64) {
     if (serverSeq !== undefined) {
       relayWsClient.send({ type: 'ack_envelopes', seqs: [serverSeq] });
     }
-    return;
+    return true;
   }
 
   const isSelfSync = senderId === me.publicId;
   const keys = await verifiedDeviceKeys(senderId);
-  if (!keys) return;
+  if (!keys) return false;
   let device = senderDeviceId;
   if (device === 'master') {
     device =
@@ -659,7 +777,7 @@ async function handleEnvelope(event: RelayWsEvent): Promise<void> {
       '';
   }
   const vkHex = keys.keys[device];
-  if (!vkHex) return;
+  if (!vkHex) return false;
 
   const aadPrefix = isSelfSync ? 'anongram/md-sync/v1' : 'anongram/p2p-sync/v1';
   const aadTarget = isSelfSync ? me.publicId : me.publicId;
@@ -674,13 +792,13 @@ async function handleEnvelope(event: RelayWsEvent): Promise<void> {
     aad,
     localKemSecrets(),
   );
-  if (!plain) return;
+  if (!plain) return false;
 
   let body: Record<string, unknown>;
   try {
     body = JSON.parse(new TextDecoder().decode(plain)) as Record<string, unknown>;
   } catch {
-    return;
+    return false;
   }
 
   if (
@@ -734,6 +852,7 @@ async function handleEnvelope(event: RelayWsEvent): Promise<void> {
     const last = kvStore.getNumber(KEY_SEQ, 0);
     if (serverSeq > last) kvStore.setNumber(KEY_SEQ, serverSeq);
   }
+  return true;
 }
 
 class MultiDeviceChatSyncManager {
@@ -741,6 +860,7 @@ class MultiDeviceChatSyncManager {
 
   init(): void {
     if (this.unsubscribe) return;
+    void pullMissedEnvelopes();
     this.unsubscribe = relayWsClient.subscribe((status, event) => {
       if ((event?.type === 'envelope' || event?.type === 'relay_envelope') && typeof event.groupId !== 'string') {
         void handleEnvelope(event);
@@ -778,6 +898,7 @@ class MultiDeviceChatSyncManager {
       if (status === 'connected' && event && (event.type === 'auth_ack' || event.type === 'auth_ok')) {
         void publishCurrentPrekey().catch(() => undefined);
         this.requestSync();
+        void pullMissedEnvelopes();
         void import('../settings/devices/remote/ui/DeviceRemoteControlScreen').then(({ flushPendingDevicePolicies }) =>
           flushPendingDevicePolicies(),
         );
@@ -818,7 +939,9 @@ class MultiDeviceChatSyncManager {
 
   requestSync(): void {
     const sinceSeq = kvStore.getNumber(KEY_SEQ, 0);
-    relayWsClient.send({ type: 'sync_since', sinceSeq });
+    if (!relayWsClient.send({ type: 'sync_since', sinceSeq })) {
+      void pullMissedEnvelopes();
+    }
   }
 }
 

@@ -1,6 +1,7 @@
 import { getApiBaseUrl } from '../../features/auth/api/AuthRemoteApi';
 import { authStore, type AnonIdentity } from '../../features/auth/authStore';
 import { signDeviceAuthHex, signHybridAuth } from '../crypto/identity';
+import { NativeCryptoBridge } from '../crypto/NativeCryptoBridge';
 import { i18nStore } from '../i18n/i18nStore';
 import { showToast } from '../ui/toast';
 
@@ -24,7 +25,17 @@ function hasSigningMaterial(identity: AnonIdentity | null): identity is AnonIden
 }
 
 function resolveDeviceId(identity: AnonIdentity): string {
-  return identity.deviceIdHex || identity.masterDeviceIdHex || identity.publicId.slice(0, 32);
+  const stored = (identity.deviceIdHex || identity.masterDeviceIdHex || '').trim().toLowerCase();
+  if (/^[0-9a-f]{32}$/.test(stored)) return stored;
+  if (Array.isArray(identity.seedPhrase) && identity.seedPhrase.length === 24) {
+    try {
+      const derived = NativeCryptoBridge.deriveIdentity24(identity.seedPhrase.join(' ')).masterDeviceIdHex.trim().toLowerCase();
+      if (/^[0-9a-f]{32}$/.test(derived)) return derived;
+    } catch {
+      // Fall through to the public-id prefix used by older master sessions.
+    }
+  }
+  return identity.publicId.slice(0, 32);
 }
 
 class RelayWsClient {
@@ -61,8 +72,12 @@ class RelayWsClient {
     return () => this.listeners.delete(fn);
   }
 
+  dispatchLocal(event: RelayWsEvent): void {
+    this.emit(event);
+  }
+
   send(payload: Record<string, unknown>): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || this.status !== 'connected') {
       return false;
     }
     this.ws.send(JSON.stringify(payload));

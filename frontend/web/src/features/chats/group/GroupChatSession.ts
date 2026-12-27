@@ -154,7 +154,8 @@ export async function sendGroupMessage(chatId: string, msg: ChatMessage): Promis
     sigMl: proof.mldsaBase64,
     ct: sealed.ciphertextB64,
   };
-  return relayWsClient.send({
+  const { sendRelayFrame } = await import('../../transfer/MultiDeviceChatSyncManager');
+  return sendRelayFrame({
     type: 'group_envelope',
     groupId,
     clientMsgId: crypto.randomUUID(),

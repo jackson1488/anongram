@@ -153,7 +153,14 @@ function step(
 
 export function resolveSessionCreds(identity: AnonIdentity): SessionCreds | null {
   const publicId = identity.publicId.trim().toLowerCase();
-  const deviceId = (identity.deviceIdHex || identity.masterDeviceIdHex || '').trim().toLowerCase();
+  let deviceId = (identity.deviceIdHex || identity.masterDeviceIdHex || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{32}$/.test(deviceId) && Array.isArray(identity.seedPhrase) && identity.seedPhrase.length === 24) {
+    try {
+      deviceId = NativeCryptoBridge.deriveIdentity24(identity.seedPhrase.join(' ')).masterDeviceIdHex.trim().toLowerCase();
+    } catch {
+      deviceId = '';
+    }
+  }
   if (!/^[0-9a-f]{64}$/.test(publicId) || !/^[0-9a-f]{32}$/.test(deviceId)) return null;
   return { publicId, deviceId };
 }

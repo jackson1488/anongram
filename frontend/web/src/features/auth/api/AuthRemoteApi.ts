@@ -333,6 +333,7 @@ export const AuthRemoteApi = {
     liteAuthTokenHex?: string | null;
     deviceIdHex: string;
     deviceName: string;
+    platform?: string;
   }): Promise<Record<string, unknown>> {
     const body: Record<string, unknown> = {
       publicId: params.publicId,
@@ -357,6 +358,9 @@ export const AuthRemoteApi = {
     }
     if (params.deviceName.trim()) {
       body.deviceName = params.deviceName;
+    }
+    if (params.platform && params.platform.trim()) {
+      body.platform = params.platform.trim();
     }
     return postJson('/api/v1/account/register', body);
   },
@@ -763,6 +767,58 @@ export const AuthRemoteApi = {
       body.deviceIdHex = params.deviceIdHex.trim();
     }
     await postJson('/api/v1/account/inactivity-ttl', body);
+  },
+
+  async sendRelayEnvelope(params: {
+    publicId: string;
+    deviceIdHex?: string;
+    envelope: Record<string, unknown>;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<Record<string, unknown>> {
+    const body: Record<string, unknown> = {
+      publicId: params.publicId,
+      envelope: params.envelope,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    };
+    if (params.deviceIdHex && params.deviceIdHex.trim()) {
+      body.deviceIdHex = params.deviceIdHex.trim();
+    }
+    return postJson('/api/v1/relay/send', body);
+  },
+
+  async pullRelayEnvelopes(params: {
+    publicId: string;
+    deviceIdHex?: string;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+    sinceSeq?: number;
+    ackSeqs?: number[];
+  }): Promise<{ envelopes: Record<string, unknown>[]; hasMore: boolean }> {
+    const body: Record<string, unknown> = {
+      publicId: params.publicId,
+      nonce: params.nonce,
+      signature: {
+        ed25519Hex: params.ed25519Hex,
+        mldsaBase64: params.mldsaBase64,
+      },
+    };
+    if (params.deviceIdHex && params.deviceIdHex.trim()) {
+      body.deviceIdHex = params.deviceIdHex.trim();
+    }
+    if (typeof params.sinceSeq === 'number') body.sinceSeq = params.sinceSeq;
+    if (params.ackSeqs && params.ackSeqs.length > 0) body.ackSeqs = params.ackSeqs;
+    const json = await postJson<Record<string, unknown>>('/api/v1/relay/pull', body);
+    return {
+      envelopes: Array.isArray(json.envelopes) ? (json.envelopes as Record<string, unknown>[]) : [],
+      hasMore: json.hasMore === true,
+    };
   },
 
   async fetchPrekeys(publicId: string): Promise<Record<string, unknown>> {

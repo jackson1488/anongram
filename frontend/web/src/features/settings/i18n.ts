@@ -70,6 +70,8 @@ export interface SettingsStrings {
   devicesWsDisconnected: string;
   devicesOfflineFallback: string;
   devicesRevokeFailed: string;
+  devicesRevokeStillActive: string;
+  devicesListAuthFailed: string;
   devicesRefreshBtn: string;
   devicesJustNow: string;
   devicesLastSeen: (when: string) => string;
@@ -313,6 +315,8 @@ const RU: SettingsStrings = {
   devicesWsDisconnected: 'Отключено',
   devicesOfflineFallback: 'Нет связи с сервером — показаны локальные сессии',
   devicesRevokeFailed: 'Не удалось завершить сессию',
+  devicesRevokeStillActive: 'Сессия всё ещё активна на сервере',
+  devicesListAuthFailed: 'Не удалось получить список сессий с сервера',
   devicesRefreshBtn: 'Обновить',
   devicesJustNow: 'только что',
   devicesLastSeen: (when: string) => `был(а) ${when}`,
@@ -564,6 +568,8 @@ const EN: SettingsStrings = {
   devicesWsDisconnected: 'Disconnected',
   devicesOfflineFallback: 'Server unreachable — showing cached sessions',
   devicesRevokeFailed: 'Failed to terminate session',
+  devicesRevokeStillActive: 'The session is still active on the server',
+  devicesListAuthFailed: 'Could not load sessions from the server',
   devicesRefreshBtn: 'Refresh',
   devicesJustNow: 'just now',
   devicesLastSeen: (when: string) => `last seen ${when}`,
