@@ -6,6 +6,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.key
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -15,7 +16,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -44,6 +47,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     swipeEdgeOnly: Boolean = true,
     captureSwipeInitialPass: Boolean = false,
     gestureBackState: T? = previousState,
+    keepSwipeBackAvailable: Boolean = false,
     content: @Composable (T) -> Unit
 ) {
     val animState by AnimationsSettingsStore.state.collectAsState()
@@ -72,12 +76,18 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         )
     }
     val animationsEnabled = navConfig.transitionType != TransitionType.INSTANT
+    val trackFinger = animationsEnabled && navConfig.enableExitAnimation && animState.enableGesturePullCombo
     val scope = rememberCoroutineScope()
+    val latestOnBack by rememberUpdatedState(onBack)
+    var backInProgress by remember { mutableStateOf(false) }
+    var dragProgress by remember { mutableFloatStateOf(0f) }
+    var dragging by remember { mutableStateOf(false) }
 
     var displayedState by remember { mutableStateOf(targetState) }
     var underlayState by remember { mutableStateOf(previousState) }
     var isExitAnim by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
+    val routeState = rememberSaveableStateHolder()
 
     LaunchedEffect(targetState, previousState) {
         val prevDisplayed = displayedState
@@ -85,7 +95,10 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
             underlayState = previousState
             return@LaunchedEffect
         }
-        val isForward = depthOf(targetState) >= depthOf(prevDisplayed)
+        backInProgress = false
+        dragging = false
+        val returnsToUnderlay = underlayState?.let { contentKey(it) == contentKey(targetState) } == true
+        val isForward = !returnsToUnderlay && depthOf(targetState) >= depthOf(prevDisplayed)
         if (!animationsEnabled) {
             displayedState = targetState
             underlayState = previousState
@@ -111,7 +124,7 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
             progress.animateTo(0f, spec)
         } else {
             // Возврат назад по кнопке ← или смене targetState
-            if (progress.value < 0.99f) {
+            if (navConfig.enableExitAnimation && progress.value < 0.99f) {
                 underlayState = targetState
                 isExitAnim = true
                 val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
@@ -128,23 +141,30 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         }
     }
 
-    fun triggerAnimatedBack() {
-        if (!animationsEnabled) {
-            onBack()
-            return
-        }
+    fun finishFingerBack(shouldClose: Boolean) {
+        if (backInProgress) return
+        backInProgress = true
+        val startProgress = if (trackFinger) dragProgress else progress.value
         scope.launch {
-            if (gestureBackState != null) {
-                underlayState = gestureBackState
-            }
-            isExitAnim = true
-            val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
-                PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+            if (animationsEnabled && navConfig.enableExitAnimation) {
+                progress.snapTo(startProgress)
+                dragging = false
+                val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
+                    PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
+                } else {
+                    tween<Float>(navConfig.effectiveDurationMs)
+                }
+                progress.animateTo(if (shouldClose) 1f else 0f, spec)
             } else {
-                tween<Float>(navConfig.effectiveDurationMs)
+                dragging = false
             }
-            progress.animateTo(1f, spec)
-            onBack()
+            if (shouldClose) {
+                latestOnBack()
+                backInProgress = false
+            } else {
+                isExitAnim = false
+                backInProgress = false
+            }
         }
     }
 
@@ -153,11 +173,12 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         !navConfig.enableMiniCardCombo &&
         !navConfig.enablePredictiveBackCombo
     if (animationsEnabled) {
-        PredictiveBackHandler(enabled = canGoBack) { backEvents ->
+        PredictiveBackHandler(enabled = canGoBack && (isSystemGestureActive || (!backInProgress && !dragging))) { backEvents ->
             try {
                 if (gestureBackState != null) {
                     underlayState = gestureBackState
                 }
+                backInProgress = true
                 isExitAnim = true
                 isSystemGestureActive = true
                 isPredictiveHolding = true
@@ -180,7 +201,8 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                 predictiveReleaseProgress = 0f
                 predictiveSwipeEdge = 0
                 predictiveTouchYFraction = 0.5f
-                onBack()
+                latestOnBack()
+                backInProgress = false
             } catch (_: CancellationException) {
                 predictiveReleaseProgress = progress.value
                 isPredictiveHolding = false
@@ -195,15 +217,18 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                 predictiveSwipeEdge = 0
                 predictiveTouchYFraction = 0.5f
                 isExitAnim = false
+                backInProgress = false
             }
         }
     } else {
-        BackHandler(enabled = canGoBack) {
-            onBack()
+        BackHandler(enabled = canGoBack && !backInProgress && !dragging) {
+            latestOnBack()
         }
     }
 
-    val swipeEnabled = enableSwipeBack && canGoBack && navConfig.allowFullWidthSwipe
+    val swipeEnabled = enableSwipeBack && canGoBack &&
+        (navConfig.allowFullWidthSwipe || keepSwipeBackAvailable)
+    val visibleProgress = if (dragging && trackFinger) dragProgress else progress.value
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -212,51 +237,35 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
                 edgeOnly = swipeEdgeOnly,
                 captureInitialPass = captureSwipeInitialPass,
                 gestureKey = targetState.takeIf { captureSwipeInitialPass },
-                onDragStart = {
-                    if (gestureBackState != null) {
-                        underlayState = gestureBackState
-                    }
+                onDragStart = start@{
+                    if (backInProgress || isSystemGestureActive) return@start
+                    if (gestureBackState != null) underlayState = gestureBackState
+                    dragProgress = 0f
+                    dragging = true
                     isExitAnim = true
                 },
-                onDragProgress = { p ->
-                    scope.launch { progress.snapTo(p.coerceIn(0f, 1f)) }
-                },
-                onDragEnd = { shouldClose ->
-                    if (shouldClose) {
-                        triggerAnimatedBack()
-                    } else {
-                        scope.launch {
-                            val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
-                                PhysicsSprings.screenSpringSpec(navConfig.springDamping, navConfig.springStiffness * navConfig.speedMultiplier)
-                            } else {
-                                tween<Float>(navConfig.effectiveDurationMs)
-                            }
-                            progress.animateTo(0f, spec)
-                            isExitAnim = false
-                        }
-                    }
-                }
+                onDragProgress = { if (dragging && !backInProgress) dragProgress = it.coerceIn(0f, 1f) },
+                onDragEnd = { if (dragging) finishFingerBack(it) }
             )
     ) {
         val bgState = underlayState ?: previousState
-        if (bgState != null && contentKey(bgState) != contentKey(displayedState) && progress.value > 0.001f) {
+        if (bgState != null && contentKey(bgState) != contentKey(displayedState) && visibleProgress > 0.001f) {
             Box(modifier = Modifier.fillMaxSize()) {
-                content(bgState)
+                key(contentKey(bgState)) {
+                    routeState.SaveableStateProvider(contentKey(bgState)) { content(bgState) }
+                }
             }
         }
 
-        if (progress.value > 0.001f && animationsEnabled) {
-            AnonGramTransitionScreen(
-                progress = progress.value,
-                isExit = isExitAnim,
-                config = navConfig,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                content(displayedState)
-            }
-        } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                content(displayedState)
+        AnonGramTransitionScreen(
+            progress = visibleProgress,
+            isExit = isExitAnim,
+            config = navConfig,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val route = displayedState
+            key(contentKey(route)) {
+                routeState.SaveableStateProvider(contentKey(route)) { content(route) }
             }
         }
     }

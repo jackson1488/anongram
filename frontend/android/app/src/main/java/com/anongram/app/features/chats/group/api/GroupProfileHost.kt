@@ -128,7 +128,7 @@ fun GroupProfileHost(
         }
     }
 
-    LaunchedEffect(backStack.size) {
+    androidx.compose.runtime.SideEffect {
         onInnerScreenActiveChange(backStack.size > 1)
     }
 
@@ -140,6 +140,7 @@ fun GroupProfileHost(
         onBack = ::popBack,
         swipeEdgeOnly = false,
         captureSwipeInitialPass = true,
+        keepSwipeBackAvailable = true,
         modifier = modifier.fillMaxSize()
     ) { screen ->
         when (screen) {

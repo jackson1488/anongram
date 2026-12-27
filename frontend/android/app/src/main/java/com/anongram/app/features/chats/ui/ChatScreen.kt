@@ -6,7 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.graphics.graphicsLayer
-import com.anongram.app.core.navigation.swipeBackGesture
+import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -1177,104 +1177,20 @@ fun ChatScreen(
         ) {
             val jumpScope = androidx.compose.runtime.rememberCoroutineScope()
             var isProfileInnerModalOpen by remember { mutableStateOf(false) }
-            val profileSwipeOffset = remember { androidx.compose.animation.core.Animatable(0f) }
-            var profileIsExiting by remember { mutableStateOf(false) }
-            var profileSwipeEdge by remember { androidx.compose.runtime.mutableIntStateOf(0) }
-            var profileTouchY by remember { androidx.compose.runtime.mutableFloatStateOf(0.5f) }
-            var profileSysActive by remember { mutableStateOf(false) }
-            var profileHolding by remember { mutableStateOf(false) }
-            var profileReleaseProg by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-            val profileAnimState by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
-            val profileBaseConfig = remember(
-                profileAnimState,
-                profileSwipeEdge,
-                profileTouchY,
-                profileSysActive,
-                profileHolding,
-                profileReleaseProg
-            ) {
-                profileAnimState.toNavigationTransitionConfig().copy(
-                    swipeEdge = profileSwipeEdge,
-                    touchYFraction = profileTouchY,
-                    isSystemGestureActive = profileSysActive,
-                    isPredictiveHolding = profileHolding,
-                    predictiveReleaseProgress = profileReleaseProg
-                )
+            LaunchedEffect(isUserProfileOpen) {
+                if (!isUserProfileOpen) isProfileInnerModalOpen = false
             }
-            val screenHeightPx = with(density) {
-                androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.toPx()
-            }.coerceAtLeast(1f)
-
-            androidx.activity.compose.PredictiveBackHandler(
-                enabled = isUserProfileOpen && !isProfileInnerModalOpen && profileBaseConfig.transitionType != com.anongram.app.core.navigation.TransitionType.INSTANT
-            ) { backEvents ->
-                profileIsExiting = true
-                profileSysActive = true
-                profileHolding = true
-                profileReleaseProg = 0f
-                try {
-                    backEvents.collect { ev ->
-                        profileSwipeEdge = if (ev.swipeEdge == 1) 1 else 0
-                        profileTouchY = (ev.touchY / screenHeightPx).coerceIn(0f, 1f)
-                        profileSwipeOffset.snapTo(ev.progress.coerceIn(0f, 1f) * 0.34f)
-                    }
-                    profileReleaseProg = profileSwipeOffset.value
-                    profileHolding = false
-                    profileSwipeOffset.animateTo(1f, androidx.compose.animation.core.tween(profileBaseConfig.effectiveDurationMs))
-                    isUserProfileOpen = false
-                    profileSwipeOffset.snapTo(0f)
-                    profileIsExiting = false
-                    profileSysActive = false
-                    profileReleaseProg = 0f
-                } catch (_: kotlinx.coroutines.CancellationException) {
-                    profileReleaseProg = profileSwipeOffset.value
-                    profileHolding = false
-                    profileSwipeOffset.animateTo(0f, androidx.compose.animation.core.spring())
-                    profileIsExiting = false
-                    profileSysActive = false
-                    profileReleaseProg = 0f
-                }
-            }
-            BackHandler(
-                enabled = isUserProfileOpen && !isProfileInnerModalOpen && profileBaseConfig.transitionType == com.anongram.app.core.navigation.TransitionType.INSTANT
-            ) {
-                isUserProfileOpen = false
-            }
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = isUserProfileOpen,
-                enter = androidx.compose.animation.slideInHorizontally { it } + androidx.compose.animation.fadeIn(),
-                exit = androidx.compose.animation.slideOutHorizontally { it } + androidx.compose.animation.fadeOut()
-            ) {
-                com.anongram.app.core.navigation.AnonGramTransitionScreen(
-                    progress = profileSwipeOffset.value,
-                    isExit = profileIsExiting,
-                    config = profileBaseConfig,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .swipeBackGesture(
-                            enabled = isUserProfileOpen && !isProfileInnerModalOpen && profileBaseConfig.allowFullWidthSwipe,
-                            edgeOnly = false,
-                            captureInitialPass = !isGroupSession,
-                            onDragStart = { profileIsExiting = true },
-                            onDragProgress = { p -> jumpScope.launch { profileSwipeOffset.snapTo(p) } },
-                            onDragEnd = { shouldClose ->
-                                if (shouldClose) {
-                                    jumpScope.launch {
-                                        profileSwipeOffset.animateTo(1f, androidx.compose.animation.core.tween(profileBaseConfig.effectiveDurationMs))
-                                        isUserProfileOpen = false
-                                        profileSwipeOffset.snapTo(0f)
-                                        profileIsExiting = false
-                                    }
-                                } else {
-                                    jumpScope.launch {
-                                        profileSwipeOffset.animateTo(0f, androidx.compose.animation.core.spring())
-                                        profileIsExiting = false
-                                    }
-                                }
-                            }
-                        )
-                ) {
+            AnonGramSubScreenTransitionHost(
+                targetState = isUserProfileOpen,
+                previousState = false.takeIf { isUserProfileOpen },
+                depthOf = { if (it) 1 else 0 },
+                canGoBack = isUserProfileOpen && !isProfileInnerModalOpen,
+                onBack = { isUserProfileOpen = false },
+                swipeEdgeOnly = false,
+                captureSwipeInitialPass = true,
+                keepSwipeBackAvailable = true
+            ) { showProfile ->
+                if (showProfile) {
                     if (session is com.anongram.app.features.chats.group.GroupChatSession) {
                         val allContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
                         com.anongram.app.features.chats.group.api.GroupProfileHost(
@@ -1291,61 +1207,58 @@ fun ChatScreen(
                                 viewModel.deleteChat(forEveryone = false)
                                 onBack()
                             },
-                            onClose = {
-                                isUserProfileOpen = false
-                                groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE
-                            }
+                            onClose = { isUserProfileOpen = false }
                         )
                     } else {
-                    com.anongram.app.features.chats.user_profile.api.UserProfileScreen(
-                        session = session,
-                        messages = state.messages,
-                        selfDestruct = state.selfDestruct,
-                        bio = null,
-                        birthday = null,
-                        onBack = { isUserProfileOpen = false },
-                        onToggleMute = viewModel::openNotifications,
-                        onSetSelfDestruct = viewModel::setSelfDestruct,
-                        onOpenKeyVerification = viewModel::openKeyCheck,
-                        onOpenMediaMessage = { msg, subIdx ->
-                            viewingMediaMessage = msg
-                            viewingMediaInitialIndex = subIdx
-                            viewingOverrideSingleUri = null
-                            viewingMediaNewestFirst = true
-                        },
-                        onShowInChat = { msg ->
-                            isUserProfileOpen = false
-                            viewModel.highlightMessage(msg.id)
-                            val matchIndex = state.messages.asReversed().indexOfFirst { it.id == msg.id }
-                            if (matchIndex >= 0) {
-                                jumpScope.launch {
-                                    runCatching { listState.animateScrollAndCenterItem(matchIndex) }
+                        com.anongram.app.features.chats.user_profile.api.UserProfileScreen(
+                            session = session,
+                            messages = state.messages,
+                            selfDestruct = state.selfDestruct,
+                            bio = null,
+                            birthday = null,
+                            onBack = { isUserProfileOpen = false },
+                            onToggleMute = viewModel::openNotifications,
+                            onSetSelfDestruct = viewModel::setSelfDestruct,
+                            onOpenKeyVerification = viewModel::openKeyCheck,
+                            onOpenMediaMessage = { msg, subIdx ->
+                                viewingMediaMessage = msg
+                                viewingMediaInitialIndex = subIdx
+                                viewingOverrideSingleUri = null
+                                viewingMediaNewestFirst = true
+                            },
+                            onShowInChat = { msg ->
+                                isUserProfileOpen = false
+                                viewModel.highlightMessage(msg.id)
+                                val matchIndex = state.messages.asReversed().indexOfFirst { it.id == msg.id }
+                                if (matchIndex >= 0) {
+                                    jumpScope.launch {
+                                        runCatching { listState.animateScrollAndCenterItem(matchIndex) }
+                                    }
                                 }
-                            }
-                        },
-                        onForwardMessages = { ids ->
-                            isUserProfileOpen = false
-                            forwardingMessageIds = ids
-                        },
-                        onDeleteMessages = { ids ->
-                            viewModel.requestDelete(ids)
-                        },
-                        onDeleteChat = {
-                            isUserProfileOpen = false
-                            viewModel.deleteChat(forEveryone = false)
-                            onBack()
-                        },
-                        activeSessions = activeSessions,
-                        onShareContactToChats = { targets, comment ->
-                            viewModel.sendContactToChats(
-                                targetSessionIds = targets.map { it.id },
-                                name = session.title,
-                                fingerprint = session.fingerprint,
-                                comment = comment
-                            )
-                        },
-                        onInnerModalOpenChange = { isProfileInnerModalOpen = it }
-                    )
+                            },
+                            onForwardMessages = { ids ->
+                                isUserProfileOpen = false
+                                forwardingMessageIds = ids
+                            },
+                            onDeleteMessages = { ids ->
+                                viewModel.requestDelete(ids)
+                            },
+                            onDeleteChat = {
+                                isUserProfileOpen = false
+                                viewModel.deleteChat(forEveryone = false)
+                                onBack()
+                            },
+                            activeSessions = activeSessions,
+                            onShareContactToChats = { targets, comment ->
+                                viewModel.sendContactToChats(
+                                    targetSessionIds = targets.map { it.id },
+                                    name = session.title,
+                                    fingerprint = session.fingerprint,
+                                    comment = comment
+                                )
+                            },
+                            onInnerModalOpenChange = { isProfileInnerModalOpen = it }
+                        )
                     }
                 }
             }
