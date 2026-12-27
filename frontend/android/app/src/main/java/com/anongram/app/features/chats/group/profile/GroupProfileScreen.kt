@@ -308,7 +308,7 @@ fun GroupProfileScreen(
                     group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
                         group.publicHandle.isNotBlank() ->
                         "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
-                    !group.primaryInviteLink?.url.isNullOrBlank() ->
+                    canManageInviteLinks && !group.primaryInviteLink?.url.isNullOrBlank() ->
                         group.primaryInviteLink!!.url
                     else -> ""
                 }
@@ -372,7 +372,7 @@ fun GroupProfileScreen(
                     }
                 }
 
-                if (isViewerPrivileged && group.joinApprovalRequired && group.pendingJoinRequests.isNotEmpty()) {
+                if (canManageInviteLinks && group.joinApprovalRequired && group.pendingJoinRequests.isNotEmpty()) {
                     item(key = "pending_join_requests_card") {
                         Row(
                             modifier = Modifier
@@ -412,6 +412,57 @@ fun GroupProfileScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+                    }
+                }
+
+                if (group.description.isNotBlank()) {
+                    item(key = "description") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = group.description,
+                                color = scheme.textPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    }
+                }
+
+                if (canAddGroupMembers) {
+                    item(key = "add_members_card") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable(onClick = onOpenAddMembers)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonAdd,
+                                contentDescription = strings.addMembers,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = strings.addMembers,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -509,23 +560,14 @@ fun GroupProfileScreen(
                                                 .background(scheme.card)
                                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                         ) {
-                                            val viewerId = remember {
-                                                val ctx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()
-                                                if (ctx != null) com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty() else ""
-                                            }
-                                            val canManageMembers = remember(group.members, viewerId) {
-                                                group.members.any {
-                                                    it.id.trim().lowercase().removePrefix("dm_") == viewerId &&
-                                                        (it.role == GroupMemberRole.OWNER || it.role == GroupMemberRole.ADMIN)
-                                                } || group.members.firstOrNull()?.id == "self_owner"
-                                            }
                                             group.members.forEachIndexed { idx, member ->
+                                                val canManageMember = isViewerOwner && member.role == GroupMemberRole.MEMBER
                                                 GroupMemberRow(
                                                     member = member,
-                                                    canManage = canManageMembers,
+                                                    canManage = canManageMember,
                                                     onSetRole = { role -> onSetMemberRole(member.id, role) },
                                                     onRemove = { onRemoveMember(member.id) },
-                                                    onClick = if (canManageMembers && member.role != GroupMemberRole.OWNER && onOpenMemberPermissions != null) {
+                                                    onClick = if (canManageMember && onOpenMemberPermissions != null) {
                                                         { onOpenMemberPermissions(member) }
                                                     } else null,
                                                     onOpenProfile = onOpenMemberProfile?.let { open -> { open(member) } }
@@ -594,56 +636,7 @@ fun GroupProfileScreen(
                     }
                 }
 
-                if (group.description.isNotBlank()) {
-                    item(key = "description") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
-                            Text(
-                                text = group.description,
-                                color = scheme.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp
-                            )
-                        }
-                    }
-                }
 
-                if (canAddGroupMembers) {
-                    item(key = "add_members_card") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .clickable(onClick = onOpenAddMembers)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PersonAdd,
-                                contentDescription = strings.addMembers,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                text = strings.addMembers,
-                                color = scheme.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
             }
 
             if (showVideoChat) {

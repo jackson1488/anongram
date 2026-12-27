@@ -96,7 +96,7 @@ import dev.chrisbanes.haze.hazeSource
 @Composable
 fun GroupInviteLinksScreen(
     group: GroupDetailsUi,
-    onResetPrimaryLink: () -> Unit,
+    onResetPrimaryLink: (() -> Unit)?,
     onOpenCreateLink: () -> Unit,
     onRevokeLink: (String) -> Unit,
     onBack: () -> Unit,
@@ -337,16 +337,18 @@ fun GroupInviteLinksScreen(
                                             qrForLink = primaryLink
                                         }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text(strings.resetLink, color = MaterialTheme.colorScheme.error) },
-                                        leadingIcon = {
-                                            Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
-                                        },
-                                        onClick = {
-                                            primaryMenuExpanded = false
-                                            onResetPrimaryLink()
-                                        }
-                                    )
+                                    if (onResetPrimaryLink != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(strings.resetLink, color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = {
+                                                Icon(Icons.Outlined.DeleteOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(20.dp))
+                                            },
+                                            onClick = {
+                                                primaryMenuExpanded = false
+                                                onResetPrimaryLink()
+                                            }
+                                        )
+                                    }
                                 }
                             }
 

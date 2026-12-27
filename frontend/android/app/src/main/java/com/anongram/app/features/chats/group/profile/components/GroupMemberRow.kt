@@ -143,41 +143,19 @@ fun GroupMemberRow(
                 )
             }
 
-            if (roleLabel != null || !member.customTag.isNullOrBlank()) {
-                Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)) {
-                    if (!member.customTag.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(scheme.surface)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(14.dp))
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = member.customTag,
-                                color = com.anongram.app.features.chats.group.members.groupTagColor(member.tagColor),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                    if (roleLabel != null && member.customTag.isNullOrBlank()) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(scheme.accent.copy(alpha = 0.16f))
-                                .border(0.6.dp, scheme.accent.copy(alpha = 0.32f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = roleLabel,
-                                color = scheme.accent,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
+            val tag = member.customTag?.takeIf { it.isNotBlank() } ?: roleLabel
+            if (tag != null) {
+                val tagColor = com.anongram.app.features.chats.group.members.groupTagColor(member.tagColor)
+                val shape = RoundedCornerShape(14.dp)
+                Text(
+                    text = tag,
+                    color = tagColor,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(shape).background(tagColor.copy(alpha = 0.16f))
+                        .border(0.6.dp, tagColor.copy(alpha = 0.32f), shape)
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                )
             }
             if (showManagement && onOpenProfile != null) {
                 IconButton(onClick = { menuExpanded = true }) {

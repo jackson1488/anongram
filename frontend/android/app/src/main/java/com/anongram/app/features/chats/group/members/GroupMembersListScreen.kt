@@ -78,7 +78,11 @@ fun GroupMembersListScreen(
     onSetMemberRole: (memberId: String, role: GroupMemberRole) -> Unit,
     onRemoveMember: (memberId: String) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    canManageMembers: Boolean = false,
+    canAddMembers: Boolean = false,
+    canManageInviteLinks: Boolean = false,
+    onOpenMemberProfile: ((GroupMemberUi) -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
@@ -124,7 +128,7 @@ fun GroupMembersListScreen(
                             .background(scheme.card)
                             .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                     ) {
-                        if (adminsOnly) {
+                        if (adminsOnly && canManageMembers) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -152,7 +156,7 @@ fun GroupMembersListScreen(
                             if (list.isNotEmpty()) {
                                 HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
                             }
-                        } else {
+                        } else if (!adminsOnly && canAddMembers) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -174,6 +178,8 @@ fun GroupMembersListScreen(
                                     fontWeight = FontWeight.Medium
                                 )
                             }
+                        }
+                        if (!adminsOnly && canManageInviteLinks) {
                             HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
                             Row(
                                 modifier = Modifier
@@ -202,12 +208,15 @@ fun GroupMembersListScreen(
                         }
 
                         list.forEachIndexed { idx, member ->
+                            val canEdit = canManageMembers && member.role != GroupMemberRole.OWNER
                             GroupMemberRow(
                                 member = member,
-                                canManage = false,
-                                onClick = { onOpenMemberPermissions(member) },
-                                onSetRole = { role -> onSetMemberRole(member.id, role) },
-                                onRemove = { onRemoveMember(member.id) }
+                                canManage = canEdit && !adminsOnly,
+                                onClick = if (canEdit) ({ onOpenMemberPermissions(member) }) else null,
+                                onSetRole = if (canEdit && !adminsOnly) ({ role -> onSetMemberRole(member.id, role) }) else null,
+                                onRemove = if (canEdit && !adminsOnly) ({ onRemoveMember(member.id) }) else null,
+                                onOpenProfile = onOpenMemberProfile?.takeIf { !adminsOnly || !canEdit }
+                                    ?.let { open -> { open(member) } }
                             )
                             if (idx < list.lastIndex) {
                                 HorizontalDivider(

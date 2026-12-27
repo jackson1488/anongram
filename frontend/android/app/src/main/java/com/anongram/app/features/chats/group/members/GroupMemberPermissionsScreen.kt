@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.animation.AnimatedVisibility
@@ -82,6 +83,7 @@ fun GroupMemberPermissionsScreen(
     promoteToAdminMode: Boolean = false,
     onSave: (permissions: GroupPermissionsUi?, customTag: String?, tagColor: Int) -> Unit,
     onTransferOwnership: () -> Unit = {},
+    onDemote: (() -> Unit)? = null,
     onRemoveFromGroup: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -308,22 +310,39 @@ fun GroupMemberPermissionsScreen(
                         }
 
                         if (editingAdmin) {
-                            Text(strings.memberTagColor, color = scheme.textPrimary, modifier = Modifier.padding(horizontal = 10.dp))
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                                    .background(scheme.card).padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                for (choice in -1..5) {
-                                    Box(
-                                        Modifier.size(30.dp).clip(CircleShape)
-                                            .background(groupTagColor(choice))
-                                            .clickable(enabled = isViewerOwner, onClickLabel = strings.memberTagColor) { tagColor = choice }
-                                            .border(
-                                                width = if (tagColor == choice) 2.dp else 0.dp,
-                                                color = if (tagColor == choice) scheme.textPrimary else androidx.compose.ui.graphics.Color.Transparent,
-                                                shape = CircleShape
-                                            )
-                                    )
+                                Text(strings.memberTagColor, color = scheme.textPrimary)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    for (choice in -1..5) {
+                                        val color = groupTagColor(choice)
+                                        val selected = tagColor == choice
+                                        val shape = RoundedCornerShape(12.dp)
+                                        Box(
+                                            modifier = Modifier.weight(1f).height(38.dp).clip(shape)
+                                                .background(color.copy(alpha = if (selected) 0.42f else 0.24f))
+                                                .border(if (selected) 2.dp else 1.dp, color, shape)
+                                                .clickable(enabled = isViewerOwner, onClickLabel = strings.memberTagColor) {
+                                                    tagColor = choice
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (selected) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = scheme.textPrimary,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -456,46 +475,24 @@ fun GroupMemberPermissionsScreen(
                     }
                 }
 
-                if (member.role != GroupMemberRole.OWNER) {
-                    if (isViewerOwner) {
-                        item(key = "transfer_ownership_btn") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(scheme.card)
-                                    .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                    .clickable { showTransferConfirm = true }
-                                    .padding(horizontal = 16.dp, vertical = 15.dp)
-                            ) {
-                                Text(
-                                    text = strings.transferOwnership,
-                                    color = scheme.accent,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
+                if (isViewerOwner && member.role != GroupMemberRole.OWNER && !promoteToAdminMode) {
+                    if (onDemote != null) {
+                        item(key = "demote_btn") {
+                            MemberPermissionAction(strings.revokeAdmin, MaterialTheme.colorScheme.error) {
+                                onDemote()
+                                onBack()
                             }
                         }
                     }
                     item(key = "remove_btn") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .clickable {
-                                    onRemoveFromGroup()
-                                    onBack()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 15.dp)
-                        ) {
-                            Text(
-                                text = strings.removeFromGroup,
-                                color = MaterialTheme.colorScheme.error,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
+                        MemberPermissionAction(strings.removeFromGroup, MaterialTheme.colorScheme.error) {
+                            onRemoveFromGroup()
+                            onBack()
+                        }
+                    }
+                    item(key = "transfer_ownership_btn") {
+                        MemberPermissionAction(strings.transferOwnership, scheme.accent) {
+                            showTransferConfirm = true
                         }
                     }
                 }
@@ -623,6 +620,23 @@ private fun MemberPermSwitch(
     }
 }
 
+
+@Composable
+private fun MemberPermissionAction(
+    label: String,
+    color: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    val shape = RoundedCornerShape(20.dp)
+    Box(
+        modifier = Modifier.fillMaxWidth().clip(shape).background(scheme.card)
+            .border(0.6.dp, scheme.cardBorder, shape)
+            .clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 15.dp)
+    ) {
+        Text(label, color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
 
 @Composable
 internal fun groupTagColor(index: Int): androidx.compose.ui.graphics.Color {
