@@ -3050,7 +3050,7 @@ object MultiDeviceChatSyncManager {
             val allowed = AnonGramEncryptedDb.isUnlocked() && run {
                 privacy.load(context)
                 blockedUsers.ensureInitialized(context)
-                val isContact = InMemoryContactRepository().getAllForExport().any {
+                val isContact = InMemoryContactRepository.getAllForExport().any {
                     peers.matchesPeer(it.publicIdHex.ifBlank { it.id }, actor)
                 }
                 isContact && blockedUsers.blockedIds.value.none { peers.matchesPeer(it, actor) } &&
