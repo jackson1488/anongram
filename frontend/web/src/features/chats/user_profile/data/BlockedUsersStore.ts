@@ -1,5 +1,10 @@
 import { kvStore } from '../../../../core/storage/kvStore';
+import { denyIf, devicePolicy } from '../../../settings/devices/remote/data/devicePolicy';
 import type { AutoDeleteConfig } from '../model/UserProfileModels';
+
+function normalizePeerId(raw: string): string {
+  return raw.trim().toLowerCase().replace(/^dm_/, '').replace(/^p2p_/, '');
+}
 
 const KEY_BLOCKED_IDS = 'user_profile.blocked_ids.v1';
 const KEY_MUTED_IDS = 'user_profile.muted_ids.v1';
@@ -14,7 +19,7 @@ class BlockedUsersStoreImpl {
   private listeners = new Set<StoreListener>();
 
   constructor() {
-    this.blockedIds = new Set(kvStore.getJson<string[]>(KEY_BLOCKED_IDS, []));
+    this.blockedIds = new Set(kvStore.getJson<string[]>(KEY_BLOCKED_IDS, []).map(normalizePeerId).filter(Boolean));
     this.mutedIds = new Set(kvStore.getJson<string[]>(KEY_MUTED_IDS, []));
     this.autoDeleteMap = kvStore.getJson<Record<string, AutoDeleteConfig>>(KEY_AUTO_DELETE, {});
   }
@@ -24,44 +29,50 @@ class BlockedUsersStoreImpl {
   }
 
   applyFromSync(peerId: string, blocked: boolean): void {
-    if (blocked) this.blockedIds.add(peerId);
-    else this.blockedIds.delete(peerId);
+    const id = normalizePeerId(peerId);
+    if (!id) return;
+    if (blocked) this.blockedIds.add(id);
+    else this.blockedIds.delete(id);
     this.persistBlocked();
     this.emit();
   }
 
   isBlocked(peerId: string): boolean {
-    return this.blockedIds.has(peerId);
+    return this.blockedIds.has(normalizePeerId(peerId));
   }
 
   block(peerId: string): void {
-    if (this.blockedIds.has(peerId)) return;
-    this.blockedIds.add(peerId);
+    if (denyIf('canEditPrivacy', devicePolicy().canEditPrivacy)) return;
+    const id = normalizePeerId(peerId);
+    if (!id || this.blockedIds.has(id)) return;
+    this.blockedIds.add(id);
     this.persistBlocked();
     this.emit();
     void import('../../../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
-      publishSiblingControl({ kind: 'blacklist_sync', action: 'block', peerId, updatedAtMs: Date.now() }),
+      publishSiblingControl({ kind: 'blacklist_sync', action: 'block', peerId: id, updatedAtMs: Date.now() }),
     );
   }
 
   unblock(peerId: string): void {
-    if (!this.blockedIds.has(peerId)) return;
-    this.blockedIds.delete(peerId);
+    if (denyIf('canEditPrivacy', devicePolicy().canEditPrivacy)) return;
+    const id = normalizePeerId(peerId);
+    if (!id || !this.blockedIds.has(id)) return;
+    this.blockedIds.delete(id);
     this.persistBlocked();
     this.emit();
     void import('../../../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
-      publishSiblingControl({ kind: 'blacklist_sync', action: 'unblock', peerId, updatedAtMs: Date.now() }),
+      publishSiblingControl({ kind: 'blacklist_sync', action: 'unblock', peerId: id, updatedAtMs: Date.now() }),
     );
   }
 
   toggle(peerId: string): boolean {
-    const willBlock = !this.blockedIds.has(peerId);
+    const willBlock = !this.isBlocked(peerId);
     if (willBlock) {
       this.block(peerId);
     } else {
       this.unblock(peerId);
     }
-    return willBlock;
+    return this.isBlocked(peerId);
   }
 
   isMuted(chatId: string): boolean {

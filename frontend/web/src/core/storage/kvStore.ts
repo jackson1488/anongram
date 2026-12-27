@@ -1,6 +1,6 @@
 import { encryptedDb } from './encryptedDb';
 
-const SCOPED_PREFIXES = ['chats.', 'contacts.', 'drafts.', 'dr.', 'user_profile.'];
+const SCOPED_PREFIXES = ['chats.', 'contacts.', 'drafts.', 'dr.', 'user_profile.', 'privacy.'];
 let accountScope = '';
 
 export function setAccountScope(publicId: string): void {

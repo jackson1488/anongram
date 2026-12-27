@@ -4,6 +4,7 @@ import { kvStore } from '../../core/storage/kvStore';
 import { draftsStore } from '../drafts/draftsStore';
 import { denyIf, devicePolicy } from '../settings/devices/remote/data/devicePolicy';
 import { blockedUsersStore } from './user_profile/data/BlockedUsersStore';
+import { privacyPolicyStore } from '../settings/privacy/data/PrivacyPolicyStore';
 import {
   type ChatMessage,
   type ChatPreviewResult,
@@ -225,7 +226,7 @@ class ChatStore {
     }
     this.persist();
     this.emit();
-    if (!chatId.startsWith('otp_')) {
+    if (!chatId.startsWith('otp_') && privacyPolicyStore.current().readReceiptsEnabled) {
       void import('../transfer/MultiDeviceChatSyncManager').then(({ publishSiblingControl }) =>
         publishSiblingControl({
           kind: 'chat_read_sync',
@@ -433,6 +434,16 @@ class ChatStore {
   receiveRemoteMessage(senderId: string, payload: Record<string, unknown>): ChatMessage | null {
     const cleanSenderId = senderId.trim().toLowerCase().replace(/^dm_/, '').replace(/^p2p_/, '');
     if (!cleanSenderId || blockedUsersStore.isBlocked(cleanSenderId)) {
+      return null;
+    }
+    const incomingAttachment =
+      payload.attachment && typeof payload.attachment === 'object'
+        ? (payload.attachment as { type?: string })
+        : undefined;
+    if (incomingAttachment?.type === 'voice' && privacyPolicyStore.shouldDeclineIncomingVoice(cleanSenderId)) {
+      return null;
+    }
+    if (incomingAttachment?.type === 'video_circle' && privacyPolicyStore.shouldDeclineIncomingVideo(cleanSenderId)) {
       return null;
     }
 

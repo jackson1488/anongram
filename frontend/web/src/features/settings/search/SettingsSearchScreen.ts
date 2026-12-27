@@ -26,7 +26,7 @@ export function createSettingsSearchScreen(onNavigate: (r: SettingsRoute) => voi
     { route: 'myQr', label: t.settings.myQr },
     { route: 'chatTheme', label: t.settings.chatAppearance },
     { route: 'chatWallpapers', label: i18nStore.language === 'ru' ? 'Обои чата' : 'Chat wallpaper' },
-    { route: 'blockedUsers', label: i18nStore.language === 'ru' ? 'Заблокированные' : 'Blocked users' },
+    { route: 'blockedUsers', label: i18nStore.language === 'ru' ? 'Чёрный список' : 'Blocked users' },
     { route: 'animationsMessages', label: i18nStore.language === 'ru' ? 'Анимации сообщений' : 'Message animations' },
     { route: 'animationsTransitions', label: i18nStore.language === 'ru' ? 'Переходы экранов' : 'Screen transitions' },
     { route: 'moduleLocalAi', label: i18nStore.language === 'ru' ? 'Локальный ИИ' : 'Local AI' },

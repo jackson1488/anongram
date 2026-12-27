@@ -31,6 +31,7 @@ import {
   createSettingsListPane,
   type SettingsRoute,
 } from '../settings/SettingsView';
+import { isPrivacySubRoute } from '../settings/navigation/SettingsRoute';
 import '../settings/settings.css';
 import { createAppHeader } from './components/AppHeader';
 import { openDesktopSidebarMenu } from './DesktopSidebarMenu';
@@ -96,7 +97,7 @@ export function createAppShell(): HTMLElement {
     route === 'deleteAccount' ||
     route === 'chatTheme' ||
     route === 'chatWallpapers' ||
-    route === 'blockedUsers' ||
+    isPrivacySubRoute(route) ||
     route === 'animationsMessages' ||
     route === 'animationsTransitions';
 
@@ -201,7 +202,7 @@ export function createAppShell(): HTMLElement {
     } else if (settingsRoute === 'chatTheme' || settingsRoute === 'chatWallpapers') {
       settingsRoute = 'chatAppearance';
       desktopSettingsSubOpen = true;
-    } else if (settingsRoute === 'blockedUsers') {
+    } else if (isPrivacySubRoute(settingsRoute)) {
       settingsRoute = 'privacy';
       desktopSettingsSubOpen = true;
     } else if (settingsRoute === 'animationsMessages' || settingsRoute === 'animationsTransitions') {

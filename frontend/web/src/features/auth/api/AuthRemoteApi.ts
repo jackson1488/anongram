@@ -675,6 +675,16 @@ export const AuthRemoteApi = {
     deviceIdHex?: string;
     displayName?: string;
     bio?: string;
+    birthday?: string;
+    hideLastSeen?: boolean;
+    hideAvatar?: boolean;
+    hideBio?: boolean;
+    hideBirthday?: boolean;
+    allowVoice?: boolean;
+    allowVideo?: boolean;
+    allowCalls?: boolean;
+    allowTyping?: boolean;
+    invitePolicy?: string;
     nonce: string;
     ed25519Hex: string;
     mldsaBase64: string;
@@ -696,6 +706,18 @@ export const AuthRemoteApi = {
     if (params.bio !== undefined) {
       body.bio = params.bio;
     }
+    if (params.birthday !== undefined) {
+      body.birthday = params.birthday;
+    }
+    if (params.hideLastSeen !== undefined) body.hideLastSeen = params.hideLastSeen;
+    if (params.hideAvatar !== undefined) body.hideAvatar = params.hideAvatar;
+    if (params.hideBio !== undefined) body.hideBio = params.hideBio;
+    if (params.hideBirthday !== undefined) body.hideBirthday = params.hideBirthday;
+    if (params.allowVoice !== undefined) body.allowVoice = params.allowVoice;
+    if (params.allowVideo !== undefined) body.allowVideo = params.allowVideo;
+    if (params.allowCalls !== undefined) body.allowCalls = params.allowCalls;
+    if (params.allowTyping !== undefined) body.allowTyping = params.allowTyping;
+    if (params.invitePolicy !== undefined) body.invitePolicy = params.invitePolicy;
     await postJson('/api/v1/account/profile', body);
   },
 
@@ -720,6 +742,27 @@ export const AuthRemoteApi = {
       body.deviceIdHex = params.deviceIdHex.trim();
     }
     await postJson('/api/v1/account/avatar', body);
+  },
+
+  async setInactivityTtl(params: {
+    publicId: string;
+    deviceIdHex?: string;
+    inactivityTtlSecs: number;
+    nonce: string;
+    ed25519Hex: string;
+    mldsaBase64: string;
+  }): Promise<void> {
+    const body: Record<string, unknown> = {
+      publicId: params.publicId,
+      inactivityTtlSecs: params.inactivityTtlSecs,
+      nonce: params.nonce,
+      ed25519Hex: params.ed25519Hex,
+      mldsaBase64: params.mldsaBase64,
+    };
+    if (params.deviceIdHex && params.deviceIdHex.trim()) {
+      body.deviceIdHex = params.deviceIdHex.trim();
+    }
+    await postJson('/api/v1/account/inactivity-ttl', body);
   },
 
   async fetchPrekeys(publicId: string): Promise<Record<string, unknown>> {

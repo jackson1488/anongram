@@ -3,6 +3,8 @@ import { relayWsClient, type RelayWsEvent } from '../../core/network/RelayWsClie
 import { showToast } from '../../core/ui/toast';
 import { authStore } from '../auth/authStore';
 import { denyIf, devicePolicy } from '../settings/devices/remote/data/devicePolicy';
+import { blockedUsersStore } from '../chats/user_profile/data/BlockedUsersStore';
+import { privacyPolicyStore } from '../settings/privacy/data/PrivacyPolicyStore';
 import { callsStore } from './CallsStore';
 import { openActiveCallModal, openIncomingCallModal } from './ActiveCallOverlay';
 
@@ -126,6 +128,10 @@ async function handleSignal(event: RelayWsEvent): Promise<void> {
   if (!callId || !senderId) return;
 
   if (signalType === 'invite') {
+    if (blockedUsersStore.isBlocked(senderId) || privacyPolicyStore.shouldDeclineIncomingCall(senderId)) {
+      sendSignal(senderId, callId, 'hangup', {});
+      return;
+    }
     if (!devicePolicy().acceptCalls) {
       sendSignal(senderId, callId, 'hangup', {});
       callsStore.addCall({

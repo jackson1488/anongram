@@ -20,6 +20,9 @@ import type { SettingsRoute } from './navigation/SettingsRoute';
 import { createNotificationsSettingsScreen } from './notifications/NotificationsSettingsScreen';
 import { createPrivacySecuritySettingsScreen } from './privacy/PrivacySecuritySettingsScreen';
 import { createBlockedUsersScreen } from './privacy/BlockedUsersScreen';
+import { createPrivacyRuleDetailScreen, privacyRuleFromRoute } from './privacy/PrivacyRuleDetailScreen';
+import { PrivacyI18n, ruleTitle } from './privacy/i18n/PrivacyI18n';
+import { isPrivacySubRoute } from './navigation/SettingsRoute';
 import { createMyQrCodeScreen } from './qr/MyQrCodeScreen';
 import { createSettingsSearchScreen } from './search/SettingsSearchScreen';
 import { createSecuritySettingsScreen } from './security/SecuritySettingsScreen';
@@ -47,6 +50,16 @@ export function createSettingsDetailView(
       case 'chatTheme': return createChatAppearanceSettingsScreen();
       case 'chatWallpapers': return createChatWallpapersSettingsScreen();
       case 'blockedUsers': return createBlockedUsersScreen();
+      case 'privacyLastSeen':
+      case 'privacyTyping':
+      case 'privacyProfilePhotos':
+      case 'privacyCalls':
+      case 'privacyVoice':
+      case 'privacyVideo':
+      case 'privacyBirthday':
+      case 'privacyBio':
+      case 'privacyInvites':
+        return createPrivacyRuleDetailScreen(route, () => onNavigate('privacy'));
       case 'animationsMessages': return createAnimationsSettingsScreen('messages');
       case 'animationsTransitions': return createAnimationsSettingsScreen('transitions');
       case 'language': return createLanguageSettingsScreen();
@@ -81,7 +94,16 @@ export function createSettingsDetailView(
       chatTheme: t.settings.chatAppearance,
       chatWallpapers: s.wallpaperTitle,
       deleteAccount: i18nStore.language === 'ru' ? 'Удаление аккаунта' : 'Delete account',
-      blockedUsers: i18nStore.language === 'ru' ? 'Заблокированные' : 'Blocked users',
+      blockedUsers: PrivacyI18n.current.blockedUsersTitle,
+      privacyLastSeen: PrivacyI18n.current.lastSeen,
+      privacyTyping: PrivacyI18n.current.typingStatus,
+      privacyProfilePhotos: PrivacyI18n.current.profilePhotos,
+      privacyCalls: PrivacyI18n.current.calls,
+      privacyVoice: PrivacyI18n.current.voiceMessages,
+      privacyVideo: PrivacyI18n.current.videoMessages,
+      privacyBirthday: PrivacyI18n.current.birthday,
+      privacyBio: PrivacyI18n.current.bio,
+      privacyInvites: PrivacyI18n.current.invites,
       animationsMessages: s.messageAnimations,
       animationsTransitions: s.transitionStyleTitle,
       privacy: t.settings.privacy,
@@ -112,7 +134,7 @@ export function createSettingsDetailView(
         onNavigate('account');
       } else if (route === 'chatTheme' || route === 'chatWallpapers') {
         onNavigate('chatAppearance');
-      } else if (route === 'blockedUsers') {
+      } else if (isPrivacySubRoute(route)) {
         onNavigate('privacy');
       } else if (route === 'animationsMessages' || route === 'animationsTransitions') {
         onNavigate('animations');
@@ -128,20 +150,35 @@ export function createSettingsDetailView(
         ? 'ag-icon-btn ag-mobile-only ag-settings-back'
         : 'ag-icon-btn ag-settings-back';
 
-    root.appendChild(
-      el(
-        'div',
-        { class: 'ag-chat-header ag-settings-header' },
-        el('button', { class: backBtnClass, title: t.common.back, onClick: handleBack }, icons.back(22)),
-        el('div', { class: 'ag-chat-header__title' }, titles[route]),
-      ),
-    );
     const body = el('div', { class: 'ag-settings-scroll' });
     const screen = build();
     if (screen) {
       screenCleanup = (screen as unknown as { __cleanup?: () => void }).__cleanup ?? null;
       body.appendChild(screen);
     }
+    const ruleKey = privacyRuleFromRoute(route);
+    const headerTitle = ruleKey ? ruleTitle(ruleKey) : titles[route];
+    const saveBtn =
+      ruleKey && screen
+        ? el(
+            'button',
+            {
+              class: 'ag-privacy-save',
+              type: 'button',
+              onClick: () => (screen as unknown as { __privacySave?: () => void }).__privacySave?.(),
+            },
+            PrivacyI18n.current.save,
+          )
+        : null;
+    root.appendChild(
+      el(
+        'div',
+        { class: 'ag-chat-header ag-settings-header' },
+        el('button', { class: backBtnClass, title: t.common.back, onClick: handleBack }, icons.back(22)),
+        el('div', { class: 'ag-chat-header__title' }, headerTitle),
+        saveBtn,
+      ),
+    );
     root.appendChild(body);
   };
 
