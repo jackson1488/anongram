@@ -41,6 +41,9 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     previousState: T? = null,
     contentKey: (T) -> Any = { it },
     enableSwipeBack: Boolean = true,
+    swipeEdgeOnly: Boolean = true,
+    captureSwipeInitialPass: Boolean = false,
+    gestureBackState: T? = previousState,
     content: @Composable (T) -> Unit
 ) {
     val animState by AnimationsSettingsStore.state.collectAsState()
@@ -131,8 +134,8 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
             return
         }
         scope.launch {
-            if (previousState != null) {
-                underlayState = previousState
+            if (gestureBackState != null) {
+                underlayState = gestureBackState
             }
             isExitAnim = true
             val spec = if (navConfig.transitionType == TransitionType.SPRING_SWIPE) {
@@ -152,8 +155,8 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
     if (animationsEnabled) {
         PredictiveBackHandler(enabled = canGoBack) { backEvents ->
             try {
-                if (previousState != null) {
-                    underlayState = previousState
+                if (gestureBackState != null) {
+                    underlayState = gestureBackState
                 }
                 isExitAnim = true
                 isSystemGestureActive = true
@@ -206,10 +209,12 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
             .fillMaxSize()
             .swipeBackGesture(
                 enabled = swipeEnabled,
-                edgeOnly = true,
+                edgeOnly = swipeEdgeOnly,
+                captureInitialPass = captureSwipeInitialPass,
+                gestureKey = targetState.takeIf { captureSwipeInitialPass },
                 onDragStart = {
-                    if (previousState != null) {
-                        underlayState = previousState
+                    if (gestureBackState != null) {
+                        underlayState = gestureBackState
                     }
                     isExitAnim = true
                 },

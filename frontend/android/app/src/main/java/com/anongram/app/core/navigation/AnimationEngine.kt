@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -96,14 +97,20 @@ fun Modifier.swipeBackGesture(
     onDragStart: () -> Unit,
     onDragProgress: (Float) -> Unit,
     onDragEnd: (shouldClose: Boolean) -> Unit,
-    edgeOnly: Boolean = false
+    edgeOnly: Boolean = false,
+    captureInitialPass: Boolean = false,
+    gestureKey: Any? = null
 ): Modifier {
     if (!enabled) return this
-    return pointerInput(enabled, edgeOnly) {
+    return pointerInput(enabled, edgeOnly, captureInitialPass, gestureKey) {
         val touchSlop = viewConfiguration.touchSlop
         val edgeLimitPx = 42.dp.toPx()
+        // Saved uses the same directional recognizer before clickable/lazy-list
+        // children can consume a deliberate horizontal drag. All existing hosts
+        // retain their normal Main-pass gesture priority.
+        val pass = if (captureInitialPass) PointerEventPass.Initial else PointerEventPass.Main
         awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
+            val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
             if (SwipeBackGestureLock.isLocked) return@awaitEachGesture
             if (edgeOnly && down.position.x > edgeLimitPx) return@awaitEachGesture
             var totalDx = 0f
@@ -111,40 +118,48 @@ fun Modifier.swipeBackGesture(
             var tracking = false
             var rejected = false
 
-            while (true) {
-                val event = awaitPointerEvent()
-                if (SwipeBackGestureLock.isLocked) break
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed) {
+            try {
+                while (true) {
+                    val event = awaitPointerEvent(pass)
+                    if (SwipeBackGestureLock.isLocked) break
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) {
+                        if (tracking) {
+                            val width = size.width.toFloat().coerceAtLeast(1f)
+                            if (captureInitialPass) change.consume()
+                            tracking = false
+                            onDragEnd((totalDx / width) > 0.25f)
+                        }
+                        break
+                    }
+
+                    val delta = change.positionChange()
+                    totalDx += delta.x
+                    totalDy += delta.y
+
+                    if (!tracking && !rejected) {
+                        if (change.isConsumed || SwipeBackGestureLock.isLocked) {
+                            rejected = true
+                        } else if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
+                            rejected = true
+                        } else if (totalDx < -touchSlop) {
+                            rejected = true
+                        } else if (totalDx > touchSlop * 0.8f && totalDx > abs(totalDy) * 1.15f) {
+                            tracking = true
+                            onDragStart()
+                        }
+                    }
+
                     if (tracking) {
+                        change.consume()
                         val width = size.width.toFloat().coerceAtLeast(1f)
-                        onDragEnd((totalDx / width) > 0.25f)
-                    }
-                    break
-                }
-
-                val delta = change.positionChange()
-                totalDx += delta.x
-                totalDy += delta.y
-
-                if (!tracking && !rejected) {
-                    if (change.isConsumed || SwipeBackGestureLock.isLocked) {
-                        rejected = true
-                    } else if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx)) {
-                        rejected = true
-                    } else if (totalDx < -touchSlop) {
-                        rejected = true
-                    } else if (totalDx > touchSlop * 0.8f && totalDx > abs(totalDy) * 1.15f) {
-                        tracking = true
-                        onDragStart()
+                        onDragProgress((totalDx / width).coerceIn(0f, 1f))
                     }
                 }
-
-                if (tracking) {
-                    change.consume()
-                    val width = size.width.toFloat().coerceAtLeast(1f)
-                    onDragProgress((totalDx / width).coerceIn(0f, 1f))
-                }
+            } finally {
+                // Losing the pointer or opening another overlay must not leave
+                // a partially-translated screen in place.
+                if (tracking && captureInitialPass) onDragEnd(false)
             }
         }
     }

@@ -681,22 +681,32 @@ private fun ChatMessageActionAndSettingsOverlays(
                 state.messages.firstOrNull { it.id == baseId }?.direction == MessageDirection.OUTGOING
             }
         }
-        DeleteMessageDialog(
+        val confirmDeletion: (Boolean) -> Unit = { forEveryone ->
+            val effectiveForEveryone = forEveryone && canDeleteEveryoneInGroup
+            val animState = AnimationsSettingsStore.state.value
+            deleteCoroutineScope.launch {
+                deleteSnapshotRegistry?.triggerDeleteAnimations(
+                    targetKeys = targets,
+                    style = animState.messageDeleteStyle,
+                    speedMultiplier = animState.speedMultiplier,
+                    reduceMotion = animState.reduceMotionEnabled
+                )
+                viewModel.confirmDelete(effectiveForEveryone)
+            }
+        }
+        if (session.id == "0") {
+            com.anongram.app.features.chats.saved.ui.SavedDeleteConfirmation(
+                kind = com.anongram.app.features.chats.saved.ui.SavedDeleteKind.MESSAGE,
+                count = targets.size,
+                // Saved's existing own-device journal handles replication regardless
+                // of the peer-wide deletion flag. Never send a peer delete.
+                onConfirm = { confirmDeletion(false) },
+                onDismiss = viewModel::dismissDeleteDialog
+            )
+        } else DeleteMessageDialog(
             count = targets.size,
             peerName = session.title,
-            onConfirm = { forEveryone ->
-                val effectiveForEveryone = forEveryone && canDeleteEveryoneInGroup
-                val animState = AnimationsSettingsStore.state.value
-                deleteCoroutineScope.launch {
-                    deleteSnapshotRegistry?.triggerDeleteAnimations(
-                        targetKeys = targets,
-                        style = animState.messageDeleteStyle,
-                        speedMultiplier = animState.speedMultiplier,
-                        reduceMotion = animState.reduceMotionEnabled
-                    )
-                    viewModel.confirmDelete(effectiveForEveryone)
-                }
-            },
+            onConfirm = confirmDeletion,
             onDismiss = viewModel::dismissDeleteDialog
         )
     }

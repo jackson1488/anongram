@@ -470,10 +470,10 @@ internal fun MessageBubble(
                         )
                     } else {
                         com.anongram.app.features.chats.saved.ui.SavedSourceButton(
-                            savedOrigin, Modifier.align(Alignment.CenterVertically), mirror = true
+                            savedOrigin, Modifier.align(Alignment.CenterVertically)
                         )
                     }
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(10.dp))
                 }
                 val contentModifier = if (showSavedSource) Modifier.weight(1f, fill = false) else Modifier
                 Column(
@@ -985,7 +985,7 @@ internal fun MessageBubble(
                     )
                 }
                 if (showSavedSource && savedOrigin != null && isIncoming) {
-                    Spacer(Modifier.width(5.dp))
+                    Spacer(Modifier.width(10.dp))
                     com.anongram.app.features.chats.saved.ui.SavedSourceButton(
                         savedOrigin, Modifier.align(Alignment.CenterVertically)
                     )

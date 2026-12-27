@@ -8,7 +8,7 @@ import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.saved.domain.SAVED_ALL
 import kotlinx.coroutines.flow.MutableStateFlow
 
-enum class SavedRoute { CHAT, CATALOG, PROFILE }
+enum class SavedRoute { CHAT, COLLECTION, CATALOG, PROFILE }
 
 class SavedUiState(private val context: Context, accountScope: String) {
     private val prefs = context.getSharedPreferences("saved_view_mode", Context.MODE_PRIVATE)
@@ -17,6 +17,9 @@ class SavedUiState(private val context: Context, accountScope: String) {
     var route by mutableStateOf(if (chatsMode) SavedRoute.CATALOG else SavedRoute.CHAT); private set
     var previousRoute by mutableStateOf<SavedRoute?>(null); private set
     var scope by mutableStateOf(SAVED_ALL); private set
+    // Preserve the last collection as the outgoing page while returning to root.
+    var collectionScope by mutableStateOf(SAVED_ALL); private set
+    val isMessageRoute: Boolean get() = route == SavedRoute.CHAT || route == SavedRoute.COLLECTION
     var sidebarOpen by mutableStateOf(false)
     var profileSession by mutableStateOf<IChatSession?>(null); private set
     var sidebarDragProgress by mutableStateOf<Float?>(null); private set
@@ -26,6 +29,11 @@ class SavedUiState(private val context: Context, accountScope: String) {
     /** Preference selects the root screen; browsing another screen never changes it. */
     private val rootRoute: SavedRoute get() = if(chatsMode) SavedRoute.CATALOG else SavedRoute.CHAT
     val hasInnerRoute: Boolean get() = route != rootRoute
+    val gestureBackRoute: SavedRoute? get() = when {
+        route==SavedRoute.PROFILE -> profileReturn
+        hasInnerRoute -> rootRoute
+        else -> null
+    }
     fun depthOf(value: SavedRoute): Int = when(value) {
         SavedRoute.PROFILE -> 2
         rootRoute -> 0
@@ -52,11 +60,13 @@ class SavedUiState(private val context: Context, accountScope: String) {
     fun select(key: String) {
         setCatalogSearch(false)
         scope = key
+        if(key!=SAVED_ALL)collectionScope=key
         sidebarOpen = false
-        navigate(SavedRoute.CHAT)
+        navigate(if(key==SAVED_ALL)SavedRoute.CHAT else SavedRoute.COLLECTION)
     }
     fun catalog() {
         sidebarOpen = false
+        scope = SAVED_ALL
         navigate(SavedRoute.CATALOG)
     }
     fun profile(session: IChatSession) {
@@ -79,7 +89,10 @@ class SavedUiState(private val context: Context, accountScope: String) {
             sidebarOpen -> sidebarOpen = false
             route == SavedRoute.CATALOG && catalogSearching -> setCatalogSearch(false)
             route == SavedRoute.PROFILE -> navigate(profileReturn)
-            hasInnerRoute -> navigate(rootRoute)
+            hasInnerRoute -> {
+                scope = SAVED_ALL
+                navigate(rootRoute)
+            }
             else -> onExit()
         }
     }

@@ -18,8 +18,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.positionChange
 import kotlin.math.abs
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
@@ -183,7 +188,8 @@ private fun AnimatedSavedHeader(
 fun SavedHeader(
     ui: SavedUiState, messages: List<ChatMessage>, sessions: List<IChatSession>,
     searching: Boolean, query: String, onQuery: (String) -> Unit, onSearch: () -> Unit,
-    onCloseSearch: () -> Unit, onBack: () -> Unit
+    onCloseSearch: () -> Unit, onBack: () -> Unit,
+    collectionKey: String = ui.scope
 ) {
     val s = LocalAnonGramScheme.current
     val t = SavedI18n.current
@@ -193,8 +199,8 @@ fun SavedHeader(
             Row(Modifier.weight(1f).height(50.dp).clip(RoundedCornerShape(26.dp)).background(s.islandBg)
                 .border(1.dp,s.islandBorder,RoundedCornerShape(26.dp)).clickable { ui.catalog() }.padding(horizontal=8.dp),
                 verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                CollectionAvatar(ui.scope, collections, sessions, Modifier.size(38.dp))
-                Text(savedTitle(ui.scope,collections,sessions,t),color=s.textPrimary,fontWeight=FontWeight.SemiBold,
+                CollectionAvatar(collectionKey, collections, sessions, Modifier.size(38.dp))
+                Text(savedTitle(collectionKey,collections,sessions,t),color=s.textPrimary,fontWeight=FontWeight.SemiBold,
                     maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=16.sp)
             }
             Row(Modifier.height(50.dp).clip(RoundedCornerShape(26.dp)).background(s.islandBg)
@@ -214,6 +220,8 @@ data class SavedOriginActions(
     val canOpenOriginal: (SavedOrigin) -> Boolean
 )
 val LocalSavedOriginActions = compositionLocalOf<SavedOriginActions?> { null }
+/** Only the current Saved page's wallpaper is sampled, never message content. */
+val LocalSavedArrowHaze = compositionLocalOf<HazeState?> { null }
 
 @Composable
 fun SavedOriginHeader(origin: SavedOrigin) {
@@ -245,14 +253,25 @@ fun SavedOriginAvatar(origin: SavedOrigin, modifier: Modifier=Modifier) {
 
 /** Keep visible for unavailable originals too: tapping gives the standard bottom toast. */
 @Composable
-fun SavedSourceButton(origin: SavedOrigin, modifier: Modifier=Modifier, mirror: Boolean=false) {
+fun SavedSourceButton(origin: SavedOrigin, modifier: Modifier=Modifier) {
     val actions=LocalSavedOriginActions.current ?: return
     val t=SavedI18n.current
     val s=LocalAnonGramScheme.current
-    IconButton(onClick={actions.openOriginal(origin)},modifier=modifier.size(28.dp).clip(CircleShape)
-        .background(s.islandBg).border(1.dp,s.islandBorder,CircleShape)) {
-        Icon(if(mirror)Icons.AutoMirrored.Filled.ArrowBack else Icons.AutoMirrored.Filled.ArrowForward,
-            t.source,tint=s.textPrimary,modifier=Modifier.size(15.dp))
+    val haze=LocalSavedArrowHaze.current
+    val matte=if(haze!=null)Modifier.hazeEffect(
+        state=haze,
+        style=HazeStyle(
+            backgroundColor=s.card.copy(alpha=.28f),
+            tint=HazeTint(color=s.surface.copy(alpha=.35f)),
+            blurRadius=12.dp,
+            noiseFactor=.01f
+        )
+    ) else Modifier.background(s.surface.copy(alpha=.56f))
+    // Both placements point toward the right: the own-message button sits
+    // to the left of its bubble, and the source arrow for other authors is at right.
+    Box(modifier.size(24.dp).clip(CircleShape).then(matte)
+        .clickable{actions.openOriginal(origin)},contentAlignment=Alignment.Center) {
+        Icon(Icons.AutoMirrored.Filled.ArrowForward,t.source,tint=s.textPrimary,modifier=Modifier.size(13.dp))
     }
 }
 
@@ -382,13 +401,16 @@ fun SavedOverlayHost(
     onOpenTargetSession: (IChatSession) -> Unit, onWallpaper: () -> Unit,
     canNavigateBack: Boolean = true,
     modifier: Modifier = Modifier,
-    chatContent: @Composable () -> Unit
+    chatContent: @Composable (String) -> Unit
 ) {
     val s=LocalAnonGramScheme.current; val t=SavedI18n.current
     val collections=remember(messages) { savedCollections(messages) }
     val notes=collections.firstOrNull{it.key==SAVED_NOTES} ?: SavedCollection(SAVED_NOTES,null,"",emptyList())
     val ordered=listOf(notes)+collections.filterNot{it.key==SAVED_NOTES}
     var tab by remember { mutableStateOf(SavedMediaTab.CHATS) }
+    val catalogChatsListState=rememberLazyListState()
+    val catalogSearchListState=rememberLazyListState()
+    val catalogMediaListState=rememberLazyListState()
     var sidebarQuery by remember { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf<Boolean?>(null) }
     var tagMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -403,10 +425,14 @@ fun SavedOverlayHost(
             targetState=ui.route, depthOf=ui::depthOf,
             canGoBack=ui.hasInnerRoute && !ui.catalogSearching && !ui.sidebarOpen && canNavigateBack,
             onBack=back, previousState=ui.previousRoute,
-            enableSwipeBack=ui.hasInnerRoute
+            enableSwipeBack=ui.hasInnerRoute,
+            swipeEdgeOnly=ui.route==SavedRoute.PROFILE,
+            captureSwipeInitialPass=ui.route!=SavedRoute.PROFILE,
+            gestureBackState=ui.gestureBackRoute
         ) { route ->
             when(route) {
-                SavedRoute.CHAT -> chatContent()
+                SavedRoute.CHAT -> chatContent(SAVED_ALL)
+                SavedRoute.COLLECTION -> chatContent(ui.collectionScope)
                 SavedRoute.CATALOG -> AnonGramScreenSurface {
                     Column(Modifier.fillMaxSize().padding(horizontal=6.dp)) {
                         AnimatedSavedHeader(ui.catalogSearching,ui.catalogQuery,ui::updateCatalogQuery,back) {
@@ -437,7 +463,7 @@ fun SavedOverlayHost(
                         if(ui.catalogSearching&&q.isNotBlank()) {
                             val sources=ordered.filter{savedTitle(it.key,collections,sessions,t).contains(q,true)}
                             val matches=messages.asReversed().filter{it.matchesSavedQuery(q)}
-                            LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp)) {
+                            LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp),state=catalogSearchListState) {
                                 items(sources,key={"c:"+it.key}){ c ->
                                     SourceRow(c,collections,sessions,false){keyboard?.hide();ui.select(c.key)}
                                 }
@@ -448,9 +474,9 @@ fun SavedOverlayHost(
                                     Text(t.noResults,color=s.textSecondary,modifier=Modifier.padding(16.dp))
                                 }
                             }
-                        } else if(tab==SavedMediaTab.CHATS||ui.catalogSearching) LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp)) {
+                        } else if(tab==SavedMediaTab.CHATS||ui.catalogSearching) LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp),state=catalogChatsListState) {
                             items(ordered,key={it.key}){c->SourceRow(c,collections,sessions,false){keyboard?.hide();ui.select(c.key)}}
-                        } else LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp)) {
+                        } else LazyColumn(Modifier.fillMaxSize().padding(horizontal=6.dp),state=catalogMediaListState) {
                             items(messages.asReversed().filter{it.matchesSavedTab(tab)},key={it.id}){m->
                                 MessageRow(m,collections,sessions,{select(m)},{tagMessage=m;tagsInput=m.savedTags.joinToString(", ")})
                             }
@@ -469,7 +495,7 @@ fun SavedOverlayHost(
                 }
             }
         }
-        if(ui.route==SavedRoute.CHAT && sidebarProgress>.001f) {
+        if(ui.isMessageRoute && sidebarProgress>.001f) {
             Box(Modifier.fillMaxSize().clickable{ui.sidebarOpen=false})
             Column(Modifier.align(Alignment.CenterEnd).fillMaxHeight().fillMaxWidth(.62f)
                 .graphicsLayer { translationX=size.width*(1f-sidebarProgress) }
@@ -495,11 +521,12 @@ fun SavedOverlayHost(
             }
         }
         confirmClear?.let { deleteChat ->
-            val action=if(deleteChat)t.delete else t.clear
-            AlertDialog(onDismissRequest={confirmClear=null},title={Text(action)},text={Text(t.deleteAllWarning)},
-                containerColor=s.card,titleContentColor=s.textPrimary,textContentColor=s.textSecondary,
-                confirmButton={TextButton(onClick={confirmClear=null;onClear(deleteChat)}){Text(action,color=s.accent)}},
-                dismissButton={TextButton(onClick={confirmClear=null}){Text(t.cancel,color=s.textPrimary)}})
+            SavedDeleteConfirmation(
+                kind=if(deleteChat)SavedDeleteKind.DELETE_CHAT else SavedDeleteKind.CLEAR_HISTORY,
+                count=messages.size,
+                onConfirm={confirmClear=null;onClear(deleteChat)},
+                onDismiss={confirmClear=null}
+            )
         }
         tagMessage?.let { m ->
             AlertDialog(onDismissRequest={tagMessage=null},title={Text(t.tags)},text={OutlinedTextField(tagsInput,{tagsInput=it},label={Text(t.tagHint)})},

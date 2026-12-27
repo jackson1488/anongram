@@ -3,6 +3,8 @@ package com.anongram.app.features.chats.mainmenu.components
 import androidx.compose.runtime.Composable
 import com.anongram.app.features.chats.state.ChatListUiState
 import com.anongram.app.features.chats.state.ChatListViewModel
+import com.anongram.app.features.chats.saved.ui.SavedDeleteConfirmation
+import com.anongram.app.features.chats.saved.ui.SavedDeleteKind
 
 /**
  * Единая точка показа диалогов/листов списка чатов — используется и главным
@@ -21,7 +23,13 @@ internal fun ChatListDialogs(
     }
 
     state.deleteDialogFor?.let { ids ->
-        DeleteSessionsDialog(
+        if (ids.size == 1 && "0" in ids) {
+            SavedDeleteConfirmation(
+                kind = SavedDeleteKind.DELETE_CHAT,
+                onConfirm = { viewModel.confirmDeleteSessions(false) },
+                onDismiss = viewModel::dismissDeleteDialog
+            )
+        } else DeleteSessionsDialog(
             sessions = state.sessions.filter { it.id in ids },
             onConfirm = viewModel::confirmDeleteSessions,
             onDismiss = viewModel::dismissDeleteDialog
@@ -29,7 +37,13 @@ internal fun ChatListDialogs(
     }
 
     state.clearDialogFor?.let { ids ->
-        ClearHistoryDialog(
+        if (ids.size == 1 && "0" in ids) {
+            SavedDeleteConfirmation(
+                kind = SavedDeleteKind.CLEAR_HISTORY,
+                onConfirm = { viewModel.confirmClearHistory(false) },
+                onDismiss = viewModel::dismissClearDialog
+            )
+        } else ClearHistoryDialog(
             sessions = state.sessions.filter { it.id in ids },
             onConfirm = viewModel::confirmClearHistory,
             onDismiss = viewModel::dismissClearDialog
