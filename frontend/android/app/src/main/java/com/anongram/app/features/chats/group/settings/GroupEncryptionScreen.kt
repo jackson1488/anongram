@@ -15,7 +15,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
 import com.anongram.app.features.chats.group.data.DbGroupRepository
@@ -48,46 +52,52 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
 
     AnonGramScreenSurface {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            TextButton(onClick = onBack, enabled = !saving) { Text(strings.back, color = scheme.accent) }
-            Text(strings.encryptionSettings, color = scheme.textPrimary, fontWeight = FontWeight.Bold)
-            Column(Modifier.selectableGroup()) {
-                EncryptionOption(strings.pairwiseMode, mode == "PAIRWISE", canUsePairwise && !saving) { mode = "PAIRWISE" }
-                EncryptionOption(strings.senderKeysMode, mode == "SENDER_KEYS", !saving) { mode = "SENDER_KEYS" }
+        Column(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack, enabled = !saving) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back, tint = scheme.textPrimary)
+                }
+                Text(strings.encryptionSettings, color = scheme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
-            Text(strings.pairwiseMemberLimit, color = scheme.textSecondary)
-            Text(strings.groupDeliveryDevices, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
-            Column(Modifier.selectableGroup()) {
-                EncryptionOption(strings.groupMasterOnly, devices == "MASTER_ONLY", !saving) { devices = "MASTER_ONLY" }
-                EncryptionOption(strings.groupAllDevices, devices == "ALL", !saving) { devices = "ALL" }
-            }
-            error?.let { Text(it, color = scheme.textSecondary) }
-            Button(
-                enabled = !saving && (mode != "PAIRWISE" || canUsePairwise) &&
-                    (mode != group.encryptionMode || devices != group.deliveryDevices),
-                onClick = {
-                    saving = true
-                    error = null
-                    scope.launch {
-                        try {
-                            DbGroupRepository.updateGroupEncryption(group.groupId, mode, devices)
-                                .onSuccess { onBack() }
-                                .onFailure { failure ->
-                                    error = if (failure.message.orEmpty().contains("group_pairwise_limit")) {
-                                        strings.pairwiseMemberLimit
-                                    } else strings.groupEncryptionSaveFailed
-                                }
-                        } finally {
-                            saving = false
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(Modifier.selectableGroup()) {
+                    EncryptionOption(strings.pairwiseMode, mode == "PAIRWISE", canUsePairwise && !saving) { mode = "PAIRWISE" }
+                    EncryptionOption(strings.senderKeysMode, mode == "SENDER_KEYS", !saving) { mode = "SENDER_KEYS" }
+                }
+                Text(strings.pairwiseMemberLimit, color = scheme.textSecondary)
+                Text(strings.groupDeliveryDevices, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.selectableGroup()) {
+                    EncryptionOption(strings.groupMasterOnly, devices == "MASTER_ONLY", !saving) { devices = "MASTER_ONLY" }
+                    EncryptionOption(strings.groupAllDevices, devices == "ALL", !saving) { devices = "ALL" }
+                }
+                error?.let { Text(it, color = scheme.textSecondary) }
+                Button(
+                    enabled = !saving && (mode != "PAIRWISE" || canUsePairwise) &&
+                        (mode != group.encryptionMode || devices != group.deliveryDevices),
+                    onClick = {
+                        saving = true
+                        error = null
+                        scope.launch {
+                            try {
+                                DbGroupRepository.updateGroupEncryption(group.groupId, mode, devices)
+                                    .onSuccess { onBack() }
+                                    .onFailure { failure ->
+                                        error = if (failure.message.orEmpty().contains("group_pairwise_limit")) {
+                                            strings.pairwiseMemberLimit
+                                        } else strings.groupEncryptionSaveFailed
+                                    }
+                            } finally {
+                                saving = false
+                            }
                         }
-                    }
-                },
-                shape = RoundedCornerShape(24.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent)
-            ) { Text(strings.save) }
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent)
+                ) { Text(strings.save) }
+            }
         }
     }
 }

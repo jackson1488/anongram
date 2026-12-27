@@ -860,7 +860,8 @@ async fn test_multi_envelope_live_delivery_and_offline_flush() {
                 { "targetDeviceId": b_dev1_id_hex, "wrappedCekB64": wrap1_b64 },
                 { "targetDeviceId": b_dev2_id_hex, "wrappedCekB64": wrap2_b64 }
             ],
-            "shieldLevel": "pq_hybrid",
+            "shieldLevel": "dr_v1",
+            "clientMsgTag": "queued-message-tag",
             "ciphertextB64": cipher_b64
         })
         .to_string(),
@@ -898,6 +899,35 @@ async fn test_multi_envelope_live_delivery_and_offline_flush() {
     assert_eq!(b1_env["wrappedCekB64"], wrap1_b64);
     assert_eq!(b1_env["ciphertextB64"], cipher_b64);
 
+    // Route a deletion through HTTP while the linked device is still offline.
+    // The recipient needs the original ratchet packet and the deletion in order.
+    let deletion_cipher = BASE64.encode(b"encrypted deletion");
+    let nonce = fetch_challenge(&client, &srv.base_url, &alice_id, "relay_send").await;
+    let actor = hex::encode(a_dev_id);
+    let master = _a_seed.master_signing_key();
+    let response = client.post(format!("{}/api/v1/relay/send", srv.base_url))
+        .json(&json!({
+            "publicId": alice_id,
+            "deviceIdHex": actor,
+            "nonce": nonce,
+            "signature": sign_auth(&master, "relay_send", &alice_id, &nonce, &actor),
+            "envelope": {
+                "type": "multi_envelope",
+                "recipientId": bob_id,
+                "retractMsgTag": "queued-message-tag",
+                "wraps": [
+                    {"targetDeviceId": b_dev1_id_hex, "wrappedCekB64": wrap1_b64},
+                    {"targetDeviceId": b_dev2_id_hex, "wrappedCekB64": wrap2_b64}
+                ],
+                "shieldLevel": "dr_v1",
+                "ciphertextB64": deletion_cipher
+            }
+        }))
+        .send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let ack: Value = response.json().await.unwrap();
+    assert_eq!(ack["deliveredCount"], 1);
+    assert_eq!(ack["queuedCount"], 1);
     // Bob Device 2 connects later -> receives queued offline envelope right after auth_ack
     let (_b2_tx, mut b2_rx) =
         ws_connect_and_auth(&srv.ws_url, &bob_id, &b_dev2_id_hex, &b_dev2_sk, false).await;
@@ -914,6 +944,13 @@ async fn test_multi_envelope_live_delivery_and_offline_flush() {
     assert_eq!(b2_env["targetDeviceId"], b_dev2_id_hex);
     assert_eq!(b2_env["wrappedCekB64"], wrap2_b64);
     assert_eq!(b2_env["ciphertextB64"], cipher_b64);
+    let delete_frame = tokio::time::timeout(Duration::from_secs(2), b2_rx.next())
+        .await.unwrap().unwrap().unwrap().into_text().unwrap();
+    let delete_frame: Value = serde_json::from_str(&delete_frame).unwrap();
+    assert_eq!(delete_frame["targetDeviceId"], b_dev2_id_hex);
+    assert_eq!(delete_frame["ciphertextB64"], deletion_cipher);
+    assert!(delete_frame["serverSeq"].as_i64() > b2_env["serverSeq"].as_i64());
+
 }
 
 #[tokio::test]

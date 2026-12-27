@@ -1306,25 +1306,6 @@ pub(crate) fn deliver_multi_envelope(
         .and_then(Value::as_i64)
         .unwrap_or(now);
 
-    if !retract_msg_tag.is_empty() {
-        let _ = state.db.with_conn(|conn| {
-            conn.execute(
-                "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND client_msg_tag = ?3",
-                params![sender_id, recipient_id, retract_msg_tag],
-            )?;
-            Ok(())
-        });
-    }
-    if !retract_chat_tag.is_empty() {
-        let _ = state.db.with_conn(|conn| {
-            conn.execute(
-                "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND chat_tag = ?3 AND created_at <= ?4",
-                params![sender_id, recipient_id, retract_chat_tag, retract_before_ts],
-            )?;
-            Ok(())
-        });
-    }
-
     let client_msg_id = val
         .get("clientMsgId")
         .and_then(Value::as_str)
@@ -1355,6 +1336,27 @@ pub(crate) fn deliver_multi_envelope(
                 return Err("forbidden_device_cannot_delete");
             }
         }
+    }
+
+    // A queued ratchet packet may establish the session required to open the
+    // subsequent deletion. Both frames must reach the recipient in order.
+    if !retract_msg_tag.is_empty() {
+        let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND client_msg_tag = ?3 AND shield_level != 'dr_v1'",
+                params![sender_id, recipient_id, retract_msg_tag],
+            )?;
+            Ok(())
+        });
+    }
+    if !retract_chat_tag.is_empty() {
+        let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND chat_tag = ?3 AND created_at <= ?4 AND shield_level != 'dr_v1'",
+                params![sender_id, recipient_id, retract_chat_tag, retract_before_ts],
+            )?;
+            Ok(())
+        });
     }
 
     let is_ephemeral = val.get("ephemeral").and_then(Value::as_bool).unwrap_or(false)

@@ -560,8 +560,9 @@ fun ChatScreen(
     val isScreenshotBlockedForScreen = isGroupSession &&
         (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.blockScreenshots == true)
 
-    androidx.compose.runtime.DisposableEffect(isScreenshotBlockedForScreen, context) {
-        val window = (context as? android.app.Activity)?.window
+    val captureWindow = remember(context) { findChatActivity(context)?.window }
+    androidx.compose.runtime.DisposableEffect(isScreenshotBlockedForScreen, captureWindow) {
+        val window = captureWindow
         val hadSecureBefore = window != null &&
             (window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE) != 0
         if (isScreenshotBlockedForScreen && window != null) {
@@ -1496,4 +1497,11 @@ fun ChatScreen(
     } else chatContent(SAVED_ALL)
     }
     }
+}
+
+
+private tailrec fun findChatActivity(context: android.content.Context): android.app.Activity? = when (context) {
+    is android.app.Activity -> context
+    is android.content.ContextWrapper -> if (context.baseContext === context) null else findChatActivity(context.baseContext)
+    else -> null
 }

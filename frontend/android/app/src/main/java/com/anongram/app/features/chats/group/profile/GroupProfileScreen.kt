@@ -299,36 +299,6 @@ fun GroupProfileScreen(
                     }
                 }
 
-                if (canAddGroupMembers) {
-                    item(key = "add_members_card") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .clickable(onClick = onOpenAddMembers)
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PersonAdd,
-                                contentDescription = strings.addMembers,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.width(14.dp))
-                            Text(
-                                text = strings.addMembers,
-                                color = scheme.textPrimary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-
                 val displayGroupUrl = when {
                     group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
                         group.publicHandle.isNotBlank() ->
@@ -437,27 +407,6 @@ fun GroupProfileScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                        }
-                    }
-                }
-
-                if (group.description.isNotBlank()) {
-                    item(key = "description") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
-                            Text(
-                                text = group.description,
-                                color = scheme.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp
-                            )
                         }
                     }
                 }
@@ -635,7 +584,57 @@ fun GroupProfileScreen(
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(120.dp))
+                        }
+                    }
+                }
+
+                if (group.description.isNotBlank()) {
+                    item(key = "description") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = group.description,
+                                color = scheme.textPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp
+                            )
+                        }
+                    }
+                }
+
+                if (canAddGroupMembers) {
+                    item(key = "add_members_card") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(scheme.card)
+                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                                .clickable(onClick = onOpenAddMembers)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PersonAdd,
+                                contentDescription = strings.addMembers,
+                                tint = scheme.accent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.width(14.dp))
+                            Text(
+                                text = strings.addMembers,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }

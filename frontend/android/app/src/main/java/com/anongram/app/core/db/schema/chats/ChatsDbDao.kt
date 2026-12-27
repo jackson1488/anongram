@@ -372,7 +372,8 @@ object ChatsDbDao {
         runCatching {
             db.beginTransaction()
             try {
-                if (chatId == "0" && !acceptSavedUpsert(db,message)) return@runCatching
+                if (isMessageDeletedTombstone(chatId, message.id) ||
+                    (chatId == "0" && !acceptSavedUpsert(db,message))) return@runCatching
                 db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, message))
                 upsertFtsRow(db, chatId, message)
                 db.setTransactionSuccessful()
@@ -390,6 +391,7 @@ object ChatsDbDao {
             db.beginTransaction()
             try {
                 for (msg in messages) {
+                    if (isMessageDeletedTombstone(chatId, msg.id)) continue
                     if (chatId == "0" && !acceptSavedUpsert(db,msg)) continue
                     db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, msg))
                     upsertFtsRow(db, chatId, msg)
@@ -402,12 +404,14 @@ object ChatsDbDao {
         }
     }
 
-    fun markMessageDeleted(messageId: String) {
+    fun markMessageDeleted(messageId: String, expectedChatId: String? = null) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             var payloadRaw: String? = null
             var chatId: String? = null
-            db.query("SELECT chat_id, payload_json FROM messages WHERE message_id = ? LIMIT 1", arrayOf(messageId)).use { c ->
+            val predicate = if (expectedChatId == null) "message_id = ?" else "message_id = ? AND chat_id = ?"
+            val args = if (expectedChatId == null) arrayOf(messageId) else arrayOf(messageId, expectedChatId)
+            db.query("SELECT chat_id, payload_json FROM messages WHERE $predicate LIMIT 1", args).use { c ->
                 if (c.moveToFirst()) {
                     chatId = c.getString(0)
                     payloadRaw = c.getString(1)
@@ -416,8 +420,8 @@ object ChatsDbDao {
             val candidateFileIds = extractVaultFileIds(payloadRaw)
             val candidateLocalPaths = extractLocalFilePaths(payloadRaw)
 
-            db.delete("messages", "message_id = ?", arrayOf(messageId))
-            db.delete("messages_fts", "message_id = ?", arrayOf(messageId))
+            db.delete("messages", predicate, args)
+            db.delete("messages_fts", predicate, args)
 
             shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
             chatId?.let { cid ->

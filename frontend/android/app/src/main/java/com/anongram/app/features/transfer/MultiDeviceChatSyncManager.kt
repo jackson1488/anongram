@@ -1946,11 +1946,49 @@ object MultiDeviceChatSyncManager {
                     PendingOutboxStore.enqueue(appCtx, item.copy(baseBodyJson = body.toString()))
                 }
                 val peerId = item.peerPublicId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                val route = body.optString("_deliveryRoute")
+                body.remove("_deliveryRoute")
+                if (route == "own" || route == "peer") {
+                    val recipient = peerId ?: creds.publicId
+                    val targets = if (route == "own") siblingTargets else getPeerTargets(appCtx, recipient)
+                    if (route == "own" && targets.isEmpty() && hasFreshSiblingSnapshot() &&
+                        !body.has("_sealedCommand")) {
+                        PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = false)
+                        continue
+                    }
+                    val persistedFrame = body.optJSONObject("_sealedCommand")
+                    val frame = persistedFrame ?: buildMultiEnvelopeFrame(
+                        recipientPublicId = recipient,
+                        aadPrefix = if (route == "own") "anongram/md-sync/v1" else "anongram/p2p-sync/v1",
+                        targets = targets, body = body, context = appCtx, expectedSender = creds.publicId
+                    )
+                    if (frame == null) {
+                        anyDeferred = true
+                        continue
+                    }
+                    if (persistedFrame == null) {
+                        val stored = JSONObject(body.toString()).put("_deliveryRoute", route).put("_sealedCommand", frame)
+                        PendingOutboxStore.enqueue(appCtx, item.copy(baseBodyJson = stored.toString()))
+                    }
+                    val client = clientRef.get()
+                    if (wsReady && !forceHttp && item.attemptCount == 0 && client != null) {
+                        val ticket = if (route == "own") "sib_only" else "peer"
+                        client.enqueueJson(frame, trackingId = "$accountScope|${item.chatId}|${item.messageId}|$ticket")
+                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "ws_sent_awaiting_ack")
+                    } else if (sendEnvelopeHttpFallback(appCtx, creds, frame)) {
+                        PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = false)
+                    } else {
+                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "http_relay_failed")
+                        anyDeferred = true
+                    }
+                    continue
+                }
                 val preferWs = wsReady && !forceHttp && item.attemptCount == 0
                 if (siblingTargets.isNotEmpty()) {
                     val track = if (peerId == null) "${accountScope}|${item.chatId}|${item.messageId}|sib_only" else null
                     if (preferWs) {
                         sealAndSend(creds.publicId, "anongram/md-sync/v1", siblingTargets, body, trackingId = track)
+
                     } else {
                         val frame = buildMultiEnvelopeFrame(creds.publicId, "anongram/md-sync/v1", siblingTargets, body)
                         if (frame != null) {
@@ -1962,6 +2000,8 @@ object MultiDeviceChatSyncManager {
                                 PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "http_relay_failed")
                                 anyDeferred = true
                             }
+                        } else {
+                            anyDeferred = true
                         }
                     }
                 }
@@ -2813,77 +2853,41 @@ object MultiDeviceChatSyncManager {
     ) {
         val creds = loadCredentials(ctx) ?: return
         val accountScope = AnonGramEncryptedDb.normalizeScope(creds.publicId)
-        val siblingTargets = getSiblingTargets(ctx)
         val isGroup = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value.containsKey(chatId)
         if (isGroup && !body.has("groupId")) {
             body.put("groupId", chatId)
         }
         val meta = if (AnonGramEncryptedDb.isUnlocked()) ChatsDbDao.loadAllChatMeta()[chatId] else null
         val peerPublicId = if (forEveryone) resolvePeerPublicId(chatId, meta, creds.publicId) else null
-        val peerTargets = if (peerPublicId != null) getPeerTargets(ctx, peerPublicId) else emptyList()
 
         if (isGroup && forEveryone) {
             sendGroupJsonBody(ctx, chatId, body)
         }
 
-        val needsOutbox = peerPublicId != null || siblingTargets.isNotEmpty() || (chatId == "0" && !hasFreshSiblingSnapshot())
-        if (!needsOutbox) return
-
-        PendingOutboxStore.enqueue(
-            ctx,
-            PendingOutboxStore.PendingOutboxItem(
-                accountScope = accountScope,
-                senderPublicId = creds.publicId,
-                chatId = chatId,
-                messageId = outboxId,
-                peerPublicId = peerPublicId,
-                baseBodyJson = body.toString(),
-                createdAtMs = epochMs
-            )
-        )
-
-        val clientAuthed = clientRef.get()?.isAuthed?.value == true
-        val regPending = com.anongram.app.features.auth.registration.data.PendingRegistrationSyncManager
-            .isPending(ctx, creds.publicId)
-        if (regPending || !com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) {
-            AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
-            return
-        }
-
-        if (!clientAuthed) {
-            flushPendingOutboxNow(ctx, forceHttp = true)
-            AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
-            return
-        }
-
-        if (siblingTargets.isNotEmpty()) {
-            val trackSib = if (peerPublicId == null) "${accountScope}|${chatId}|${outboxId}|sib_only" else null
-            sealAndSend(
-                recipientPublicId = creds.publicId,
-                aadPrefix = "anongram/md-sync/v1",
-                targets = siblingTargets,
-                body = body,
-                trackingId = trackSib
-            )
-        }
-
-        if (peerPublicId != null) {
-            if (peerTargets.isNotEmpty()) {
-                sealAndSend(
-                    recipientPublicId = peerPublicId,
-                    aadPrefix = "anongram/p2p-sync/v1",
-                    targets = peerTargets,
-                    body = body,
-                    trackingId = "${accountScope}|${chatId}|${outboxId}|peer"
-                )
-                scheduleOutboxHttpFallback(ctx, accountScope, chatId, outboxId)
-            } else {
-                flushPendingOutboxNow(ctx, forceHttp = true)
-                AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
+        val deliveries = buildList {
+            if (peerPublicId != null) add("peer" to peerPublicId)
+            if (!isGroup || com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[chatId]?.deliveryDevices != "MASTER_ONLY") {
+                add("own" to null)
             }
-        } else {
-            scheduleOutboxHttpFallback(ctx, accountScope, chatId, outboxId)
         }
+        for ((route, recipient) in deliveries) {
+            val id = "${outboxId}_$route"
+            PendingOutboxStore.enqueue(
+                ctx,
+                PendingOutboxStore.PendingOutboxItem(
+                    accountScope = accountScope,
+                    senderPublicId = creds.publicId,
+                    chatId = chatId,
+                    messageId = id,
+                    peerPublicId = recipient,
+                    baseBodyJson = JSONObject(body.toString()).put("_deliveryRoute", route).toString(),
+                    createdAtMs = epochMs
+                )
+            )
+            scheduleOutboxHttpFallback(ctx, accountScope, chatId, id)
+        }
+        flushPendingOutboxNow(ctx)
+        AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
     }
 
     private fun scheduleOutboxHttpFallback(
@@ -3852,7 +3856,9 @@ object MultiDeviceChatSyncManager {
                 val messageId = body.optString("messageId", "").trim()
                 if (chatId.isNotBlank() && !chatId.startsWith("otp_") && messageId.isNotBlank()) {
                     ChatsDbDao.markMessageDeletedTombstone(chatId, messageId)
-                    if (chatId != "0" || ChatsDbDao.hasMessageInChat("0",messageId)) ChatsDbDao.markMessageDeleted(messageId)
+                    if (!ChatsDbDao.isMessageDeletedTombstone(chatId, messageId)) return@withLock null
+                    ChatsDbDao.markMessageDeleted(messageId, expectedChatId = chatId)
+                    if (ChatsDbDao.hasMessageInChat(chatId, messageId)) return@withLock null
                     ChatsDbDao.notifyChatUpdated(chatId)
                 }
             }
@@ -3866,7 +3872,9 @@ object MultiDeviceChatSyncManager {
                     val messageId = body.optString("messageId", "").trim()
                     if (targetChatId != null && messageId.isNotBlank()) {
                         ChatsDbDao.markMessageDeletedTombstone(targetChatId, messageId)
-                        if (targetChatId != "0" || ChatsDbDao.hasMessageInChat("0",messageId)) ChatsDbDao.markMessageDeleted(messageId)
+                        if (!ChatsDbDao.isMessageDeletedTombstone(targetChatId, messageId)) return@withLock null
+                        ChatsDbDao.markMessageDeleted(messageId, expectedChatId = targetChatId)
+                        if (ChatsDbDao.hasMessageInChat(targetChatId, messageId)) return@withLock null
                         ChatsDbDao.notifyChatUpdated(targetChatId)
                     }
                 }
