@@ -33,6 +33,7 @@ import com.anongram.app.features.contacts.common.Contact
 
 enum class GroupSubScreen(val depth: Int) {
     PROFILE(0),
+    SHORTCUT(1),
     ADD_MEMBERS(1),
     EDIT(1),
     TYPE(2),
@@ -67,7 +68,8 @@ fun GroupProfileHost(
     onInnerScreenActiveChange: (Boolean) -> Unit = {},
     onLeaveGroup: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenChat: (() -> Unit)? = null
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val currentProfileAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
@@ -138,7 +140,8 @@ fun GroupProfileHost(
                     activeSessions = activeSessions,
                     onOpenTargetSession = onOpenTargetSession,
                     onBack = onClose,
-                    onOpenChat = onClose,
+                    onOpenChat = onOpenChat ?: onClose,
+                    onCreateShortcut = { navigateTo(GroupSubScreen.SHORTCUT) },
                     onOpenEdit = { navigateTo(GroupSubScreen.EDIT) },
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
@@ -157,6 +160,10 @@ fun GroupProfileHost(
                         onLeaveGroup()
                     }
                 )
+            }
+
+            GroupSubScreen.SHORTCUT -> {
+                com.anongram.app.features.chats.shortcuts.ui.ChatShortcutPreviewScreen(session, ::popBack)
             }
 
             GroupSubScreen.ADD_MEMBERS -> {

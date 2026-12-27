@@ -14,9 +14,16 @@ data class SavedOrigin(
     val authorId: String? = null,
     val authorName: String? = null,
     val wasMine: Boolean = false,
-    val subIndex: Int? = null
+    val subIndex: Int? = null,
+    val authorAvatarSpec: String? = null,
+    val chatAvatarSpec: String? = null
 ) {
     companion object {
+        /** Local file or vault URLs cannot be resolved on a different device. */
+        fun portableAvatar(raw: String?): String? = raw?.takeIf {
+            it.length <= 256_000 && (it.startsWith("img|") || it.startsWith("emoji|"))
+        }
+
         fun from(session: IChatSession, message: ChatMessage, selectionKey: String? = null): SavedOrigin? {
             if (session.id == SAVED_CHAT_ID) return message.savedOrigin
             val mine = message.direction == MessageDirection.OUTGOING
@@ -27,7 +34,10 @@ data class SavedOrigin(
                 authorId = if (mine) null else message.senderId ?: session.id.takeIf { it.startsWith("dm_") }?.removePrefix("dm_"),
                 authorName = if (mine) null else message.senderName ?: session.title,
                 wasMine = mine,
-                subIndex = selectionKey?.substringAfterLast("_", "")?.toIntOrNull()?.takeIf { selectionKey?.contains("#") == true }
+                subIndex = selectionKey?.substringAfterLast("_", "")?.toIntOrNull()?.takeIf { selectionKey?.contains("#") == true },
+                authorAvatarSpec = if (mine) null else (portableAvatar(message.senderAvatarUri)
+                    ?: session.avatarUri?.takeIf { !session.id.startsWith("group_") }?.let(::portableAvatar)),
+                chatAvatarSpec = portableAvatar(session.avatarUri)
             )
         }
     }

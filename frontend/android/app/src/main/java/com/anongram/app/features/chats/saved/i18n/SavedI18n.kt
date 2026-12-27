@@ -13,7 +13,8 @@ data class SavedStrings(
     val confirm: String, val cancel: String, val source: String, val unavailable: String,
     val you: String, val panel: String, val tags: String, val tagHint: String, val count: String,
     val back: String, val more: String, val noResults: String, val addTags: String, val shortcut: String,
-    val tabs: List<String>
+    val tabs: List<String>,
+    val deleteAll: String, val deleteAllWarning: String, val searchPlaceholder: String
 ) {
     fun tab(tab: SavedMediaTab): String = tabs[tab.ordinal]
     fun count(n: Int): String = count.replace("%d", n.toString())
@@ -23,15 +24,17 @@ object SavedI18n {
     val ru = SavedStrings("Избранное","Мои заметки","Все сообщения","Без источника",
         "Поиск сообщений и тегов","Здесь пока пусто","Сохраняйте заметки, сообщения, ссылки и файлы.",
         "В виде чатов","В виде сообщений","Изменить обои","Очистить историю","Удалить чат",
-        "Подтвердить","Отмена","Открыть оригинал","Исходное сообщение недоступно","Вы",
+        "Подтвердить","Отмена","Открыть оригинал","Источник не найден","Вы",
         "Коллекции","Теги","Введите теги через запятую","%d чатов","Назад","Меню","Ничего не найдено",
-        "Изменить теги","Создать ярлык",listOf("Чаты","Медиа","Файлы","Ссылки","Музыка","Голосовые","GIF"))
+        "Изменить теги","Создать ярлык",listOf("Чаты","Медиа","Файлы","Ссылки","Музыка","Голосовые","GIF"),
+        "Удалить всё", "Все сообщения в Избранном будут удалены на всех ваших устройствах. Исходные сообщения в других чатах останутся.", "Поиск")
     val en = SavedStrings("Saved Messages","My Notes","All Messages","Unknown source",
         "Search messages and tags","Nothing saved yet","Save notes, messages, links and files here.",
         "View as Chats","View as Messages","Change wallpaper","Clear history","Delete chat",
-        "Confirm","Cancel","Open original","Original message is unavailable","You","Collections",
+        "Confirm","Cancel","Open original","Source not found","You","Collections",
         "Tags","Enter comma-separated tags","%d chats","Back","Menu","No results","Edit tags","Create shortcut",
-        listOf("Chats","Media","Files","Links","Music","Voice","GIF"))
+        listOf("Chats","Media","Files","Links","Music","Voice","GIF"),
+        "Delete all", "All Saved Messages will be deleted on all your devices. Original messages in other chats will remain.", "Search")
 
     val current: SavedStrings
         @Composable get() = if (LanguageSettingsStore.language.collectAsState().value == AppLanguage.RU) ru else en

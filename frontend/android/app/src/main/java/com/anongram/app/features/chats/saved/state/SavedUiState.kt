@@ -8,7 +8,7 @@ import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.saved.domain.SAVED_ALL
 import kotlinx.coroutines.flow.MutableStateFlow
 
-enum class SavedRoute { CHAT, CATALOG, SEARCH, PROFILE }
+enum class SavedRoute { CHAT, CATALOG, PROFILE }
 
 class SavedUiState(private val context: Context, accountScope: String) {
     private val prefs = context.getSharedPreferences("saved_view_mode", Context.MODE_PRIVATE)
@@ -19,11 +19,31 @@ class SavedUiState(private val context: Context, accountScope: String) {
     var scope by mutableStateOf(SAVED_ALL); private set
     var sidebarOpen by mutableStateOf(false)
     var profileSession by mutableStateOf<IChatSession?>(null); private set
-    private var searchReturn = SavedRoute.CHAT
+    var sidebarDragProgress by mutableStateOf<Float?>(null); private set
+    var catalogSearching by mutableStateOf(false); private set
+    var catalogQuery by mutableStateOf(""); private set
     private var profileReturn = SavedRoute.CHAT
     private var catalogFromChat = false
 
+    fun startSidebarDrag(fromOpen: Boolean) {
+        sidebarDragProgress = if (fromOpen) 1f else 0f
+    }
+    fun dragSidebar(deltaPx: Float, panelWidthPx: Float) {
+        val start = sidebarDragProgress ?: return
+        sidebarDragProgress = (start - deltaPx / panelWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    }
+    fun finishSidebarDrag(cancelled: Boolean = false) {
+        if (!cancelled) sidebarOpen = (sidebarDragProgress ?: if (sidebarOpen) 1f else 0f) > .34f
+        sidebarDragProgress = null
+    }
+    fun setCatalogSearch(open: Boolean) {
+        catalogSearching = open
+        if (!open) catalogQuery = ""
+    }
+    fun updateCatalogQuery(query: String) { catalogQuery = query }
+
     fun select(key: String) {
+        setCatalogSearch(false)
         scope = key
         sidebarOpen = false
         navigate(SavedRoute.CHAT)
@@ -35,11 +55,6 @@ class SavedUiState(private val context: Context, accountScope: String) {
             navigate(SavedRoute.CATALOG)
         }
     }
-    fun search() {
-        searchReturn = route
-        sidebarOpen = false
-        navigate(SavedRoute.SEARCH)
-    }
     fun profile(session: IChatSession) {
         profileReturn = route
         profileSession = session
@@ -47,6 +62,7 @@ class SavedUiState(private val context: Context, accountScope: String) {
         navigate(SavedRoute.PROFILE)
     }
     fun switchViewMode(value: Boolean) {
+        setCatalogSearch(false)
         chatsMode = value
         prefs.edit().putBoolean(prefKey, value).apply()
         sidebarOpen = false
@@ -57,8 +73,8 @@ class SavedUiState(private val context: Context, accountScope: String) {
     fun back(onExit: () -> Unit) {
         when {
             sidebarOpen -> sidebarOpen = false
-            route == SavedRoute.SEARCH -> navigate(searchReturn)
-            route == SavedRoute.PROFILE -> { navigate(profileReturn); profileSession = null }
+            route == SavedRoute.CATALOG && catalogSearching -> setCatalogSearch(false)
+            route == SavedRoute.PROFILE -> navigate(profileReturn)
             route == SavedRoute.CATALOG && (catalogFromChat || !chatsMode) -> navigate(SavedRoute.CHAT)
             route == SavedRoute.CHAT && chatsMode -> { catalogFromChat = false; navigate(SavedRoute.CATALOG) }
             else -> onExit()

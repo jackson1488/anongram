@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -113,7 +114,8 @@ fun GroupProfileHeader(
     onOpenRecentActions: () -> Unit = {},
     onOpenQrCode: () -> Unit = {},
     onLeaveClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCreateShortcut: (() -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
@@ -406,6 +408,13 @@ fun GroupProfileHeader(
                             onOpenQrCode()
                         }
                     )
+                    if (onCreateShortcut != null) {
+                        DropdownMenuItem(
+                            text = { Text(com.anongram.app.features.chats.shortcuts.i18n.ShortcutI18n.current.create, color = scheme.textPrimary) },
+                            leadingIcon = { Icon(Icons.Outlined.AddToHomeScreen, null, tint = scheme.textPrimary) },
+                            onClick = { overflowExpanded = false; onCreateShortcut() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(

@@ -14,11 +14,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import com.anongram.app.features.chats.saved.domain.*
 import com.anongram.app.features.chats.saved.state.SavedUiState
 import com.anongram.app.features.chats.saved.state.SavedRoute
@@ -158,42 +158,55 @@ fun ChatScreen(
             previousSavedCollection = savedUi.scope
         }
     }
-    val sidebarProgress by animateFloatAsState(if (isSavedChat && savedUi.sidebarOpen) 1f else 0f, label = "savedSidebar")
+    val drawerDrag = savedUi.sidebarDragProgress
+    val animatedSidebarProgress by animateFloatAsState(
+        targetValue=if(isSavedChat) drawerDrag ?: if(savedUi.sidebarOpen)1f else 0f else 0f,
+        animationSpec=if(drawerDrag!=null)snap() else spring(),label="savedSidebar")
+    val sidebarProgress = if(isSavedChat) drawerDrag ?: animatedSidebarProgress else 0f
+    val savedGroups by com.anongram.app.features.chats.group.data.InMemoryGroupRepository.groupsFlow.collectAsState()
+    fun originProfile(origin: SavedOrigin): IChatSession? {
+        val authorId=origin.authorId?.removePrefix("dm_")?.removePrefix("0x")
+        val authorSession=authorId?.takeIf{it.isNotBlank()}?.let { id ->
+            activeSessions.firstOrNull { it.id == "dm_$id" ||
+                (it is com.anongram.app.features.chats.direct.DirectChatSession && it.fingerprint.removePrefix("0x").equals(id,true)) }
+        }
+        if(authorSession!=null)return authorSession
+        val source=activeSessions.firstOrNull{it.id==origin.chatId}
+        if(source is com.anongram.app.features.chats.direct.DirectChatSession)return source
+        val member=savedGroups[origin.chatId]?.members?.firstOrNull{
+            it.id.removePrefix("dm_").equals(authorId,true)
+        }
+        if(!origin.wasMine && authorId!=null && authorId.length in 32..64 && authorId.all{ch->ch in '0'..'9'||ch.lowercaseChar() in 'a'..'f'}) {
+            return com.anongram.app.features.chats.direct.DirectChatSession(id="dm_$authorId",
+                title=member?.name ?: origin.authorName ?: origin.chatTitle,fingerprint=authorId,
+                lastMessagePreview="",lastMessageEpochMs=0L,avatarUri=member?.avatarUri ?: origin.authorAvatarSpec)
+        }
+        return source
+    }
     val savedActions = if (isSavedChat) SavedOriginActions(
         openProfile = { origin ->
-            val authorId = origin.authorId?.removePrefix("dm_")
-            val peer = activeSessions.firstOrNull { it.id == "dm_$authorId" || (!authorId.isNullOrBlank() && it.fingerprint.removePrefix("0x").equals(authorId,true)) }
-                ?: activeSessions.firstOrNull { it.id == origin.chatId && it is com.anongram.app.features.chats.direct.DirectChatSession }
-                ?: authorId?.takeIf { it.length in 32..64 && it.all { ch -> ch in '0'..'9' || ch.lowercaseChar() in 'a'..'f' } }?.let {
-                    com.anongram.app.features.chats.direct.DirectChatSession(id="dm_$it",title=origin.authorName ?: origin.chatTitle,
-                        fingerprint=it,lastMessagePreview="",lastMessageEpochMs=0L)
-                }
-            if (peer != null) savedUi.profile(peer)
+            val peer=originProfile(origin)
+            if(peer!=null)savedUi.profile(peer)
+            else com.anongram.app.core.ui.AnonToastController.show(savedStrings.unavailable)
         },
         openOriginal = { origin ->
-            val target = activeSessions.firstOrNull { it.id == origin.chatId }
-            if (target != null) savedScope.launch {
-                val exists = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.anongram.app.core.db.schema.chats.ChatsDbDao.hasMessageInChat(target.id,origin.messageId)
+            val target=activeSessions.firstOrNull {it.id==origin.chatId}
+            if(target==null) {
+                com.anongram.app.core.ui.AnonToastController.show(savedStrings.unavailable)
+            } else savedScope.launch {
+                val exists=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { com.anongram.app.core.db.schema.chats.ChatsDbDao.hasMessageInChat(target.id,origin.messageId) }.getOrDefault(false)
                 }
-                if (exists) {
-                    SavedJumpBus.pending.value = SavedJumpRequest(accountScope,target.id,origin.messageId)
+                if(exists) {
+                    SavedJumpBus.pending.value=SavedJumpRequest(accountScope,target.id,origin.messageId)
                     onOpenTargetSession(target)
                 } else com.anongram.app.core.ui.AnonToastController.show(savedStrings.unavailable)
             }
         },
-        title = { origin ->
-            val author = origin.authorId?.removePrefix("dm_")
-            activeSessions.firstOrNull { it.id == "dm_$author" }?.title
-                ?: if (origin.authorId == null) activeSessions.firstOrNull { it.id == origin.chatId }?.title ?: origin.authorName ?: origin.chatTitle
-                else origin.authorName ?: origin.chatTitle
-        },
-        sourceAvatar = { origin -> activeSessions.firstOrNull { it.id == "dm_${origin.authorId?.removePrefix("dm_")}" }
-            ?: activeSessions.firstOrNull { it.id == origin.chatId && it is com.anongram.app.features.chats.direct.DirectChatSession } },
-        canOpenOriginal = { origin ->
-            activeSessions.any { it.id == origin.chatId } &&
-                com.anongram.app.core.db.schema.chats.ChatsDbDao.hasMessageInChat(origin.chatId,origin.messageId)
-        }
+        title={origin->originProfile(origin)?.title ?: origin.authorName ?: origin.chatTitle},
+        sourceAvatar={origin->originProfile(origin)},
+        canOpenOriginal={origin->activeSessions.any{it.id==origin.chatId} &&
+            com.anongram.app.core.db.schema.chats.ChatsDbDao.hasMessageInChat(origin.chatId,origin.messageId)}
     ) else null
     val density = LocalDensity.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -202,6 +215,22 @@ fun ChatScreen(
     var isWallpaperOpen by remember { mutableStateOf(false) }
     var isReplyPreviewOpen by remember { mutableStateOf(false) }
     var isSearchListMode by remember { mutableStateOf(false) }
+    var isShortcutPreviewOpen by remember(session.id) { mutableStateOf(false) }
+    var savedSearchReturn by remember(session.id) { mutableStateOf<Pair<Int,Int>?>(null) }
+    val openSavedSearch = {
+        savedSearchReturn=listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        savedUi.sidebarOpen=false
+        viewModel.openSearch()
+    }
+    val closeSavedSearch = {
+        keyboardController?.hide()
+        viewModel.closeSearch()
+        isSearchListMode=false
+        savedSearchReturn?.let { (index,offset)->
+            savedScope.launch { runCatching { listState.scrollToItem(index,offset) } }
+        }
+        savedSearchReturn=null
+    }
     var viewingMediaMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var viewingMediaNewestFirst by remember { mutableStateOf(false) }
     var viewingGeoMessage by remember { mutableStateOf<ChatMessage?>(null) }
@@ -221,8 +250,8 @@ fun ChatScreen(
         com.anongram.app.core.theme.PerChatThemeStore.ensureInitialized(context)
         viewModel.refreshMessages()
     }
-    LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen, savedUi.route, savedUi.sidebarOpen) {
-        onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null || isDirectP2pOpen ||
+    LaunchedEffect(isUserProfileOpen, viewingMediaMessage, isDirectP2pOpen, savedUi.route, savedUi.sidebarOpen, isShortcutPreviewOpen) {
+        onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage != null || isDirectP2pOpen || isShortcutPreviewOpen ||
             (isSavedChat && (savedUi.route != SavedRoute.CHAT || savedUi.sidebarOpen || savedUi.chatsMode)))
     }
     var fullTextMessageModal by remember { mutableStateOf<ChatMessage?>(null) }
@@ -281,6 +310,11 @@ fun ChatScreen(
         }
     }
 
+    LaunchedEffect(isSavedChat, fullState.messages, savedUi.scope, fullState.isSearchOpen) {
+        if(isSavedChat && fullState.isSearchOpen && fullState.searchQuery.isNotBlank()) {
+            viewModel.onSavedSearchQueryChange(fullState.searchQuery,savedUi.scope)
+        }
+    }
     LaunchedEffect(state.isSearchOpen, state.searchQuery) {
         if (!state.isSearchOpen || state.searchQuery.isBlank()) {
             isSearchListMode = false
@@ -329,7 +363,7 @@ fun ChatScreen(
             }
     }
 
-    val hasInnerBackTarget = (isSavedChat && (savedUi.sidebarOpen || savedUi.route != SavedRoute.CHAT || savedUi.chatsMode)) || fullTextMessageModal != null ||
+    val hasInnerBackTarget = isShortcutPreviewOpen || (isSavedChat && (savedUi.sidebarOpen || savedUi.route != SavedRoute.CHAT || savedUi.chatsMode)) || fullTextMessageModal != null ||
         isFullEditorOpen ||
         state.videoReviewDraft != null ||
         state.voiceReviewDraft != null ||
@@ -356,6 +390,7 @@ fun ChatScreen(
 
     BackHandler(enabled = hasInnerBackTarget) {
         when {
+            isShortcutPreviewOpen -> isShortcutPreviewOpen=false
             fullTextMessageModal != null -> fullTextMessageModal = null
             isFullEditorOpen -> isFullEditorOpen = false
             state.videoReviewDraft != null -> viewModel.discardVideoReview()
@@ -374,7 +409,7 @@ fun ChatScreen(
             isWallpaperOpen -> isWallpaperOpen = false
             isReplyPreviewOpen -> isReplyPreviewOpen = false
             isSearchListMode -> isSearchListMode = false
-            state.isSearchOpen -> viewModel.closeSearch()
+            state.isSearchOpen -> if(isSavedChat)closeSavedSearch() else viewModel.closeSearch()
             state.isSelectionMode -> viewModel.clearSelection()
             state.isEmojiOpen -> viewModel.closeEmojiPanel()
             state.isAttachOpen -> viewModel.closeAttach()
@@ -382,7 +417,10 @@ fun ChatScreen(
             state.isNotificationsOpen -> viewModel.closeNotifications()
             state.isKeyCheckOpen -> viewModel.closeKeyCheck()
             state.editing != null -> viewModel.cancelEdit()
-            isSavedChat -> savedUi.back(onBack)
+            isSavedChat -> {
+                if(savedUi.catalogSearching)keyboardController?.hide()
+                savedUi.back(onBack)
+            }
             else -> onBack()
         }
     }
@@ -476,6 +514,8 @@ fun ChatScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .savedSidebarOpenGesture(savedUi,isSavedChat && savedUi.route==SavedRoute.CHAT &&
+                !savedUi.sidebarOpen && !state.isSelectionMode && !state.isSearchOpen && !isShortcutPreviewOpen)
             .background(effectiveScheme.background)
     ) {
     Box(Modifier.fillMaxSize().graphicsLayer { translationX = -size.width * .62f * sidebarProgress }) {
@@ -941,7 +981,8 @@ fun ChatScreen(
             isCircleOverlayActive = isCircleOverlayActive,
             onBack = { if (isSavedChat) savedUi.back(onBack) else onBack() },
             savedHeader = if (isSavedChat) {
-                { SavedHeader(savedUi, fullState.messages, activeSessions) { savedUi.back(onBack) } }
+                { SavedHeader(savedUi,fullState.messages,activeSessions,state.isSearchOpen,state.searchQuery,
+                    {viewModel.onSavedSearchQueryChange(it,savedUi.scope)},openSavedSearch,closeSavedSearch) {savedUi.back(onBack)} }
             } else null,
             onCycleWallpaper = {
                 attachPermissionCoordinator.openWallpaperFlow {
@@ -1345,24 +1386,17 @@ fun ChatScreen(
         }
     }
     if (isSavedChat) {
-        if (savedUi.route == SavedRoute.CHAT && !savedUi.sidebarOpen && !state.isSelectionMode) {
-            Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight(.78f).width(20.dp)
-                .pointerInput(Unit) {
-                    var drag = 0f
-                    detectHorizontalDragGestures(onDragStart={drag=0f},onDragEnd={if(drag< -45f) savedUi.sidebarOpen=true}) { _,delta -> drag+=delta }
-                })
-        }
         SavedOverlayHost(
-            ui=savedUi, messages=fullState.messages, sessions=activeSessions,
-            onExit=onBack,onJump={pendingSavedJump=it.id},onWallpaper={savedUi.select(SAVED_ALL);isWallpaperOpen=true},
-            onClear={key->
-                if(key==SAVED_ALL) viewModel.clearHistory(false)
-                else viewModel.deleteMessages(savedMessagesFor(fullState.messages,key).map { it.id },false)
-            },
-            onShortcut={com.anongram.app.features.chats.saved.data.SavedShortcut.request(context,savedStrings.title)},
-            onTags=viewModel::setSavedTags,
-            onOpenOriginal={savedActions?.openOriginal?.invoke(it)},
+            ui=savedUi,messages=fullState.messages,sessions=activeSessions,sidebarProgress=sidebarProgress,
+            onExit=onBack,onJump={pendingSavedJump=it.id},
+            onClear={viewModel.clearHistory(false)},
+            onShortcut={isShortcutPreviewOpen=true},
+            onTags=viewModel::setSavedTags,onOpenTargetSession=onOpenTargetSession,
             modifier=Modifier.zIndex(36f)
+        )
+        com.anongram.app.features.chats.shortcuts.ui.ChatShortcutPreviewHost(
+            session=session,visible=isShortcutPreviewOpen,onClose={isShortcutPreviewOpen=false},
+            modifier=Modifier.zIndex(45f)
         )
     }
     }

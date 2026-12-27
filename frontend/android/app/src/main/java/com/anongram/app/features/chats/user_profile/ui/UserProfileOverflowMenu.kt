@@ -16,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.Block
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -74,7 +75,8 @@ internal fun UserProfileOverflowMenu(
     onRestrictCopying: () -> Unit,
     onOpenEncryptionVerification: () -> Unit = {},
     onStartDirectP2p: () -> Unit = {},
-    onReport: () -> Unit
+    onReport: () -> Unit,
+    onCreateShortcut: (() -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     var inAutoDeleteSubmenu by remember(expanded) { mutableStateOf(false) }
@@ -133,6 +135,13 @@ internal fun UserProfileOverflowMenu(
                     trailingIcon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                     onClick = { inAutoDeleteSubmenu = true }
                 )
+                if (onCreateShortcut != null) {
+                    MenuRowItem(
+                        icon = Icons.Outlined.AddToHomeScreen,
+                        label = com.anongram.app.features.chats.shortcuts.i18n.ShortcutI18n.current.create,
+                        onClick = { onDismiss(); onCreateShortcut() }
+                    )
+                }
                 MenuRowItem(
                     icon = Icons.Outlined.Share,
                     label = strings.menuShareContact,

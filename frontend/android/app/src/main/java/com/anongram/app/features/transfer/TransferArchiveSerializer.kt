@@ -380,7 +380,8 @@ object TransferArchiveSerializer {
             "savedOrigin" to msg.savedOrigin?.takeIf { includeSavedOrigin }?.let { origin ->
                 linkedMapOf("v" to 1, "chatId" to origin.chatId, "messageId" to origin.messageId,
                     "chatTitle" to origin.chatTitle, "authorId" to origin.authorId,
-                    "authorName" to origin.authorName, "wasMine" to origin.wasMine, "subIndex" to origin.subIndex)
+                    "authorName" to origin.authorName, "wasMine" to origin.wasMine, "subIndex" to origin.subIndex,
+                    "authorAvatarSpec" to portableAvatar(origin.authorAvatarSpec), "chatAvatarSpec" to portableAvatar(origin.chatAvatarSpec))
             },
             "savedUpdatedAt" to msg.savedUpdatedAt.takeIf { includeSavedOrigin },
             "savedUpdateId" to msg.savedUpdateId.takeIf { includeSavedOrigin },
@@ -459,7 +460,8 @@ object TransferArchiveSerializer {
                 if (cid.isBlank() || cid == "0" || mid.isBlank()) return@let null
                 com.anongram.app.features.chats.saved.domain.SavedOrigin(cid, mid,
                     (it["chatTitle"] as? String).orEmpty(), it["authorId"] as? String,
-                    it["authorName"] as? String, it["wasMine"] == true, (it["subIndex"] as? Number)?.toInt())
+                    it["authorName"] as? String, it["wasMine"] == true, (it["subIndex"] as? Number)?.toInt(),
+                    portableAvatar(it["authorAvatarSpec"] as? String), portableAvatar(it["chatAvatarSpec"] as? String))
             }
         )
     }

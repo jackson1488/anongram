@@ -535,9 +535,11 @@ private fun buildRenderItems(messages: List<ChatMessage>, firstUnreadId: String?
         val next = messages.getOrNull(index + 1)
         val groupedWithPrev = previous != null &&
             previous.direction == message.direction && previous.savedOrigin?.chatId == message.savedOrigin?.chatId && previous.savedOrigin?.wasMine == message.savedOrigin?.wasMine &&
+            previous.savedOrigin?.authorId == message.savedOrigin?.authorId &&
             (message.epochMs - previous.epochMs) < GROUP_GAP_MS
         val groupedWithNext = next != null &&
             next.direction == message.direction && next.savedOrigin?.chatId == message.savedOrigin?.chatId && next.savedOrigin?.wasMine == message.savedOrigin?.wasMine &&
+            next.savedOrigin?.authorId == message.savedOrigin?.authorId &&
             (next.epochMs - message.epochMs) < GROUP_GAP_MS
         MessageRenderItem(
             message = message,

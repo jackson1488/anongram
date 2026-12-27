@@ -173,7 +173,10 @@ internal fun MessageBubble(
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val message = item.message
-    val isIncoming = message.savedOrigin?.let { !it.wasMine } ?: (message.direction == MessageDirection.INCOMING)
+    val savedActions = com.anongram.app.features.chats.saved.ui.LocalSavedOriginActions.current
+    val savedOrigin = if(savedActions!=null)message.savedOrigin else null
+    val isIncoming = savedOrigin?.let { !it.wasMine } ?: (message.direction == MessageDirection.INCOMING)
+    val showSavedSource = savedOrigin != null && !isSelectionMode
     val density = LocalDensity.current
     val messageTextSizeSp = LocalMessageTextSizeSp.current
     val textScale = remember(messageTextSizeSp) {
@@ -437,8 +440,9 @@ internal fun MessageBubble(
 
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(if (isStandaloneCircle) 0.98f else 0.84f)
+                    .fillMaxWidth(if(showSavedSource)1f else if (isStandaloneCircle) 0.98f else 0.84f)
                     .align(if (isIncoming) Alignment.TopStart else Alignment.TopEnd)
+                    .then(if(showSavedSource)Modifier.padding(start=if(isIncoming)46.dp else 8.dp,end=46.dp)else Modifier)
                     .graphicsLayer { translationX = incomingShiftPx }
                     .combinedClickable(
                         interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -474,6 +478,9 @@ internal fun MessageBubble(
                             }
                     } else Modifier
                 ) {
+                    if(savedOrigin!=null && (message.isStickerOnly || isStandaloneCircle)) {
+                        com.anongram.app.features.chats.saved.ui.SavedOriginHeader(savedOrigin)
+                    }
                     if (message.isStickerOnly) {
                         Box(
                             modifier = if (pulseAlpha > 0f) {
@@ -672,7 +679,7 @@ internal fun MessageBubble(
                                             }
                                         }
                                     }
-                                    message.savedOrigin?.let { origin ->
+                                    savedOrigin?.let { origin ->
                                         com.anongram.app.features.chats.saved.ui.SavedOriginHeader(origin)
                                     }
                                     // Пометка пересылки (шаг 10)
@@ -961,6 +968,12 @@ internal fun MessageBubble(
                         onToggle = onToggleReaction
                     )
                 }
+            }
+            if(showSavedSource && savedOrigin!=null) {
+                if(isIncoming) com.anongram.app.features.chats.saved.ui.SavedOriginAvatar(
+                    savedOrigin,Modifier.align(Alignment.BottomStart).padding(start=6.dp,bottom=4.dp))
+                com.anongram.app.features.chats.saved.ui.SavedSourceButton(
+                    savedOrigin,Modifier.align(Alignment.BottomEnd).padding(end=6.dp,bottom=4.dp))
             }
         }
         }

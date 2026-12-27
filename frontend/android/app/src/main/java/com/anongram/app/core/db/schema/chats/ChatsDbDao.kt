@@ -220,15 +220,18 @@ object ChatsDbDao {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             ensureTombstonesTable(db)
-            val existing = getChatClearedBefore(chatId)
-            val targetTs = maxOf(existing, beforeEpochMs)
-            val cv = ContentValues().apply {
-                put("chat_id", chatId)
-                put("item_id", "__clear__")
-                put("kind", "clear_before")
-                put("ts", targetTs)
-            }
-            db.insert("chat_tombstones", SQLiteDatabase.CONFLICT_REPLACE, cv)
+            db.beginTransaction()
+            try {
+                val targetTs = maxOf(getChatClearedBefore(chatId), beforeEpochMs)
+                val cv = ContentValues().apply {
+                    put("chat_id", chatId)
+                    put("item_id", "__clear__")
+                    put("kind", "clear_before")
+                    put("ts", targetTs)
+                }
+                db.insert("chat_tombstones", SQLiteDatabase.CONFLICT_REPLACE, cv)
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
         }
     }
 
@@ -313,16 +316,63 @@ object ChatsDbDao {
         }
     }
 
+    /** Checked under the same transaction as the write, not before a competing local edit. */
+    private fun acceptSavedUpsert(db: SupportSQLiteDatabase, message: ChatMessage): Boolean {
+        if (isMessageDeletedTombstone("0",message.id) || message.epochMs <= getChatClearedBefore("0")) return false
+        if (db.query("SELECT 1 FROM messages WHERE message_id = ? AND chat_id != '0' LIMIT 1", arrayOf(message.id))
+                .use { it.moveToFirst() }) return false
+        val prior = savedRevision(message.id)
+        return prior.first < message.savedUpdatedAt ||
+            (prior.first == message.savedUpdatedAt && prior.second <= message.savedUpdateId)
+    }
+
+    fun markSavedCommitted(messageId: String, revision: Pair<Long,String>): Boolean {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
+        db.beginTransaction()
+        try {
+            if (!hasMessageInChat("0",messageId) || savedRevision(messageId) != revision) return false
+            val cv = ContentValues().apply { put("status",MessageStatus.SENT.ordinal) }
+            if (db.update("messages",SQLiteDatabase.CONFLICT_ABORT,cv,"chat_id='0' AND message_id=?",arrayOf(messageId)) <= 0) return false
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        _chatUpdatesFlow.tryEmit("0")
+        return true
+    }
+
+    fun hasSavedMessagesBefore(epochMs: Long): Boolean {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return true
+        return runCatching {
+            db.query("SELECT 1 FROM messages WHERE chat_id='0' AND created_at <= ? LIMIT 1",
+                arrayOf(epochMs.toString())).use { it.moveToFirst() }
+        }.getOrDefault(true)
+    }
+
+    @Synchronized
+    fun applySavedPins(at: Long, device: String, ids: List<String>): Boolean {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
+        db.beginTransaction()
+        try {
+            val stamp = savedPinStamp()
+            if (at < stamp.first || (at == stamp.first && device < stamp.second) || at < getChatClearedBefore("0")) {
+                db.setTransactionSuccessful()
+                return true
+            }
+            val expected = ids.distinct().filter { !isMessageDeletedTombstone("0",it) }
+            if (!applySavedPinStamp(at,device)) return false
+            savePinnedMessageIds("0",expected,notify=false)
+            if (savedPinStamp() != (at to device) || loadPinnedMessageIds("0") != expected) return false
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        notifyChatUpdated("0")
+        return true
+    }
+
     fun upsertMessage(chatId: String, message: ChatMessage) {
-        if (chatId == "0") {
-            if (isMessageDeletedTombstone(chatId,message.id) || message.epochMs <= getChatClearedBefore(chatId)) return
-            val prior = savedRevision(message.id)
-            if (prior.first > message.savedUpdatedAt || (prior.first == message.savedUpdatedAt && prior.second > message.savedUpdateId)) return
-        }
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             db.beginTransaction()
             try {
+                if (chatId == "0" && !acceptSavedUpsert(db,message)) return@runCatching
                 db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, message))
                 upsertFtsRow(db, chatId, message)
                 db.setTransactionSuccessful()
@@ -340,11 +390,7 @@ object ChatsDbDao {
             db.beginTransaction()
             try {
                 for (msg in messages) {
-                    if (chatId == "0") {
-                        if (isMessageDeletedTombstone(chatId,msg.id) || msg.epochMs <= getChatClearedBefore(chatId)) continue
-                        val prior = savedRevision(msg.id)
-                        if (prior.first > msg.savedUpdatedAt || (prior.first == msg.savedUpdatedAt && prior.second > msg.savedUpdateId)) continue
-                    }
+                    if (chatId == "0" && !acceptSavedUpsert(db,msg)) continue
                     db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, msg))
                     upsertFtsRow(db, chatId, msg)
                 }
@@ -852,6 +898,8 @@ object ChatsDbDao {
                 put("chatTitle", origin.chatTitle)
                 origin.authorId?.let { put("authorId", it) }
                 origin.authorName?.let { put("authorName", it) }
+                com.anongram.app.features.chats.saved.domain.SavedOrigin.portableAvatar(origin.authorAvatarSpec)?.let { put("authorAvatarSpec", it) }
+                com.anongram.app.features.chats.saved.domain.SavedOrigin.portableAvatar(origin.chatAvatarSpec)?.let { put("chatAvatarSpec", it) }
                 put("wasMine", origin.wasMine)
                 origin.subIndex?.let { put("subIndex", it) }
             })
@@ -1035,7 +1083,9 @@ object ChatsDbDao {
                     authorId = it.optString("authorId").ifBlank { null },
                     authorName = it.optString("authorName").ifBlank { null },
                     wasMine = it.optBoolean("wasMine"),
-                    subIndex = if (it.has("subIndex")) it.optInt("subIndex") else null
+                    subIndex = if (it.has("subIndex")) it.optInt("subIndex") else null,
+                    authorAvatarSpec = com.anongram.app.features.chats.saved.domain.SavedOrigin.portableAvatar(it.optString("authorAvatarSpec")),
+                    chatAvatarSpec = com.anongram.app.features.chats.saved.domain.SavedOrigin.portableAvatar(it.optString("chatAvatarSpec"))
                 )
             }
         )

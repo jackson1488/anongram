@@ -209,6 +209,7 @@ fun UserProfileScreen(
     var isEncryptionVerificationOpen by remember { mutableStateOf(false) }
     var isDirectP2pOpen by remember { mutableStateOf(false) }
     var isNoteEditorOpen by remember { mutableStateOf(false) }
+    var isShortcutPreviewOpen by remember(session.id) { mutableStateOf(false) }
     var isMutedLocal by remember(session.id, session.isMuted) { mutableStateOf(session.isMuted) }
     var isSoundMutedLocal by remember(session.id) { mutableStateOf(false) }
     val savedContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
@@ -282,13 +283,13 @@ fun UserProfileScreen(
 
     val hasInnerModal = isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
         isQrOverlayOpen || isEncryptionVerificationOpen || isDirectP2pOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
-        isNewContactSheetOpen || isShareContactPickerOpen || isNoteEditorOpen
+        isNewContactSheetOpen || isShareContactPickerOpen || isNoteEditorOpen || isShortcutPreviewOpen
 
     LaunchedEffect(hasInnerModal) {
         onInnerModalOpenChange(hasInnerModal)
     }
 
-    BackHandler(enabled = hasInnerModal) {
+    BackHandler(enabled = hasInnerModal && !isShortcutPreviewOpen) {
         when {
             isAvatarFullscreenOpen -> isAvatarFullscreenOpen = false
             selectedKeys.isNotEmpty() -> selectedKeys = emptySet()
@@ -902,6 +903,9 @@ fun UserProfileScreen(
                         },
                         onReport = {
                             showBanner(Icons.Outlined.Report, strings.reportToast)
+                        },
+                        onCreateShortcut = if (session.id.startsWith("otp_")) null else {
+                            { isShortcutPreviewOpen = true }
                         }
                     )
                 },
@@ -1298,6 +1302,11 @@ fun UserProfileScreen(
                     }
                 }
             }
+
+            com.anongram.app.features.chats.shortcuts.ui.ChatShortcutPreviewHost(
+                session = session, visible = isShortcutPreviewOpen,
+                onClose = { isShortcutPreviewOpen = false }, modifier = Modifier.zIndex(75f)
+            )
 
             val bannerScheme = LocalAnonGramScheme.current
             AnimatedVisibility(

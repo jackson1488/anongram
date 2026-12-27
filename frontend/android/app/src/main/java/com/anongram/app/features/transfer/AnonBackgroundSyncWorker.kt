@@ -143,6 +143,9 @@ class AnonBackgroundSyncWorker(
         var needsRetry = regOutcome is PendingSyncOutcome.DeferredOffline ||
             PendingRegistrationSyncManager.isAnyPending(appCtx)
 
+        // Saved v2 needs an unlocked account database. It has its own per-device
+        // revision receipts and must never be completed by this worker's server ACK.
+        needsRetry = MultiDeviceChatSyncManager.syncSavedMessages(appCtx) || needsRetry
         val queued = PendingOutboxStore.listAll(appCtx)
         if (queued.isNotEmpty()) {
             val byScope = queued.groupBy { it.accountScope }
@@ -178,6 +181,11 @@ class AnonBackgroundSyncWorker(
                 val itemByTrackingId = mutableMapOf<String, PendingOutboxStore.PendingOutboxItem>()
 
                 for (item in items) {
+                    if (item.chatId == "0") {
+                        // The SQLCipher source state is authoritative for legacy Saved queue entries.
+                        PendingOutboxStore.removeAndMarkDelivered(appCtx,scope,"0",item.messageId,recordReceipt=false)
+                        continue
+                    }
                     val bodyObj = runCatching { JSONObject(item.baseBodyJson) }.getOrNull() ?: continue
                     if (bodyObj.optBoolean("_needsMediaUpload", false)) {
                         val prepared = MultiDeviceChatSyncManager.preparePendingOutboxBodyForSend(appCtx, bodyObj)

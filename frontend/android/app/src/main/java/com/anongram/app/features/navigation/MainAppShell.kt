@@ -94,7 +94,8 @@ fun MainAppShell(
     onLogout: () -> Unit = {},
     onBurnAccountForever: ((Result<Unit>) -> Unit) -> Unit = {},
     onAddAccount: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    allowShortcutNavigation: Boolean = false
 ) {
     var currentTab by remember { mutableIntStateOf(0) }
     var isQrOpen by remember { mutableStateOf(false) }
@@ -117,6 +118,7 @@ fun MainAppShell(
     var isCreateGroupInnerStepOpen by remember { mutableStateOf(false) }
     val rootMenuHaze = remember { HazeState() }
     var selectedSession by remember { mutableStateOf<IChatSession?>(null) }
+    var shortcutNavigationKey by remember { mutableIntStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val audioController = remember { ChatAudioController.getInstance(context) }
@@ -303,6 +305,42 @@ fun MainAppShell(
             com.anongram.app.features.chats.saved.state.SavedJumpBus.openSavedRequested.value=false
             openSession(it)
         }
+    }
+
+    // Resolve opaque launcher tokens only in the currently unlocked account, using
+    // the existing chat list. Never create a replacement DM/group from an intent.
+    val shortcutRequest by com.anongram.app.features.chats.shortcuts.data.ChatShortcutManager.pending.collectAsState()
+    val shortcutDbScope by com.anongram.app.core.db.AnonGramEncryptedDb.scopeStateFlow.collectAsState()
+    val shortcutStrings = com.anongram.app.features.chats.shortcuts.i18n.ShortcutI18n.current
+    LaunchedEffect(shortcutRequest, shortcutDbScope, allowShortcutNavigation, savedList.isLoading, savedList.sessions) {
+        val request = shortcutRequest ?: return@LaunchedEffect
+        if (!allowShortcutNavigation || !shortcutDbScope.unlocked || savedList.isLoading ||
+            shortcutDbScope.scope != com.anongram.app.core.db.AnonGramEncryptedDb.normalizeScope(currentAccountKey)) return@LaunchedEffect
+        val manager = com.anongram.app.features.chats.shortcuts.data.ChatShortcutManager
+        val chatId = manager.resolve(request, currentAccountKey)
+        // The unlock event may arrive before asynchronous repository hydration.
+        // Refresh metadata directly before deciding a launcher target is absent.
+        chatsRepository.reloadFromDb()
+        val target = chatsRepository.sessionsFlow.value.firstOrNull { it.id == chatId }
+        manager.consume(request)
+        if (target == null) {
+            com.anongram.app.core.ui.AnonToastController.show(shortcutStrings.unavailable)
+            return@LaunchedEffect
+        }
+        currentTab = 0
+        isQrOpen = false
+        isDirectScannerOpen = false
+        isSearchOpen = false
+        isContactsOpen = false
+        isArchiveOpen = false
+        isLanguageOpen = false
+        isLocalAiOpen = false
+        isLocalAiModulesOpen = false
+        isCreateGroupOpen = false
+        isQuickNewContactOpen = false
+        selectedSession = null
+        shortcutNavigationKey++
+        openSession(target)
     }
 
     fun closeSession() {
@@ -592,6 +630,7 @@ fun MainAppShell(
                                 initializer { ChatMessagesViewModel(session.id, messagesRepository, chatsRepository) }
                             }
                         )
+                        androidx.compose.runtime.key(shortcutNavigationKey) {
                         ChatScreen(
                             session = session,
                             viewModel = chatMessagesViewModel,
@@ -606,6 +645,7 @@ fun MainAppShell(
                             },
                             modifier = Modifier.fillMaxSize()
                         )
+                        }
                     }
                 }
             }
@@ -615,7 +655,7 @@ fun MainAppShell(
         val chatsState by chatsViewModel.uiState.collectAsState()
         if (showDetailOverlay) {
             selectedSession?.let { session ->
-                var isChatChildOverlayOpen by remember(currentAccountKey, session.id) { mutableStateOf(false) }
+                var isChatChildOverlayOpen by remember(currentAccountKey, session.id, shortcutNavigationKey) { mutableStateOf(false) }
                 val chatMessagesViewModel: ChatMessagesViewModel = viewModel(
                     key = "chat_msgs_${currentAccountKey}_${session.id}",
                     factory = viewModelFactory {
@@ -636,6 +676,7 @@ fun MainAppShell(
                         }
                     )
                 ) {
+                    androidx.compose.runtime.key(shortcutNavigationKey) {
                     ChatScreen(
                         session = session,
                         viewModel = chatMessagesViewModel,
@@ -650,6 +691,7 @@ fun MainAppShell(
                         },
                         onChildOverlayOpenChange = { isChatChildOverlayOpen = it }
                     )
+                    }
                 }
             }
         }

@@ -164,6 +164,7 @@ internal fun ChatFloatingTopHeader(
                 )
             }
 
+            savedHeader != null -> savedHeader()
             state.isSearchOpen -> {
                 ChatSearchTopBar(
                     query = state.searchQuery,
@@ -172,7 +173,6 @@ internal fun ChatFloatingTopHeader(
                 )
             }
 
-            savedHeader != null -> savedHeader()
             else -> {
                 ChatTopBar(
                     session = session,

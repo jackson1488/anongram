@@ -128,7 +128,8 @@ fun GroupProfileScreen(
     onSetMemberRole: (memberId: String, role: GroupMemberRole) -> Unit,
     onRemoveMember: (memberId: String) -> Unit,
     onLeaveGroup: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onCreateShortcut: (() -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
@@ -262,7 +263,8 @@ fun GroupProfileScreen(
                             onOpenInviteLinks = onOpenInviteLinks,
                             onOpenRecentActions = onOpenRecentActions,
                             onOpenQrCode = { showQrModal = true },
-                            onLeaveClick = { showLeaveDialog = true }
+                            onLeaveClick = { showLeaveDialog = true },
+                            onCreateShortcut = onCreateShortcut
                         )
                         if (heroVisible) {
                             GroupProfileActionsRow(

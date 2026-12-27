@@ -299,6 +299,7 @@ internal fun ChatSearchResultsList(
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = ToolsI18n.current
+    val savedActions = com.anongram.app.features.chats.saved.ui.LocalSavedOriginActions.current
 
     Box(
         modifier = modifier
@@ -324,8 +325,9 @@ internal fun ChatSearchResultsList(
                 contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding)
             ) {
                 items(matches, key = { it.id }) { message ->
-                    val isIncoming = message.direction == MessageDirection.INCOMING
-                    val senderName = if (isIncoming) peerName else strings.youLabel
+                    val savedOrigin=if(savedActions!=null)message.savedOrigin else null
+                    val isIncoming=savedOrigin?.let{!it.wasMine} ?: (message.direction==MessageDirection.INCOMING)
+                    val senderName=if(isIncoming)savedOrigin?.let{savedActions?.title?.invoke(it)} ?: peerName else strings.youLabel
 
                     Column(
                         modifier = Modifier
@@ -339,7 +341,9 @@ internal fun ChatSearchResultsList(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Аватар слева
-                            if (isIncoming) {
+                            if(isIncoming && savedOrigin!=null) {
+                                com.anongram.app.features.chats.saved.ui.SavedOriginAvatar(savedOrigin,Modifier.size(46.dp))
+                            } else if (isIncoming) {
                                 Box(
                                     modifier = Modifier
                                         .size(46.dp)
@@ -349,7 +353,7 @@ internal fun ChatSearchResultsList(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = peerName.take(1).uppercase(),
+                                        text = senderName.take(1).uppercase(),
                                         color = scheme.accent,
                                         fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold

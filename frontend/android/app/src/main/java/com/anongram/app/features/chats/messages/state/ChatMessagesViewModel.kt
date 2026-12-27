@@ -10,6 +10,7 @@ import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.saved.domain.SavedOrigin
 import com.anongram.app.features.chats.saved.domain.SAVED_CHAT_ID
+import com.anongram.app.features.chats.saved.domain.matchesSavedQuery
 import com.anongram.app.features.chats.saved.domain.withoutSavedOrigin
 import com.anongram.app.features.chats.messages.domain.matchesQuery
 import com.anongram.app.features.chats.messages.domain.resolveSubItem
@@ -1868,6 +1869,21 @@ class ChatMessagesViewModel(
     }
 
     private var dbSearchJob: kotlinx.coroutines.Job? = null
+
+    /** Saved Messages is fully loaded; scope and private author/tag matches stay on-device. */
+    fun onSavedSearchQueryChange(query: String, scope: String) {
+        if(sessionId != SAVED_CHAT_ID) return
+        dbSearchJob?.cancel()
+        val trimmed=query.trim()
+        _uiState.update { current ->
+            val matches=if(trimmed.isEmpty())emptyList() else
+                com.anongram.app.features.chats.saved.domain.savedMessagesFor(current.messages,scope)
+                    .asReversed().filter{it.matchesSavedQuery(trimmed)}.map{it.id}
+            val selected=current.searchMatches.getOrNull(current.searchIndex)
+            val index=if(current.searchQuery==query)(selected?.let{matches.indexOf(it)} ?: -1).coerceAtLeast(0)else 0
+            current.copy(searchQuery=query,searchMatches=matches,searchIndex=index)
+        }
+    }
 
     fun onSearchQueryChange(query: String) {
         val trimmed = query.trim()

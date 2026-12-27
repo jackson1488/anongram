@@ -197,7 +197,7 @@ class MainActivity : FragmentActivity() {
                             var isCreatingPasscode by remember { mutableStateOf(false) }
                             var isAddingAccount by remember { mutableStateOf(false) }
                             var blurInRecents by remember {
-                                mutableStateOf(secPrefs.getBoolean("key_blur_in_recents", true))
+                                mutableStateOf(secPrefs.getBoolean("key_blur_in_recents", false))
                             }
                             var passcodePromptBannerEnabled by remember {
                                 mutableStateOf(secPrefs.getBoolean("key_passcode_prompt_banner", false))
@@ -211,7 +211,7 @@ class MainActivity : FragmentActivity() {
                                 val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
                                     when (key) {
                                         "key_blur_in_recents" -> {
-                                            blurInRecents = prefs.getBoolean("key_blur_in_recents", true)
+                                            blurInRecents = prefs.getBoolean("key_blur_in_recents", false)
                                         }
                                         "key_passcode_prompt_banner" -> {
                                             passcodePromptBannerEnabled = prefs.getBoolean("key_passcode_prompt_banner", false)
@@ -234,7 +234,7 @@ class MainActivity : FragmentActivity() {
                                             isInRecentsOrPaused = false
                                             val enabled = PasscodeStore.isPasscodeEnabled(applicationContext)
                                             passcodeEnabled = enabled
-                                            blurInRecents = secPrefs.getBoolean("key_blur_in_recents", true)
+                                            blurInRecents = secPrefs.getBoolean("key_blur_in_recents", false)
                                             autoLockOption = secPrefs.getString("key_autolock_option", "через 1 мин.")
                                                 ?: "через 1 мин."
                                             if (!enabled) {
@@ -350,7 +350,8 @@ class MainActivity : FragmentActivity() {
                                         onBurnAccountForever = { onComplete ->
                                             authViewModel.burnAccountForever(onComplete)
                                         },
-                                        onAddAccount = { isAddingAccount = true }
+                                        onAddAccount = { isAddingAccount = true },
+                                        allowShortcutNavigation = isUnlocked && !isAddingAccount && !isCreatingPasscode
                                     )
                                 }
                                 }
@@ -514,8 +515,9 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleDeepLinkIntent(intent: android.content.Intent?) {
+        if (com.anongram.app.features.chats.shortcuts.data.ChatShortcutManager.accept(intent)) return
         if (intent?.action == com.anongram.app.features.chats.saved.data.SavedShortcut.ACTION) {
-            com.anongram.app.features.chats.saved.state.SavedJumpBus.openSavedRequested.value = true
+            com.anongram.app.features.chats.shortcuts.data.ChatShortcutManager.acceptLegacySaved()
             return
         }
         if (intent?.action != android.content.Intent.ACTION_VIEW) return
