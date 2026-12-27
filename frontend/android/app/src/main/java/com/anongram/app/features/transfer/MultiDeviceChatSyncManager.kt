@@ -1979,6 +1979,11 @@ object MultiDeviceChatSyncManager {
                         anyDeferred = true
                     }
                 } else if (siblingTargets.isEmpty()) {
+                    if (item.chatId == "0" && !hasFreshSiblingSnapshot()) {
+                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "own_devices_unavailable")
+                        anyDeferred = true
+                        continue
+                    }
                     PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = true)
                     AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(accountScope, item.chatId, item.messageId))
                 }
@@ -2243,7 +2248,7 @@ object MultiDeviceChatSyncManager {
     fun publishMessageUpsert(chatId: String, message: ChatMessage, forceRetry: Boolean = false) {
         if (chatId.startsWith("otp_") || com.anongram.app.features.devai.DevAiChatEngine.isDevSession(chatId)) return
         val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
-        val dedupKey = "${chatId}|${message.id}|${message.isEdited}|${message.text.hashCode()}|${message.attachment?.hashCode() ?: 0}"
+        val dedupKey = "${chatId}|${message.id}|${message.isEdited}|${message.text.hashCode()}|${message.attachment?.hashCode() ?: 0}" + if (chatId == "0") "|${message.savedUpdateId}|${message.savedTags.hashCode()}|${message.savedOrigin.hashCode()}|${message.reactions.hashCode()}" else ""
         if (!forceRetry && recentMessageCache.get(dedupKey) == true) return
         recentMessageCache.put(dedupKey, true)
 
@@ -2278,7 +2283,7 @@ object MultiDeviceChatSyncManager {
             } else {
                 message
             }
-            val payloadJson = ChatsDbDao.encodeMessagePayload(sanitizedMsg)
+            val payloadJson = ChatsDbDao.encodeMessagePayload(sanitizedMsg, includeSavedOrigin = chatId == "0")
 
             val baseBody = JSONObject().apply {
                 put("kind", "chat_msg_upsert")
@@ -2314,7 +2319,7 @@ object MultiDeviceChatSyncManager {
             }
 
             val isOutgoing = sanitizedMsg.direction == MessageDirection.OUTGOING
-            val needsOutbox = isOutgoing && !sanitizedMsg.isEdited && (peerPublicId != null || siblingTargets.isNotEmpty())
+            val needsOutbox = isOutgoing && (!sanitizedMsg.isEdited || chatId == "0") && (peerPublicId != null || siblingTargets.isNotEmpty() || (chatId == "0" && !hasFreshSiblingSnapshot()))
             val hasMediaAttachments = collectMediaRefs(sanitizedMsg.attachment).isNotEmpty()
             if (needsOutbox && hasMediaAttachments) {
                 baseBody.put("_needsMediaUpload", true)
@@ -2442,6 +2447,9 @@ object MultiDeviceChatSyncManager {
                     }
                 }
             }
+            if (chatId == "0" && needsOutbox && siblingTargets.isEmpty()) {
+                AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
+            }
             if (peerPublicId != null && isOutgoing) {
                 if (peerTargets.isNotEmpty()) {
                     sealAndSend(
@@ -2555,11 +2563,14 @@ object MultiDeviceChatSyncManager {
         if (cleanChatId.isEmpty() || cleanChatId.startsWith("otp_")) return
         val ctx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
         val deduped = pinnedIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val savedDevice = if (cleanChatId == "0") loadCredentials(ctx)?.deviceId.orEmpty() else ""
+        if (cleanChatId == "0") ChatsDbDao.applySavedPinStamp(updatedAtMs, savedDevice)
         val body = JSONObject().apply {
             put("kind", "chat_pin_sync")
             put("chatId", cleanChatId)
             put("pinnedIds", JSONArray(deduped))
             put("updatedAtMs", updatedAtMs)
+            if (cleanChatId == "0") put("savedPinDevice", savedDevice)
         }
         syncScope.launch {
             dispatchSyncCommand(
@@ -2596,7 +2607,7 @@ object MultiDeviceChatSyncManager {
             sendGroupJsonBody(ctx, chatId, body)
         }
 
-        val needsOutbox = peerPublicId != null || siblingTargets.isNotEmpty()
+        val needsOutbox = peerPublicId != null || siblingTargets.isNotEmpty() || (chatId == "0" && !hasFreshSiblingSnapshot())
         if (!needsOutbox) return
 
         PendingOutboxStore.enqueue(
@@ -3576,6 +3587,19 @@ object MultiDeviceChatSyncManager {
                     }
                 }
             }
+            "saved_tombstones_v1" -> if (isSelfSync) {
+                val ids = body.optJSONArray("ids")
+                if (ids != null && ids.length() <= 64) {
+                    for (i in 0 until ids.length()) {
+                        val id = ids.optString(i).trim()
+                        if (id.isNotBlank()) {
+                            ChatsDbDao.markMessageDeletedTombstone("0",id)
+                            if (ChatsDbDao.hasMessageInChat("0",id)) ChatsDbDao.markMessageDeleted(id)
+                        }
+                    }
+                    ChatsDbDao.notifyChatUpdated("0")
+                }
+            }
             "chat_msg_delete" -> if (isSelfSync) {
                 val chatId = body.optString("chatId", "").trim()
                 val messageId = body.optString("messageId", "").trim()
@@ -3759,7 +3783,10 @@ object MultiDeviceChatSyncManager {
                             if (mid.isNotBlank() && mid !in ids) ids += mid
                         }
                     }
-                    ChatsDbDao.savePinnedMessageIds(targetChatId, ids)
+                    if (targetChatId != "0" || (isSelfSync && ChatsDbDao.applySavedPinStamp(
+                            body.optLong("updatedAtMs"), body.optString("savedPinDevice", senderDeviceId)))) {
+                        ChatsDbDao.savePinnedMessageIds(targetChatId, if (targetChatId == "0") ids.filter { !ChatsDbDao.isMessageDeletedTombstone("0",it) } else ids)
+                    }
                 }
             }
             "chat_draft_sync" -> if (isSelfSync) {
@@ -3845,6 +3872,15 @@ object MultiDeviceChatSyncManager {
         }
         val device = DeviceLinkCoordinator.fetchDevicesSnapshot(context).getOrNull()?.devices
             ?.firstOrNull { it.deviceIdHex.equals(requesterDeviceId,true) && !it.revoked } ?: return
+        val savedClear = ChatsDbDao.getChatClearedBefore("0")
+        if (savedClear > 0L && !send(JSONObject().put("kind","chat_clear").put("chatId","0").put("beforeEpochMs",savedClear))) return
+        for (chunk in ChatsDbDao.savedDeletedIds().chunked(64)) {
+            if (!send(JSONObject().put("kind","saved_tombstones_v1").put("ids",JSONArray(chunk)))) return
+        }
+        val savedPinStamp = ChatsDbDao.savedPinStamp()
+        if (!send(JSONObject().put("kind","chat_pin_sync").put("chatId","0")
+                .put("updatedAtMs",savedPinStamp.first).put("savedPinDevice",savedPinStamp.second)
+                .put("pinnedIds",JSONArray(ChatsDbDao.loadPinnedMessageIds("0"))))) return
         for ((chatId,meta) in allChats.entries.sortedByDescending { it.value.lastTs }) {
             if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[chatId]?.deliveryDevices == "MASTER_ONLY" ||
                 !TransferChatFilter.isTransferEligible(meta,device.acceptSecretChats) ||
@@ -3891,7 +3927,7 @@ object MultiDeviceChatSyncManager {
                 put("epochMs",msg.epochMs)
                 put("isEdited",msg.isEdited)
                 put("replyToId",msg.replyToId.orEmpty())
-                put("payloadRaw",ChatsDbDao.encodeMessagePayload(msg))
+                put("payloadRaw",ChatsDbDao.encodeMessagePayload(msg, includeSavedOrigin = meta.chatId == "0"))
             })
             put("chatMeta",JSONObject().apply {
                 put("title",meta.title)
@@ -3913,6 +3949,7 @@ object MultiDeviceChatSyncManager {
         explicitGroupId: String = ""
     ): String? {
         val cleanRaw = rawChatId.trim()
+        if (cleanRaw == "0" && !isSelfSync) return null
         val cleanGroup = explicitGroupId.trim().ifBlank { cleanRaw }
         if (isSelfSync) {
             return cleanRaw.takeIf { it.isNotBlank() && !it.startsWith("otp_") }
@@ -3945,7 +3982,7 @@ object MultiDeviceChatSyncManager {
         peerSenderPublicId: String
     ) {
         val rawChatId = body.optString("chatId", "").ifBlank { return }
-        if (rawChatId.startsWith("otp_")) return
+        if (rawChatId.startsWith("otp_") || (rawChatId == "0" && !isSelfSync)) return
         val groupId = body.optString("groupId", "").trim()
         val existingChats = ChatsDbDao.loadAllChatMeta()
         val chatId = when {
@@ -3968,6 +4005,14 @@ object MultiDeviceChatSyncManager {
         if (ChatsDbDao.isMessageDeletedTombstone(chatId, msgId)) return
         val clearedBefore = ChatsDbDao.getChatClearedBefore(chatId)
         if (clearedBefore > 0L && msgEpochMs <= clearedBefore) return
+
+        if (chatId == "0" && isSelfSync) {
+            val incoming = runCatching { JSONObject(mObj.optString("payloadRaw", "{}")) }.getOrNull()
+            val at = incoming?.optLong("savedUpdatedAt") ?: 0L
+            val revision = incoming?.optString("savedUpdateId").orEmpty()
+            val local = ChatsDbDao.savedRevision(msgId)
+            if (local.first > at || (local.first == at && local.second > revision)) return
+        }
 
         val blobs = body.optJSONArray("mediaBlobs")
         if (blobs != null) {
@@ -4056,7 +4101,13 @@ object MultiDeviceChatSyncManager {
                 (groupId.isBlank() && com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, chatId))
         } == true
         val cleanMsg = decoded.let { m ->
-            val base = if (m.forwardedFrom != null) m.copy(forwardedFrom = null) else m
+            val base = m.copy(
+                forwardedFrom = null,
+                savedOrigin = m.savedOrigin.takeIf { isSelfSync && chatId == "0" },
+                savedTags = if (isSelfSync && chatId == "0") m.savedTags else emptySet(),
+                savedUpdatedAt = if (isSelfSync && chatId == "0") m.savedUpdatedAt else 0L,
+                savedUpdateId = if (isSelfSync && chatId == "0") m.savedUpdateId else ""
+            )
             if (isSelfSync) {
                 // Сообщение уже прошло через сервер — у сиблинга (Master <-> Linked) никогда не должно висеть в «часах».
                 if (base.direction == MessageDirection.OUTGOING &&
@@ -4230,6 +4281,8 @@ object MultiDeviceChatSyncManager {
             sendPeerReadReceipt(chatId, cleanMsg.id)
         }
     }
+
+    private fun hasFreshSiblingSnapshot(): Boolean = lastSiblingsRefreshMs > 0L && System.currentTimeMillis() - lastSiblingsRefreshMs in 0L..15_000L
 
     private suspend fun getSiblingTargets(context: Context): List<Pair<String, ByteArray>> {
         val now = System.currentTimeMillis()

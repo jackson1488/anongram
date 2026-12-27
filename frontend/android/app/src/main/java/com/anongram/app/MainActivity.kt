@@ -514,6 +514,10 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleDeepLinkIntent(intent: android.content.Intent?) {
+        if (intent?.action == com.anongram.app.features.chats.saved.data.SavedShortcut.ACTION) {
+            com.anongram.app.features.chats.saved.state.SavedJumpBus.openSavedRequested.value = true
+            return
+        }
         if (intent?.action != android.content.Intent.ACTION_VIEW) return
         val data = intent.data ?: return
         val raw = data.toString()

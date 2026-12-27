@@ -258,8 +258,7 @@ class InMemoryChatListRepository(
 
     private fun sortSessionsLocked() {
         sessions.sortWith(
-            compareByDescending<IChatSession> { it.id == "0" }
-                .thenByDescending { it.isPinned }
+            compareByDescending<IChatSession> { it.isPinned }
                 .thenByDescending { it.lastMessageEpochMs }
         )
     }
@@ -401,11 +400,11 @@ class InMemoryChatListRepository(
                 }
             }
         }
-        sessionIds.filter { it != "0" }.forEach { cid ->
+        sessionIds.forEach { cid ->
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatClear(
                 cid,
                 now,
-                forEveryone
+                forEveryone && cid != "0"
             )
         }
         notifyChanged()
@@ -434,6 +433,14 @@ class InMemoryChatListRepository(
                 now,
                 alsoForPeer
             )
+        }
+        if ("0" in sessionIds) {
+            if (AnonGramEncryptedDb.isUnlocked()) {
+                ChatsDbDao.markChatClearedBefore("0", now)
+                ChatsDbDao.deleteMessagesUpTo("0", now)
+            }
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatClear("0", now, false)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishChatPinSync("0", emptyList(), false)
         }
         groupIdsToLeave.forEach { gid ->
             com.anongram.app.features.chats.group.data.DbGroupRepository.deleteOrLeaveGroup(gid)

@@ -295,6 +295,15 @@ fun MainAppShell(
         }
     }
 
+    val savedRequested by com.anongram.app.features.chats.saved.state.SavedJumpBus.openSavedRequested.collectAsState()
+    val savedList by chatsViewModel.uiState.collectAsState()
+    LaunchedEffect(savedRequested,savedList.sessions) {
+        if (savedRequested) savedList.sessions.firstOrNull { it.id == "0" }?.let {
+            com.anongram.app.features.chats.saved.state.SavedJumpBus.openSavedRequested.value=false
+            openSession(it)
+        }
+    }
+
     fun closeSession() {
         chatsViewModel.refresh()
         isDetailExiting = true
@@ -1177,6 +1186,7 @@ fun MainAppShell(
                 }
             },
             onOpenArchive = { openArchive() },
+            onOpenSaved = { chatsViewModel.uiState.value.sessions.firstOrNull { it.id == "0" }?.let { openSession(it) } },
             onAddContact = { isQuickNewContactOpen = true },
             onCreateGroup = { openCreateGroup() },
             onOpenContact = { contact ->

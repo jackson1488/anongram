@@ -7,6 +7,10 @@ import com.anongram.app.features.chats.data.InMemoryChatListRepository
 import com.anongram.app.features.chats.messages.data.ChatMessagesRepository
 import com.anongram.app.features.chats.messages.data.InMemoryChatMessagesRepository
 import com.anongram.app.features.chats.messages.domain.ChatMessage
+import com.anongram.app.features.chats.common.IChatSession
+import com.anongram.app.features.chats.saved.domain.SavedOrigin
+import com.anongram.app.features.chats.saved.domain.SAVED_CHAT_ID
+import com.anongram.app.features.chats.saved.domain.withoutSavedOrigin
 import com.anongram.app.features.chats.messages.domain.matchesQuery
 import com.anongram.app.features.chats.messages.domain.resolveSubItem
 import com.anongram.app.features.chats.messages.domain.LinkPreview
@@ -1290,6 +1294,16 @@ class ChatMessagesViewModel(
         }
     }
 
+    fun setSavedTags(messageId: String, tags: Set<String>) {
+        if (sessionId != SAVED_CHAT_ID) return
+        viewModelScope.launch {
+            val message = _uiState.value.messages.firstOrNull { it.id == messageId } ?: return@launch
+            val updated = message.copy(savedTags = tags.map { it.trim() }.filter { it.isNotBlank() }.take(20).toSet())
+            repository.updateMessage(sessionId, updated)
+            _uiState.update { state -> state.copy(messages = state.messages.map { if (it.id == messageId) updated else it }) }
+        }
+    }
+
     fun clearSelection() = _uiState.update { it.copy(selection = emptySet()) }
 
     fun replaceSelection(newSelection: Set<String>) {
@@ -1305,14 +1319,24 @@ class ChatMessagesViewModel(
 
     // --- Пересылка (в выбранный чат или «Избранное») ---
 
-    fun sendForwardedMessages(messages: List<ChatMessage>) {
+    fun sendForwardedMessages(
+        messages: List<ChatMessage>,
+        sourceSession: IChatSession? = null,
+        sourceKeys: List<String> = emptyList()
+    ) {
         if (messages.isEmpty()) return
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val initialStatus = initialOutgoingStatus(sessionId)
-            val copies = messages.filter { canSendGroupContent(sessionId, it.text, it.attachment) }.map { original ->
-                original.copy(
-                    id = "fwd_${System.nanoTime()}_${original.id}",
+            val copies = messages.mapIndexedNotNull { index, original ->
+                if (!canSendGroupContent(sessionId, original.text, original.attachment)) return@mapIndexedNotNull null
+                val origin = if (sessionId == SAVED_CHAT_ID) {
+                    sourceSession?.let { SavedOrigin.from(it, original, sourceKeys.getOrNull(index)) } ?: original.savedOrigin
+                } else null
+                val base = if (sessionId == SAVED_CHAT_ID) original else original.withoutSavedOrigin()
+                base.copy(
+                    id = if (sessionId == SAVED_CHAT_ID) "saved_${java.util.UUID.randomUUID()}" else "fwd_${System.nanoTime()}_${original.id}",
+                    savedOrigin = origin,
                     direction = MessageDirection.OUTGOING,
                     epochMs = now,
                     status = initialStatus,
@@ -1538,7 +1562,7 @@ class ChatMessagesViewModel(
             // Гарантируем, что история целевого чата инициализирована перед добавлением
             repository.loadMessages(targetSessionId)
             for (copy in copies) {
-                repository.addMessage(targetSessionId, copy)
+                repository.addMessage(targetSessionId, if (targetSessionId == SAVED_CHAT_ID) copy else copy.withoutSavedOrigin())
             }
             if (targetSessionId == sessionId) {
                 _uiState.update { s ->
@@ -1693,7 +1717,8 @@ class ChatMessagesViewModel(
                 )
             }
             remainingPinned?.let {
-                com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
+                if (sessionId == SAVED_CHAT_ID) persistAndSyncPinned(it)
+                else com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
             }
             if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
@@ -1745,7 +1770,8 @@ class ChatMessagesViewModel(
                 )
             }
             remainingPinned?.let {
-                com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
+                if (sessionId == SAVED_CHAT_ID) persistAndSyncPinned(it)
+                else com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
             }
             if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
@@ -1761,7 +1787,8 @@ class ChatMessagesViewModel(
 
     fun clearHistory(forEveryone: Boolean = false) {
         viewModelScope.launch {
-            repository.clearHistory(sessionId, forEveryone)
+            repository.clearHistory(sessionId, forEveryone && sessionId != SAVED_CHAT_ID)
+            if (sessionId == SAVED_CHAT_ID) persistAndSyncPinned(emptyList())
             _uiState.update {
                 it.copy(messages = emptyList(), pinnedIds = emptyList(), pinnedId = null, pinnedIndex = 0, firstUnreadId = null, unreadBadge = 0)
             }

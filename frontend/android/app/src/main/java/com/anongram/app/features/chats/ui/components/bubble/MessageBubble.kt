@@ -173,7 +173,7 @@ internal fun MessageBubble(
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val message = item.message
-    val isIncoming = message.direction == MessageDirection.INCOMING
+    val isIncoming = message.savedOrigin?.let { !it.wasMine } ?: (message.direction == MessageDirection.INCOMING)
     val density = LocalDensity.current
     val messageTextSizeSp = LocalMessageTextSizeSp.current
     val textScale = remember(messageTextSizeSp) {
@@ -671,6 +671,9 @@ internal fun MessageBubble(
                                                 )
                                             }
                                         }
+                                    }
+                                    message.savedOrigin?.let { origin ->
+                                        com.anongram.app.features.chats.saved.ui.SavedOriginHeader(origin)
                                     }
                                     // Пометка пересылки (шаг 10)
                                     message.forwardedFrom?.let { author ->

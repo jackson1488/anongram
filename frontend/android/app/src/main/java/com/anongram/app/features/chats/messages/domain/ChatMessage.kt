@@ -38,7 +38,11 @@ data class ChatMessage(
     val senderAvatarUri: String? = null,
     val isSystemEvent: Boolean = false,
     val serviceAction: String? = null,
-    val serviceTargetName: String? = null
+    val serviceTargetName: String? = null,
+    val savedOrigin: com.anongram.app.features.chats.saved.domain.SavedOrigin? = null,
+    val savedTags: Set<String> = emptySet(),
+    val savedUpdatedAt: Long = 0L,
+    val savedUpdateId: String = ""
 ) {
     val isStickerOnly: Boolean
         get() = attachment is MessageAttachment.Sticker && text.isBlank()

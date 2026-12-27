@@ -131,7 +131,7 @@ object TransferArchiveSerializer {
                     "isPinned" to chat.meta.isPinned,
                     "isArchived" to chat.meta.isArchived,
                     "mutedUntilMs" to chat.meta.mutedUntilMs,
-                    "messages" to chat.messages.map(::serializeMessage)
+                    "messages" to chat.messages.map { serializeMessage(it, includeSavedOrigin = chat.meta.chatId == "0") }
                 )
             }
         )
@@ -177,7 +177,7 @@ object TransferArchiveSerializer {
             val o = item as? Map<String, Any?> ?: return@mapNotNull null
             val meta = deserializeMeta(o) ?: return@mapNotNull null
             val msgs = (o["messages"] as? List<Any?> ?: emptyList()).mapNotNull { m ->
-                (m as? Map<String, Any?>)?.let(::deserializeMessage)
+                (m as? Map<String, Any?>)?.let { deserializeMessage(it, includeSavedOrigin = meta.chatId == "0") }
             }
             TransferChatBundle(meta = meta, messages = msgs)
         }
@@ -215,7 +215,7 @@ object TransferArchiveSerializer {
         val obj = linkedMapOf<String, Any?>(
             "chatId" to chatId,
             "isLastForChat" to isLastForChat,
-            "messages" to messages.map(::serializeMessage)
+            "messages" to messages.map { serializeMessage(it, includeSavedOrigin = chatId == "0") }
         )
         return TransferJson.stringify(obj).toByteArray(StandardCharsets.UTF_8)
     }
@@ -226,7 +226,7 @@ object TransferArchiveSerializer {
         val chatId = (root["chatId"] as? String).orEmpty()
         val isLast = (root["isLastForChat"] as? Boolean) ?: false
         val msgs = (root["messages"] as? List<Any?> ?: emptyList()).mapNotNull { m ->
-            (m as? Map<String, Any?>)?.let(::deserializeMessage)
+            (m as? Map<String, Any?>)?.let { deserializeMessage(it, includeSavedOrigin = chatId == "0") }
         }
         return Triple(chatId, isLast, msgs)
     }
@@ -355,7 +355,9 @@ object TransferArchiveSerializer {
     internal fun portableAvatar(raw: String?): String? =
         raw?.takeIf { it.startsWith("img|") || it.startsWith("emoji|") }
 
-    fun serializeMessage(rawMsg: ChatMessage): Map<String, Any?> {
+    fun serializeMessage(rawMsg: ChatMessage): Map<String, Any?> = serializeMessage(rawMsg, false)
+
+    fun serializeMessage(rawMsg: ChatMessage, includeSavedOrigin: Boolean): Map<String, Any?> {
         // Абсолютная анонимность: forwardedFrom всегда null
         val msg = rawMsg.copy(forwardedFrom = null)
         return linkedMapOf<String, Any?>(
@@ -375,6 +377,14 @@ object TransferArchiveSerializer {
             "isEdited" to msg.isEdited,
             "isUnread" to msg.isUnread,
             "forwardedFrom" to null,
+            "savedOrigin" to msg.savedOrigin?.takeIf { includeSavedOrigin }?.let { origin ->
+                linkedMapOf("v" to 1, "chatId" to origin.chatId, "messageId" to origin.messageId,
+                    "chatTitle" to origin.chatTitle, "authorId" to origin.authorId,
+                    "authorName" to origin.authorName, "wasMine" to origin.wasMine, "subIndex" to origin.subIndex)
+            },
+            "savedUpdatedAt" to msg.savedUpdatedAt.takeIf { includeSavedOrigin },
+            "savedUpdateId" to msg.savedUpdateId.takeIf { includeSavedOrigin },
+            "savedTags" to msg.savedTags.takeIf { includeSavedOrigin && it.isNotEmpty() }?.toList(),
             "myReaction" to msg.myReaction,
             "reactions" to msg.reactions.takeIf { it.isNotEmpty() },
             "linkPreview" to msg.linkPreview?.let { lp ->
@@ -390,7 +400,9 @@ object TransferArchiveSerializer {
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun deserializeMessage(m: Map<String, Any?>): ChatMessage? {
+    fun deserializeMessage(m: Map<String, Any?>): ChatMessage? = deserializeMessage(m, false)
+
+    fun deserializeMessage(m: Map<String, Any?>, includeSavedOrigin: Boolean): ChatMessage? {
         val mid = (m["id"] as? String).orEmpty()
         if (mid.isBlank()) return null
         val dir = runCatching { MessageDirection.valueOf((m["direction"] as? String).orEmpty()) }
@@ -437,7 +449,18 @@ object TransferArchiveSerializer {
             attachment = att,
             linkPreview = lp,
             reactions = reactions,
-            myReaction = (m["myReaction"] as? String)?.ifBlank { null }
+            myReaction = (m["myReaction"] as? String)?.ifBlank { null },
+            savedUpdatedAt = if (includeSavedOrigin) (m["savedUpdatedAt"] as? Number)?.toLong() ?: 0L else 0L,
+            savedUpdateId = if (includeSavedOrigin) (m["savedUpdateId"] as? String).orEmpty() else "",
+            savedTags = if (includeSavedOrigin) (m["savedTags"] as? List<*>)?.filterIsInstance<String>()?.toSet().orEmpty() else emptySet(),
+            savedOrigin = (m["savedOrigin"] as? Map<*, *>)?.takeIf { includeSavedOrigin && (it["v"] as? Number)?.toInt() == 1 }?.let {
+                val cid = it["chatId"] as? String ?: return@let null
+                val mid = it["messageId"] as? String ?: return@let null
+                if (cid.isBlank() || cid == "0" || mid.isBlank()) return@let null
+                com.anongram.app.features.chats.saved.domain.SavedOrigin(cid, mid,
+                    (it["chatTitle"] as? String).orEmpty(), it["authorId"] as? String,
+                    it["authorName"] as? String, it["wasMine"] == true, (it["subIndex"] as? Number)?.toInt())
+            }
         )
     }
 

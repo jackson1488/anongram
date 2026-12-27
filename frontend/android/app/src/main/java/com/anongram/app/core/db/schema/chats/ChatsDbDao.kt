@@ -90,6 +90,48 @@ object ChatsDbDao {
         SecureKvDao.put(pinnedMsgsKvKey(clean), "[]")
     }
 
+    private const val SAVED_PIN_STAMP = "saved_pin_stamp_v1"
+    fun savedPinStamp(): Pair<Long,String> = runCatching {
+        JSONObject(SecureKvDao.get(SAVED_PIN_STAMP).orEmpty()).let { it.optLong("at") to it.optString("device") }
+    }.getOrDefault(0L to "")
+
+    @Synchronized
+    fun applySavedPinStamp(at: Long, device: String): Boolean {
+        val old = savedPinStamp()
+        if (at < old.first || (at == old.first && device < old.second)) return false
+        SecureKvDao.put(SAVED_PIN_STAMP, JSONObject().put("at",at).put("device",device).toString())
+        return true
+    }
+
+    fun savedRevision(messageId: String): Pair<Long,String> {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return 0L to ""
+        return runCatching {
+            db.query("SELECT payload_json FROM messages WHERE chat_id = '0' AND message_id = ? AND is_deleted = 0 LIMIT 1",
+                arrayOf(messageId)).use { c ->
+                if(c.moveToFirst()) JSONObject(c.getString(0)).let { it.optLong("savedUpdatedAt") to it.optString("savedUpdateId") }
+                else 0L to ""
+            }
+        }.getOrDefault(0L to "")
+    }
+
+    fun savedDeletedIds(): List<String> {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+        return runCatching {
+            ensureTombstonesTable(db)
+            db.query("SELECT item_id FROM chat_tombstones WHERE chat_id = '0' AND kind = 'msg'",emptyArray<String>()).use { c ->
+                buildList { while(c.moveToNext()) add(c.getString(0)) }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun hasMessageInChat(chatId: String, messageId: String): Boolean {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
+        return runCatching {
+            db.query("SELECT 1 FROM messages WHERE chat_id = ? AND message_id = ? AND is_deleted = 0 LIMIT 1",
+                arrayOf(chatId, messageId)).use { it.moveToFirst() }
+        }.getOrDefault(false)
+    }
+
     fun hasMessages(chatId: String): Boolean {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
         return runCatching {
@@ -236,6 +278,10 @@ object ChatsDbDao {
                 db.endTransaction()
             }
 
+            if (chatId == "0") {
+                val removed = msgIds.toSet()
+                savePinnedMessageIds(chatId, loadPinnedMessageIds(chatId).filterNot { it in removed }, notify = false)
+            }
             shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
             recomputeChatLastMessageMeta(db, chatId)
             AnonGramEncryptedDb.runCheckpointTruncate()
@@ -268,6 +314,11 @@ object ChatsDbDao {
     }
 
     fun upsertMessage(chatId: String, message: ChatMessage) {
+        if (chatId == "0") {
+            if (isMessageDeletedTombstone(chatId,message.id) || message.epochMs <= getChatClearedBefore(chatId)) return
+            val prior = savedRevision(message.id)
+            if (prior.first > message.savedUpdatedAt || (prior.first == message.savedUpdatedAt && prior.second > message.savedUpdateId)) return
+        }
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             db.beginTransaction()
@@ -289,6 +340,11 @@ object ChatsDbDao {
             db.beginTransaction()
             try {
                 for (msg in messages) {
+                    if (chatId == "0") {
+                        if (isMessageDeletedTombstone(chatId,msg.id) || msg.epochMs <= getChatClearedBefore(chatId)) continue
+                        val prior = savedRevision(msg.id)
+                        if (prior.first > msg.savedUpdatedAt || (prior.first == msg.savedUpdatedAt && prior.second > msg.savedUpdateId)) continue
+                    }
                     db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, msg))
                     upsertFtsRow(db, chatId, msg)
                 }
@@ -753,7 +809,7 @@ object ChatsDbDao {
     }
 
     private fun toContentValues(chatId: String, msg: ChatMessage): ContentValues {
-        val payload = encodeMessagePayload(msg)
+        val payload = encodeMessagePayload(msg, includeSavedOrigin = chatId == "0")
         return ContentValues().apply {
             put("message_id", msg.id)
             put("chat_id", chatId)
@@ -785,7 +841,21 @@ object ChatsDbDao {
         null -> null
     }
 
-    fun encodeMessagePayload(msg: ChatMessage): String = JSONObject().apply {
+    fun encodeMessagePayload(msg: ChatMessage, includeSavedOrigin: Boolean = false): String = JSONObject().apply {
+        if (includeSavedOrigin && msg.savedUpdatedAt > 0L) { put("savedUpdatedAt", msg.savedUpdatedAt); put("savedUpdateId", msg.savedUpdateId) }
+        if (includeSavedOrigin && msg.savedTags.isNotEmpty()) put("savedTags", JSONArray(msg.savedTags.toList()))
+        if (includeSavedOrigin) msg.savedOrigin?.let { origin ->
+            put("savedOrigin", JSONObject().apply {
+                put("v", 1)
+                put("chatId", origin.chatId)
+                put("messageId", origin.messageId)
+                put("chatTitle", origin.chatTitle)
+                origin.authorId?.let { put("authorId", it) }
+                origin.authorName?.let { put("authorName", it) }
+                put("wasMine", origin.wasMine)
+                origin.subIndex?.let { put("subIndex", it) }
+            })
+        }
         msg.replyToSubIndex?.let { put("replyToSubIndex", it) }
         if (msg.isUnread) put("isUnread", true)
         msg.forwardedFrom?.let { put("forwardedFrom", it) }
@@ -949,7 +1019,25 @@ object ChatsDbDao {
             attachment = att,
             linkPreview = lp,
             reactions = reactions,
-            myReaction = obj?.optString("myReaction", "")?.ifEmpty { null }
+            myReaction = obj?.optString("myReaction", "")?.ifEmpty { null },
+            savedUpdatedAt = obj?.optLong("savedUpdatedAt") ?: 0L,
+            savedUpdateId = obj?.optString("savedUpdateId").orEmpty(),
+            savedTags = obj?.optJSONArray("savedTags")?.let { array ->
+                (0 until array.length()).mapNotNull { array.optString(it).trim().takeIf(String::isNotBlank) }.toSet()
+            }.orEmpty(),
+            savedOrigin = obj?.optJSONObject("savedOrigin")?.takeIf {
+                it.optInt("v") == 1 && it.optString("chatId").isNotBlank() && it.optString("chatId") != "0" &&
+                    it.optString("messageId").isNotBlank()
+            }?.let {
+                com.anongram.app.features.chats.saved.domain.SavedOrigin(
+                    chatId = it.optString("chatId"), messageId = it.optString("messageId"),
+                    chatTitle = it.optString("chatTitle"),
+                    authorId = it.optString("authorId").ifBlank { null },
+                    authorName = it.optString("authorName").ifBlank { null },
+                    wasMine = it.optBoolean("wasMine"),
+                    subIndex = if (it.has("subIndex")) it.optInt("subIndex") else null
+                )
+            }
         )
     }
 

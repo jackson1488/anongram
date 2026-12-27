@@ -69,7 +69,9 @@ internal fun ChatAvatar(
         remotePeer.isOnline
 
     Box(modifier = modifier) {
-        if (isPeerDeleted) {
+        if (session.id == "0") {
+            com.anongram.app.features.chats.saved.ui.SavedAvatar(modifier = Modifier.size(46.dp))
+        } else if (isPeerDeleted) {
             com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
                 modifier = Modifier.size(46.dp)
             )

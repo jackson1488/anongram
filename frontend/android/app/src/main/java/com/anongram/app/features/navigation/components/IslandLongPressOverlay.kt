@@ -84,6 +84,7 @@ fun IslandLongPressOverlay(
     onAddAccount: () -> Unit,
     onSelectAccount: (String) -> Unit,
     onOpenArchive: () -> Unit,
+    onOpenSaved: () -> Unit = {},
     onAddContact: () -> Unit,
     onCreateGroup: () -> Unit = {},
     onOpenContact: (Contact) -> Unit,
@@ -279,6 +280,13 @@ fun IslandLongPressOverlay(
                         }
 
                         IslandLongPressMenu.CHATS -> {
+                            Row(Modifier.fillMaxWidth().clickable { onDismiss(); onOpenSaved() }.padding(horizontal=16.dp,vertical=14.dp),
+                                verticalAlignment=Alignment.CenterVertically) {
+                                com.anongram.app.features.chats.saved.ui.SavedAvatar(modifier=Modifier.size(26.dp))
+                                Spacer(Modifier.width(14.dp))
+                                Text(com.anongram.app.features.chats.saved.i18n.SavedI18n.current.title,
+                                    color=scheme.textPrimary,fontSize=15.sp,fontWeight=FontWeight.Medium)
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

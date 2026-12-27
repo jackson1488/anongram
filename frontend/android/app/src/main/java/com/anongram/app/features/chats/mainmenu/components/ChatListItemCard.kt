@@ -311,6 +311,7 @@ internal fun ChatListItemCard(
                             com.anongram.app.features.chats.direct.DeletedAccountsStore.normalize(session.fingerprint) in deletedIds ||
                             (remotePeer.publicId.isNotBlank() && remotePeer.publicId in deletedIds)
                         val displayTitle = when {
+                            session.id == "0" -> com.anongram.app.features.chats.saved.i18n.SavedI18n.current.title
                             group -> session.title
                             isPeerDeleted -> com.anongram.app.features.chats.direct.DeletedAccountI18n.deletedAccountLabel
                             remotePeer.isBlockedByPeer && savedContact == null -> session.fingerprint.ifBlank { session.id.removePrefix("dm_") }

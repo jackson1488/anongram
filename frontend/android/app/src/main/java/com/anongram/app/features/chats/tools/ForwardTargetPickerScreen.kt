@@ -109,7 +109,7 @@ fun ForwardTargetPickerScreen(
 
     val trimmedQuery = query.trim()
     val nonSavedSessions = remember(activeSessions) {
-        activeSessions.filter { it.id != "0" && !it.title.equals("Избранное", ignoreCase = true) }
+        activeSessions.filter { it.id != "0" }
     }
 
     val filteredActiveSessions = remember(nonSavedSessions, trimmedQuery) {

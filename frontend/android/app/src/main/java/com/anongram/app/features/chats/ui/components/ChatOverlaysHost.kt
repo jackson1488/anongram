@@ -647,17 +647,10 @@ private fun ChatMessageActionAndSettingsOverlays(
             onSelectSavedMessages = {
                 viewModel.clearSelection()
                 onCloseForward()
-                val savedExisting = activeSessions.firstOrNull {
-                    it.id == "0" || it.title.equals("Избранное", ignoreCase = true)
-                }
+                val savedExisting = activeSessions.firstOrNull { it.id == "0" }
                 if (savedExisting != null) {
                     com.anongram.app.features.chats.tools.forward.PendingForwardStore.start(session, savedExisting.id, itemsToForward)
                     onOpenTargetSession(savedExisting)
-                } else {
-                    onOpenDirectPeer("Избранное", "saved_messages") { createdSaved ->
-                        com.anongram.app.features.chats.tools.forward.PendingForwardStore.start(session, createdSaved.id, itemsToForward)
-                        onOpenTargetSession(createdSaved)
-                    }
                 }
             },
             onSelectSession = { targetSession ->

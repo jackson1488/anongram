@@ -67,6 +67,7 @@ internal fun ChatFloatingTopHeader(
     onOpenMusicSheet: () -> Unit,
     onOpenProfile: () -> Unit = {},
     onOpenDirectP2p: () -> Unit = {},
+    savedHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -171,6 +172,7 @@ internal fun ChatFloatingTopHeader(
                 )
             }
 
+            savedHeader != null -> savedHeader()
             else -> {
                 ChatTopBar(
                     session = session,

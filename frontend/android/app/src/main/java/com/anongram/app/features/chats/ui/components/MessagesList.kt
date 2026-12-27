@@ -165,7 +165,7 @@ internal fun MessagesList(
     }
 
     if (messages.isEmpty()) {
-        EmptyThreadHint()
+        if (com.anongram.app.features.chats.saved.ui.LocalSavedOriginActions.current != null) com.anongram.app.features.chats.saved.ui.SavedEmptyHint() else EmptyThreadHint()
         return
     }
 
@@ -534,10 +534,10 @@ private fun buildRenderItems(messages: List<ChatMessage>, firstUnreadId: String?
         val previous = messages.getOrNull(index - 1)
         val next = messages.getOrNull(index + 1)
         val groupedWithPrev = previous != null &&
-            previous.direction == message.direction &&
+            previous.direction == message.direction && previous.savedOrigin?.chatId == message.savedOrigin?.chatId && previous.savedOrigin?.wasMine == message.savedOrigin?.wasMine &&
             (message.epochMs - previous.epochMs) < GROUP_GAP_MS
         val groupedWithNext = next != null &&
-            next.direction == message.direction &&
+            next.direction == message.direction && next.savedOrigin?.chatId == message.savedOrigin?.chatId && next.savedOrigin?.wasMine == message.savedOrigin?.wasMine &&
             (next.epochMs - message.epochMs) < GROUP_GAP_MS
         MessageRenderItem(
             message = message,

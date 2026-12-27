@@ -4,6 +4,7 @@ import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.features.chats.data.DEV_TEST_DATA_ENABLED
 import com.anongram.app.features.chats.messages.domain.ChatMessage
+import com.anongram.app.features.chats.saved.domain.newSavedRevision
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.LinkPreview
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
@@ -154,7 +155,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
         }
         val currentInMem = synchronized(threads) { threads[sessionId]?.toList().orEmpty() }
         if (force) {
-            val fromDb = ChatsDbDao.loadMessages(sessionId, limit = 1500)
+            val fromDb = if (sessionId == "0") com.anongram.app.features.chats.saved.data.SavedMessagesRepository.loadAll() else ChatsDbDao.loadMessages(sessionId, limit = 1500)
             val dbIds = HashSet<String>(fromDb.size).apply {
                 fromDb.forEach { add(it.id) }
             }
@@ -179,7 +180,7 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             return
         }
         if (ChatsDbDao.hasMessages(sessionId)) {
-            val fromDb = ChatsDbDao.loadMessages(sessionId, limit = 1500)
+            val fromDb = if (sessionId == "0") com.anongram.app.features.chats.saved.data.SavedMessagesRepository.loadAll() else ChatsDbDao.loadMessages(sessionId, limit = 1500)
             if (fromDb.isNotEmpty()) {
                 val dbIds = fromDb.mapTo(HashSet(fromDb.size)) { it.id }
                 val unsaved = currentInMem.filter { it.id !in dbIds && !it.id.startsWith("seed_") }
@@ -249,6 +250,11 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             val latest = synchronized(threads) {
                 threads[sessionId]?.firstOrNull { it.id == message.id }
             }
+            if (sessionId == "0" && latest != null &&
+                (latest.savedUpdatedAt > message.savedUpdatedAt ||
+                    (latest.savedUpdatedAt == message.savedUpdatedAt && latest.savedUpdateId > message.savedUpdateId))) return
+            if (sessionId == "0" && (ChatsDbDao.isMessageDeletedTombstone(sessionId,message.id) ||
+                    message.epochMs <= ChatsDbDao.getChatClearedBefore(sessionId))) return
             val sourceMsg = if (latest != null && latest.attachment != message.attachment &&
                 latest.attachment.toString().contains("vault://") &&
                 !message.attachment.toString().contains("vault://")
@@ -318,6 +324,8 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
             } else {
                 sourceMsg
             }
+            if (sessionId == "0" && (ChatsDbDao.isMessageDeletedTombstone(sessionId,finalMsg.id) ||
+                    finalMsg.epochMs <= ChatsDbDao.getChatClearedBefore(sessionId))) return
             ChatsDbDao.upsertMessage(sessionId, finalMsg)
             _updatesFlow.tryEmit(sessionId)
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.publishMessageUpsert(sessionId, finalMsg)
@@ -325,10 +333,11 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
     }
 
     override suspend fun addMessage(sessionId: String, message: ChatMessage, deferPersist: Boolean) {
-        thread(sessionId).add(message)
+        val revision = if (sessionId == "0") message.newSavedRevision() else message
+        thread(sessionId).add(revision)
         _updatesFlow.tryEmit(sessionId)
         if (!deferPersist) {
-            ioScope.launch { persistWithMediaEncryption(sessionId, message) }
+            ioScope.launch { persistWithMediaEncryption(sessionId, revision) }
         }
     }
 
@@ -345,16 +354,14 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun updateMessage(sessionId: String, message: ChatMessage) {
         val list = thread(sessionId)
-        synchronized(threads) {
+        val revision = synchronized(threads) {
             val index = list.indexOfFirst { it.id == message.id }
-            if (index >= 0) {
-                list[index] = message
-            } else {
-                list.add(message)
-            }
+            val updated = if (sessionId == "0") message.newSavedRevision(list.getOrNull(index)) else message
+            if (index >= 0) list[index] = updated else list.add(updated)
+            updated
         }
         _updatesFlow.tryEmit(sessionId)
-        ioScope.launch { persistWithMediaEncryption(sessionId, message) }
+        ioScope.launch { persistWithMediaEncryption(sessionId, revision) }
     }
 
     override suspend fun deleteMessage(sessionId: String, messageId: String, forEveryone: Boolean) {
