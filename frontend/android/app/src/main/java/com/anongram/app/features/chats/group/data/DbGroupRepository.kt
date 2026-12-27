@@ -89,13 +89,20 @@ object DbGroupRepository : IGroupRepository {
                 it.id.trim().lowercase().removePrefix("dm_") == cleanPid
             }
         } else null
-        if (member?.role == GroupMemberRole.OWNER) return GroupPermissionsUi()
-        val permissions = member?.customPermissions ?: group.permissions
+        if (member?.role == GroupMemberRole.OWNER) {
+            return GroupPermissionsUi(blockScreenshots = group.permissions.blockScreenshots, removeMembers = true)
+        }
+        val memberPermissions = member?.customPermissions ?: group.permissions
+        val permissions = memberPermissions.copy(
+            blockScreenshots = group.permissions.blockScreenshots || memberPermissions.blockScreenshots,
+            removeMembers = false
+        )
         if (member?.role == GroupMemberRole.ADMIN) {
             return permissions.copy(
                 addMembers = member.adminPermissions?.addMembers == true,
                 changeGroupInfo = permissions.changeGroupInfo || member.adminPermissions?.changeGroupInfo == true,
-                pinMessages = permissions.pinMessages || member.adminPermissions?.pinMessages == true
+                pinMessages = permissions.pinMessages || member.adminPermissions?.pinMessages == true,
+                removeMembers = member.adminPermissions?.removeMembers == true
             )
         }
         return permissions
@@ -322,7 +329,7 @@ object DbGroupRepository : IGroupRepository {
                     put("custom_title", m.customTag.orEmpty())
                     put("tag_color", m.tagColor)
                     put("avatar_ref", m.avatarUri.orEmpty())
-                    put("admin_rights_json", m.adminPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
+                    put("admin_rights_json", m.adminPermissions?.let(GroupRemoteApi::encodeAdminPermissions) ?: "{}")
                     put("restricted_rights_json", m.customPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
                     put("joined_at", now)
                 }
@@ -613,12 +620,6 @@ object DbGroupRepository : IGroupRepository {
 
     override fun removeMember(groupId: String, memberId: String) {
         val removedName = _groupsFlow.value[groupId]?.members?.firstOrNull { it.id == memberId }?.name.orEmpty()
-        update(groupId) { current ->
-            current.copy(
-                members = current.members.filterNot { it.id == memberId && it.role != GroupMemberRole.OWNER },
-                epoch = current.epoch + 1
-            )
-        }
         appContext?.let { ctx ->
             scope.launch {
                 GroupRemoteApi.manageMember(ctx, groupId, "remove", memberId)
@@ -697,11 +698,7 @@ object DbGroupRepository : IGroupRepository {
     fun saveAdminPermissions(groupId: String, memberId: String, permissions: GroupPermissionsUi?, tag: String?, tagColor: Int, promote: Boolean) {
         val ctx = appContext ?: return
         scope.launch {
-            val rightsJson = JSONObject().apply {
-                put("addMembers", permissions?.addMembers == true)
-                put("changeGroupInfo", permissions?.changeGroupInfo == true)
-                put("pinMessages", permissions?.pinMessages == true)
-            }.toString()
+            val rightsJson = permissions?.let(GroupRemoteApi::encodeAdminPermissions) ?: "{}"
             GroupRemoteApi.manageMember(
                 context = ctx, groupId = groupId, action = if (promote) "promote" else "update",
                 targetPublicId = memberId, customTitle = tag.orEmpty(), adminRightsJson = rightsJson, tagColor = tagColor

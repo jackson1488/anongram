@@ -173,7 +173,7 @@ fun GroupMemberRow(
             ) {
                 onClick?.let { openPerms ->
                     DropdownMenuItem(
-                        text = { Text(strings.permissions, color = scheme.textPrimary) },
+                        text = { Text(if (member.role == GroupMemberRole.ADMIN) strings.adminEditRights else strings.permissions, color = scheme.textPrimary) },
                         onClick = {
                             menuExpanded = false
                             openPerms()

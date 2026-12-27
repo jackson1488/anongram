@@ -572,7 +572,8 @@ fun ChatScreen(
     val isProtectContentRestricted = isGroupSession &&
         (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.restrictCopyForward == true)
     val isScreenshotBlockedForScreen = isGroupSession &&
-        (activeGroupForScreen?.protectContent == true || effectivePermsForScreen?.blockScreenshots == true)
+        (activeGroupForScreen?.protectContent == true || activeGroupForScreen?.permissions?.blockScreenshots == true ||
+            effectivePermsForScreen?.blockScreenshots == true)
 
     com.anongram.app.core.ui.SecureWindowCapture(isScreenshotBlockedForScreen)
 

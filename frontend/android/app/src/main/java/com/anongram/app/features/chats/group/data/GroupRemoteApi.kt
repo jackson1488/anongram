@@ -575,9 +575,21 @@ object GroupRemoteApi {
         return GroupPermissionsUi(
             addMembers = rights?.optBoolean("addMembers") == true,
             changeGroupInfo = rights?.optBoolean("changeGroupInfo") == true,
-            pinMessages = rights?.optBoolean("pinMessages") == true
+            pinMessages = rights?.optBoolean("pinMessages") == true,
+            removeMembers = rights?.optBoolean("removeMembers") == true,
+            pendingAdminPermissions = com.anongram.app.features.chats.group.domain.PendingGroupAdminPermission.entries
+                .filter { rights?.optBoolean(it.wireName) == true }
+                .toSet()
         )
     }
+
+    fun encodeAdminPermissions(permissions: GroupPermissionsUi): String = JSONObject().apply {
+        put("addMembers", permissions.addMembers)
+        put("changeGroupInfo", permissions.changeGroupInfo)
+        put("pinMessages", permissions.pinMessages)
+        put("removeMembers", permissions.removeMembers)
+        permissions.pendingAdminPermissions.forEach { put(it.wireName, true) }
+    }.toString()
 
     fun parsePermissionsObject(permsObj: JSONObject): GroupPermissionsUi = GroupPermissionsUi(
         sendText = permsObj.optBoolean("sendText", true),

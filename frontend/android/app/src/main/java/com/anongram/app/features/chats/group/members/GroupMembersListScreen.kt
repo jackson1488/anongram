@@ -80,6 +80,7 @@ fun GroupMembersListScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     canManageMembers: Boolean = false,
+    canRemoveMembers: Boolean = false,
     canAddMembers: Boolean = false,
     canManageInviteLinks: Boolean = false,
     onOpenMemberProfile: ((GroupMemberUi) -> Unit)? = null
@@ -209,14 +210,19 @@ fun GroupMembersListScreen(
 
                         list.forEachIndexed { idx, member ->
                             val canEdit = canManageMembers && member.role != GroupMemberRole.OWNER
+                            val canRemove = !adminsOnly && canRemoveMembers &&
+                                (canManageMembers && member.role != GroupMemberRole.OWNER || member.role == GroupMemberRole.MEMBER)
                             GroupMemberRow(
                                 member = member,
-                                canManage = canEdit && !adminsOnly,
+                                canManage = canEdit || canRemove,
                                 onClick = if (canEdit) ({ onOpenMemberPermissions(member) }) else null,
-                                onSetRole = if (canEdit && !adminsOnly) ({ role -> onSetMemberRole(member.id, role) }) else null,
-                                onRemove = if (canEdit && !adminsOnly) ({ onRemoveMember(member.id) }) else null,
-                                onOpenProfile = onOpenMemberProfile?.takeIf { !adminsOnly || !canEdit }
-                                    ?.let { open -> { open(member) } }
+                                onSetRole = if (canEdit) ({ role -> onSetMemberRole(member.id, role) }) else null,
+                                onRemove = if (canRemove) ({ onRemoveMember(member.id) }) else null,
+                                onOpenProfile = if (adminsOnly && canEdit) {
+                                    { onOpenMemberPermissions(member) }
+                                } else {
+                                    onOpenMemberProfile?.let { open -> { open(member) } }
+                                }
                             )
                             if (idx < list.lastIndex) {
                                 HorizontalDivider(

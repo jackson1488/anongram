@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -59,6 +61,7 @@ import com.anongram.app.features.chats.group.domain.GroupDetailsUi
 import com.anongram.app.features.chats.group.domain.GroupMemberRole
 import com.anongram.app.features.chats.group.domain.GroupMemberUi
 import com.anongram.app.features.chats.group.domain.GroupPermissionsUi
+import com.anongram.app.features.chats.group.domain.PendingGroupAdminPermission
 import com.anongram.app.features.chats.group.i18n.GroupI18n
 import com.anongram.app.features.profile.avatar.ProfileAvatar
 import com.anongram.app.features.profile.avatar.ProfileAvatarView
@@ -115,6 +118,8 @@ fun GroupMemberPermissionsScreen(
     }
     var tagColor by remember(member.id) { mutableStateOf(member.tagColor) }
     var showTransferConfirm by remember { mutableStateOf(false) }
+    var showInheritedPermission by remember { mutableStateOf(false) }
+    var showPalette by remember(member.id) { mutableStateOf(false) }
     val defaultRoleTag = when {
         promoteToAdminMode -> strings.roleAdmin.lowercase()
         member.role == GroupMemberRole.OWNER -> strings.roleOwner.lowercase()
@@ -185,6 +190,123 @@ fun GroupMemberPermissionsScreen(
                 }
 
                 // Превью сообщения с тегом на актуальных обоях группы + ввод тега
+                // Переключатели прав
+                item(key = "perms_card") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(scheme.card)
+                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
+                    ) {
+                        Text(
+                            text = if (editingAdmin) strings.adminPermissionsHeader else strings.memberPermissionsHeader,
+                            color = scheme.accent,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp)
+                        )
+                        if (editingAdmin) {
+                            AdminPermissionRows(
+                                permissions = perms,
+                                groupPermissions = group.permissions,
+                                enabled = isViewerOwner,
+                                onInherited = { showInheritedPermission = true },
+                                onChange = { perms = it }
+                            )
+                        } else {
+                        MemberPermSwitch(strings.permSendText, perms.sendText) {
+                            hasCustomPerms = true
+                            perms = perms.copy(sendText = it)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { mediaExpanded = !mediaExpanded }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = strings.permSendMedia,
+                                color = scheme.textPrimary,
+                                fontSize = 15.sp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${perms.mediaEnabledCount}/10",
+                                color = scheme.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Icon(
+                                imageVector = if (mediaExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = scheme.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.weight(1f))
+                            Switch(
+                                checked = perms.mediaEnabledCount > 0,
+                                onCheckedChange = {
+                                    hasCustomPerms = true
+                                    perms = perms.withAllMedia(it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = scheme.onAccent,
+                                    checkedTrackColor = scheme.accent,
+                                    uncheckedThumbColor = scheme.textSecondary,
+                                    uncheckedTrackColor = scheme.surface
+                                )
+                            )
+                        }
+                        AnimatedVisibility(visible = mediaExpanded) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(scheme.surface.copy(alpha = 0.45f))
+                                    .padding(start = 16.dp)
+                            ) {
+                                MemberPermSwitch(strings.permPhotos, perms.sendPhotos) { hasCustomPerms = true; perms = perms.copy(sendPhotos = it) }
+                                MemberPermSwitch(strings.permVideos, perms.sendVideos) { hasCustomPerms = true; perms = perms.copy(sendVideos = it) }
+                                MemberPermSwitch(strings.permStickersGifs, perms.sendStickersAndGifs) { hasCustomPerms = true; perms = perms.copy(sendStickersAndGifs = it) }
+                                MemberPermSwitch(strings.permMusic, perms.sendMusic) { hasCustomPerms = true; perms = perms.copy(sendMusic = it) }
+                                MemberPermSwitch(strings.permFiles, perms.sendFiles) { hasCustomPerms = true; perms = perms.copy(sendFiles = it) }
+                                MemberPermSwitch(strings.permVoice, perms.sendVoiceMessages) { hasCustomPerms = true; perms = perms.copy(sendVoiceMessages = it) }
+                                MemberPermSwitch(strings.permVideoMessages, perms.sendVideoMessages) { hasCustomPerms = true; perms = perms.copy(sendVideoMessages = it) }
+                                MemberPermSwitch(strings.permEmbedLinks, perms.embedLinks) { hasCustomPerms = true; perms = perms.copy(embedLinks = it) }
+                                MemberPermSwitch(strings.permPolls, perms.sendPolls) { hasCustomPerms = true; perms = perms.copy(sendPolls = it) }
+                                MemberPermSwitch(strings.permContactsGeo, perms.sendContactsAndGeo) { hasCustomPerms = true; perms = perms.copy(sendContactsAndGeo = it) }
+                            }
+                        }
+                        MemberPermSwitch(strings.permAddMembers, perms.addMembers) { hasCustomPerms = true; perms = perms.copy(addMembers = it) }
+                        MemberPermSwitch(strings.permPinMessages, perms.pinMessages) { hasCustomPerms = true; perms = perms.copy(pinMessages = it) }
+                        MemberPermSwitch(strings.permChangeOwnTag, perms.changeOwnTag) { hasCustomPerms = true; perms = perms.copy(changeOwnTag = it) }
+                        MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) { hasCustomPerms = true; perms = perms.copy(changeGroupInfo = it) }
+                        MemberPermSwitch(strings.permRestrictCopyForward, perms.restrictCopyForward) { hasCustomPerms = true; perms = perms.copy(restrictCopyForward = it) }
+                        MemberPermSwitch(strings.permBlockScreenshots, perms.blockScreenshots) { hasCustomPerms = true; perms = perms.copy(blockScreenshots = it) }
+                        if (hasCustomPerms) {
+                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        hasCustomPerms = false
+                                        perms = group.permissions
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                            ) {
+                                Text(
+                                    text = strings.resetCustomPermissions,
+                                    color = scheme.accent,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                        }
+                    }
+                }
+
                 item(key = "tag_preview_card") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(
@@ -309,43 +431,6 @@ fun GroupMemberPermissionsScreen(
                             }
                         }
 
-                        if (editingAdmin) {
-                            Column(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                                    .background(scheme.card).padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(strings.memberTagColor, color = scheme.textPrimary)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    for (choice in -1..5) {
-                                        val color = groupTagColor(choice)
-                                        val selected = tagColor == choice
-                                        val shape = RoundedCornerShape(12.dp)
-                                        Box(
-                                            modifier = Modifier.weight(1f).height(38.dp).clip(shape)
-                                                .background(color.copy(alpha = if (selected) 0.42f else 0.24f))
-                                                .border(if (selected) 2.dp else 1.dp, color, shape)
-                                                .clickable(enabled = isViewerOwner, onClickLabel = strings.memberTagColor) {
-                                                    tagColor = choice
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (selected) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = scheme.textPrimary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         Text(
                             text = strings.memberTagFooter,
                             color = scheme.textSecondary,
@@ -353,125 +438,6 @@ fun GroupMemberPermissionsScreen(
                             lineHeight = 16.sp,
                             modifier = Modifier.padding(horizontal = 10.dp)
                         )
-                    }
-                }
-
-                // Переключатели прав
-                item(key = "perms_card") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(scheme.card)
-                            .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                    ) {
-                        Text(
-                            text = strings.memberPermissionsHeader,
-                            color = scheme.accent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp)
-                        )
-                        if (editingAdmin) {
-                            MemberPermSwitch(strings.permAddMembers, perms.addMembers) {
-                                if (isViewerOwner) perms = perms.copy(addMembers = it)
-                            }
-                            MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) {
-                                if (isViewerOwner) perms = perms.copy(changeGroupInfo = it)
-                            }
-                            MemberPermSwitch(strings.permPinMessages, perms.pinMessages || group.permissions.pinMessages) {
-                                if (isViewerOwner && !group.permissions.pinMessages) perms = perms.copy(pinMessages = it)
-                            }
-                        } else {
-                        MemberPermSwitch(strings.permSendText, perms.sendText) {
-                            hasCustomPerms = true
-                            perms = perms.copy(sendText = it)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { mediaExpanded = !mediaExpanded }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = strings.permSendMedia,
-                                color = scheme.textPrimary,
-                                fontSize = 15.sp
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "${perms.mediaEnabledCount}/10",
-                                color = scheme.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Icon(
-                                imageVector = if (mediaExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = null,
-                                tint = scheme.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Switch(
-                                checked = perms.mediaEnabledCount > 0,
-                                onCheckedChange = {
-                                    hasCustomPerms = true
-                                    perms = perms.withAllMedia(it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = scheme.onAccent,
-                                    checkedTrackColor = scheme.accent,
-                                    uncheckedThumbColor = scheme.textSecondary,
-                                    uncheckedTrackColor = scheme.surface
-                                )
-                            )
-                        }
-                        AnimatedVisibility(visible = mediaExpanded) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(scheme.surface.copy(alpha = 0.45f))
-                                    .padding(start = 16.dp)
-                            ) {
-                                MemberPermSwitch(strings.permPhotos, perms.sendPhotos) { hasCustomPerms = true; perms = perms.copy(sendPhotos = it) }
-                                MemberPermSwitch(strings.permVideos, perms.sendVideos) { hasCustomPerms = true; perms = perms.copy(sendVideos = it) }
-                                MemberPermSwitch(strings.permStickersGifs, perms.sendStickersAndGifs) { hasCustomPerms = true; perms = perms.copy(sendStickersAndGifs = it) }
-                                MemberPermSwitch(strings.permMusic, perms.sendMusic) { hasCustomPerms = true; perms = perms.copy(sendMusic = it) }
-                                MemberPermSwitch(strings.permFiles, perms.sendFiles) { hasCustomPerms = true; perms = perms.copy(sendFiles = it) }
-                                MemberPermSwitch(strings.permVoice, perms.sendVoiceMessages) { hasCustomPerms = true; perms = perms.copy(sendVoiceMessages = it) }
-                                MemberPermSwitch(strings.permVideoMessages, perms.sendVideoMessages) { hasCustomPerms = true; perms = perms.copy(sendVideoMessages = it) }
-                                MemberPermSwitch(strings.permEmbedLinks, perms.embedLinks) { hasCustomPerms = true; perms = perms.copy(embedLinks = it) }
-                                MemberPermSwitch(strings.permPolls, perms.sendPolls) { hasCustomPerms = true; perms = perms.copy(sendPolls = it) }
-                                MemberPermSwitch(strings.permContactsGeo, perms.sendContactsAndGeo) { hasCustomPerms = true; perms = perms.copy(sendContactsAndGeo = it) }
-                            }
-                        }
-                        MemberPermSwitch(strings.permAddMembers, perms.addMembers) { hasCustomPerms = true; perms = perms.copy(addMembers = it) }
-                        MemberPermSwitch(strings.permPinMessages, perms.pinMessages) { hasCustomPerms = true; perms = perms.copy(pinMessages = it) }
-                        MemberPermSwitch(strings.permChangeOwnTag, perms.changeOwnTag) { hasCustomPerms = true; perms = perms.copy(changeOwnTag = it) }
-                        MemberPermSwitch(strings.permChangeGroupInfo, perms.changeGroupInfo) { hasCustomPerms = true; perms = perms.copy(changeGroupInfo = it) }
-                        MemberPermSwitch(strings.permRestrictCopyForward, perms.restrictCopyForward) { hasCustomPerms = true; perms = perms.copy(restrictCopyForward = it) }
-                        MemberPermSwitch(strings.permBlockScreenshots, perms.blockScreenshots) { hasCustomPerms = true; perms = perms.copy(blockScreenshots = it) }
-                        if (hasCustomPerms) {
-                            HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        hasCustomPerms = false
-                                        perms = group.permissions
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 14.dp)
-                            ) {
-                                Text(
-                                    text = strings.resetCustomPermissions,
-                                    color = scheme.accent,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                        }
                     }
                 }
 
@@ -526,8 +492,24 @@ fun GroupMemberPermissionsScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
+                    if (editingAdmin && isViewerOwner) {
+                        Box {
+                            androidx.compose.material3.IconButton(onClick = { showPalette = !showPalette }) {
+                                Icon(Icons.Outlined.Palette, strings.adminPaletteDescription, tint = groupTagColor(tagColor))
+                            }
+                            AdminTagPalette(
+                                expanded = showPalette,
+                                selectedColor = tagColor,
+                                onDismiss = { showPalette = false },
+                                onSelect = { selected ->
+                                    tagColor = selected
+                                    showPalette = false
+                                }
+                            )
+                        }
+                    }
                     Text(
-                        text = if (promoteToAdminMode) strings.addAdminTitle else strings.permissionsTitle,
+                        text = if (editingAdmin) strings.adminPermissionsTitle else strings.permissionsTitle,
                         color = scheme.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -559,6 +541,22 @@ fun GroupMemberPermissionsScreen(
         }
     }
 
+    if (showInheritedPermission) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showInheritedPermission = false },
+            containerColor = scheme.card,
+            titleContentColor = scheme.textPrimary,
+            textContentColor = scheme.textSecondary,
+            title = { Text(strings.adminInheritedRightTitle) },
+            text = { Text(strings.adminInheritedRightMessage) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { showInheritedPermission = false }) {
+                    Text(strings.cancel, color = scheme.accent)
+                }
+            }
+        )
+    }
+
     if (showTransferConfirm) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showTransferConfirm = false },
@@ -588,27 +586,121 @@ fun GroupMemberPermissionsScreen(
 }
 
 @Composable
+private fun AdminPermissionRows(
+    permissions: GroupPermissionsUi,
+    groupPermissions: GroupPermissionsUi,
+    enabled: Boolean,
+    onInherited: () -> Unit,
+    onChange: (GroupPermissionsUi) -> Unit
+) {
+    val strings = GroupI18n.current
+    MemberPermSwitch(strings.permChangeGroupInfo, permissions.changeGroupInfo || groupPermissions.changeGroupInfo,
+        enabled = enabled && !groupPermissions.changeGroupInfo,
+        onInherited = onInherited.takeIf { enabled && groupPermissions.changeGroupInfo }
+    ) { onChange(permissions.copy(changeGroupInfo = it)) }
+    PendingAdminPermissionRow(PendingGroupAdminPermission.DELETE_MESSAGES, strings.adminDeleteMessagesRight, permissions, enabled, onChange)
+    PendingAdminPermissionRow(PendingGroupAdminPermission.BAN_MEMBERS, strings.adminBanMembersRight, permissions, enabled, onChange)
+    MemberPermSwitch(strings.adminRemoveMembersRight, permissions.removeMembers, enabled = enabled) {
+        onChange(permissions.copy(removeMembers = it))
+    }
+    MemberPermSwitch(strings.adminInviteLinksRight, permissions.addMembers, enabled = enabled) {
+        onChange(permissions.copy(addMembers = it))
+    }
+    MemberPermSwitch(strings.permPinMessages, permissions.pinMessages || groupPermissions.pinMessages,
+        enabled = enabled && !groupPermissions.pinMessages,
+        onInherited = onInherited.takeIf { enabled && groupPermissions.pinMessages }
+    ) { onChange(permissions.copy(pinMessages = it)) }
+    PendingAdminPermissionRow(PendingGroupAdminPermission.EDIT_MEMBER_TAGS, strings.adminEditTagsRight, permissions, enabled, onChange)
+    PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_GREETINGS, strings.adminGreetingsRight, permissions, enabled, onChange)
+    PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_BROADCASTS, strings.adminBroadcastsRight, permissions, enabled, onChange)
+    PendingAdminPermissionRow(PendingGroupAdminPermission.APPOINT_ADMINS, strings.adminAppointRight, permissions, enabled, onChange)
+    PendingAdminPermissionRow(PendingGroupAdminPermission.ANONYMOUS_ADMIN, strings.adminAnonymousRight, permissions, enabled, onChange)
+}
+
+@Composable
+private fun PendingAdminPermissionRow(
+    permission: PendingGroupAdminPermission,
+    label: String,
+    permissions: GroupPermissionsUi,
+    enabled: Boolean,
+    onChange: (GroupPermissionsUi) -> Unit
+) {
+    val pending = permissions.pendingAdminPermissions
+    MemberPermSwitch(label, permission in pending, enabled = enabled, subtitle = GroupI18n.current.adminFutureRight) {
+        onChange(permissions.copy(pendingAdminPermissions = if (it) pending + permission else pending - permission))
+    }
+}
+
+@Composable
+private fun AdminTagPalette(
+    expanded: Boolean,
+    selectedColor: Int,
+    onDismiss: () -> Unit,
+    onSelect: (Int) -> Unit
+) {
+    val scheme = LocalAnonGramScheme.current
+    val strings = GroupI18n.current
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = scheme.card
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(strings.memberTagColor, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+            for (choices in (-1..5).chunked(4)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (choice in choices) {
+                        val tone = groupTagColor(choice)
+                        Box(
+                            modifier = Modifier.size(44.dp).clip(CircleShape)
+                                .background(tone.copy(alpha = 0.84f))
+                                .border(if (choice == selectedColor) 2.dp else 0.5.dp, scheme.textPrimary, CircleShape)
+                                .clickable(onClickLabel = if (choice == -1) strings.adminTagUseThemeColor else strings.memberTagColor) {
+                                    onSelect(choice)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (choice == selectedColor) {
+                                Icon(Icons.Rounded.Check, null, tint = scheme.textPrimary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MemberPermSwitch(
     label: String,
     checked: Boolean,
+    enabled: Boolean = true,
+    subtitle: String? = null,
+    onInherited: (() -> Unit)? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled || onInherited != null) {
+                if (enabled) onCheckedChange(!checked) else onInherited?.invoke()
+            }
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            color = scheme.textPrimary,
-            fontSize = 15.sp,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, color = if (enabled) scheme.textPrimary else scheme.textSecondary, fontSize = 15.sp)
+            if (subtitle != null) Text(subtitle, color = scheme.textMuted, fontSize = 12.sp)
+        }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = scheme.onAccent,

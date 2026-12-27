@@ -565,13 +565,16 @@ fun GroupProfileScreen(
                                                 .background(scheme.card)
                                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                         ) {
+                                            val canRemoveMembers = com.anongram.app.features.chats.group.data.DbGroupRepository
+                                                .effectivePermissionsFor(group, myViewerId).removeMembers
                                             group.members.forEachIndexed { idx, member ->
                                                 val canManageMember = isViewerOwner && member.role == GroupMemberRole.MEMBER
+                                                val canRemoveMember = member.role == GroupMemberRole.MEMBER && canRemoveMembers
                                                 GroupMemberRow(
                                                     member = member,
-                                                    canManage = canManageMember,
-                                                    onSetRole = { role -> onSetMemberRole(member.id, role) },
-                                                    onRemove = { onRemoveMember(member.id) },
+                                                    canManage = canManageMember || canRemoveMember,
+                                                    onSetRole = if (canManageMember) ({ role -> onSetMemberRole(member.id, role) }) else null,
+                                                    onRemove = if (canRemoveMember) ({ onRemoveMember(member.id) }) else null,
                                                     onClick = if (canManageMember && onOpenMemberPermissions != null) {
                                                         { onOpenMemberPermissions(member) }
                                                     } else null,

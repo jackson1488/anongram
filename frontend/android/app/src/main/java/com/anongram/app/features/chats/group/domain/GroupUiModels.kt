@@ -45,6 +45,16 @@ data class GroupMemberUi(
 /**
  * Детализированные разрешения участников группы (как в Telegram: 6 основных + 10 подтипов медиа).
  */
+enum class PendingGroupAdminPermission(val wireName: String) {
+    DELETE_MESSAGES("deleteMessages"),
+    BAN_MEMBERS("banMembers"),
+    EDIT_MEMBER_TAGS("editMemberTags"),
+    MANAGE_GREETINGS("manageGreetings"),
+    MANAGE_BROADCASTS("manageBroadcasts"),
+    APPOINT_ADMINS("appointAdmins"),
+    ANONYMOUS_ADMIN("anonymousAdmin")
+}
+
 data class GroupPermissionsUi(
     val sendText: Boolean = true,
     val sendPhotos: Boolean = true,
@@ -62,7 +72,9 @@ data class GroupPermissionsUi(
     val changeOwnTag: Boolean = false,
     val changeGroupInfo: Boolean = true,
     val restrictCopyForward: Boolean = false,
-    val blockScreenshots: Boolean = false
+    val blockScreenshots: Boolean = false,
+    val removeMembers: Boolean = false,
+    val pendingAdminPermissions: Set<PendingGroupAdminPermission> = emptySet()
 ) {
     val mediaEnabledCount: Int
         get() = listOf(

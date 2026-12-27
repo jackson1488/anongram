@@ -74,6 +74,23 @@ interface GroupStrings {
     val revokeAdmin: String
     val removeFromGroup: String
     val addAdminTitle: String
+    val adminPermissionsTitle: String
+    val adminPermissionsHeader: String
+    val adminEditRights: String
+    val adminInviteLinksRight: String
+    val adminRemoveMembersRight: String
+    val adminDeleteMessagesRight: String
+    val adminBanMembersRight: String
+    val adminEditTagsRight: String
+    val adminGreetingsRight: String
+    val adminBroadcastsRight: String
+    val adminAppointRight: String
+    val adminAnonymousRight: String
+    val adminFutureRight: String
+    val adminInheritedRightTitle: String
+    val adminInheritedRightMessage: String
+    val adminPaletteDescription: String
+    val adminTagUseThemeColor: String
     val memberPermissionsHeader: String
     val memberTagColor: String
     val memberTagPlaceholder: String

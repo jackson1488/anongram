@@ -106,7 +106,7 @@ fun GroupProfileHost(
         com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, it)
     }
     com.anongram.app.core.ui.SecureWindowCapture(
-        group.protectContent || effectivePermissions?.blockScreenshots == true
+        group.protectContent || group.permissions.blockScreenshots || effectivePermissions?.blockScreenshots == true
     )
 
     var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
@@ -417,6 +417,7 @@ fun GroupProfileHost(
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     canManageMembers = viewerIsOwner,
+                    canRemoveMembers = effectivePermissions?.removeMembers == true,
                     canAddMembers = effectivePermissions?.addMembers == true,
                     canManageInviteLinks = canManageInviteLinks,
                     onOpenMemberProfile = ::openMemberProfile,
@@ -476,6 +477,7 @@ fun GroupProfileHost(
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     canManageMembers = viewerIsOwner,
+                    canRemoveMembers = effectivePermissions?.removeMembers == true,
                     canAddMembers = effectivePermissions?.addMembers == true,
                     canManageInviteLinks = canManageInviteLinks,
                     onOpenMemberProfile = ::openMemberProfile,

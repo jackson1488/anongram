@@ -1179,8 +1179,9 @@ pub async fn manage_group_member(
                 )?;
             }
             "remove" => {
-                if actor_role != "OWNER" {
-                    return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+                let is_owner = actor_role == "OWNER";
+                if !is_owner && !administrator_has_right(conn, &group_id, &actor_id, "removeMembers")? {
+                    return Err(AppError::Forbidden("insufficient_group_rights".into()));
                 }
                 let target_role: Option<String> = conn
                     .query_row(
@@ -1192,6 +1193,9 @@ pub async fn manage_group_member(
                 match target_role.as_deref() {
                     Some("OWNER") => return Err(AppError::Forbidden("cannot_remove_owner".into())),
                     None => return Err(AppError::NotFound("group_member_not_found".into())),
+                    Some(role) if !is_owner && role != "MEMBER" => {
+                        return Err(AppError::Forbidden("insufficient_group_rights".into()));
+                    }
                     _ => {}
                 }
                 conn.execute(
