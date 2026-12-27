@@ -116,7 +116,6 @@ fun ChatScreen(
     onOpenDirectPeer: (name: String, handleOrPhone: String, onSessionReady: (IChatSession) -> Unit) -> Unit = { _, _, _ -> },
     onChildOverlayOpenChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
-    sourceReturnNavigation: Boolean = false
 ) {
     val fullState by viewModel.uiState.collectAsState()
     val context = LocalContext.current

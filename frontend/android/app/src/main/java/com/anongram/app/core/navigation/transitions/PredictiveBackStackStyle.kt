@@ -40,7 +40,8 @@ class PredictiveBackStackStyle : ITransitionStyle {
                 progress.coerceIn(0f, 1f)
             }
             val startX = inwardDir * releaseP * size.width * holdFraction
-            val endX = towardEdgeDir * size.width * 1.05f
+            val exitDirection = if (isExit && !config.isSystemGestureActive) 1f else towardEdgeDir
+            val endX = exitDirection * size.width * 1.05f
             translationX = startX + (endX - startX) * exitT
         }
         alpha = 1f

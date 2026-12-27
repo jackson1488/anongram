@@ -739,8 +739,7 @@ fun MainAppShell(
                                 onReady(target)
                             }
                         },
-                        onChildOverlayOpenChange = { isChatChildOverlayOpen = it },
-                        sourceReturnNavigation=returnToSavedDirectly
+                        onChildOverlayOpenChange = { isChatChildOverlayOpen = it }
                     )
                     }
                 }

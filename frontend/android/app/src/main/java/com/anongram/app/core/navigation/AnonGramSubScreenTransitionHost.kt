@@ -98,6 +98,11 @@ fun <T : Any> AnonGramSubScreenTransitionHost(
         }
         backInProgress = false
         dragging = false
+        isSystemGestureActive = false
+        isPredictiveHolding = false
+        predictiveReleaseProgress = 0f
+        predictiveSwipeEdge = 0
+        predictiveTouchYFraction = 0.5f
         val returnsToUnderlay = underlayState?.let { contentKey(it) == contentKey(targetState) } == true
         val isForward = !returnsToUnderlay && depthOf(targetState) >= depthOf(prevDisplayed)
         if (!animationsEnabled) {
