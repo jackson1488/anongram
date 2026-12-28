@@ -108,6 +108,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onPause() {
+        com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer.setForeground(this,false)
         isInRecentsOrPaused = true
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setForegroundOnline(this, false)
         super.onPause()
@@ -115,6 +116,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer.setForeground(this,true)
         isInRecentsOrPaused = false
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setForegroundOnline(this, true)
     }

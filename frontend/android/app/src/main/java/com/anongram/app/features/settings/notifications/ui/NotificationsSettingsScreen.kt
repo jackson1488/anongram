@@ -41,6 +41,8 @@ import com.anongram.app.features.push.data.PushSettingsStore
 import com.anongram.app.features.push.i18n.PushI18n
 import com.anongram.app.features.push.ui.BackgroundDeliverySettingsScreen
 import com.anongram.app.features.settings.notifications.ui.components.NotificationToggleCard
+import com.anongram.app.features.settings.notifications.ui.components.MessageSoundsCard
+import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 
 private enum class NotificationsSubScreen {
     MAIN,
@@ -59,15 +61,13 @@ fun NotificationsSettingsScreen(
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val pushStrings = PushI18n.current
+    val notificationStrings = NotificationsI18n.current
 
     LaunchedEffect(Unit) {
         PushSettingsStore.ensureLoaded(context)
     }
 
     val pushState by PushSettingsStore.state.collectAsState()
-    var privateChatsEnabled by remember { mutableStateOf(true) }
-    var groupsEnabled by remember { mutableStateOf(true) }
-    var hidePreviewContent by remember { mutableStateOf(true) }
     var subScreen by remember { mutableStateOf(NotificationsSubScreen.MAIN) }
 
     LaunchedEffect(subScreen) {
@@ -89,17 +89,12 @@ fun NotificationsSettingsScreen(
             NotificationsSubScreen.MAIN -> {
                 com.anongram.app.features.settings.common.ui.SettingsGlassScaffold(
                     title = pushStrings.notificationsScreenTitle,
-                    onBack = onBack
+                    onBack = onBack,
+                    backContentDescription = notificationStrings.back
                 ) {
-                    NotificationToggleCard(
-                        privateChatsEnabled = privateChatsEnabled,
-                        onPrivateChatsChange = { privateChatsEnabled = it },
-                        groupsEnabled = groupsEnabled,
-                        onGroupsChange = { groupsEnabled = it },
-                        hidePreviewContent = hidePreviewContent,
-                        onHidePreviewContentChange = { hidePreviewContent = it }
-                    )
-
+                    MessageSoundsCard()
+                    Spacer(modifier = Modifier.height(18.dp))
+                    NotificationToggleCard()
                     Spacer(modifier = Modifier.height(14.dp))
 
                     // Современная карточка-переход в подэкран «Фоновая служба доставки»

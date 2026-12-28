@@ -4599,7 +4599,16 @@ object MultiDeviceChatSyncManager {
             if (existing == null || incomingTs >= existing.lastTs) ChatsDbDao.upsertChatMeta(resolvedMeta)
         }
 
+        // The encrypted receive path already serializes these upserts. Only
+        // a new accepted message can play a local sound, never retry/history/edit.
+        val shouldPlayIncoming = !isSelfSync && !cleanMsg.isEdited &&
+            !cleanMsg.isSystemEvent && cleanMsg.serviceAction == null &&
+            !ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)
         ChatsDbDao.upsertMessage(chatId, cleanMsg)
+        if (shouldPlayIncoming && ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)) {
+            com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer
+                .playMessage(context,chatId,cleanMsg.id,outgoing=false)
+        }
         if (!isSelfSync && groupId.isNotBlank() && loadCredentials(context)?.isMaster == true &&
             com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]?.deliveryDevices == "LEGACY") {
             val snapshot = ChatsDbDao.loadAllChatMeta()[chatId]

@@ -334,8 +334,20 @@ class InMemoryChatMessagesRepository : ChatMessagesRepository {
 
     override suspend fun addMessage(sessionId: String, message: ChatMessage, deferPersist: Boolean) {
         val revision = if (sessionId == "0") message.newSavedRevision() else message
-        thread(sessionId).add(revision)
+        val isNew = synchronized(threads) {
+            val list = thread(sessionId)
+            val fresh = list.none { it.id == revision.id }
+            list.add(revision)
+            fresh
+        }
         _updatesFlow.tryEmit(sessionId)
+        if (isNew && revision.direction == MessageDirection.OUTGOING &&
+            !revision.isSystemEvent && revision.serviceAction == null) {
+            AnonGramEncryptedDb.getAppContextOrNull()?.let { ctx ->
+                com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer
+                    .playMessage(ctx,sessionId,revision.id,outgoing=true)
+            }
+        }
         if (!deferPersist) {
             ioScope.launch { persistWithMediaEncryption(sessionId, revision) }
         }

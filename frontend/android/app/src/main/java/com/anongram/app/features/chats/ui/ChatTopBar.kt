@@ -474,6 +474,12 @@ private fun ChatMenu(
     val scheme = LocalAnonGramScheme.current
     val toolsStrings = com.anongram.app.features.chats.tools.i18n.ToolsI18n.current
     val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
+    val soundContext = androidx.compose.ui.platform.LocalContext.current
+    val soundStrings = com.anongram.app.features.settings.notifications.i18n.NotificationsI18n.current
+    val soundOverride by remember(soundContext, session.id) {
+        com.anongram.app.features.settings.notifications.data.MessageSoundSettingsStore.observeChat(soundContext,session.id)
+    }.collectAsState()
+    val soundMuted = soundOverride == com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SILENT
     val isGroupOwner = isGroup && groupRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
     val isGroupPrivileged = isGroup && (isGroupOwner || groupRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
     var menuOpen by remember { mutableStateOf(false) }
@@ -594,8 +600,13 @@ private fun ChatMenu(
                 // 2. Выключить звук
                 MenuAction(
                     icon = Icons.Outlined.VolumeOff,
-                    label = "Выключить звук"
+                    label = if (soundMuted) soundStrings.sound else soundStrings.silent
                 ) {
+                    com.anongram.app.features.settings.notifications.data.MessageSoundSettingsStore.setChatOverride(
+                        soundContext, session.id, if (soundMuted)
+                            com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SOUND
+                        else com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SILENT
+                    )
                     menuOpen = false
                     isNotificationsSubmenu = false
                 }

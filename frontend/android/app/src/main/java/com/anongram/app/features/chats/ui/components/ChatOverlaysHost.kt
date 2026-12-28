@@ -720,8 +720,8 @@ private fun ChatMessageActionAndSettingsOverlays(
     }
 
     if (state.isNotificationsOpen) {
-        NotificationsSettingsDialog(
-            peerName = session.title,
+        com.anongram.app.features.settings.notifications.ui.special.NotificationsSettingsDialog(
+            session = session,
             onDismiss = viewModel::closeNotifications
         )
     }

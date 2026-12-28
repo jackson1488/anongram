@@ -214,7 +214,10 @@ fun UserProfileScreen(
     var isNoteEditorOpen by remember { mutableStateOf(false) }
     var isShortcutPreviewOpen by remember(session.id) { mutableStateOf(false) }
     var isMutedLocal by remember(session.id, session.isMuted) { mutableStateOf(session.isMuted) }
-    var isSoundMutedLocal by remember(session.id) { mutableStateOf(false) }
+    val messageSoundOverride by remember(context, session.id) {
+        com.anongram.app.features.settings.notifications.data.MessageSoundSettingsStore.observeChat(context,session.id)
+    }.collectAsState()
+    val isSoundMutedLocal = messageSoundOverride == com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SILENT
     val savedContacts by com.anongram.app.features.contacts.data.InMemoryContactRepository.contactsFlow.collectAsState()
     val savedContactMatch = remember(savedContacts, session.id, session.fingerprint) {
         val cleanPid = session.id.removePrefix("dm_").ifBlank { session.fingerprint.removePrefix("0x") }.trim().lowercase()
@@ -407,7 +410,11 @@ fun UserProfileScreen(
                                 onDismissMuteMenu = { isMuteMenuOpen = false },
                                 onToggleSoundOnly = {
                                     val nowSoundMuted = !isSoundMutedLocal
-                                    isSoundMutedLocal = nowSoundMuted
+                                    com.anongram.app.features.settings.notifications.data.MessageSoundSettingsStore.setChatOverride(
+                                        context, session.id, if (nowSoundMuted)
+                                            com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SILENT
+                                        else com.anongram.app.features.settings.notifications.data.MessageSoundOverride.INHERIT
+                                    )
                                     showBanner(
                                         if (nowSoundMuted) Icons.Outlined.NotificationsOff else Icons.Outlined.VolumeUp,
                                         if (nowSoundMuted) strings.mutedForeverToast else strings.unmutedSoundToast
@@ -974,8 +981,8 @@ fun UserProfileScreen(
                         .fillMaxSize()
                         .zIndex(45f)
                 ) {
-                    com.anongram.app.features.chats.ui.components.NotificationsSettingsDialog(
-                        peerName = session.title,
+                    com.anongram.app.features.settings.notifications.ui.special.NotificationsSettingsDialog(
+                        session = session,
                         onDismiss = { isNotificationSettingsOpen = false }
                     )
                 }

@@ -1,0 +1,8 @@
+Telegram for Android message sound effects (non-musical user interface sounds).
+Source: https://github.com/TelegramMessenger/Telegram-Android
+Resource paths: TMessagesProj/src/main/res/raw/sound_in.wav and sound_out.wav.
+Original git blobs: dd59215441841e4dcec313dd867dd9656dd66b7c (receive),
+ccfa86963aad4918dc632af2d6fc3234a5a1f814 (send).
+Unmodified copies renamed message_receive.wav and message_send.wav.
+Upstream repository license: GNU General Public License version 2; see
+telegram-message-sounds-gpl-2.0.txt. No Telegram code, branding or melodies included.
