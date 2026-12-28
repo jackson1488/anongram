@@ -73,6 +73,11 @@ interface GroupStrings {
     val makeAdmin: String
     val revokeAdmin: String
     val removeFromGroup: String
+    val banFromGroup: String
+    val banFromGroupConfirm: String
+    fun actionGroupMemberBanned(actor: String): String
+    val ownerPermissionsTitle: String
+    val groupMemberUpdateFailed: String
     val addAdminTitle: String
     val adminPermissionsTitle: String
     val adminPermissionsHeader: String
@@ -144,6 +149,7 @@ interface GroupStrings {
     val groupGreetingDisable: String
     val groupGreetingFailed: String
     val groupGreetingPhotoFailed: String
+    val groupGreetingLimit: String
     fun actionChatEventsUpdated(actor: String): String
     fun actionGreetingUpdated(actor: String): String
     fun actionGreetingRemoved(actor: String): String

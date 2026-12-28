@@ -70,6 +70,7 @@ import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import com.anongram.app.features.wallpapers.ui.WallpaperBackground
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.launch
 
 /**
  * Экран прав и тега конкретного участника группы:
@@ -84,7 +85,10 @@ fun GroupMemberPermissionsScreen(
     member: GroupMemberUi,
     isViewerOwner: Boolean = false,
     promoteToAdminMode: Boolean = false,
-    onSave: (permissions: GroupPermissionsUi?, customTag: String?, tagColor: Int) -> Unit,
+    actingAdminGrants: GroupPermissionsUi? = null,
+    editingOwnTag: Boolean = false,
+    onSave: suspend (permissions: GroupPermissionsUi?, customTag: String?, tagColor: Int) -> Result<Unit>,
+    onBan: (() -> Unit)? = null,
     onTransferOwnership: () -> Unit = {},
     onDemote: (() -> Unit)? = null,
     onRemoveFromGroup: () -> Unit,
@@ -103,7 +107,10 @@ fun GroupMemberPermissionsScreen(
         }
     }
 
-    val editingAdmin = promoteToAdminMode || member.role == GroupMemberRole.ADMIN
+    val editingAdmin = promoteToAdminMode || member.role != GroupMemberRole.MEMBER
+    val canSave = isViewerOwner || actingAdminGrants != null || editingOwnTag
+    val saveScope = androidx.compose.runtime.rememberCoroutineScope()
+    var saving by remember(member.id) { mutableStateOf(false) }
     var perms by remember(member.id, editingAdmin) {
         mutableStateOf(if (editingAdmin) member.adminPermissions
             ?: GroupPermissionsUi(addMembers = false, changeGroupInfo = false, pinMessages = false)
@@ -208,9 +215,12 @@ fun GroupMemberPermissionsScreen(
                         )
                         if (editingAdmin) {
                             AdminPermissionRows(
-                                permissions = perms,
+                                permissions = if (member.role == GroupMemberRole.OWNER) {
+                                    GroupPermissionsUi(removeMembers = true, moderateMessages = true, editGreeting = true, banMembers = true, appointAdmins = true)
+                                } else perms,
                                 inheritedPermissions = member.customPermissions ?: group.permissions,
-                                enabled = isViewerOwner,
+                                enabled = !saving && (!editingOwnTag || isViewerOwner && member.role != GroupMemberRole.OWNER),
+                                viewerGrants = actingAdminGrants,
                                 onInherited = { showInheritedPermission = true },
                                 onChange = { perms = it }
                             )
@@ -441,6 +451,11 @@ fun GroupMemberPermissionsScreen(
                     }
                 }
 
+                if (onBan != null && !promoteToAdminMode) {
+                    item(key = "ban_btn") {
+                        MemberPermissionAction(strings.banFromGroup, MaterialTheme.colorScheme.error, onBan)
+                    }
+                }
                 if (isViewerOwner && member.role != GroupMemberRole.OWNER && !promoteToAdminMode) {
                     if (onDemote != null) {
                         item(key = "demote_btn") {
@@ -492,7 +507,7 @@ fun GroupMemberPermissionsScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (editingAdmin && isViewerOwner) {
+                    if (editingAdmin && canSave) {
                         Box {
                             androidx.compose.material3.IconButton(onClick = { showPalette = !showPalette }) {
                                 Icon(Icons.Outlined.Palette, strings.adminPaletteDescription, tint = groupTagColor(tagColor))
@@ -509,7 +524,11 @@ fun GroupMemberPermissionsScreen(
                         }
                     }
                     Text(
-                        text = if (editingAdmin) strings.adminPermissionsTitle else strings.permissionsTitle,
+                        text = when {
+                            member.role == GroupMemberRole.OWNER -> strings.ownerPermissionsTitle
+                            editingAdmin -> strings.adminPermissionsTitle
+                            else -> strings.permissionsTitle
+                        },
                         color = scheme.textPrimary,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -521,10 +540,18 @@ fun GroupMemberPermissionsScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(22.dp))
                             .background(scheme.accent)
-                            .clickable(enabled = isViewerOwner) {
+                            .clickable(enabled = canSave && !saving) {
                                 val resolvedTag = tag.trim().takeIf { it.isNotBlank() }
-                                onSave(if (hasCustomPerms) perms else null, resolvedTag, tagColor)
-                                if (!promoteToAdminMode) onBack()
+                                saving = true
+                                saveScope.launch {
+                                    val result = onSave(if (hasCustomPerms && !editingOwnTag) perms else null, resolvedTag, tagColor)
+                                    saving = false
+                                    if (result.isSuccess) {
+                                        if (!promoteToAdminMode) onBack()
+                                    } else {
+                                        com.anongram.app.core.ui.AnonToastController.show(strings.groupMemberUpdateFailed)
+                                    }
+                                }
                             }
                             .padding(horizontal = 18.dp, vertical = 9.dp),
                         contentAlignment = Alignment.Center
@@ -590,35 +617,40 @@ private fun AdminPermissionRows(
     permissions: GroupPermissionsUi,
     inheritedPermissions: GroupPermissionsUi,
     enabled: Boolean,
+    viewerGrants: GroupPermissionsUi?,
     onInherited: () -> Unit,
     onChange: (GroupPermissionsUi) -> Unit
 ) {
     val strings = GroupI18n.current
     MemberPermSwitch(strings.permChangeGroupInfo, permissions.changeGroupInfo || inheritedPermissions.changeGroupInfo,
-        enabled = enabled && !inheritedPermissions.changeGroupInfo,
+        enabled = enabled && !inheritedPermissions.changeGroupInfo && viewerGrants?.changeGroupInfo != false,
         onInherited = onInherited.takeIf { enabled && inheritedPermissions.changeGroupInfo }
     ) { onChange(permissions.copy(changeGroupInfo = it)) }
-    MemberPermSwitch(strings.adminDeleteMessagesRight, permissions.moderateMessages, enabled = enabled) {
+    MemberPermSwitch(strings.adminDeleteMessagesRight, permissions.moderateMessages, enabled = enabled && viewerGrants?.moderateMessages != false) {
         onChange(permissions.copy(moderateMessages = it))
     }
-    PendingAdminPermissionRow(PendingGroupAdminPermission.BAN_MEMBERS, strings.adminBanMembersRight, permissions, enabled, onChange)
-    MemberPermSwitch(strings.adminRemoveMembersRight, permissions.removeMembers, enabled = enabled) {
+    MemberPermSwitch(strings.adminBanMembersRight, permissions.banMembers, enabled = enabled && viewerGrants?.banMembers != false) {
+        onChange(permissions.copy(banMembers = it))
+    }
+    MemberPermSwitch(strings.adminRemoveMembersRight, permissions.removeMembers, enabled = enabled && viewerGrants?.removeMembers != false) {
         onChange(permissions.copy(removeMembers = it))
     }
-    MemberPermSwitch(strings.adminInviteLinksRight, permissions.addMembers, enabled = enabled) {
+    MemberPermSwitch(strings.adminInviteLinksRight, permissions.addMembers, enabled = enabled && viewerGrants?.addMembers != false) {
         onChange(permissions.copy(addMembers = it))
     }
     MemberPermSwitch(strings.permPinMessages, permissions.pinMessages || inheritedPermissions.pinMessages,
-        enabled = enabled && !inheritedPermissions.pinMessages,
+        enabled = enabled && !inheritedPermissions.pinMessages && viewerGrants?.pinMessages != false,
         onInherited = onInherited.takeIf { enabled && inheritedPermissions.pinMessages }
     ) { onChange(permissions.copy(pinMessages = it)) }
-    PendingAdminPermissionRow(PendingGroupAdminPermission.EDIT_MEMBER_TAGS, strings.adminEditTagsRight, permissions, enabled, onChange)
-    MemberPermSwitch(strings.adminGreetingsRight, permissions.editGreeting, enabled = enabled) {
+    PendingAdminPermissionRow(PendingGroupAdminPermission.EDIT_MEMBER_TAGS, strings.adminEditTagsRight, permissions, false, onChange)
+    MemberPermSwitch(strings.adminGreetingsRight, permissions.editGreeting, enabled = enabled && viewerGrants?.editGreeting != false) {
         onChange(permissions.copy(editGreeting = it))
     }
-    PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_BROADCASTS, strings.adminBroadcastsRight, permissions, enabled, onChange)
-    PendingAdminPermissionRow(PendingGroupAdminPermission.APPOINT_ADMINS, strings.adminAppointRight, permissions, enabled, onChange)
-    PendingAdminPermissionRow(PendingGroupAdminPermission.ANONYMOUS_ADMIN, strings.adminAnonymousRight, permissions, enabled, onChange)
+    PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_BROADCASTS, strings.adminBroadcastsRight, permissions, false, onChange)
+    MemberPermSwitch(strings.adminAppointRight, permissions.appointAdmins, enabled = enabled && viewerGrants?.appointAdmins != false) {
+        onChange(permissions.copy(appointAdmins = it))
+    }
+    PendingAdminPermissionRow(PendingGroupAdminPermission.ANONYMOUS_ADMIN, strings.adminAnonymousRight, permissions, false, onChange)
 }
 
 @Composable

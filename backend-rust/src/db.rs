@@ -315,6 +315,10 @@ impl Db {
 
         // Membership changes include invite acceptance, approved requests and account deletion.
         conn.execute_batch("
+            CREATE TABLE IF NOT EXISTS group_bans (
+                group_id TEXT NOT NULL, public_id TEXT NOT NULL, banned_at INTEGER NOT NULL,
+                PRIMARY KEY(group_id, public_id)
+            );
             CREATE TABLE IF NOT EXISTS linked_prekeys (
                 public_id TEXT NOT NULL, device_id TEXT NOT NULL, pk TEXT NOT NULL,
                 expires_at INTEGER NOT NULL, proof TEXT NOT NULL, PRIMARY KEY(public_id,device_id)
@@ -328,6 +332,8 @@ impl Db {
         ")?;
         // Idempotent column migrations for existing production databases
         let migrations = [
+            "ALTER TABLE group_greetings ADD COLUMN entries_json TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE group_members ADD COLUMN appointed_by TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN greeting_id INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE group_members ADD COLUMN join_greeting_id INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE groups ADD COLUMN hidden_chat_events_json TEXT NOT NULL DEFAULT '[]'",

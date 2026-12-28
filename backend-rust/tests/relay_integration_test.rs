@@ -3003,6 +3003,25 @@ async fn group_greetings_and_chat_event_visibility() {
         assert_eq!(response.status().as_u16(), if granted { 200 } else { 403 });
     }
 
+    let second_id = {
+        let mut assigned = 0;
+        for _ in 0..2 {
+            let nonce = fetch_challenge(&client, &srv.base_url, &editor_id, "groups_greeting").await;
+            let response: Value = client.post(format!("{}/api/v1/groups/greeting", srv.base_url))
+                .json(&json!({
+                    "publicId": editor_id, "groupId": group_id, "text": "Read the group description",
+                    "greetingId": 0, "clientId": "80a3f5d643c749cfa12346c18bc4c239", "nonce": nonce,
+                    "signature": sign_auth(&editor_key, "groups_greeting", &editor_id, &nonce, group_id),
+                })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            let entries = response["group"]["greetings"].as_array().unwrap();
+            assert_eq!(entries.len(), 2);
+            let id = entries[1]["id"].as_i64().unwrap();
+            assert!(assigned == 0 || id == assigned);
+            assigned = id;
+        }
+        assigned
+    };
+
     let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
     client.post(format!("{}/api/v1/groups/update", srv.base_url))
         .json(&json!({
@@ -3018,6 +3037,8 @@ async fn group_greetings_and_chat_event_visibility() {
         })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(joined["group"]["receivedGreeting"]["text"], "Welcome from the administrator");
     assert_eq!(joined["group"]["receivedGreeting"]["photoSpec"], greeting_photo);
+    assert_eq!(joined["group"]["receivedGreetings"][1]["text"], "Read the group description");
+    assert!(joined["group"]["greetings"].is_null());
     assert!(joined["group"]["greeting"].is_null());
     assert_eq!(joined["group"]["hiddenChatEvents"], json!(["JOINS"]));
     assert!(joined["group"]["memberActivity"].as_array().unwrap().iter()
@@ -3042,6 +3063,12 @@ async fn group_greetings_and_chat_event_visibility() {
             "publicId": editor_id, "groupId": group_id, "text": "", "nonce": nonce,
             "signature": sign_auth(&editor_key, "groups_greeting", &editor_id, &nonce, group_id),
         })).send().await.unwrap().error_for_status().unwrap();
+    let nonce = fetch_challenge(&client, &srv.base_url, &editor_id, "groups_greeting").await;
+    client.post(format!("{}/api/v1/groups/greeting", srv.base_url))
+        .json(&json!({
+            "publicId": editor_id, "groupId": group_id, "greetingId": second_id, "nonce": nonce,
+            "signature": sign_auth(&editor_key, "groups_greeting", &editor_id, &nonce, group_id),
+        })).send().await.unwrap().error_for_status().unwrap();
     let nonce = fetch_challenge(&client, &srv.base_url, &newcomer_id, "group_snapshot").await;
     let snapshot: Value = client.post(format!("{}/api/v1/groups/snapshot", srv.base_url))
         .json(&json!({
@@ -3051,4 +3078,5 @@ async fn group_greetings_and_chat_event_visibility() {
     assert_eq!(snapshot["group"]["greetingEnabled"], false);
     assert_eq!(snapshot["group"]["receivedGreeting"]["text"], "Welcome from the administrator");
     assert_eq!(snapshot["group"]["receivedGreeting"]["photoSpec"], greeting_photo);
+    assert_eq!(snapshot["group"]["receivedGreetings"].as_array().unwrap().len(), 2);
 }

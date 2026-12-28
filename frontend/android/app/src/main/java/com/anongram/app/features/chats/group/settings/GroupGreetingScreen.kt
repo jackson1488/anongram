@@ -38,6 +38,7 @@ import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.core.ui.AnonToastController
 import com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator
 import com.anongram.app.features.chats.common.IChatSession
+import com.anongram.app.features.chats.group.domain.GROUP_GREETING_LIMIT
 import com.anongram.app.features.chats.group.domain.GroupDetailsUi
 import com.anongram.app.features.chats.group.domain.GroupGreetingUi
 import com.anongram.app.features.chats.group.i18n.GroupI18n
@@ -102,10 +103,12 @@ internal fun GroupGreetingScreen(
     val lang by LanguageSettingsStore.language.collectAsState()
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
-    val greeting = group.greeting ?: GroupGreetingUi()
+    val greetings = group.greetings
     var text by remember(group.groupId) { mutableStateOf("") }
     var photoSpec by remember(group.groupId) { mutableStateOf("") }
-    var editing by remember(group.groupId) { mutableStateOf(false) }
+    var editingId by remember(group.groupId) { mutableStateOf<Long?>(null) }
+    var selectedId by remember(group.groupId) { mutableStateOf<Long?>(null) }
+    var draftClientId by remember(group.groupId) { mutableStateOf(newGreetingClientId()) }
     var saving by remember { mutableStateOf(false) }
     var readingPhoto by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -121,9 +124,17 @@ internal fun GroupGreetingScreen(
     val viewerId = remember(context) { com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId }
     val restricted = group.protectContent || group.permissions.restrictCopyForward ||
         viewerId?.let { com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group,it).restrictCopyForward } == true
-    val savedGreeting = greeting
+    val atLimit = greetings.size >= GROUP_GREETING_LIMIT && editingId == null
+    val savedGreeting = greetings.firstOrNull { it.id == selectedId }
+    val editedGreeting = greetings.firstOrNull { it.id == editingId }
 
-    fun cancelEdit() { editing = false; text = ""; photoSpec = ""; error = null }
+    fun cancelEdit() {
+        editingId = null
+        text = ""
+        photoSpec = ""
+        error = null
+        draftClientId = newGreetingClientId()
+    }
     fun save(next: GroupGreetingUi) {
         if (busy) return
         saving = true
@@ -137,7 +148,12 @@ internal fun GroupGreetingScreen(
         }
     }
 
-    fun send() { greetingDraft(text,photoSpec)?.let(::save) }
+    fun send() {
+        if (atLimit) return
+        greetingDraft(text, photoSpec)?.let {
+            save(it.copy(id = editingId ?: 0, clientId = if (editingId == null) draftClientId else ""))
+        }
+    }
     fun acceptPhoto(uri: Uri) {
         if (busy) return
         readingPhoto=true
@@ -154,10 +170,11 @@ internal fun GroupGreetingScreen(
         }
     }
     fun forwardTo(target: IChatSession) {
-        if (restricted || busy || !savedGreeting.hasContent()) return
+        val selected = savedGreeting ?: return
+        if (restricted || busy) return
         saving = true
         scope.launch {
-            val photo = savedGreeting.photoSpec
+            val photo = selected.photoSpec
             val attachment = if (photo.isBlank()) null else withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = Base64.decode(photo.removePrefix("img|"), Base64.DEFAULT)
@@ -172,7 +189,7 @@ internal fun GroupGreetingScreen(
                 AnonToastController.show(strings.groupGreetingPhotoFailed)
                 return@launch
             }
-            val msg = savedGreeting.asDraftMessage().copy(attachment=attachment)
+            val msg = selected.asDraftMessage().copy(attachment=attachment)
             PendingForwardStore.start(sourceSession, target.id, listOf(PendingForwardItem(msg.id, msg)))
             forwardOpen = false
             onOpenTargetSession(target)
@@ -224,7 +241,7 @@ internal fun GroupGreetingScreen(
                                 color=scheme.textPrimary,fontSize=17.sp,fontWeight=FontWeight.SemiBold)
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            if (!savedGreeting.hasContent()) {
+                            if (greetings.isEmpty()) {
                                 Column(Modifier.align(Alignment.Center).widthIn(max=240.dp)
                                     .clip(RoundedCornerShape(24.dp)).background(scheme.card)
                                     .padding(horizontal=24.dp,vertical=26.dp),
@@ -235,28 +252,36 @@ internal fun GroupGreetingScreen(
                                     Text(strings.groupGreetingIntro,color=scheme.textPrimary,textAlign=TextAlign.Center,fontSize=14.sp)
                                     Text(strings.groupGreetingDetails,color=scheme.textSecondary,textAlign=TextAlign.Center,fontSize=11.sp)
                                 }
-                            } else Column(Modifier.align(Alignment.BottomStart).fillMaxWidth()
-                                .verticalScroll(rememberScrollState()).padding(bottom=8.dp),
-                                horizontalAlignment=Alignment.CenterHorizontally,
-                                verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                                GreetingHint(strings.groupGreetingNewMembers)
-                                GreetingHint(strings.groupGreetingTapHint)
-                                Box(Modifier.fillMaxWidth()) {
-                                    GroupGreetingCard(group.title,savedGreeting.text,savedGreeting.photoSpec,
-                                        avatarUri=sourceSession.avatarUri,onClick={keyboard?.hide();emojiOpen=false;menuOpen=true})
-                                    DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false},
+                            } else androidx.compose.foundation.lazy.LazyColumn(
+                                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                item { GreetingHint(strings.groupGreetingNewMembers) }
+                                item { GreetingHint(strings.groupGreetingTapHint) }
+                                items(greetings.size, key = { greetings[it].id }) { index ->
+                                  val entry = greetings[index]
+                                  Box(Modifier.fillMaxWidth()) {
+                                    GroupGreetingCard(group.title, entry.text, entry.photoSpec,
+                                        avatarUri = sourceSession.avatarUri, onClick = {
+                                            keyboard?.hide()
+                                            emojiOpen = false
+                                            selectedId = entry.id
+                                            menuOpen = true
+                                        })
+                                    DropdownMenu(expanded = menuOpen && selectedId == entry.id,onDismissRequest={menuOpen=false},
                                         containerColor=scheme.card) {
-                                        if (!restricted && savedGreeting.text.isNotBlank()) DropdownMenuItem(
+                                        if (!restricted && entry.text.isNotBlank()) DropdownMenuItem(
                                             text={Text(tools.copy,color=scheme.textPrimary)},
                                             leadingIcon={Icon(Icons.Outlined.ContentCopy,null,tint=scheme.textPrimary)},
                                             onClick={
                                                 menuOpen=false
                                                 (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                                                    .setPrimaryClip(ClipData.newPlainText(strings.greeting,parseRichInput(savedGreeting.text).first))
+                                                    .setPrimaryClip(ClipData.newPlainText(strings.greeting,parseRichInput(entry.text).first))
                                             })
                                         DropdownMenuItem(text={Text(tools.edit,color=scheme.textPrimary)},
                                             leadingIcon={Icon(Icons.Outlined.Edit,null,tint=scheme.textPrimary)},
-                                            onClick={menuOpen=false;editing=true;text=savedGreeting.text;photoSpec=savedGreeting.photoSpec})
+                                            onClick={menuOpen=false;editingId=entry.id;text=entry.text;photoSpec=entry.photoSpec})
                                         if (!restricted) DropdownMenuItem(text={Text(tools.forward,color=scheme.textPrimary)},
                                             leadingIcon={Icon(Icons.Outlined.Forward,null,tint=scheme.textPrimary)},
                                             onClick={menuOpen=false;forwardOpen=true})
@@ -264,6 +289,7 @@ internal fun GroupGreetingScreen(
                                             leadingIcon={Icon(Icons.Outlined.DeleteOutline,null,tint=scheme.textPrimary)},
                                             onClick={menuOpen=false;deleteOpen=true})
                                     }
+                                  }
                                 }
                             }
                         }
@@ -276,12 +302,13 @@ internal fun GroupGreetingScreen(
                                 Icon(Icons.Outlined.Close,strings.groupGreetingRemovePhoto,tint=scheme.textPrimary)
                             }
                         }
+                        if (atLimit) GreetingHint(strings.groupGreetingLimit)
                         error?.let { GreetingHint(it) }
                         ChatInputBar(
-                            input=text,canSend=!busy && (text.isNotBlank() || photoSpec.isNotBlank()),
-                            replyTo=null,editing=if(editing)savedGreeting.asDraftMessage() else null,
-                            recording=RecordingState(),isCameraMode=false,allowText=!busy,allowEmoji=true,
-                            allowStickers=false,allowAttach=!busy,allowVoice=false,allowVideo=false,
+                            input=text,canSend=!busy && !atLimit && (text.isNotBlank() || photoSpec.isNotBlank()),
+                            replyTo=null,editing=editedGreeting?.asDraftMessage(),
+                            recording=RecordingState(),isCameraMode=false,allowText=!busy && !atLimit,allowEmoji=!atLimit,
+                            allowStickers=false,allowAttach=!busy && !atLimit,allowVoice=false,allowVideo=false,
                             isEmojiOpen=emojiOpen,
                             onInputChange={ if(!busy && it.codePointCount(0,it.length)<=1500)text=it },
                             onSend=::send,onCancelReply={},onCancelEdit=::cancelEdit,
@@ -300,7 +327,7 @@ internal fun GroupGreetingScreen(
                         containerColor=scheme.card,
                         title={Text(tools.delete,color=scheme.textPrimary)},
                         text={Text(strings.groupGreetingDeleteConfirm,color=scheme.textSecondary)},
-                        confirmButton={TextButton(onClick={deleteOpen=false;save(GroupGreetingUi())}){Text(tools.delete,color=scheme.accent)}},
+                        confirmButton={TextButton(onClick={deleteOpen=false;savedGreeting?.let { save(GroupGreetingUi(id = it.id)) }}){Text(tools.delete,color=scheme.accent)}},
                         dismissButton={TextButton(onClick={deleteOpen=false}){Text(strings.cancel,color=scheme.textPrimary)}}
                     )
                 }
@@ -336,6 +363,8 @@ internal fun GroupGreetingScreen(
         }
     }
 }
+
+private fun newGreetingClientId() = java.util.UUID.randomUUID().toString().replace("-", "")
 
 @Composable
 private fun GreetingHint(text: String) {

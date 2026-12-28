@@ -46,17 +46,16 @@ data class GroupMemberUi(
     val avatarResId: Int? = null,
     val customPermissions: GroupPermissionsUi? = null,
     val adminPermissions: GroupPermissionsUi? = null,
-    val tagColor: Int = -1
+    val tagColor: Int = -1,
+    val appointedBy: String = ""
 )
 
 /**
  * Детализированные разрешения участников группы (как в Telegram: 6 основных + 10 подтипов медиа).
  */
 enum class PendingGroupAdminPermission(val wireName: String) {
-    BAN_MEMBERS("banMembers"),
     EDIT_MEMBER_TAGS("editMemberTags"),
     MANAGE_BROADCASTS("manageBroadcasts"),
-    APPOINT_ADMINS("appointAdmins"),
     ANONYMOUS_ADMIN("anonymousAdmin")
 }
 
@@ -81,6 +80,8 @@ data class GroupPermissionsUi(
     val removeMembers: Boolean = false,
     val moderateMessages: Boolean = false,
     val editGreeting: Boolean = false,
+    val banMembers: Boolean = false,
+    val appointAdmins: Boolean = false,
     val pendingAdminPermissions: Set<PendingGroupAdminPermission> = emptySet()
 ) {
     val mediaEnabledCount: Int
@@ -215,11 +216,14 @@ enum class GroupChatEventCategory {
     }
 }
 
+internal const val GROUP_GREETING_LIMIT = 100
+
 data class GroupGreetingUi(
     val id: Long = 0,
     val text: String = "",
     val photoSpec: String = "",
-    val joinedAtSec: Long = 0
+    val joinedAtSec: Long = 0,
+    val clientId: String = ""
 )
 
 data class GroupDetailsUi(
@@ -233,8 +237,8 @@ data class GroupDetailsUi(
     val reactionsMode: GroupReactionsMode = GroupReactionsMode.ALL,
     val greetingEnabled: Boolean = false,
     val canEditGreeting: Boolean = false,
-    val greeting: GroupGreetingUi? = null,
-    val receivedGreeting: GroupGreetingUi? = null,
+    val greetings: List<GroupGreetingUi> = emptyList(),
+    val receivedGreetings: List<GroupGreetingUi> = emptyList(),
     val protectContent: Boolean = false,
     val selfDestruct: SelfDestruct = SelfDestruct.OFF,
     val permissions: GroupPermissionsUi = GroupPermissionsUi(),

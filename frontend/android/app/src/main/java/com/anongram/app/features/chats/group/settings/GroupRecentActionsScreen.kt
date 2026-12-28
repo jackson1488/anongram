@@ -104,6 +104,7 @@ import java.util.Locale
 private val ALL_EVENT_TYPES = setOf(
     "ADMIN_RIGHTS",
     "MEMBER_BANNED",
+    "MEMBER_REMOVED",
     "MEMBER_JOINED",
     "MEMBER_JOINED_VIA_LINK",
     "MEMBER_JOINED_PUBLIC",
@@ -577,7 +578,8 @@ private fun RecentActionsFilterSheet(
     val memberSubTypes = remember(isRu) {
         listOf(
             "ADMIN_RIGHTS" to if (isRu) "Новые права админов" else "New admin rights",
-            "MEMBER_BANNED" to if (isRu) "Новые исключения" else "New restrictions",
+            "MEMBER_BANNED" to strings.banFromGroup,
+            "MEMBER_REMOVED" to strings.removeFromGroup,
             "MEMBER_JOINED_VIA_LINK" to strings.groupInviteJoinFilter,
             "MEMBER_JOINED_PUBLIC" to strings.groupChatEventJoins,
             "MEMBER_ADDED" to strings.groupChatEventAdditions,
@@ -981,7 +983,8 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
         "MEMBER_JOINED_PUBLIC" -> localized.serviceMemberJoined(actor)
         "MEMBER_JOINED", "MEMBER_ADDED" -> localized.serviceMemberAdded(actor, ev.targetName.ifBlank { ev.summary.take(10) })
         "MEMBER_LEFT" -> if (isRu) "$actor покинул(а) группу" else "$actor left the group"
-        "MEMBER_BANNED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
+        "MEMBER_BANNED" -> localized.actionGroupMemberBanned(actor)
+        "MEMBER_REMOVED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
         "ADMIN_RIGHTS" -> if (isRu) "$actor изменил(а) права администратора" else "$actor updated admin rights"
         "MEMBER_TAG" -> if (isRu) "$actor изменил(а) тег участника" else "$actor changed a member's tag"
         "GROUP_ENCRYPTION" -> {

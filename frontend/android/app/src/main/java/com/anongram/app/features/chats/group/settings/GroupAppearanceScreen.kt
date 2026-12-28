@@ -403,12 +403,7 @@ fun GroupAppearanceScreen(
                             Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AnonGramIslandCard {
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(strings.appearanceChatTheme, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
-                                            IconButton(onClick = { paletteOpen = true }, enabled = !saving) {
-                                                Icon(Icons.Outlined.Palette, strings.appearanceOpenPalette, tint = scheme.accent)
-                                            }
-                                        }
+                                        Text(strings.appearanceChatTheme, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
                                         LazyRow(state = themeScroll,
                                             modifier = Modifier.deferBackSwipeWhile { themeScroll.canScrollBackward },
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -525,7 +520,7 @@ fun GroupAppearanceScreen(
                     // scrolled header becomes an opaque / optionally blurred top bar.
                     val topBarModifier = when {
                         !scrolled -> Modifier
-                        animations.glassBlurEnabled -> Modifier.hazeEffect(
+                        animations.glassBlurEnabled && listState.isScrollInProgress -> Modifier.hazeEffect(
                             state = haze,
                             style = HazeStyle(backgroundColor = headerColors.first,
                                 tint = HazeTint(color = headerColors.first.copy(alpha = .84f)), blurRadius = 18.dp))
@@ -539,6 +534,9 @@ fun GroupAppearanceScreen(
                         }
                         Text(if (collapsed) strings.appearance else "", Modifier.weight(1f), color = scheme.textPrimary,
                             fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        IconButton(onClick = { paletteOpen = true }, enabled = !saving) {
+                            Icon(Icons.Outlined.Palette, strings.appearanceOpenPalette, tint = scheme.textPrimary)
+                        }
                         IconButton(onClick = { reveal(previewOrigin) { previewDark = !previewDark } },
                             enabled = !saving, modifier = Modifier.onGloballyPositioned { previewOrigin = it.boundsInRoot().center }) {
                             Icon(if (previewDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,

@@ -80,6 +80,11 @@ fun GroupMembersListScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     canManageMembers: Boolean = false,
+    viewerId: String? = null,
+    canAppointAdmins: Boolean = canManageMembers,
+    canEditMember: (GroupMemberUi) -> Boolean = { canManageMembers && it.role != GroupMemberRole.OWNER },
+    canBanMember: (GroupMemberUi) -> Boolean = { false },
+    onBanMember: (GroupMemberUi) -> Unit = {},
     canRemoveMembers: Boolean = false,
     canAddMembers: Boolean = false,
     canManageInviteLinks: Boolean = false,
@@ -129,7 +134,7 @@ fun GroupMembersListScreen(
                             .background(scheme.card)
                             .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                     ) {
-                        if (adminsOnly && canManageMembers) {
+                        if (adminsOnly && canAppointAdmins) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -209,16 +214,18 @@ fun GroupMembersListScreen(
                         }
 
                         list.forEachIndexed { idx, member ->
-                            val canEdit = canManageMembers && member.role != GroupMemberRole.OWNER
+                            val canEdit = canEditMember(member)
+                            val canBan = canBanMember(member)
                             val canRemove = !adminsOnly && canRemoveMembers &&
                                 (canManageMembers && member.role != GroupMemberRole.OWNER || member.role == GroupMemberRole.MEMBER)
                             GroupMemberRow(
                                 member = member,
-                                canManage = canEdit || canRemove,
+                                canManage = canEdit || canRemove || canBan,
+                                onBan = if (canBan) ({ onBanMember(member) }) else null,
                                 onClick = if (canEdit) ({ onOpenMemberPermissions(member) }) else null,
-                                onSetRole = if (canEdit) ({ role -> onSetMemberRole(member.id, role) }) else null,
+                                onSetRole = if (canManageMembers && canEdit && member.role == GroupMemberRole.ADMIN) ({ role -> onSetMemberRole(member.id, role) }) else null,
                                 onRemove = if (canRemove) ({ onRemoveMember(member.id) }) else null,
-                                onOpenProfile = if (adminsOnly && canEdit) {
+                                onOpenProfile = if (canEdit && (adminsOnly || member.id == viewerId)) {
                                     { onOpenMemberPermissions(member) }
                                 } else {
                                     onOpenMemberProfile?.let { open -> { open(member) } }

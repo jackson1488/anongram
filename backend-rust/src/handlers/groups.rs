@@ -27,6 +27,37 @@ fn administrator_has_right(conn: &Connection, group: &str, actor: &str, right: &
         .unwrap_or(false))
 }
 
+fn group_member_banned(conn: &Connection, group: &str, target: &str) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM group_bans WHERE group_id = ?1 AND public_id = ?2)",
+        params![group, target], |row| row.get(0),
+    )?)
+}
+
+fn ensure_not_banned(conn: &Connection, group: &str, target: &str) -> Result<(), AppError> {
+    if group_member_banned(conn, group, target)? {
+        return Err(AppError::Forbidden("group_member_banned".into()));
+    }
+    Ok(())
+}
+
+fn validate_delegated_admin_rights(actor: &Value, previous: &Value, next: &Value) -> Result<(), AppError> {
+    let next = next.as_object().ok_or_else(|| AppError::BadRequest("invalid_admin_rights".into()))?;
+    if next.values().any(|value| !value.is_boolean()) {
+        return Err(AppError::BadRequest("invalid_admin_rights".into()));
+    }
+    let enabled = |rights: &Value, name: &str| rights.get(name).and_then(Value::as_bool) == Some(true);
+    if next.iter().any(|(key, value)| {
+        value.as_bool() == Some(true) && !enabled(actor, key) && !enabled(previous, key)
+    }) || previous.as_object().is_some_and(|before| before.iter().any(|(key, value)| {
+        value.as_bool() == Some(true) && !enabled(actor, key) &&
+            next.get(key).and_then(Value::as_bool) != Some(true)
+    })) {
+        return Err(AppError::Forbidden("cannot_delegate_group_right".into()));
+    }
+    Ok(())
+}
+
 fn check_member_removal_target(is_owner: bool, target_role: Option<&str>) -> Result<(), AppError> {
     match target_role {
         None => Err(AppError::NotFound("group_member_not_found".into())),
@@ -415,7 +446,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "SELECT gm.public_id, COALESCE(NULLIF(a.display_name, ''), gm.display_name),
                 gm.role, gm.custom_title, gm.is_anonymous,
                 gm.admin_rights_json, gm.restricted_rights_json, gm.joined_at,
-                CASE WHEN COALESCE(a.hide_avatar, 0) = 0 THEN COALESCE(a.avatar_spec, '') ELSE '' END, gm.tag_color
+                CASE WHEN COALESCE(a.hide_avatar, 0) = 0 THEN COALESCE(a.avatar_spec, '') ELSE '' END, gm.tag_color, gm.appointed_by
          FROM group_members gm
          LEFT JOIN accounts a ON a.public_id = gm.public_id
          WHERE gm.group_id = ?1
@@ -434,6 +465,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
                 "joinedAt": r.get::<_, i64>(7)?,
                 "avatarSpec": r.get::<_, String>(8)?,
                 "tagColor": r.get::<_, i64>(9)?,
+                "appointedBy": r.get::<_, String>(10)?,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -665,6 +697,23 @@ fn group_snapshot_for_viewer(snapshot: &Value, viewer_id: &str) -> Value {
     view
 }
 
+const GROUP_GREETING_LIMIT: usize = 100;
+
+fn load_group_greetings(conn: &Connection, group: &str, revision: i64) -> Result<Vec<Value>, AppError> {
+    let row: Option<(String, String, String)> = conn.query_row(
+        "SELECT body, photo_spec, entries_json FROM group_greetings WHERE group_id = ?1 AND id = ?2",
+        params![group, revision], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?;
+    match row {
+        Some((body, photo, entries)) if entries.is_empty() => {
+            Ok(vec![json!({"id": revision, "text": body, "photoSpec": photo})])
+        }
+        Some((_, _, entries)) => serde_json::from_str(&entries)
+            .map_err(|_| AppError::Internal("invalid_group_greetings_storage".into())),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn group_snapshot_with_greeting(conn: &Connection, snapshot: &Value, viewer: &str) -> Result<Value, AppError> {
     let mut view = group_snapshot_for_viewer(snapshot, viewer);
     if view.is_null() {
@@ -682,22 +731,24 @@ fn group_snapshot_with_greeting(conn: &Connection, snapshot: &Value, viewer: &st
         return Ok(Value::Null);
     };
     let can_edit = owner || administrator_has_right(conn, group_id, viewer, "editGreeting")?;
-    let load = |id| conn.query_row(
-        "SELECT id, body, photo_spec FROM group_greetings WHERE group_id = ?1 AND id = ?2",
-        params![group_id, id],
-        |row| Ok(json!({"id": row.get::<_, i64>(0)?, "text": row.get::<_, String>(1)?,
-                       "photoSpec": row.get::<_, String>(2)?})),
-    ).optional();
-    let next_greeting = if can_edit && current_greeting > 0 { load(current_greeting)? } else { None };
-    let welcome = if received_greeting > 0 { load(received_greeting)? } else { None };
     view["greetingEnabled"] = json!(current_greeting > 0);
     view["canEditGreeting"] = json!(can_edit);
-    if let Some(content) = next_greeting {
-        view["greeting"] = content;
+    if can_edit && current_greeting > 0 {
+        let entries = load_group_greetings(conn, group_id, current_greeting)?;
+        if let Some(first) = entries.first() {
+            view["greeting"] = first.clone();
+        }
+        view["greetings"] = json!(entries);
     }
-    if let Some(mut content) = welcome {
-        content["joinedAt"] = json!(joined_at);
-        view["receivedGreeting"] = content;
+    if received_greeting > 0 {
+        let mut entries = load_group_greetings(conn, group_id, received_greeting)?;
+        for content in &mut entries {
+            content["joinedAt"] = json!(joined_at);
+        }
+        if let Some(first) = entries.first() {
+            view["receivedGreeting"] = first.clone();
+        }
+        view["receivedGreetings"] = json!(entries);
     }
     Ok(view)
 }
@@ -1108,6 +1159,7 @@ fn physical_delete_group_conn(conn: &Connection, group_id: &str) -> Result<(), A
     conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_events WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_greetings WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM group_bans WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_send_receipts WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM pending_group_read_receipts WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id])?;
@@ -1295,7 +1347,9 @@ pub async fn manage_group_member(
     };
     let now = now_unix();
 
-    let (snapshot, removed_member) = state.db.with_conn(|conn| {
+    let (snapshot, removed_member) = state.db.with_conn(|db| {
+        let tx = db.transaction()?;
+        let conn = &*tx;
         let actor_role: Option<String> = conn
             .query_row(
                 "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
@@ -1331,6 +1385,7 @@ pub async fn manage_group_member(
                 if !direct_group_invite_allowed(conn, &actor_id, &target_id, recipient_confirmed)? {
                     return Err(AppError::Forbidden("group_invite_restricted".to_string()));
                 }
+                ensure_not_banned(conn, &group_id, &target_id)?;
                 check_explicit_group_capacity(conn, &group_id, &target_id)?;
                 added = conn.execute(
                     "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
@@ -1338,9 +1393,10 @@ pub async fn manage_group_member(
                     params![group_id, target_id, now],
                 )? != 0;
             }
-            "remove" => {
+            "remove" | "ban" => {
                 let is_owner = actor_role == "OWNER";
-                if !is_owner && !administrator_has_right(conn, &group_id, &actor_id, "removeMembers")? {
+                let grant = if action == "ban" { "manageGroupBans" } else { "removeMembers" };
+                if !is_owner && !administrator_has_right(conn, &group_id, &actor_id, grant)? {
                     return Err(AppError::Forbidden("insufficient_group_rights".into()));
                 }
                 let target_role: Option<String> = conn
@@ -1350,7 +1406,23 @@ pub async fn manage_group_member(
                         |r| r.get(0),
                     )
                     .optional()?;
+                if action == "ban" && target_role.is_none() && group_member_banned(conn, &group_id, &target_id)? {
+                    let snap = fetch_group_snapshot_conn(conn, &group_id)?
+                        .ok_or_else(|| AppError::NotFound("group_not_found".into()))?;
+                    return Ok((snap, None));
+                }
+                if actor_id == target_id {
+                    return Err(AppError::Forbidden("cannot_moderate_self".into()));
+                }
                 check_member_removal_target(is_owner, target_role.as_deref())?;
+                if action == "ban" {
+                    conn.execute(
+                        "INSERT INTO group_bans(group_id, public_id, banned_at) VALUES(?1, ?2, ?3)",
+                        params![group_id, target_id, now],
+                    )?;
+                    conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, target_id])?;
+                }
                 conn.execute(
                     "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
                     params![group_id, target_id],
@@ -1358,41 +1430,82 @@ pub async fn manage_group_member(
                 removed = Some(target_id.clone());
             }
             "promote" | "demote" | "restrict" | "update" => {
-                if actor_role != "OWNER" {
-                    return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
+                let is_owner = actor_role == "OWNER";
+                let own_tag = action == "update" && actor_id == target_id
+                    && matches!(actor_role.as_str(), "OWNER" | "ADMIN")
+                    && req.admin_rights_json.is_none() && req.restricted_rights_json.is_none()
+                    && req.is_anonymous.is_none() && req.role.is_empty();
+                let delegated = !is_owner && !own_tag
+                    && administrator_has_right(conn, &group_id, &actor_id, "appointGroupAdmins")?;
+                if !is_owner && !own_tag && !delegated {
+                    return Err(AppError::Forbidden("insufficient_group_rights".into()));
                 }
-                let target_role: Option<String> = conn
+                let (target_role, appointed_by, previous_rights): (String, String, String) = conn
                     .query_row(
-                        "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                        "SELECT role, appointed_by, admin_rights_json FROM group_members
+                         WHERE group_id = ?1 AND public_id = ?2",
                         params![group_id, target_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                match target_role.as_deref() {
-                    Some("OWNER") => return Err(AppError::Forbidden("cannot_modify_owner_role".into())),
-                    None => return Err(AppError::NotFound("group_member_not_found".into())),
-                    _ => {}
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    ).optional()?.ok_or_else(|| AppError::NotFound("group_member_not_found".into()))?;
+                if !own_tag && target_role == "OWNER" {
+                    return Err(AppError::Forbidden("cannot_modify_owner_role".into()));
                 }
-                if !req.role.trim().is_empty() && !req.role.eq_ignore_ascii_case("OWNER") {
-                    let next_role = if req.role.eq_ignore_ascii_case("ADMIN") {
-                        "ADMIN"
-                    } else {
-                        "MEMBER"
+                let next_role = match action.as_str() {
+                    "promote" => "ADMIN",
+                    "demote" => "MEMBER",
+                    _ => target_role.as_str(),
+                };
+                if (!req.role.is_empty() && !req.role.eq_ignore_ascii_case(next_role))
+                    || req.is_anonymous.is_some()
+                {
+                    return Err(AppError::BadRequest("invalid_member_update".into()));
+                }
+                let rights = req.admin_rights_json.as_deref().map(|raw| {
+                    serde_json::from_str::<Value>(raw).ok().filter(Value::is_object)
+                        .ok_or_else(|| AppError::BadRequest("invalid_admin_rights".into()))
+                }).transpose()?;
+                if rights.is_some() && next_role != "ADMIN" {
+                    return Err(AppError::BadRequest("invalid_admin_rights".into()));
+                }
+                if delegated {
+                    let permitted_target = match (action.as_str(), target_role.as_str()) {
+                        ("promote", "MEMBER") => true,
+                        ("promote" | "update" | "demote", "ADMIN") => appointed_by == actor_id,
+                        _ => false,
                     };
-                    conn.execute(
-                        "UPDATE group_members SET role = ?3, admin_rights_json = CASE WHEN ?3 = 'ADMIN' THEN admin_rights_json ELSE '{}' END WHERE group_id = ?1 AND public_id = ?2",
-                        params![group_id, target_id, next_role],
+                    if !permitted_target || target_id == actor_id || req.restricted_rights_json.is_some() {
+                        return Err(AppError::Forbidden("insufficient_group_rights".into()));
+                    }
+                    let raw: String = conn.query_row(
+                        "SELECT admin_rights_json FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+                        params![group_id, actor_id], |row| row.get(0),
                     )?;
-                } else if action == "promote" {
-                    conn.execute(
-                        "UPDATE group_members SET role = 'ADMIN' WHERE group_id = ?1 AND public_id = ?2",
-                        params![group_id, target_id],
-                    )?;
-                } else if action == "demote" {
-                    conn.execute(
-                        "UPDATE group_members SET role = 'MEMBER', admin_rights_json = '{}' WHERE group_id = ?1 AND public_id = ?2",
-                        params![group_id, target_id],
-                    )?;
+                    let grants = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                    let previous = if target_role == "ADMIN" {
+                        serde_json::from_str(&previous_rights).unwrap_or_else(|_| json!({}))
+                    } else {
+                        json!({})
+                    };
+                    if next_role == "MEMBER" {
+                        validate_delegated_admin_rights(&grants, &previous, &json!({}))?;
+                    } else if let Some(ref next) = rights {
+                        validate_delegated_admin_rights(&grants, &previous, next)?;
+                    }
+                }
+                if target_role != next_role {
+                    if next_role == "ADMIN" {
+                        conn.execute(
+                            "UPDATE group_members SET role = 'ADMIN', appointed_by = ?3, admin_rights_json = '{}'
+                             WHERE group_id = ?1 AND public_id = ?2",
+                            params![group_id, target_id, actor_id],
+                        )?;
+                    } else {
+                        conn.execute(
+                            "UPDATE group_members SET role = 'MEMBER', appointed_by = '', admin_rights_json = '{}', is_anonymous = 0
+                             WHERE group_id = ?1 AND public_id = ?2",
+                            params![group_id, target_id],
+                        )?;
+                    }
                 }
                 if let Some(ref title) = req.custom_title {
                     conn.execute(
@@ -1406,16 +1519,10 @@ pub async fn manage_group_member(
                         params![group_id, target_id, color.clamp(-1, 5)],
                     )?;
                 }
-                if let Some(anon) = req.is_anonymous {
-                    conn.execute(
-                        "UPDATE group_members SET is_anonymous = ?3 WHERE group_id = ?1 AND public_id = ?2",
-                        params![group_id, target_id, if anon { 1 } else { 0 }],
-                    )?;
-                }
-                if let Some(ref rights) = req.admin_rights_json {
+                if let Some(rights) = rights {
                     conn.execute(
                         "UPDATE group_members SET admin_rights_json = ?3 WHERE group_id = ?1 AND public_id = ?2",
-                        params![group_id, target_id, rights.trim()],
+                        params![group_id, target_id, rights.to_string()],
                     )?;
                 }
                 if let Some(ref restricted) = req.restricted_rights_json {
@@ -1437,10 +1544,12 @@ pub async fn manage_group_member(
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_LEFT", &actor_id, now);
             }
             "remove" => {
-                let et = if actor_id == target_id { "MEMBER_LEFT" } else { "MEMBER_BANNED" };
-                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", et, &target_id, now);
+                record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_REMOVED", &target_id, now)?;
             }
-            "promote" | "demote" | "restrict" | "set_role" | "update" => {
+            "ban" => {
+                record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_BANNED", &target_id, now)?;
+            }
+            "promote" | "demote" | "restrict" | "update" => {
                 let et = if req.admin_rights_json.is_some() || matches!(action.as_str(), "promote" | "demote") {
                     "ADMIN_RIGHTS"
                 } else if req.custom_title.is_some() || req.tag_color.is_some() { "MEMBER_TAG" } else { "MEMBER_RIGHTS" };
@@ -1458,6 +1567,7 @@ pub async fn manage_group_member(
         maybe_upgrade_encryption_mode(conn, &group_id, now)?;
         let snap = fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        tx.commit()?;
         Ok((snap, removed))
     })?;
 
@@ -1583,6 +1693,7 @@ pub async fn create_invite(
         } else {
             req.expires_at
         };
+        ensure_not_banned(&conn, &group_id, &actor_id)?;
         let group_req_app: i64 = conn
             .query_row(
                 "SELECT join_approval_required FROM groups WHERE group_id = ?1",
@@ -2128,6 +2239,10 @@ pub struct GroupGreetingRequest {
     pub text: String,
     #[serde(default)]
     pub photo_spec: String,
+    #[serde(default)]
+    pub greeting_id: Option<i64>,
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 pub async fn update_group_greeting(
@@ -2149,32 +2264,73 @@ pub async fn update_group_greeting(
             return Err(AppError::BadRequest("invalid_group_greeting_photo".into()));
         }
     }
+    if req.greeting_id.is_some_and(|id| id < 0)
+        || req.client_id.as_deref().is_some_and(|id| id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        || (req.greeting_id == Some(0) && (req.client_id.is_none() || (body.is_empty() && photo.is_empty())))
+    {
+        return Err(AppError::BadRequest("invalid_group_greeting".into()));
+    }
     let actor = verify_group_actor(&state, &req.auth, "groups_greeting", &group_id)?;
     let snapshot = state.db.with_conn(|conn| {
         let tx = conn.transaction()?;
-        let current: Option<(String, String, String)> = tx.query_row(
-            "SELECT gm.role, COALESCE(w.body, ''), COALESCE(w.photo_spec, '')
+        let current: Option<(String, i64)> = tx.query_row(
+            "SELECT gm.role, g.greeting_id
              FROM groups g JOIN group_members gm ON gm.group_id = g.group_id
-             LEFT JOIN group_greetings w ON w.id = g.greeting_id
              WHERE g.group_id = ?1 AND gm.public_id = ?2",
             params![group_id, actor],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         ).optional()?;
-        let Some((role, previous, previous_photo)) = current else {
+        let Some((role, revision)) = current else {
             return Err(AppError::Forbidden("not_group_member".into()));
         };
         if role != "OWNER" && !administrator_has_right(&tx, &group_id, &actor, "editGreeting")? {
             return Err(AppError::Forbidden("insufficient_group_rights".into()));
         }
-        if previous != body || previous_photo != photo {
+        let mut entries = load_group_greetings(&tx, &group_id, revision)?;
+        let target_id = req.greeting_id.unwrap_or_else(|| {
+            entries.first().and_then(|item| item["id"].as_i64()).unwrap_or(0)
+        });
+        let removing = body.is_empty() && photo.is_empty();
+        let duplicate = target_id == 0 && req.client_id.as_deref().is_some_and(|id|
+            entries.iter().any(|entry| entry["clientId"].as_str() == Some(id))
+        );
+        let target = entries.iter().position(|item| item["id"].as_i64() == Some(target_id));
+        let changed = if let Some(index) = target {
+            if removing {
+                entries.remove(index);
+                true
+            } else if entries[index]["text"] != body || entries[index]["photoSpec"] != photo {
+                entries[index]["text"] = json!(body);
+                entries[index]["photoSpec"] = json!(photo);
+                true
+            } else {
+                false
+            }
+        } else if removing || duplicate {
+            false
+        } else if target_id != 0 {
+            return Err(AppError::NotFound("group_greeting_not_found".into()));
+        } else {
+            if entries.len() >= GROUP_GREETING_LIMIT {
+                return Err(AppError::BadRequest("group_greeting_limit".into()));
+            }
+            entries.push(json!({"id": 0, "text": body, "photoSpec": photo, "clientId": req.client_id}));
+            true
+        };
+        if changed {
             let now = now_unix();
-            let removed = body.is_empty() && photo.is_empty();
-            let id = if removed {
+            let id = if entries.is_empty() {
                 0
             } else {
-                tx.execute("INSERT INTO group_greetings(group_id, body, photo_spec, created_at) VALUES(?1,?2,?3,?4)",
-                    params![group_id, body, photo, now])?;
-                tx.last_insert_rowid()
+                tx.execute("INSERT INTO group_greetings(group_id, body, created_at) VALUES(?1,'',?2)",
+                    params![group_id, now])?;
+                let id = tx.last_insert_rowid();
+                if let Some(entry) = entries.last_mut().filter(|entry| entry["id"].as_i64() == Some(0)) {
+                    entry["id"] = json!(id);
+                }
+                tx.execute("UPDATE group_greetings SET entries_json = ?2 WHERE id = ?1",
+                    params![id, json!(entries).to_string()])?;
+                id
             };
             tx.execute("UPDATE groups SET greeting_id = ?2, updated_at = ?3 WHERE group_id = ?1",
                 params![group_id, id, now])?;
@@ -2184,7 +2340,7 @@ pub async fn update_group_greeting(
                 params![group_id, id],
             )?;
             record_group_event(&tx, &group_id, &actor, "GROUP_SETTINGS", "GROUP_INFO",
-                if removed { "greeting_removed" } else { "greeting_updated" }, now)?;
+                if removing { "greeting_removed" } else { "greeting_updated" }, now)?;
         }
         let snapshot = fetch_group_snapshot_conn(&tx, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".into()))?;
@@ -2332,6 +2488,9 @@ pub async fn decide_join_request(
         let Some(req_invite_code) = req_invite_code else {
             return Err(AppError::NotFound("join_request_not_found".into()));
         };
+        if req.approve {
+            ensure_not_banned(&conn, &group_id, &target_id)?;
+        }
         if req.approve && !req_invite_code.is_empty() {
             validate_invite_usage(&conn, &group_id, &req_invite_code, now)?;
         }
@@ -2391,6 +2550,17 @@ mod invite_policy_tests {
         assert!(!administrator_has_right(&db, "group", "actor", "changeGroupInfo").unwrap());
         db.execute("UPDATE group_members SET role = 'MEMBER'", []).unwrap();
         assert!(!administrator_has_right(&db, "group", "actor", "addMembers").unwrap());
+    }
+
+    #[test]
+    fn delegation_preserves_rights_the_actor_cannot_change() {
+        let grants = json!({"editGreeting": true});
+        let previous = json!({"moderateMessages": true});
+        assert!(validate_delegated_admin_rights(&grants, &json!({}), &previous).is_err());
+        assert!(validate_delegated_admin_rights(&grants, &previous, &json!({})).is_err());
+        assert!(validate_delegated_admin_rights(
+            &grants, &previous, &json!({"moderateMessages": true, "editGreeting": true})
+        ).is_ok());
     }
 
     #[test]

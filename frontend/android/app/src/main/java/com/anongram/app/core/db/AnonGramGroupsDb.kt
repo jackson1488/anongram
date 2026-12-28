@@ -225,6 +225,7 @@ object AnonGramGroupsDb {
                 custom_title TEXT NOT NULL DEFAULT '',
                 tag_color INTEGER NOT NULL DEFAULT -1,
                 avatar_ref TEXT NOT NULL DEFAULT '',
+                appointed_by TEXT NOT NULL DEFAULT '',
                 is_anonymous INTEGER NOT NULL DEFAULT 0,
                 admin_rights_json TEXT NOT NULL DEFAULT '{}',
                 restricted_rights_json TEXT NOT NULL DEFAULT '{}',
@@ -234,6 +235,16 @@ object AnonGramGroupsDb {
             """.trimIndent()
         )
         runCatching { db.execSQL("ALTER TABLE group_members ADD COLUMN tag_color INTEGER NOT NULL DEFAULT -1") }
+
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS group_greeting_entries (
+                group_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                entry_json TEXT NOT NULL,
+                PRIMARY KEY(group_id, position)
+            )""".trimIndent()
+        )
+        runCatching { db.execSQL("ALTER TABLE group_members ADD COLUMN appointed_by TEXT NOT NULL DEFAULT ''") }
 
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members (group_id)")
 
@@ -351,6 +362,7 @@ object AnonGramGroupsDb {
             db.beginTransaction()
             try {
                 db.delete("groups", "group_id = ?", arrayOf(groupId))
+                db.delete("group_greeting_entries", "group_id = ?", arrayOf(groupId))
                 db.delete("group_members", "group_id = ?", arrayOf(groupId))
                 db.delete("group_invites", "group_id = ?", arrayOf(groupId))
                 db.delete("group_sender_keys", "group_id = ?", arrayOf(groupId))

@@ -55,13 +55,14 @@ fun GroupMemberRow(
     onRemove: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    onOpenProfile: (() -> Unit)? = null
+    onOpenProfile: (() -> Unit)? = null,
+    onBan: (() -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
     var menuExpanded by remember { mutableStateOf(false) }
     val showManagement = canManage && member.role != GroupMemberRole.OWNER &&
-        (onSetRole != null || onRemove != null || onClick != null)
+        (onSetRole != null || onRemove != null || onClick != null || onBan != null)
 
     val roleLabel = when (member.role) {
         GroupMemberRole.OWNER -> strings.roleOwner
@@ -198,6 +199,12 @@ fun GroupMemberRow(
                             }
                         )
                     }
+                }
+                onBan?.let { ban ->
+                    DropdownMenuItem(
+                        text = { Text(strings.banFromGroup, color = MaterialTheme.colorScheme.error) },
+                        onClick = { menuExpanded = false; ban() }
+                    )
                 }
                 onRemove?.let { remove ->
                     DropdownMenuItem(

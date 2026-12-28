@@ -467,6 +467,7 @@ object GroupRemoteApi {
                 role = role,
                 customTag = m.optString("customTitle").takeIf { it.isNotBlank() },
                 tagColor = m.optInt("tagColor", -1),
+                appointedBy = m.optString("appointedBy"),
                 avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) },
                 customPermissions = parsePermissionsOrNull(m.optString("restrictedRightsJson")),
                 adminPermissions = parseAdminPermissions(m.optString("adminRightsJson"))
@@ -578,19 +579,25 @@ object GroupRemoteApi {
             hiddenChatEvents = parseHiddenChatEvents(obj.optJSONArray("hiddenChatEvents")),
             greetingEnabled = obj.optBoolean("greetingEnabled"),
             canEditGreeting = obj.optBoolean("canEditGreeting"),
-            greeting = obj.optJSONObject("greeting")?.let(::parseGreeting),
-            receivedGreeting = obj.optJSONObject("receivedGreeting")?.let(::parseGreeting),
+            greetings = parseGreetings(obj, "greetings", "greeting"),
+            receivedGreetings = parseGreetings(obj, "receivedGreetings", "receivedGreeting"),
             moderatedMessageIds = obj.optJSONArray("moderatedMessageIds")?.let { ids ->
                 (0 until ids.length()).mapNotNull { index -> ids.optString(index).takeIf { it.isNotBlank() } }
             }.orEmpty()
         )
     }
 
+    fun parseGreetings(obj: JSONObject, list: String, legacy: String): List<GroupGreetingUi> =
+        obj.optJSONArray(list)?.let { entries ->
+            (0 until entries.length()).mapNotNull { entries.optJSONObject(it)?.let(::parseGreeting) }
+        } ?: listOfNotNull(obj.optJSONObject(legacy)?.let(::parseGreeting))
+
     fun parseGreeting(obj: JSONObject): GroupGreetingUi = GroupGreetingUi(
         id = obj.optLong("id"),
         text = obj.optString("text"),
         photoSpec = obj.optString("photoSpec"),
-        joinedAtSec = obj.optLong("joinedAt")
+        joinedAtSec = obj.optLong("joinedAt"),
+        clientId = obj.optString("clientId").takeUnless { it == "null" }.orEmpty()
     )
 
     suspend fun updateGreeting(
@@ -604,6 +611,8 @@ object GroupRemoteApi {
         extra = groupId
     ) {
         put("groupId", groupId)
+        put("greetingId", greeting.id)
+        if (greeting.clientId.isNotEmpty()) put("clientId", greeting.clientId)
         put("text", greeting.text)
         put("photoSpec", greeting.photoSpec)
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
@@ -622,6 +631,8 @@ object GroupRemoteApi {
             removeMembers = rights?.optBoolean("removeMembers") == true,
             moderateMessages = rights?.optBoolean("moderateMessages") == true,
             editGreeting = rights?.optBoolean("editGreeting") == true,
+            banMembers = rights?.optBoolean("manageGroupBans") == true,
+            appointAdmins = rights?.optBoolean("appointGroupAdmins") == true,
             pendingAdminPermissions = com.anongram.app.features.chats.group.domain.PendingGroupAdminPermission.entries
                 .filter { rights?.optBoolean(it.wireName) == true }
                 .toSet()
@@ -635,6 +646,8 @@ object GroupRemoteApi {
         put("removeMembers", permissions.removeMembers)
         put("moderateMessages", permissions.moderateMessages)
         put("editGreeting", permissions.editGreeting)
+        put("manageGroupBans", permissions.banMembers)
+        put("appointGroupAdmins", permissions.appointAdmins)
         permissions.pendingAdminPermissions.forEach { put(it.wireName, true) }
     }.toString()
 

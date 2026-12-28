@@ -123,6 +123,10 @@ fun GroupProfileScreen(
     onOpenInviteLinks: () -> Unit,
     onOpenJoinRequests: () -> Unit = {},
     onOpenRecentActions: () -> Unit = {},
+    onOpenAdmins: (() -> Unit)? = null,
+    canEditMember: (com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Boolean = { false },
+    canBanMember: (com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Boolean = { false },
+    onBanMember: (com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit = {},
     onOpenGreeting: (() -> Unit)? = null,
     onOpenMemberPermissions: ((com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit)? = null,
     onToggleMute: () -> Unit,
@@ -275,6 +279,7 @@ fun GroupProfileScreen(
                             onOpenInviteLinks = onOpenInviteLinks,
                             onOpenRecentActions = onOpenRecentActions,
                             onOpenGreeting = onOpenGreeting,
+                            onOpenAdmins = onOpenAdmins,
                             onOpenQrCode = publicGroupUrl?.let { { showQrModal = true } },
                             onLeaveClick = { showLeaveDialog = true },
                             onCreateShortcut = onCreateShortcut
@@ -517,8 +522,11 @@ fun GroupProfileScreen(
                                                 val isOwnRow = com.anongram.app.features.chats.group.domain.isOwnGroupMember(member.id,myViewerId)
                                                 GroupMemberRow(
                                                     member = member,
-                                                    canManage = false,
-                                                    onOpenProfile = if(isOwnRow) null else onOpenMemberProfile?.let { open -> { open(member) } }
+                                                    canManage = !isOwnRow && canBanMember(member),
+                                                    onBan = if (canBanMember(member)) { { onBanMember(member) } } else null,
+                                                    onOpenProfile = if (isOwnRow) {
+                                                        onOpenMemberPermissions?.takeIf { canEditMember(member) }?.let { open -> { open(member) } }
+                                                    } else onOpenMemberProfile?.let { open -> { open(member) } }
                                                 )
                                                 if (idx < group.members.lastIndex) {
                                                     HorizontalDivider(
