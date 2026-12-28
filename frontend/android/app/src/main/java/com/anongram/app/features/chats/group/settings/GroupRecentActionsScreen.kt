@@ -114,6 +114,9 @@ private val ALL_EVENT_TYPES = setOf(
     "MEMBER_ADDED",
     "MEMBER_RIGHTS",
     "JOIN_REQUEST_REJECTED",
+    "JOIN_REQUEST_CREATED",
+    "JOIN_REQUEST_APPROVED",
+    "OWNERSHIP_TRANSFERRED",
     "MEMBER_LEFT",
     "MEMBER_TAG",
     "GROUP_INFO",
@@ -191,8 +194,11 @@ fun GroupRecentActionsScreen(
         resolveGroupWallpaper(liveGroup.appearance)
     }
 
-    LaunchedEffect(group.groupId, liveGroup.recentActionsRevision, isViewerPrivileged, liveGroup.recentActionsPublic) {
+    val wsReady by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.wsReadyFlow.collectAsState()
+    val online by com.anongram.app.features.transfer.MultiDeviceChatSyncManager.deviceNetworkOnlineFlow.collectAsState()
+    LaunchedEffect(group.groupId, liveGroup.recentActionsRevision, isViewerPrivileged, liveGroup.recentActionsPublic, wsReady, online) {
         if (!isViewerPrivileged && !liveGroup.recentActionsPublic) return@LaunchedEffect
+        if (!online) return@LaunchedEffect
         isLoading = events.isEmpty()
         GroupRemoteApi.fetchRecentActions(context, group.groupId)
             .onSuccess { events = it }
@@ -591,6 +597,9 @@ private fun RecentActionsFilterSheet(
             "MEMBER_ADDED" to strings.groupChatEventAdditions,
             "MEMBER_RIGHTS" to strings.groupMemberRightsChanged,
             "JOIN_REQUEST_REJECTED" to strings.groupJoinRequestRejected,
+            "JOIN_REQUEST_CREATED" to strings.joinRequestsTitle,
+            "JOIN_REQUEST_APPROVED" to strings.groupJoinRequestApproved,
+            "OWNERSHIP_TRANSFERRED" to strings.transferOwnership,
             "MEMBER_JOINED" to if (isRu) "Новые участники" else "New members",
             "MEMBER_LEFT" to if (isRu) "Вышедшие участники" else "Members left",
             "MEMBER_TAG" to if (isRu) "Изменения тегов" else "Tag changes"
@@ -1005,7 +1014,10 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
             "$actor · ${localized.groupEncryptionChanged} · $mode · $devices"
         }
         "MEMBER_RIGHTS" -> "$actor · ${localized.groupMemberRightsChanged}"
-        "JOIN_REQUEST_REJECTED" -> "$actor · ${localized.groupJoinRequestRejected}"
+        "JOIN_REQUEST_REJECTED" -> "$actor · ${localized.groupJoinRequestRejected} · ${ev.targetName.ifBlank { ev.summary.take(10) }}"
+        "JOIN_REQUEST_CREATED" -> localized.actionGroupJoinRequestCreated(actor)
+        "JOIN_REQUEST_APPROVED" -> localized.actionGroupJoinRequestApproved(actor, ev.targetName.ifBlank { ev.summary.take(10) })
+        "OWNERSHIP_TRANSFERRED" -> localized.actionGroupOwnershipTransferred(actor, ev.targetName.ifBlank { ev.summary.take(10) })
         "INVITE_LINKS" -> if (ev.summary == "invite_revoked") {
             if (isRu) "$actor отозвал(а) пригласительную ссылку" else "$actor revoked an invite link"
         } else {
@@ -1044,7 +1056,23 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
         "sendMusic" to localized.permMusic,
         "embedLinks" to localized.permEmbedLinks,
         "sendPolls" to localized.permPolls,
-        "sendContactsAndGeo" to localized.permContactsGeo
+        "sendContactsAndGeo" to localized.permContactsGeo,
+        "autoDeleteSeconds" to localized.autoDeleteMessages,
+        "reactionsMode" to localized.reactions,
+        "joinApprovalRequired" to localized.joinRequestsTitle,
+        "restrictCopyForward" to localized.permRestrictCopyForward,
+        "blockScreenshots" to localized.permBlockScreenshots,
+        "chatEvents.JOINS" to localized.groupChatEventJoins,
+        "chatEvents.ADDITIONS" to localized.groupChatEventAdditions,
+        "chatEvents.PROFILE" to localized.groupChatEventProfile,
+        "chatEvents.OTHER" to localized.groupChatEventOther,
+        "chatTheme" to localized.appearanceChatTheme,
+        "profileColorIndex" to localized.appearanceProfileColor,
+        "wallpaperId" to localized.appearanceWallpaperTitle,
+        "wallpaperPhotoSpec" to localized.appearanceWallpaperTitle,
+        "wallpaperBlur" to localized.appearanceWallpaperBlur,
+        "wallpaperDim" to localized.appearanceWallpaperDim,
+        "wallpaperMotion" to localized.appearanceWallpaperMotion
     )
     val details = ev.changes.mapNotNull { change ->
         val label = labels[change.field] ?: return@mapNotNull null
@@ -1053,6 +1081,6 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
             false -> "$label ↓"
             null -> label
         }
-    }
+    }.distinct()
     return if (details.isEmpty()) summary else "$summary · ${details.joinToString(", ")}"
 }

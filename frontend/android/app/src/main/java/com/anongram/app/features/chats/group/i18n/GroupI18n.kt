@@ -178,6 +178,10 @@ interface GroupStrings {
     val groupMasterOnlyHere: String
     val groupInviteJoinFilter: String
     val groupJoinRequestRejected: String
+    val groupJoinRequestApproved: String
+    fun actionGroupJoinRequestCreated(actor: String): String
+    fun actionGroupJoinRequestApproved(actor: String, target: String): String
+    fun actionGroupOwnershipTransferred(actor: String, target: String): String
     val groupMemberRightsChanged: String
     val groupEncryptionChanged: String
     val protectContent: String
