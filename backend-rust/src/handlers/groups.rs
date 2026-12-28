@@ -719,7 +719,7 @@ fn group_snapshot_with_greeting(conn: &Connection, snapshot: &Value, viewer: &st
     if view.is_null() {
         return Ok(view);
     }
-    let group_id = view["groupId"].as_str().unwrap_or_default();
+    let group_id = snapshot["groupId"].as_str().unwrap_or_default();
     let membership: Option<(bool, i64, i64, i64)> = conn.query_row(
         "SELECT gm.role = 'OWNER', g.greeting_id, gm.join_greeting_id, gm.joined_at
          FROM groups g JOIN group_members gm ON gm.group_id = g.group_id
