@@ -254,7 +254,6 @@ fun GroupProfileScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item(key = "header") {
-                    val heroVisible = (isHeroExpanded || pullProgress.value > 0.35f) && avatars.isNotEmpty()
                     Box(modifier = Modifier.fillMaxWidth()) {
                         GroupProfileHeader(
                             title = group.title,
@@ -267,7 +266,6 @@ fun GroupProfileScreen(
                             canViewRecentActions = canViewRecentActions,
                             isOwner = isViewerOwner,
                             profileColorIndex = group.appearance.profileColorIndex,
-                            backgroundEmoji = group.appearance.backgroundEmoji,
                             hazeState = hazeState,
                             onToggleHero = { isHeroExpanded = !isHeroExpanded },
                             onOpenFullscreen = { idx -> fullscreenIndex = idx },
@@ -281,8 +279,8 @@ fun GroupProfileScreen(
                             onLeaveClick = { showLeaveDialog = true },
                             onCreateShortcut = onCreateShortcut
                         )
-                        if (heroVisible) {
-                            GroupProfileActionsRow(
+                        // Floating actions sit on the colored surface in both profile stages.
+                        GroupProfileActionsRow(
                                 isMuted = group.isMuted,
                                 hazeState = hazeState,
                                 overlayOnHero = true,
@@ -291,26 +289,8 @@ fun GroupProfileScreen(
                                 onMuteForever = onMuteForever,
                                 onVideoChatClick = { showVideoChat = true },
                                 onLeaveClick = { showLeaveDialog = true },
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(bottom = 12.dp)
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)
                             )
-                        }
-                    }
-                }
-
-                if (!(isHeroExpanded || pullProgress.value > 0.35f) || avatars.isEmpty()) {
-                    item(key = "actions") {
-                        GroupProfileActionsRow(
-                            isMuted = group.isMuted,
-                            hazeState = hazeState,
-                            overlayOnHero = false,
-                            onChatClick = onOpenChat,
-                            onToggleMute = onToggleMute,
-                            onMuteForever = onMuteForever,
-                            onVideoChatClick = { showVideoChat = true },
-                            onLeaveClick = { showLeaveDialog = true }
-                        )
                     }
                 }
 

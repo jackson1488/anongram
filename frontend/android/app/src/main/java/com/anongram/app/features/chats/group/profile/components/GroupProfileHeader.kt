@@ -104,7 +104,6 @@ fun GroupProfileHeader(
     canViewRecentActions: Boolean = false,
     isOwner: Boolean = false,
     profileColorIndex: Int = -1,
-    backgroundEmoji: String = "",
     hazeState: HazeState,
     onToggleHero: () -> Unit,
     onOpenFullscreen: (Int) -> Unit,
@@ -129,7 +128,7 @@ fun GroupProfileHeader(
     val heroActive = isHeroExpanded && hasPhotos
     val pullExtraDp = if (hasPhotos) (expandProgress.coerceIn(0f, 1.2f) * 140f).dp else 0.dp
     val baseHeight by animateDpAsState(
-        targetValue = if (heroActive) 380.dp else 230.dp,
+        targetValue = if (heroActive) 380.dp else 300.dp,
         animationSpec = tween(240),
         label = "group_header_height"
     )
@@ -143,7 +142,7 @@ fun GroupProfileHeader(
             .height(headerHeight)
     ) {
         if (!heroActive) {
-            GroupProfileBackdrop(profileColorIndex, backgroundEmoji, Modifier.fillMaxSize())
+            GroupProfileBackdrop(profileColorIndex, Modifier.fillMaxSize())
         }
         if (heroActive) {
             val pagerState = rememberPagerState(pageCount = { avatars.size })
@@ -226,7 +225,7 @@ fun GroupProfileHeader(
                 modifier = Modifier
                     .fillMaxSize()
                     .safeStatusBarPadding()
-                    .padding(top = 18.dp),
+                    .padding(top = 18.dp, bottom = 76.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {

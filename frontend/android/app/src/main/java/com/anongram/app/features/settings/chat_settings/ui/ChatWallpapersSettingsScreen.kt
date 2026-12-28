@@ -129,7 +129,7 @@ fun ChatWallpapersSettingsScreen(
 
     val activeBadgeText = when (val src = resolved.source) {
         is WallpaperSource.Theme -> ThemePreset.find(src.themeId).title
-        is WallpaperSource.Photo -> strings.chatWallpapersStatusPhoto
+        is WallpaperSource.Photo, is WallpaperSource.SharedPhoto -> strings.chatWallpapersStatusPhoto
         is WallpaperSource.Shader -> shaderStrings.styleName(src.config.style)
         is WallpaperSource.None -> strings.chatWallpapersNoneBtn
     }

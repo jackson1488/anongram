@@ -223,7 +223,7 @@ fun GroupRecentActionsScreen(
                 chatId = groupWallpaperChatId(liveGroup.groupId, liveGroup.appearance),
                 previewWallpaper = groupWallpaperOverride,
                 blurOverride = liveGroup.appearance.wallpaperBlur,
-                adaptWallpaperPolarity = true,
+                adaptWallpaperPolarity = false,
                 modifier = Modifier
                     .matchParentSize()
                     .hazeSource(hazeState)

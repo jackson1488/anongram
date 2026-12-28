@@ -1,5 +1,8 @@
 package com.anongram.app.features.chats.group.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.rounded.Check
@@ -29,6 +33,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -63,6 +69,12 @@ import com.anongram.app.features.chats.group.domain.GroupDetailsUi
 import com.anongram.app.features.chats.group.i18n.GroupI18n
 import com.anongram.app.features.settings.chat_settings.ui.components.FullOsColorPaletteSheet
 import com.anongram.app.features.wallpapers.api.WallpaperProvider
+import com.anongram.app.features.wallpapers.api.WallpaperModule
+import com.anongram.app.features.wallpapers.data.SharedWallpaperPhoto
+import com.anongram.app.features.wallpapers.shaders.ShaderWallpaperConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.anongram.app.features.wallpapers.model.ResolvedWallpaper
 import com.anongram.app.features.wallpapers.model.ThemePreset
 import com.anongram.app.features.wallpapers.model.WallpaperSource
@@ -74,6 +86,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import com.anongram.app.core.ui.AnonGramIslandCard
 import com.anongram.app.core.ui.safeStatusBarPadding
@@ -82,7 +95,6 @@ import com.anongram.app.core.navigation.deferBackSwipeWhile
 import com.anongram.app.features.chats.group.data.GroupAvatarStore
 import com.anongram.app.features.chats.group.domain.GroupAppearanceEdits
 import com.anongram.app.features.chats.group.profile.components.GroupProfileBackdrop
-import com.anongram.app.features.chats.input.emoji.EmojiStickerPanel
 import com.anongram.app.features.profile.avatar.ProfileAvatar
 import com.anongram.app.features.profile.avatar.ProfileAvatarView
 import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
@@ -113,12 +125,22 @@ internal fun resolveGroupChatScheme(appearance: GroupAppearanceUi, isDark: Boole
     }
 }
 
-internal fun resolveGroupWallpaper(appearance: GroupAppearanceUi): ResolvedWallpaper? =
-    when (val id = appearance.wallpaperId) {
-        "" -> ResolvedWallpaper.Empty
-        GROUP_COMMON_WALLPAPER, LEGACY_LOCAL_WALLPAPER -> null
-        else -> ResolvedWallpaper(source = WallpaperSource.Theme(ThemePreset.find(id).id), blur = appearance.wallpaperBlur)
+internal fun resolveGroupWallpaper(appearance: GroupAppearanceUi): ResolvedWallpaper? {
+    val id = appearance.wallpaperId
+    val source = when {
+        id.isEmpty() -> return ResolvedWallpaper.Empty
+        id == GROUP_COMMON_WALLPAPER || id == LEGACY_LOCAL_WALLPAPER -> return null
+        id.startsWith("photo:") -> {
+            val spec = appearance.wallpaperPhotoSpec
+            if (!SharedWallpaperPhoto.isValidSpec(spec) || SharedWallpaperPhoto.id(spec) != id)
+                return ResolvedWallpaper.Empty
+            WallpaperSource.SharedPhoto(spec)
+        }
+        id.startsWith("shader:") -> WallpaperSource.Shader(ShaderWallpaperConfig.decode(id.removePrefix("shader:")))
+        else -> WallpaperSource.Theme(ThemePreset.find(id).id)
     }
+    return ResolvedWallpaper(source, appearance.wallpaperDim.coerceIn(0,100), appearance.wallpaperBlur, appearance.wallpaperMotion)
+}
 
 internal fun groupWallpaperChatId(groupId: String, appearance: GroupAppearanceUi): String =
     if (appearance.wallpaperId == GROUP_COMMON_WALLPAPER) WallpaperProvider.COMMON_CHAT_ID else groupId
@@ -136,10 +158,51 @@ fun GroupAppearanceScreen(
     val scope = rememberCoroutineScope()
     var edits by remember(group.groupId) { mutableStateOf(GroupAppearanceEdits()) }
     val draft = edits.applyTo(group.appearance)
-    var emojiOpen by remember(group.groupId) { mutableStateOf(false) }
     var paletteOpen by remember(group.groupId) { mutableStateOf(false) }
     var saving by remember(group.groupId) { mutableStateOf(false) }
     var saveFailed by remember(group.groupId) { mutableStateOf(false) }
+    var readingPhoto by remember(group.groupId) { mutableStateOf(false) }
+    var photoFailed by remember(group.groupId) { mutableStateOf(false) }
+    val context = LocalContext.current
+    val provider = remember(context) { WallpaperModule.getProvider(context) }
+    val localWallpaperId = groupWallpaperChatId(group.groupId, group.appearance)
+    val currentLocalWallpaper by remember(provider, localWallpaperId) { provider.observe(localWallpaperId) }
+        .collectAsState(initial = provider.currentResolved(localWallpaperId))
+    fun selectWallpaper(id: String, spec: String = "") {
+        edits = if (id.isEmpty()) edits.copy(wallpaperId = "", wallpaperPhotoSpec = "",
+            wallpaperDim = 0, wallpaperBlur = false, wallpaperMotion = false)
+        else edits.copy(wallpaperId = id, wallpaperPhotoSpec = spec)
+        photoFailed = false
+    }
+    fun importPhoto(uri: Uri, source: ResolvedWallpaper? = null) {
+        readingPhoto = true
+        photoFailed = false
+        scope.launch {
+            val spec = withContext(Dispatchers.IO) { SharedWallpaperPhoto.encode(context, uri) }
+            if (spec != null) {
+                selectWallpaper(SharedWallpaperPhoto.id(spec),spec)
+                if(source != null) edits = edits.copy(wallpaperDim = source.dim, wallpaperBlur = source.blur, wallpaperMotion = source.motion)
+            } else photoFailed = true
+            readingPhoto = false
+        }
+    }
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && !saving && !readingPhoto) importPhoto(uri)
+    }
+    fun useCurrentWallpaper() {
+        val current = resolveGroupWallpaper(group.appearance)?.takeUnless { it.isNone } ?: currentLocalWallpaper ?: return
+        when(val src=current.source) {
+            is WallpaperSource.Photo -> {
+                importPhoto(Uri.fromFile(File(src.path)),current)
+                return
+            }
+            is WallpaperSource.SharedPhoto -> selectWallpaper(SharedWallpaperPhoto.id(src.spec),src.spec)
+            is WallpaperSource.Shader -> selectWallpaper("shader:" + src.config.encode())
+            is WallpaperSource.Theme -> selectWallpaper(ThemePreset.find(src.themeId).id)
+            WallpaperSource.None -> selectWallpaper("")
+        }
+        edits = edits.copy(wallpaperDim=current.dim,wallpaperBlur=current.blur,wallpaperMotion=current.motion)
+    }
     var previewDark by remember(group.groupId, appScheme.isDark) { mutableStateOf(appScheme.isDark) }
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
     val reveal = rememberThemeRevealLauncher()
@@ -164,18 +227,18 @@ fun GroupAppearanceScreen(
     )
     val wallpapers = buildList {
         add("" to strings.appearanceNoWallpaper)
-        add(ThemePreset.AdaptiveDefault.id to strings.appearanceMatchChatTheme)
-        add(GROUP_COMMON_WALLPAPER to strings.appearanceUseAppWallpaper)
-        if (draft.wallpaperId == LEGACY_LOCAL_WALLPAPER) {
-            add(LEGACY_LOCAL_WALLPAPER to strings.appearanceLocalWallpaper)
+        if (draft.wallpaperId.startsWith("photo:") || draft.wallpaperId.startsWith("shader:")) {
+            add(draft.wallpaperId to strings.appearanceCurrentWallpaper)
         }
+        if (draft.wallpaperId == GROUP_COMMON_WALLPAPER || draft.wallpaperId == LEGACY_LOCAL_WALLPAPER ||
+            draft.wallpaperId == ThemePreset.AdaptiveDefault.id) add(draft.wallpaperId to strings.appearanceCurrentWallpaper)
         add(ThemePreset.Aurora.id to strings.appearanceWallpaperAurora)
         add(ThemePreset.Sunset.id to strings.appearanceWallpaperSunset)
         add(ThemePreset.Forest.id to strings.appearanceWallpaperForest)
         add(ThemePreset.Graphite.id to strings.appearanceWallpaperGraphite)
-    }
+    }.distinctBy { it.first }
 
-    val preview = remember(draft.wallpaperId, draft.wallpaperBlur) { resolveGroupWallpaper(draft) }
+    val preview = remember(draft) { resolveGroupWallpaper(draft) }
 
     val avatarMap by GroupAvatarStore.avatarsByGroup.collectAsState()
     val avatar = remember(avatarMap, group.groupId) {
@@ -205,7 +268,7 @@ fun GroupAppearanceScreen(
                     ) {
                         item("profile_header") {
                             Box(Modifier.fillMaxWidth().height(232.dp)) {
-                                GroupProfileBackdrop(draft.profileColorIndex, draft.backgroundEmoji, Modifier.fillMaxSize())
+                                GroupProfileBackdrop(draft.profileColorIndex, Modifier.fillMaxSize())
                                 Column(
                                     Modifier.align(Alignment.Center).safeStatusBarPadding().padding(top = 24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -247,12 +310,6 @@ fun GroupAppearanceScreen(
                                                 }
                                             }
                                         }
-                                    }
-                                    Row(Modifier.fillMaxWidth().clickable(enabled = !saving) { emojiOpen = true }
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Text(strings.appearanceBgEmoji, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.Medium)
-                                        Text(draft.backgroundEmoji.ifBlank { strings.appearanceNone }, color = scheme.accent, fontSize = 15.sp)
                                     }
                                     if (draft.profileColorIndex != -1) {
                                         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(scheme.divider))
@@ -304,25 +361,35 @@ fun GroupAppearanceScreen(
                                     Box(Modifier.fillMaxWidth().height(172.dp)) {
                                         WallpaperBackground(chatId = groupWallpaperChatId(group.groupId, draft),
                                             previewWallpaper = preview, blurOverride = draft.wallpaperBlur,
-                                            adaptWallpaperPolarity = true)
+                                            adaptWallpaperPolarity = false)
                                         GroupAppearanceMockMessages(Modifier.align(Alignment.Center).padding(12.dp))
                                     }
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            AppearanceChoice(strings.appearanceCurrentWallpaper,false,saving || readingPhoto,{ useCurrentWallpaper() }, modifier=Modifier.weight(1f)) {}
+                                            AppearanceChoice(strings.appearanceChooseGallery,false,saving || readingPhoto,{ gallery.launch("image/*") }, modifier=Modifier.weight(1f)) {
+                                                Icon(Icons.Outlined.AddPhotoAlternate,null,tint=scheme.accent,modifier=Modifier.size(18.dp))
+                                            }
+                                        }
+                                        if (readingPhoto) Text(strings.appearancePhotoLoading,color=scheme.textSecondary,fontSize=12.sp)
+                                        if (photoFailed) Text(strings.appearancePhotoFailed,color=scheme.textPrimary,fontSize=12.sp)
                                         LazyRow(state = wallpaperScroll,
                                             modifier = Modifier.deferBackSwipeWhile { wallpaperScroll.canScrollBackward },
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             items(wallpapers, key = { it.first }) { (id, label) ->
-                                                val choice = draft.copy(wallpaperId = id, wallpaperBlur = false)
+                                                val choice = draft.copy(wallpaperId = id, wallpaperBlur = false,wallpaperDim=0,wallpaperMotion=false)
                                                 val selected = draft.wallpaperId == id
                                                 val shape = RoundedCornerShape(14.dp)
                                                 Box(Modifier.width(78.dp).height(112.dp)
                                                     .clip(shape)
                                                     .border(if (selected) 2.dp else 1.dp, if (selected) scheme.accent else scheme.cardBorder, shape)
-                                                    .clickable(enabled = !saving) { edits = edits.copy(wallpaperId = id) }
+                                                    .clickable(enabled = !saving && !readingPhoto) {
+                                                        if(id != draft.wallpaperId)selectWallpaper(id)
+                                                    }
                                                     .padding(3.dp).clip(RoundedCornerShape(11.dp))) {
                                                     WallpaperBackground(groupWallpaperChatId(group.groupId, choice),
                                                         previewWallpaper = resolveGroupWallpaper(choice), blurOverride = false,
-                                                        adaptWallpaperPolarity = true)
+                                                        adaptWallpaperPolarity = false)
                                                     Column(Modifier.align(Alignment.TopCenter).padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                         Box(Modifier.align(Alignment.Start).width(44.dp).height(15.dp)
                                                             .clip(RoundedCornerShape(9.dp)).background(scheme.incomingBubbleBg))
@@ -338,17 +405,29 @@ fun GroupAppearanceScreen(
                                         }
                                         Text(strings.appearanceWallpaperTitle, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
                                         if (draft.wallpaperId.isNotEmpty()) {
+                                            Text(strings.appearanceWallpaperDim + ": " + draft.wallpaperDim + "%", color = scheme.textPrimary)
+                                            Slider(value=draft.wallpaperDim.toFloat(), onValueChange={edits=edits.copy(wallpaperDim=it.toInt())},
+                                                valueRange=0f..100f, enabled=!saving && !readingPhoto,
+                                                colors=SliderDefaults.colors(thumbColor=scheme.accent,activeTrackColor=scheme.accent))
                                             Row(verticalAlignment = Alignment.CenterVertically) {
                                                 Text(strings.appearanceWallpaperBlur, Modifier.weight(1f), color = scheme.textPrimary)
-                                                Switch(checked = draft.wallpaperBlur, enabled = !saving,
+                                                Switch(checked = draft.wallpaperBlur, enabled = !saving && !readingPhoto,
                                                     onCheckedChange = { edits = edits.copy(wallpaperBlur = it) },
                                                     colors = SwitchDefaults.colors(checkedThumbColor = scheme.onAccent, checkedTrackColor = scheme.accent))
+                                            }
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(strings.appearanceWallpaperMotion,Modifier.weight(1f),color=scheme.textPrimary)
+                                                Switch(checked=draft.wallpaperMotion,enabled=!saving && !readingPhoto,
+                                                    onCheckedChange={edits=edits.copy(wallpaperMotion=it)},
+                                                    colors=SwitchDefaults.colors(checkedThumbColor=scheme.onAccent,checkedTrackColor=scheme.accent))
                                             }
                                         }
                                     }
                                 }
                                 Text(strings.appearanceWallpaperFooter, color = scheme.textSecondary, fontSize = 13.sp,
                                     modifier = Modifier.padding(horizontal = 8.dp))
+                                if(draft.wallpaperId.startsWith("photo:")) Text(strings.appearanceSharedPhotoNotice,color=scheme.textSecondary,
+                                    fontSize=12.sp,modifier=Modifier.padding(horizontal=8.dp))
                             }
                         }
                         if (saveFailed) item("error") {
@@ -375,9 +454,6 @@ fun GroupAppearanceScreen(
                         }
                         Text(if (collapsed) strings.appearance else "", Modifier.weight(1f), color = scheme.textPrimary,
                             fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                        IconButton(onClick = { paletteOpen = true }, enabled = !saving) {
-                            Icon(Icons.Outlined.Palette, strings.appearanceOpenPalette, tint = scheme.textPrimary)
-                        }
                         IconButton(onClick = { reveal(previewOrigin) { previewDark = !previewDark } },
                             enabled = !saving, modifier = Modifier.onGloballyPositioned { previewOrigin = it.boundsInRoot().center }) {
                             Icon(if (previewDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
@@ -387,7 +463,7 @@ fun GroupAppearanceScreen(
                 }
 
                 Box(Modifier.fillMaxWidth().background(scheme.surface).padding(horizontal = 12.dp, vertical = 10.dp)) {
-                    Button(modifier = Modifier.fillMaxWidth().height(50.dp), enabled = !saving && draft != group.appearance,
+                    Button(modifier = Modifier.fillMaxWidth().height(50.dp), enabled = !saving && !readingPhoto && draft != group.appearance,
                         shape = RoundedCornerShape(25.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent),
                         onClick = {
@@ -416,20 +492,7 @@ fun GroupAppearanceScreen(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
             }
-            if (emojiOpen) {
-                ModalBottomSheet(onDismissRequest = { emojiOpen = false }, containerColor = scheme.surface) {
-                    Text(strings.appearanceBgEmoji, color = scheme.textPrimary, fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp))
-                    androidx.compose.material3.TextButton(onClick = {
-                        edits = edits.copy(backgroundEmoji = "")
-                        emojiOpen = false
-                    }) { Text(strings.appearanceNone, color = scheme.accent) }
-                    EmojiStickerPanel(onEmojiClick = {
-                        edits = edits.copy(backgroundEmoji = it)
-                        emojiOpen = false
-                    }, onStickerClick = { _, _ -> }, allowStickers = false)
-                }
-            }
+
         }
     }
 }
@@ -461,12 +524,13 @@ private fun AppearanceChoice(
     selected: Boolean,
     saving: Boolean,
     onChoose: () -> Unit,
+    modifier: Modifier = Modifier,
     swatches: @Composable () -> Unit
 ) {
     val scheme = LocalAnonGramScheme.current
     val shape = RoundedCornerShape(20.dp)
     Row(
-        modifier = Modifier.clip(shape)
+        modifier = modifier.clip(shape)
             .background(if (selected) scheme.accentSoft else scheme.card)
             .border(1.dp, if (selected) scheme.accent else scheme.cardBorder, shape)
             .clickable(enabled = !saving, onClick = onChoose)
@@ -475,7 +539,7 @@ private fun AppearanceChoice(
         verticalAlignment = Alignment.CenterVertically
     ) {
         swatches()
-        Text(label, color = scheme.textPrimary, fontSize = 13.sp)
+        Text(label, color = scheme.textPrimary, fontSize = 13.sp, maxLines=1, overflow=TextOverflow.Ellipsis)
         if (selected) {
             Icon(Icons.Rounded.Check, null, tint = scheme.accent, modifier = Modifier.size(16.dp))
         }

@@ -634,7 +634,7 @@ fun ChatScreen(
             } ?: session.id,
             previewWallpaper = groupWallpaperOverride,
             blurOverride = groupAppearance?.wallpaperBlur,
-            adaptWallpaperPolarity = isGroupSession,
+            adaptWallpaperPolarity = false,
             modifier = Modifier
                 .matchParentSize()
                 .then(if (isCircleOverlayActive || isReplyPreviewOpen) Modifier.blur(22.dp) else Modifier)

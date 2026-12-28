@@ -135,6 +135,10 @@ fun WallpaperBackground(
                 )
             }
 
+            is WallpaperSource.SharedPhoto -> {
+                PhotoWallpaper(path = source.spec, blur = resolved.blur, modifier = motionModifier, shared = true)
+            }
+
             is WallpaperSource.Shader -> {
                 val shaderModifier = if (resolved.blur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     motionModifier.blur(18.dp)
@@ -168,16 +172,21 @@ fun WallpaperBackground(
 private fun PhotoWallpaper(
     path: String,
     blur: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    shared: Boolean = false
 ) {
-    var imageBitmap by remember(path) {
-        mutableStateOf(WallpaperBitmapCache.get(path))
+    val cacheKey = remember(path,shared) { if (shared) com.anongram.app.features.wallpapers.data.SharedWallpaperPhoto.id(path) else path }
+    var imageBitmap by remember(cacheKey) {
+        mutableStateOf(WallpaperBitmapCache.get(cacheKey))
     }
 
     LaunchedEffect(path) {
         if (imageBitmap == null && path.isNotEmpty()) {
             val loaded = withContext(Dispatchers.IO) {
                 try {
+                    if (shared) {
+                        com.anongram.app.features.wallpapers.data.SharedWallpaperPhoto.decode(path)?.asImageBitmap()
+                    } else {
                     val file = File(path)
                     if (file.exists()) {
                         val opts = BitmapFactory.Options().apply {
@@ -186,12 +195,13 @@ private fun PhotoWallpaper(
                         val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
                         bmp?.asImageBitmap()
                     } else null
+                    }
                 } catch (e: Exception) {
                     null
                 }
             }
             if (loaded != null) {
-                WallpaperBitmapCache.put(path, loaded)
+                WallpaperBitmapCache.put(cacheKey, loaded)
                 imageBitmap = loaded
             }
         }

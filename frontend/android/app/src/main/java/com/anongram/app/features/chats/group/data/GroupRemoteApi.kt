@@ -695,7 +695,10 @@ object GroupRemoteApi {
             emojiStatus = value.optString("emojiStatus"),
             wallpaperId = value.optString("wallpaperId"),
             chatTheme = value.optString("chatTheme"),
-            wallpaperBlur = value.optBoolean("wallpaperBlur")
+            wallpaperBlur = value.optBoolean("wallpaperBlur"),
+            wallpaperPhotoSpec = value.optString("wallpaperPhotoSpec").takeIf { com.anongram.app.features.wallpapers.data.SharedWallpaperPhoto.isValidSpec(it) }.orEmpty(),
+            wallpaperDim = value.optInt("wallpaperDim").coerceIn(0,100),
+            wallpaperMotion = value.optBoolean("wallpaperMotion")
         )
     }
 
@@ -707,6 +710,9 @@ object GroupRemoteApi {
         put("wallpaperId", a.wallpaperId)
         put("chatTheme", a.chatTheme)
         put("wallpaperBlur", a.wallpaperBlur)
+        put("wallpaperPhotoSpec", a.wallpaperPhotoSpec)
+        put("wallpaperDim", a.wallpaperDim.coerceIn(0,100))
+        put("wallpaperMotion", a.wallpaperMotion)
     }.toString()
 
     suspend fun moderateMessages(

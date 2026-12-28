@@ -16,6 +16,9 @@ sealed interface WallpaperSource {
      */
     data class Photo(val path: String) : WallpaperSource
 
+    /** Bounded, re-encoded image shared by the members of a group. */
+    data class SharedPhoto(val spec: String) : WallpaperSource
+
     /**
      * Процедурные / GPU-шейдерные обои (симметричные из ключей чата или от темы).
      */

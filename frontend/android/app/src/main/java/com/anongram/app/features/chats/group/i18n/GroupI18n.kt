@@ -241,6 +241,13 @@ interface GroupStrings {
     val appearanceColorFooter: String
     val appearanceEmojiPackFooter: String
     val appearanceStatusFooter: String
+    val appearanceCurrentWallpaper: String
+    val appearanceChooseGallery: String
+    val appearancePhotoLoading: String
+    val appearancePhotoFailed: String
+    val appearanceWallpaperDim: String
+    val appearanceWallpaperMotion: String
+    val appearanceSharedPhotoNotice: String
     val appearanceWallpaperTitle: String
     val appearanceWallpaperFooter: String
     val appearanceNoWallpaper: String

@@ -89,6 +89,10 @@ class WallpaperStorage(
                     put("source_type", "photo")
                     put("source_value", src.path)
                 }
+                is WallpaperSource.SharedPhoto -> {
+                    put("source_type", "shared_photo")
+                    put("source_value", src.spec)
+                }
                 is WallpaperSource.Shader -> {
                     put("source_type", "shader")
                     put("source_value", src.config.encode())
@@ -188,6 +192,7 @@ class WallpaperStorage(
         val source = when (sourceType) {
             "theme" -> WallpaperSource.Theme(sourceValue ?: "crypto_mesh")
             "photo" -> WallpaperSource.Photo(sourceValue ?: "")
+            "shared_photo" -> WallpaperSource.SharedPhoto(sourceValue ?: "")
             "shader" -> WallpaperSource.Shader(
                 com.anongram.app.features.wallpapers.shaders.ShaderWallpaperConfig.decode(sourceValue)
             )

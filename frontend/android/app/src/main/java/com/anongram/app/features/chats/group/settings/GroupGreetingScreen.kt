@@ -103,7 +103,7 @@ internal fun GroupGreetingScreen(
             chatId = groupWallpaperChatId(group.groupId, group.appearance),
             previewWallpaper = wallpaper,
             blurOverride = group.appearance.wallpaperBlur,
-            adaptWallpaperPolarity = true,
+            adaptWallpaperPolarity = false,
             modifier = Modifier.matchParentSize()
         )
         Column(Modifier.fillMaxSize()) {

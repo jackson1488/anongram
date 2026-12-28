@@ -2673,8 +2673,11 @@ async fn limited_invite_approval_and_group_slow_mode() {
     let (member_id, member_key, member_device) = &applicants[0];
     let appearance = json!({
         "chatTheme": "anon_violet_dark",
-        "wallpaperId": "aurora",
+        "wallpaperId": "photo:d86338ff6a608ebeeb261986ded12c2f7cdaacb83a3d8560c8c4a857bb3bb4f0",
+        "wallpaperPhotoSpec": "img|AAAA",
         "wallpaperBlur": true,
+        "wallpaperDim": 37,
+        "wallpaperMotion": true,
     }).to_string();
     let nonce = fetch_challenge(&client, &srv.base_url, member_id, "group_update").await;
     let denied = client.post(format!("{}/api/v1/groups/update", srv.base_url))
@@ -2715,6 +2718,14 @@ async fn limited_invite_approval_and_group_slow_mode() {
         }))
         .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(member_snapshot["group"]["appearanceJson"], appearance);
+    let (outside_id, outside_key, _) = &applicants[1];
+    let nonce = fetch_challenge(&client, &srv.base_url, outside_id, "group_snapshot").await;
+    let outsider = client.post(format!("{}/api/v1/groups/snapshot", srv.base_url))
+        .json(&json!({
+            "publicId": outside_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(outside_key, "group_snapshot", outside_id, &nonce, group_id),
+        })).send().await.unwrap();
+    assert_eq!(outsider.status().as_u16(), 403);
 
     for (id, level, expected) in [
         ("message-one", "pq_v2_pairwise", 200),
