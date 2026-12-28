@@ -284,7 +284,8 @@ internal fun GroupGreetingScreen(
                             onSend=::send,onCancelReply={},onCancelEdit=::cancelEdit,
                             onToggleEmoji={if(!busy){ keyboard?.hide(); emojiOpen=!emojiOpen }},
                             onOpenAttach={ if(!busy){keyboard?.hide();emojiOpen=false;permission.openWallpaperFlow{galleryOpen=true}} },
-                            onToggleCameraMode={},onStartRecording={},onFocusInput={emojiOpen=false},
+                            onToggleCameraMode={},onStartRecording={},onLockRecording={},onCancelRecording={},
+                            onStopLockedRecording={},onFocusInput={emojiOpen=false},
                             onOpenFullEditor=null,allowAttachWhileEditing=true
                         )
                         if (emojiOpen) EmojiStickerPanel(
