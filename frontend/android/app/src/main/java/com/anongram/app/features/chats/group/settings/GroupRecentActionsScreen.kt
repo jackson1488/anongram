@@ -958,6 +958,7 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
     val localized = if (isRu) GroupStringsRu else GroupStringsEn
     return when (ev.eventType) {
         "GROUP_INFO" -> when (ev.summary) {
+            "avatar_removed" -> localized.serviceAvatarRemoved(actor)
             "avatar_updated" -> if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
             "wallpaper_updated" -> localized.actionWallpaperUpdated(actor)
             "appearance_updated" -> localized.actionAppearanceUpdated(actor)

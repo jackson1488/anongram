@@ -134,7 +134,7 @@ object GroupStringsRu : GroupStrings {
     override val groupChatEventSaveFailed = "Не удалось сохранить видимость событий."
     override val groupGreetingEmpty = "Новое приветствие"
     override val groupGreetingPlaceholder = "Что увидит новый участник?"
-    override val groupGreetingDetails = "Текст и фото хранятся как настройки группы, чтобы приветствие приходило, даже когда админы офлайн."
+    override val groupGreetingDetails = "Текст и фото сохраняются на сервере как настройки группы. Новички получат приветствие, даже если админы офлайн."
     override val groupGreetingPhoto = "Добавить фото"
     override val groupGreetingRemovePhoto = "Убрать фото"
     override val groupGreetingDisable = "Отключить приветствие"

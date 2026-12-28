@@ -125,7 +125,7 @@ object GroupStringsEn : GroupStrings {
     override val groupChatEventSaveFailed = "Could not save event visibility."
     override val groupGreetingEmpty = "New greeting"
     override val groupGreetingPlaceholder = "What should new members see?"
-    override val groupGreetingDetails = "Text and photos are stored in the group settings so new members receive the greeting while admins are offline."
+    override val groupGreetingDetails = "The text and photo are stored on the server as group settings. New members receive the greeting even when admins are offline."
     override val groupGreetingPhoto = "Add a photo"
     override val groupGreetingRemovePhoto = "Remove photo"
     override val groupGreetingDisable = "Turn off the greeting"

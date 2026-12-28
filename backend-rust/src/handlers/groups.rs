@@ -1081,8 +1081,9 @@ pub async fn update_group(
             }
         }
 
-        if req.avatar_spec.is_some() {
-            let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
+        if let Some(ref avatar) = req.avatar_spec {
+            let action = if avatar.trim().is_empty() { "avatar_removed" } else { "avatar_updated" };
+            record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", action, now)?;
         }
         if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
             let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);

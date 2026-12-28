@@ -655,7 +655,16 @@ object DbGroupRepository : IGroupRepository {
         greeting: com.anongram.app.features.chats.group.domain.GroupGreetingUi
     ): Result<Unit> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
-        return GroupRemoteApi.updateGreeting(ctx, groupId, greeting).map { upsertFromServerSnapshot(it) }
+        val result = GroupRemoteApi.updateGreeting(ctx, groupId, greeting)
+        val confirmed = result.getOrNull() ?: GroupRemoteApi.fetchGroupSnapshot(ctx, groupId).getOrNull()
+        if (confirmed == null || !confirmed.canEditGreeting ||
+            confirmed.greeting?.text.orEmpty() != greeting.text.trim() ||
+            confirmed.greeting?.photoSpec.orEmpty() != greeting.photoSpec
+        ) {
+            return Result.failure(result.exceptionOrNull() ?: IllegalStateException("group_greeting_not_confirmed"))
+        }
+        upsertFromServerSnapshot(confirmed)
+        return Result.success(Unit)
     }
 
     override suspend fun setChatEventVisibility(
