@@ -609,7 +609,15 @@ fun ChatScreen(
             searchMatches=emptyList(),searchQuery="",actionMenuFor=null)
     }
     val renderListState=if(isSavedChat)savedListFor(renderScope) else listState
-    val state=renderState
+    val hiddenGroupEvents = activeGroupForScreen?.hiddenChatEvents.orEmpty()
+    val state = remember(renderState, hiddenGroupEvents) {
+        if (hiddenGroupEvents.isEmpty()) renderState else renderState.copy(
+            messages = renderState.messages.filterNot { message ->
+                message.isSystemEvent && message.serviceAction != "GROUP_GREETING" &&
+                    com.anongram.app.features.chats.group.domain.GroupChatEventCategory.forAction(message.serviceAction) in hiddenGroupEvents
+            }
+        )
+    }
     val listState=renderListState
     val animSettings by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
     val hasSavedSources=remember(state.messages,isSavedChat) { isSavedChat && state.messages.any{it.savedOrigin!=null} }

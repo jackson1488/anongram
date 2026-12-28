@@ -36,6 +36,8 @@ enum class GroupSubScreen(val depth: Int) {
     TYPE(2),
     ENCRYPTION(2),
     PERMISSIONS(2),
+    CHAT_EVENTS(2),
+    GREETING(2),
     APPEARANCE(2),
     INVITE_LINKS(2),
     NEW_LINK(3),
@@ -110,6 +112,8 @@ fun GroupProfileHost(
         group.protectContent || group.permissions.blockScreenshots || effectivePermissions?.blockScreenshots == true
     )
 
+    val canManageGreeting = viewerIsOwner || group.canEditGreeting || effectivePermissions?.editGreeting == true
+
     var currentScreen by remember(session.id, initialScreen) { mutableStateOf(initialScreen) }
     var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
     var selectedMemberProfileId by remember(session.id, initialMemberProfileId) { mutableStateOf(initialMemberProfileId) }
@@ -164,6 +168,9 @@ fun GroupProfileHost(
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
                     onOpenInviteLinks = { navigateTo(GroupSubScreen.INVITE_LINKS) },
                     onOpenJoinRequests = { navigateTo(GroupSubScreen.JOIN_REQUESTS) },
+                    onOpenGreeting = if (canManageGreeting) {
+                        { navigateTo(GroupSubScreen.GREETING) }
+                    } else null,
                     onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
                     onOpenMemberProfile = ::openMemberProfile,
                     onOpenMemberPermissions = if (viewerIsOwner) {
@@ -266,18 +273,8 @@ fun GroupProfileHost(
                             protectContent = group.protectContent
                         )
                     },
-                    onToggleGreeting = {
-                        repository.updateGroupSettings(
-                            groupId = group.groupId,
-                            groupType = group.groupType,
-                            publicHandle = group.publicHandle,
-                            historyVisibility = group.historyVisibility,
-                            topicsEnabled = group.topicsEnabled,
-                            reactionsMode = group.reactionsMode,
-                            greetingEnabled = !group.greetingEnabled,
-                            protectContent = group.protectContent
-                        )
-                    },
+                    onToggleGreeting = { if (canManageGreeting) navigateTo(GroupSubScreen.GREETING) },
+                    onOpenChatEvents = { if (viewerIsOwner) navigateTo(GroupSubScreen.CHAT_EVENTS) },
                     onOpenGroupType = { navigateTo(GroupSubScreen.TYPE) },
                     onOpenEncryption = { if (viewerIsOwner) navigateTo(GroupSubScreen.ENCRYPTION) },
                     onOpenPermissions = { navigateTo(GroupSubScreen.PERMISSIONS) },
@@ -325,6 +322,26 @@ fun GroupProfileHost(
                     },
                     onBack = ::popBack
                 )
+            }
+
+            GroupSubScreen.GREETING -> {
+                if (canManageGreeting) {
+                    com.anongram.app.features.chats.group.settings.GroupGreetingScreen(
+                        group = group,
+                        onSave = { repository.updateGreeting(group.groupId, it) },
+                        onBack = ::popBack
+                    )
+                }
+            }
+
+            GroupSubScreen.CHAT_EVENTS -> {
+                if (viewerIsOwner) {
+                    com.anongram.app.features.chats.group.settings.GroupChatEventsScreen(
+                        hiddenEvents = group.hiddenChatEvents,
+                        onSave = { repository.setChatEventVisibility(group.groupId, it) },
+                        onBack = ::popBack
+                    )
+                }
             }
 
             GroupSubScreen.PERMISSIONS -> {

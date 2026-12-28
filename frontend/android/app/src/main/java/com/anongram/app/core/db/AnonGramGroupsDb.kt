@@ -200,12 +200,18 @@ object AnonGramGroupsDb {
                 join_approval_required INTEGER NOT NULL DEFAULT 0,
                 recent_actions_public INTEGER NOT NULL DEFAULT 0,
                 protect_content INTEGER NOT NULL DEFAULT 0,
+                hidden_chat_events_json TEXT NOT NULL DEFAULT '[]',
+                greeting_config_json TEXT NOT NULL DEFAULT '{}',
+                greeting_enabled INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
         )
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN join_approval_required INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN recent_actions_public INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN greeting_config_json TEXT NOT NULL DEFAULT '{}'") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN greeting_enabled INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN hidden_chat_events_json TEXT NOT NULL DEFAULT '[]'") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN protect_content INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN delivery_devices TEXT NOT NULL DEFAULT 'LEGACY'") }
 

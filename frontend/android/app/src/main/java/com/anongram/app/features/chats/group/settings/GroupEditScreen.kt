@@ -95,6 +95,7 @@ fun GroupEditScreen(
     onToggleTopics: (Boolean) -> Unit,
     onCycleReactions: () -> Unit,
     onToggleGreeting: () -> Unit,
+    onOpenChatEvents: () -> Unit = {},
     onOpenGroupType: () -> Unit,
     onOpenEncryption: () -> Unit,
     onOpenPermissions: () -> Unit,
@@ -389,6 +390,13 @@ fun GroupEditScreen(
                             title = strings.greeting,
                             trailingValue = if (group.greetingEnabled) strings.greetingOn else strings.greetingOff,
                             onClick = onToggleGreeting
+                        )
+                        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+                        GroupSettingRow(
+                            icon = Icons.Outlined.Forum,
+                            title = strings.groupChatEventSettings,
+                            trailingValue = "",
+                            onClick = onOpenChatEvents
                         )
                         HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
                         GroupSettingRow(

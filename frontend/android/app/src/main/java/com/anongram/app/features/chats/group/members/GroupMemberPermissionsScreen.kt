@@ -613,7 +613,9 @@ private fun AdminPermissionRows(
         onInherited = onInherited.takeIf { enabled && inheritedPermissions.pinMessages }
     ) { onChange(permissions.copy(pinMessages = it)) }
     PendingAdminPermissionRow(PendingGroupAdminPermission.EDIT_MEMBER_TAGS, strings.adminEditTagsRight, permissions, enabled, onChange)
-    PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_GREETINGS, strings.adminGreetingsRight, permissions, enabled, onChange)
+    MemberPermSwitch(strings.adminGreetingsRight, permissions.editGreeting, enabled = enabled) {
+        onChange(permissions.copy(editGreeting = it))
+    }
     PendingAdminPermissionRow(PendingGroupAdminPermission.MANAGE_BROADCASTS, strings.adminBroadcastsRight, permissions, enabled, onChange)
     PendingAdminPermissionRow(PendingGroupAdminPermission.APPOINT_ADMINS, strings.adminAppointRight, permissions, enabled, onChange)
     PendingAdminPermissionRow(PendingGroupAdminPermission.ANONYMOUS_ADMIN, strings.adminAnonymousRight, permissions, enabled, onChange)

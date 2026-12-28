@@ -48,7 +48,6 @@ data class GroupMemberUi(
 enum class PendingGroupAdminPermission(val wireName: String) {
     BAN_MEMBERS("banMembers"),
     EDIT_MEMBER_TAGS("editMemberTags"),
-    MANAGE_GREETINGS("manageGreetings"),
     MANAGE_BROADCASTS("manageBroadcasts"),
     APPOINT_ADMINS("appointAdmins"),
     ANONYMOUS_ADMIN("anonymousAdmin")
@@ -74,6 +73,7 @@ data class GroupPermissionsUi(
     val blockScreenshots: Boolean = false,
     val removeMembers: Boolean = false,
     val moderateMessages: Boolean = false,
+    val editGreeting: Boolean = false,
     val pendingAdminPermissions: Set<PendingGroupAdminPermission> = emptySet()
 ) {
     val mediaEnabledCount: Int
@@ -182,7 +182,35 @@ data class GroupJoinRequestUi(
     val createdAtSec: Long = 0L
 )
 
-data class GroupJoinEventUi(val id: Long, val memberId: String, val displayName: String, val createdAtSec: Long)
+data class GroupJoinEventUi(
+    val id: Long,
+    val memberId: String,
+    val displayName: String,
+    val createdAtSec: Long,
+    val serviceAction: String = "MEMBER_JOINED_LINK",
+    val actorId: String = memberId,
+    val actorName: String = displayName
+)
+
+enum class GroupChatEventCategory {
+    JOINS, ADDITIONS, PROFILE, OTHER;
+
+    companion object {
+        fun forAction(action: String?): GroupChatEventCategory = when (action) {
+            "MEMBER_JOINED", "MEMBER_JOINED_LINK" -> JOINS
+            "MEMBER_ADDED" -> ADDITIONS
+            "TITLE_CHANGED", "AVATAR_UPDATED", "AVATAR_REMOVED" -> PROFILE
+            else -> OTHER
+        }
+    }
+}
+
+data class GroupGreetingUi(
+    val id: Long = 0,
+    val text: String = "",
+    val photoSpec: String = "",
+    val joinedAtSec: Long = 0
+)
 
 data class GroupDetailsUi(
     val groupId: String,
@@ -194,6 +222,9 @@ data class GroupDetailsUi(
     val topicsEnabled: Boolean = false,
     val reactionsMode: GroupReactionsMode = GroupReactionsMode.ALL,
     val greetingEnabled: Boolean = false,
+    val canEditGreeting: Boolean = false,
+    val greeting: GroupGreetingUi? = null,
+    val receivedGreeting: GroupGreetingUi? = null,
     val protectContent: Boolean = false,
     val selfDestruct: SelfDestruct = SelfDestruct.OFF,
     val permissions: GroupPermissionsUi = GroupPermissionsUi(),
@@ -211,7 +242,8 @@ data class GroupDetailsUi(
     val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList(),
     val recentActionsRevision: Long = 0,
     val memberJoinEvents: List<GroupJoinEventUi> = emptyList(),
-    val moderatedMessageIds: List<String> = emptyList()
+    val moderatedMessageIds: List<String> = emptyList(),
+    val hiddenChatEvents: Set<GroupChatEventCategory> = emptySet()
 ) {
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }

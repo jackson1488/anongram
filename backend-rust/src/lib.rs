@@ -256,6 +256,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/groups/recent-actions", post(groups::get_recent_actions))
         .route("/api/v1/groups/event", post(groups::log_group_event))
         .route("/api/v1/groups/messages/moderate", post(groups::moderate_group_messages))
+        .route("/api/v1/groups/greeting", post(groups::update_group_greeting))
         .route("/api/v1/groups/join-requests/decide", post(groups::decide_join_request))
         .layer(middleware::from_fn_with_state(
             state.clone(),

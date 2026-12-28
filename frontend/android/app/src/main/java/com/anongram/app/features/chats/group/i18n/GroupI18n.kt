@@ -125,6 +125,24 @@ interface GroupStrings {
     val reactionsSome: String
     val reactionsOff: String
     val greeting: String
+    val groupChatEventSettings: String
+    val groupChatEventJoins: String
+    val groupChatEventAdditions: String
+    val groupChatEventProfile: String
+    val groupChatEventOther: String
+    val groupChatEventFooter: String
+    val groupChatEventSaveFailed: String
+    val groupGreetingEmpty: String
+    val groupGreetingPlaceholder: String
+    val groupGreetingDetails: String
+    val groupGreetingPhoto: String
+    val groupGreetingRemovePhoto: String
+    val groupGreetingDisable: String
+    val groupGreetingFailed: String
+    val groupGreetingPhotoFailed: String
+    fun actionChatEventsUpdated(actor: String): String
+    fun actionGreetingUpdated(actor: String): String
+    fun actionGreetingRemoved(actor: String): String
     val greetingOff: String
     val greetingOn: String
     val permissions: String

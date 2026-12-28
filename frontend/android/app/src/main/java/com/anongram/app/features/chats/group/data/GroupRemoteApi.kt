@@ -17,6 +17,8 @@ import com.anongram.app.features.chats.group.domain.GroupType
 import com.anongram.app.features.settings.dev.data.DevModeStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.anongram.app.features.chats.group.domain.GroupChatEventCategory
+import com.anongram.app.features.chats.group.domain.GroupGreetingUi
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -143,7 +145,8 @@ object GroupRemoteApi {
         recentActionsPublic: Boolean? = null,
         protectContent: Boolean? = null,
         encryptionMode: String? = null,
-        deliveryDevices: String? = null
+        deliveryDevices: String? = null,
+        hiddenChatEvents: Set<GroupChatEventCategory>? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/update",
@@ -168,6 +171,7 @@ object GroupRemoteApi {
         protectContent?.let { put("protectContent", it) }
         encryptionMode?.let { put("encryptionMode", it) }
         deliveryDevices?.let { put("deliveryDevices", it) }
+        hiddenChatEvents?.let { put("hiddenChatEvents", JSONArray(it.map { category -> category.name }.sorted())) }
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     suspend fun deleteGroup(
@@ -530,12 +534,23 @@ object GroupRemoteApi {
                 createdAtSec = jr.optLong("createdAt", 0L)
             )
         }
-        val events = obj.optJSONArray("memberJoinEvents") ?: JSONArray()
+        val events = obj.optJSONArray("memberActivity") ?: obj.optJSONArray("memberJoinEvents") ?: JSONArray()
         val memberJoinEvents = (0 until events.length()).mapNotNull { index ->
             val event = events.optJSONObject(index) ?: return@mapNotNull null
             val id = event.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+            val memberId = event.optString("memberId")
+            val memberName = event.optString("memberName").ifBlank { event.optString("displayName") }.ifBlank { memberId.take(10) }
+            val added = event.optString("type") == "MEMBER_ADDED"
+            val action = when (event.optString("type")) {
+                "MEMBER_ADDED" -> "MEMBER_ADDED"
+                "MEMBER_JOINED_PUBLIC" -> "MEMBER_JOINED"
+                else -> "MEMBER_JOINED_LINK"
+            }
             com.anongram.app.features.chats.group.domain.GroupJoinEventUi(
-                id, event.optString("memberId"), event.optString("displayName"), event.optLong("createdAt")
+                id = id, memberId = memberId, displayName = memberName, createdAtSec = event.optLong("createdAt"),
+                serviceAction = action,
+                actorId = if (added) event.optString("actorId") else memberId,
+                actorName = if (added) event.optString("actorName").ifBlank { event.optString("actorId").take(10) } else memberName
             )
         }
         return GroupDetailsUi(
@@ -560,11 +575,43 @@ object GroupRemoteApi {
             pendingJoinRequests = joinRequests,
             recentActionsRevision = obj.optLong("recentActionsRevision"),
             memberJoinEvents = memberJoinEvents,
+            hiddenChatEvents = parseHiddenChatEvents(obj.optJSONArray("hiddenChatEvents")),
+            greetingEnabled = obj.optBoolean("greetingEnabled"),
+            canEditGreeting = obj.optBoolean("canEditGreeting"),
+            greeting = obj.optJSONObject("greeting")?.let(::parseGreeting),
+            receivedGreeting = obj.optJSONObject("receivedGreeting")?.let(::parseGreeting),
             moderatedMessageIds = obj.optJSONArray("moderatedMessageIds")?.let { ids ->
                 (0 until ids.length()).mapNotNull { index -> ids.optString(index).takeIf { it.isNotBlank() } }
             }.orEmpty()
         )
     }
+
+    fun parseGreeting(obj: JSONObject): GroupGreetingUi = GroupGreetingUi(
+        id = obj.optLong("id"),
+        text = obj.optString("text"),
+        photoSpec = obj.optString("photoSpec"),
+        joinedAtSec = obj.optLong("joinedAt")
+    )
+
+    suspend fun updateGreeting(
+        context: Context,
+        groupId: String,
+        greeting: GroupGreetingUi
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/greeting",
+        action = "groups_greeting",
+        extra = groupId
+    ) {
+        put("groupId", groupId)
+        put("text", greeting.text)
+        put("photoSpec", greeting.photoSpec)
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    fun parseHiddenChatEvents(values: JSONArray?): Set<GroupChatEventCategory> =
+        GroupChatEventCategory.entries.filterTo(mutableSetOf()) { category ->
+            values != null && (0 until values.length()).any { values.optString(it) == category.name }
+        }
 
     fun parseAdminPermissions(raw: String): GroupPermissionsUi {
         val rights = runCatching { JSONObject(raw) }.getOrNull()
@@ -574,6 +621,7 @@ object GroupRemoteApi {
             pinMessages = rights?.optBoolean("pinMessages") == true,
             removeMembers = rights?.optBoolean("removeMembers") == true,
             moderateMessages = rights?.optBoolean("moderateMessages") == true,
+            editGreeting = rights?.optBoolean("editGreeting") == true,
             pendingAdminPermissions = com.anongram.app.features.chats.group.domain.PendingGroupAdminPermission.entries
                 .filter { rights?.optBoolean(it.wireName) == true }
                 .toSet()
@@ -586,6 +634,7 @@ object GroupRemoteApi {
         put("pinMessages", permissions.pinMessages)
         put("removeMembers", permissions.removeMembers)
         put("moderateMessages", permissions.moderateMessages)
+        put("editGreeting", permissions.editGreeting)
         permissions.pendingAdminPermissions.forEach { put(it.wireName, true) }
     }.toString()
 
@@ -681,7 +730,8 @@ object GroupRemoteApi {
         val category: String,
         val eventType: String,
         val summary: String,
-        val createdAtSec: Long
+        val createdAtSec: Long,
+        val targetName: String = ""
     )
 
     suspend fun fetchRecentActions(
@@ -705,7 +755,8 @@ object GroupRemoteApi {
                 category = o.optString("category", "GROUP_SETTINGS"),
                 eventType = o.optString("eventType", "GROUP_INFO"),
                 summary = o.optString("summary", ""),
-                createdAtSec = o.optLong("createdAt", 0L)
+                createdAtSec = o.optLong("createdAt", 0L),
+                targetName = o.optString("targetName")
             )
         }
     }

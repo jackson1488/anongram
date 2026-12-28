@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -90,13 +91,14 @@ object DbGroupRepository : IGroupRepository {
             }
         } else null
         if (member?.role == GroupMemberRole.OWNER) {
-            return GroupPermissionsUi(blockScreenshots = group.permissions.blockScreenshots, removeMembers = true, moderateMessages = true)
+            return GroupPermissionsUi(blockScreenshots = group.permissions.blockScreenshots, removeMembers = true, moderateMessages = true, editGreeting = true)
         }
         val memberPermissions = member?.customPermissions ?: group.permissions
         val permissions = memberPermissions.copy(
             blockScreenshots = group.permissions.blockScreenshots || memberPermissions.blockScreenshots,
             removeMembers = false,
-            moderateMessages = false
+            moderateMessages = false,
+            editGreeting = false
         )
         if (member?.role == GroupMemberRole.ADMIN) {
             return permissions.copy(
@@ -104,7 +106,8 @@ object DbGroupRepository : IGroupRepository {
                 changeGroupInfo = permissions.changeGroupInfo || member.adminPermissions?.changeGroupInfo == true,
                 pinMessages = permissions.pinMessages || member.adminPermissions?.pinMessages == true,
                 removeMembers = member.adminPermissions?.removeMembers == true,
-                moderateMessages = member.adminPermissions?.moderateMessages == true
+                moderateMessages = member.adminPermissions?.moderateMessages == true,
+                editGreeting = member.adminPermissions?.editGreeting == true
             )
         }
         return permissions
@@ -225,7 +228,7 @@ object DbGroupRepository : IGroupRepository {
             }
 
             db.query(
-                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0), delivery_devices FROM groups ORDER BY updated_at DESC",
+                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0), delivery_devices, hidden_chat_events_json, greeting_config_json, greeting_enabled FROM groups ORDER BY updated_at DESC",
                 emptyArray()
             ).use { gc ->
                 while (gc.moveToNext()) {
@@ -274,7 +277,13 @@ object DbGroupRepository : IGroupRepository {
                         joinApprovalRequired = gc.getInt(14) != 0,
                         recentActionsPublic = gc.getInt(15) != 0,
                         protectContent = gc.getInt(16) != 0,
-                        deliveryDevices = gc.getString(17)
+                        deliveryDevices = gc.getString(17),
+                        hiddenChatEvents = GroupRemoteApi.parseHiddenChatEvents(
+                            runCatching { JSONArray(gc.getString(18)) }.getOrNull()
+                        ),
+                        greeting = runCatching { JSONObject(gc.getString(19)) }.getOrNull()
+                            ?.takeIf { it.optLong("id") > 0 }?.let(GroupRemoteApi::parseGreeting),
+                        greetingEnabled = gc.getInt(20) != 0
                     )
                     loaded[gid] = details
                 }
@@ -310,6 +319,11 @@ object DbGroupRepository : IGroupRepository {
                 put("join_approval_required", if (details.joinApprovalRequired) 1 else 0)
                 put("recent_actions_public", if (details.recentActionsPublic) 1 else 0)
                 put("protect_content", if (details.protectContent) 1 else 0)
+                put("hidden_chat_events_json", JSONArray(details.hiddenChatEvents.map { it.name }).toString())
+                put("greeting_config_json", details.greeting?.let { greeting -> JSONObject()
+                    .put("id", greeting.id).put("text", greeting.text).put("photoSpec", greeting.photoSpec)
+                    .toString() } ?: "{}")
+                put("greeting_enabled", if (details.greetingEnabled) 1 else 0)
                 put("updated_at", now)
             }
             db.insert("groups", SQLiteDatabase.CONFLICT_REPLACE, gCv)
@@ -385,12 +399,35 @@ object DbGroupRepository : IGroupRepository {
                     text = "",
                     epochMs = event.createdAtSec * 1000L,
                     status = com.anongram.app.features.chats.messages.domain.MessageStatus.READ,
-                    senderId = event.memberId,
-                    senderName = event.displayName,
+                    senderId = event.actorId,
+                    senderName = event.actorName,
                     isSystemEvent = true,
-                    serviceAction = "MEMBER_JOINED_LINK"
+                    serviceAction = event.serviceAction,
+                    serviceTargetName = event.displayName.takeIf { event.serviceAction == "MEMBER_ADDED" }
                 )
             }
+            group.receivedGreeting?.let { greeting ->
+                val id = "group_welcome_${greeting.id}_${greeting.joinedAtSec}"
+                if (greeting.id > 0 && greeting.joinedAtSec * 1000L > cleared &&
+                    !ChatsDbDao.hasMessageInChat(group.groupId, id) &&
+                    !ChatsDbDao.isMessageDeletedTombstone(group.groupId, id)
+                ) {
+                    ChatsDbDao.upsertMessagesBatch(group.groupId, listOf(
+                        com.anongram.app.features.chats.messages.domain.ChatMessage(
+                            id = id,
+                            direction = com.anongram.app.features.chats.messages.domain.MessageDirection.INCOMING,
+                            text = greeting.text,
+                            epochMs = greeting.joinedAtSec * 1000L + 1,
+                            status = com.anongram.app.features.chats.messages.domain.MessageStatus.READ,
+                            senderAvatarUri = greeting.photoSpec.takeIf { it.startsWith("img|") },
+                            isSystemEvent = true,
+                            serviceAction = "GROUP_GREETING"
+                        )
+                    ))
+                    ChatsDbDao.notifyChatUpdated(group.groupId)
+                }
+            }
+
             if (notices.isNotEmpty()) {
                 ChatsDbDao.upsertMessagesBatch(group.groupId, notices)
                 ChatsDbDao.notifyChatUpdated(group.groupId)
@@ -604,9 +641,30 @@ object DbGroupRepository : IGroupRepository {
 
     suspend fun moderateGroupMessages(groupId: String, messageIds: List<String>): Result<Unit> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
-        return GroupRemoteApi.moderateMessages(ctx, groupId, messageIds).map { snapshot ->
-            upsertFromServerSnapshot(snapshot)
+        val result = GroupRemoteApi.moderateMessages(ctx, groupId, messageIds)
+        val confirmed = result.getOrNull() ?: GroupRemoteApi.fetchGroupSnapshot(ctx, groupId).getOrNull()
+        if (confirmed == null || !confirmed.moderatedMessageIds.containsAll(messageIds)) {
+            return Result.failure(result.exceptionOrNull() ?: IllegalStateException("group_moderation_not_confirmed"))
         }
+        upsertFromServerSnapshot(confirmed)
+        return Result.success(Unit)
+    }
+
+    override suspend fun updateGreeting(
+        groupId: String,
+        greeting: com.anongram.app.features.chats.group.domain.GroupGreetingUi
+    ): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.updateGreeting(ctx, groupId, greeting).map { upsertFromServerSnapshot(it) }
+    }
+
+    override suspend fun setChatEventVisibility(
+        groupId: String,
+        hidden: Set<com.anongram.app.features.chats.group.domain.GroupChatEventCategory>
+    ): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.updateGroup(ctx, groupId, hiddenChatEvents = hidden)
+            .map { upsertFromServerSnapshot(it) }
     }
 
     override suspend fun setRecentActionsAccess(groupId: String, allowAllMembers: Boolean): Result<Unit> {
@@ -618,12 +676,7 @@ object DbGroupRepository : IGroupRepository {
     suspend fun addMemberConfirmed(groupId: String, member: GroupMemberUi): Result<Unit> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
         val target = member.id.removePrefix("dm_").removePrefix("p2p_").lowercase()
-        return GroupRemoteApi.manageMember(ctx, groupId, "add", target).map { snapshot ->
-            upsertFromServerSnapshot(snapshot)
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
-                context = ctx, groupId = groupId, serviceAction = "MEMBER_ADDED", targetName = member.name
-            )
-        }
+        return GroupRemoteApi.manageMember(ctx, groupId, "add", target).map { upsertFromServerSnapshot(it) }
     }
 
     override fun addMembers(groupId: String, members: List<GroupMemberUi>) {

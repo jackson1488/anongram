@@ -230,6 +230,15 @@ impl Db {
             );
             CREATE INDEX IF NOT EXISTS idx_groups_username ON groups(public_username);
 
+            CREATE TABLE IF NOT EXISTS group_greetings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                group_id TEXT NOT NULL,
+                body TEXT NOT NULL,
+                photo_spec TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_group_greetings_group ON group_greetings(group_id);
+
             CREATE TABLE IF NOT EXISTS group_members (
                 group_id TEXT NOT NULL,
                 public_id TEXT NOT NULL,
@@ -319,6 +328,9 @@ impl Db {
         ")?;
         // Idempotent column migrations for existing production databases
         let migrations = [
+            "ALTER TABLE groups ADD COLUMN greeting_id INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE group_members ADD COLUMN join_greeting_id INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE groups ADD COLUMN hidden_chat_events_json TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE prekeys ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE accounts ADD COLUMN session_auto_terminate_secs INTEGER NOT NULL DEFAULT 15552000",
             "ALTER TABLE accounts ADD COLUMN avatar_spec TEXT NOT NULL DEFAULT ''",

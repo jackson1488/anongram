@@ -565,6 +565,15 @@ private fun GroupServiceEventRow(
 ) {
     val scheme = LocalAnonGramScheme.current
     val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+    if (msg.serviceAction == "GROUP_GREETING") {
+        com.anongram.app.features.chats.group.settings.GroupGreetingCard(
+            title = groupDetails?.title.orEmpty(),
+            text = msg.text,
+            photoSpec = msg.senderAvatarUri.orEmpty(),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
+        )
+        return
+    }
     val label = com.anongram.app.features.chats.group.i18n.groupServiceLabel(msg, groupDetails, groupStrings)
     Column(
         modifier = Modifier

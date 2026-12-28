@@ -106,6 +106,8 @@ private val ALL_EVENT_TYPES = setOf(
     "MEMBER_BANNED",
     "MEMBER_JOINED",
     "MEMBER_JOINED_VIA_LINK",
+    "MEMBER_JOINED_PUBLIC",
+    "MEMBER_ADDED",
     "MEMBER_RIGHTS",
     "JOIN_REQUEST_REJECTED",
     "MEMBER_LEFT",
@@ -577,6 +579,8 @@ private fun RecentActionsFilterSheet(
             "ADMIN_RIGHTS" to if (isRu) "Новые права админов" else "New admin rights",
             "MEMBER_BANNED" to if (isRu) "Новые исключения" else "New restrictions",
             "MEMBER_JOINED_VIA_LINK" to strings.groupInviteJoinFilter,
+            "MEMBER_JOINED_PUBLIC" to strings.groupChatEventJoins,
+            "MEMBER_ADDED" to strings.groupChatEventAdditions,
             "MEMBER_RIGHTS" to strings.groupMemberRightsChanged,
             "JOIN_REQUEST_REJECTED" to strings.groupJoinRequestRejected,
             "MEMBER_JOINED" to if (isRu) "Новые участники" else "New members",
@@ -963,15 +967,18 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
             "copy_forward_allowed" -> localized.actionCopyForwardAllowed(actor)
             "recent_actions_opened" -> localized.actionRecentActionsOpened(actor)
             "recent_actions_closed" -> localized.actionRecentActionsClosed(actor)
+            "chat_events_updated" -> localized.actionChatEventsUpdated(actor)
+            "greeting_updated" -> localized.actionGreetingUpdated(actor)
+            "greeting_removed" -> localized.actionGreetingRemoved(actor)
             "group_created" -> if (isRu) "$actor создал(а) группу" else "$actor created the group"
             else -> if (isRu) "$actor обновил(а) настройки группы" else "$actor updated group settings"
         }
         "MSG_MODERATED" -> localized.actionMessageModerated(actor)
-        "MEMBER_JOINED_VIA_LINK" -> {
-            if (ev.summary == ev.actorId) localized.serviceMemberJoinedViaLink(actor)
-            else "$actor · ${localized.groupInviteJoinFilter}"
-        }
-        "MEMBER_JOINED" -> if (isRu) "$actor добавил(а) участника" else "$actor added a member"
+        "MEMBER_JOINED_VIA_LINK" -> localized.serviceMemberJoinedViaLink(
+            if (ev.summary == ev.actorId) actor else ev.targetName.ifBlank { ev.summary.take(10) }
+        )
+        "MEMBER_JOINED_PUBLIC" -> localized.serviceMemberJoined(actor)
+        "MEMBER_JOINED", "MEMBER_ADDED" -> localized.serviceMemberAdded(actor, ev.targetName.ifBlank { ev.summary.take(10) })
         "MEMBER_LEFT" -> if (isRu) "$actor покинул(а) группу" else "$actor left the group"
         "MEMBER_BANNED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
         "ADMIN_RIGHTS" -> if (isRu) "$actor изменил(а) права администратора" else "$actor updated admin rights"

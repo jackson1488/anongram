@@ -157,6 +157,8 @@ pub struct UpdateGroupRequest {
     #[serde(default)]
     pub appearance_json: Option<String>,
     #[serde(default)]
+    pub hidden_chat_events: Option<Vec<String>>,
+    #[serde(default)]
     pub group_type: Option<String>,
     #[serde(default)]
     pub public_username: Option<String>,
@@ -537,6 +539,29 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         })))?.collect::<Result<Vec<_>, _>>()?;
         events
     };
+    let hidden_chat_events: String = conn.query_row(
+        "SELECT hidden_chat_events_json FROM groups WHERE group_id = ?1",
+        params![group_id], |row| row.get(0)
+    )?;
+    let member_activity = {
+        let mut stmt = conn.prepare(
+            "SELECT e.id, e.event_type, e.actor_id, e.actor_name, e.summary,
+                    COALESCE(NULLIF(a.display_name, ''), ''), e.created_at
+             FROM group_events e LEFT JOIN accounts a ON a.public_id = e.summary
+             WHERE e.group_id = ?1 AND e.event_type IN ('MEMBER_JOINED_VIA_LINK', 'MEMBER_ADDED', 'MEMBER_JOINED_PUBLIC')
+             ORDER BY e.id DESC LIMIT 64",
+        )?;
+        let events = stmt.query_map(params![group_id], |row| Ok(json!({
+            "id": row.get::<_, i64>(0)?,
+            "type": row.get::<_, String>(1)?,
+            "actorId": row.get::<_, String>(2)?,
+            "actorName": row.get::<_, String>(3)?,
+            "memberId": row.get::<_, String>(4)?,
+            "memberName": row.get::<_, String>(5)?,
+            "createdAt": row.get::<_, i64>(6)?,
+        })))?.collect::<Result<Vec<_>, _>>()?;
+        events
+    };
     let moderated_message_ids = {
         let mut stmt = conn.prepare(
             "SELECT summary FROM group_events
@@ -568,6 +593,8 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "recentActionsPublic": recent_actions_public != 0,
         "recentActionsRevision": recent_actions_revision,
         "memberJoinEvents": member_join_events,
+        "memberActivity": member_activity,
+        "hiddenChatEvents": serde_json::from_str::<Value>(&hidden_chat_events).unwrap_or_else(|_| json!([])),
         "moderatedMessageIds": moderated_message_ids,
         "protectContent": protect_content != 0,
         "pendingJoinRequests": join_requests,
@@ -638,13 +665,64 @@ fn group_snapshot_for_viewer(snapshot: &Value, viewer_id: &str) -> Value {
     view
 }
 
+fn group_snapshot_with_greeting(conn: &Connection, snapshot: &Value, viewer: &str) -> Result<Value, AppError> {
+    let mut view = group_snapshot_for_viewer(snapshot, viewer);
+    if view.is_null() {
+        return Ok(view);
+    }
+    let group_id = view["groupId"].as_str().unwrap_or_default();
+    let membership: Option<(bool, i64, i64, i64)> = conn.query_row(
+        "SELECT gm.role = 'OWNER', g.greeting_id, gm.join_greeting_id, gm.joined_at
+         FROM groups g JOIN group_members gm ON gm.group_id = g.group_id
+         WHERE g.group_id = ?1 AND gm.public_id = ?2",
+        params![group_id, viewer],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    ).optional()?;
+    let Some((owner, current_greeting, received_greeting, joined_at)) = membership else {
+        return Ok(Value::Null);
+    };
+    let can_edit = owner || administrator_has_right(conn, group_id, viewer, "editGreeting")?;
+    let load = |id| conn.query_row(
+        "SELECT id, body, photo_spec FROM group_greetings WHERE group_id = ?1 AND id = ?2",
+        params![group_id, id],
+        |row| Ok(json!({"id": row.get::<_, i64>(0)?, "text": row.get::<_, String>(1)?,
+                       "photoSpec": row.get::<_, String>(2)?})),
+    ).optional();
+    let next_greeting = if can_edit && current_greeting > 0 { load(current_greeting)? } else { None };
+    let welcome = if received_greeting > 0 { load(received_greeting)? } else { None };
+    view["greetingEnabled"] = json!(current_greeting > 0);
+    view["canEditGreeting"] = json!(can_edit);
+    if let Some(content) = next_greeting {
+        view["greeting"] = content;
+    }
+    if let Some(mut content) = welcome {
+        content["joinedAt"] = json!(joined_at);
+        view["receivedGreeting"] = content;
+    }
+    Ok(view)
+}
+
+fn group_snapshot_response(state: &AppState, snapshot: &Value, viewer: &str) -> Result<Value, AppError> {
+    state.db.with_conn(|conn| group_snapshot_with_greeting(conn, snapshot, viewer))
+}
+
+fn assign_join_greeting(conn: &Connection, group_id: &str, member: &str) -> Result<(), AppError> {
+    conn.execute(
+        "UPDATE group_members SET join_greeting_id = (SELECT greeting_id FROM groups WHERE group_id = ?1)
+         WHERE group_id = ?1 AND public_id = ?2",
+        params![group_id, member],
+    )?;
+    Ok(())
+}
+
 fn broadcast_group_update(state: &AppState, group_id: &str, snapshot: &Value) {
     let Some(members) = snapshot["members"].as_array() else { return };
     for member_id in members.iter().filter_map(|member| member["publicId"].as_str()) {
         let frame = json!({
             "type": "group_updated",
             "groupId": group_id,
-            "group": group_snapshot_for_viewer(snapshot, member_id),
+            "group": group_snapshot_response(state, snapshot, member_id)
+                .unwrap_or_else(|_| group_snapshot_for_viewer(snapshot, member_id)),
         }).to_string();
         state.ws_hub.send_to_account_devices(member_id, &frame);
     }
@@ -750,7 +828,7 @@ pub async fn create_group(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "created", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "status": "created", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 /// `POST /api/v1/groups/update`
@@ -783,7 +861,8 @@ pub async fn update_group(
                 || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some()
                 || req.reactions_mode.is_some() || req.join_approval_required.is_some()
                 || req.apply_to_existing_links.is_some() || req.recent_actions_public.is_some()
-                || req.protect_content.is_some() || req.appearance_json.is_some();
+                || req.protect_content.is_some() || req.appearance_json.is_some()
+                || req.hidden_chat_events.is_some();
             if owner_settings || !group_member_right(&conn, &group_id, &actor_id, &role, "changeGroupInfo")? {
                 return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
             }
@@ -856,6 +935,23 @@ pub async fn update_group(
                 "UPDATE groups SET avatar_spec = ?2, updated_at = ?3 WHERE group_id = ?1",
                 params![group_id, avatar.trim(), now],
             )?;
+        }
+        if let Some(ref requested) = req.hidden_chat_events {
+            let allowed = ["JOINS", "ADDITIONS", "PROFILE", "OTHER"];
+            if requested.len() > allowed.len() || requested.iter().any(|key| !allowed.contains(&key.as_str())) {
+                return Err(AppError::BadRequest("invalid_chat_event_visibility".into()));
+            }
+            let mut values = requested.clone();
+            values.sort_unstable();
+            values.dedup();
+            let value = json!(values).to_string();
+            if conn.execute(
+                "UPDATE groups SET hidden_chat_events_json = ?2, updated_at = ?3
+                 WHERE group_id = ?1 AND hidden_chat_events_json != ?2",
+                params![group_id, value, now],
+            )? > 0 {
+                record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "chat_events_updated", now)?;
+            }
         }
         if let Some(ref appearance) = req.appearance_json {
             let previous: String = conn.query_row(
@@ -999,7 +1095,7 @@ pub async fn update_group(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "updated", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "status": "updated", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 fn physical_delete_group_conn(conn: &Connection, group_id: &str) -> Result<(), AppError> {
@@ -1010,6 +1106,7 @@ fn physical_delete_group_conn(conn: &Connection, group_id: &str) -> Result<(), A
     conn.execute("DELETE FROM group_invites WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_events WHERE group_id = ?1", params![group_id])?;
+    conn.execute("DELETE FROM group_greetings WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_send_receipts WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM pending_group_read_receipts WHERE group_id = ?1", params![group_id])?;
     conn.execute("DELETE FROM group_members WHERE group_id = ?1", params![group_id])?;
@@ -1134,7 +1231,7 @@ pub async fn get_group_snapshot(
         fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
     })?;
-    Ok(Json(json!({ "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 /// `POST /api/v1/groups/my`
@@ -1156,7 +1253,7 @@ pub async fn list_my_groups(
         let mut out = Vec::with_capacity(ids.len());
         for gid in ids {
             if let Some(snap) = fetch_group_snapshot_conn(conn, &gid)? {
-                out.push(group_snapshot_for_viewer(&snap, &actor_id));
+                out.push(group_snapshot_with_greeting(conn, &snap, &actor_id)?);
             }
         }
         Ok(out)
@@ -1210,6 +1307,7 @@ pub async fn manage_group_member(
         };
 
         let mut removed = None::<String>;
+        let mut added = false;
 
         match action.as_str() {
             "leave" => {
@@ -1233,11 +1331,11 @@ pub async fn manage_group_member(
                     return Err(AppError::Forbidden("group_invite_restricted".to_string()));
                 }
                 check_explicit_group_capacity(conn, &group_id, &target_id)?;
-                conn.execute(
+                added = conn.execute(
                     "INSERT OR IGNORE INTO group_members(group_id, public_id, role, joined_at)
                      VALUES(?1, ?2, 'MEMBER', ?3)",
                     params![group_id, target_id, now],
-                )?;
+                )? != 0;
             }
             "remove" => {
                 let is_owner = actor_role == "OWNER";
@@ -1330,8 +1428,9 @@ pub async fn manage_group_member(
         }
 
         match action.as_str() {
-            "add" => {
-                let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED", &target_id, now);
+            "add" if added => {
+                assign_join_greeting(conn, &group_id, &target_id)?;
+                record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_ADDED", &target_id, now)?;
             }
             "leave" => {
                 let _ = record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_LEFT", &actor_id, now);
@@ -1371,7 +1470,7 @@ pub async fn manage_group_member(
         .to_string();
         state.ws_hub.send_to_account_devices(&removed_id, &notice);
     }
-    Ok(Json(json!({ "status": "ok", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "status": "ok", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 /// `POST /api/v1/groups/transfer-ownership`
@@ -1435,7 +1534,7 @@ pub async fn transfer_ownership(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "transferred", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "status": "transferred", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 /// `POST /api/v1/groups/invite/create`
@@ -1522,7 +1621,7 @@ pub async fn create_invite(
         "status": "created",
         "code": code,
         "inviteUrl": format!("https://api.anongram.kairat.engineer/+{}", code),
-        "group": group_snapshot_for_viewer(&snapshot, &actor_id)
+        "group": group_snapshot_response(&state, &snapshot, &actor_id)?
     })))
 }
 
@@ -1718,7 +1817,11 @@ pub async fn join_by_invite(
                 params![matched_invite_code],
             )?;
         }
-        record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED_VIA_LINK", &actor_id, now)?;
+        if inserted > 0 {
+            assign_join_greeting(&conn, &group_id, &actor_id)?;
+            let event = if matched_invite_code.is_empty() { "MEMBER_JOINED_PUBLIC" } else { "MEMBER_JOINED_VIA_LINK" };
+            record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", event, &actor_id, now)?;
+        }
         maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
         let snap = fetch_group_snapshot_conn(&conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
@@ -1730,7 +1833,7 @@ pub async fn join_by_invite(
     if pending {
         Ok(Json(json!({ "status": "pending_approval", "groupId": group_id })))
     } else {
-        Ok(Json(json!({ "status": "joined", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+        Ok(Json(json!({ "status": "joined", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
     }
 }
 
@@ -1775,7 +1878,7 @@ pub async fn revoke_invite(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "revoked", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "status": "revoked", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 #[derive(Deserialize)]
@@ -1925,10 +2028,11 @@ pub async fn get_recent_actions(
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
         let mut stmt = conn.prepare(
-            "SELECT id, actor_id, actor_name, category, event_type, summary, created_at
-             FROM group_events
-             WHERE group_id = ?1
-             ORDER BY created_at DESC, id DESC
+            "SELECT e.id, e.actor_id, e.actor_name, e.category, e.event_type, e.summary, e.created_at,
+                    COALESCE(NULLIF(a.display_name, ''), '')
+             FROM group_events e LEFT JOIN accounts a ON a.public_id = e.summary
+             WHERE e.group_id = ?1
+             ORDER BY e.created_at DESC, e.id DESC
              LIMIT 500",
         )?;
         let rows = stmt
@@ -1941,6 +2045,7 @@ pub async fn get_recent_actions(
                     "eventType": r.get::<_, String>(4)?,
                     "summary": r.get::<_, String>(5)?,
                     "createdAt": r.get::<_, i64>(6)?,
+                    "targetName": r.get::<_, String>(7)?,
                 }))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2014,6 +2119,83 @@ pub async fn log_group_event(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GroupGreetingRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub photo_spec: String,
+}
+
+pub async fn update_group_greeting(
+    State(state): State<AppState>,
+    Json(req): Json<GroupGreetingRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    let body = req.text.trim();
+    let photo = req.photo_spec.trim();
+    if group_id.is_empty() || body.chars().count() > 1500 || photo.len() > 120_000 {
+        return Err(AppError::BadRequest("invalid_group_greeting".into()));
+    }
+    if !photo.is_empty() {
+        use base64::Engine as _;
+        let decoded = photo.strip_prefix("img|").and_then(|raw| {
+            base64::engine::general_purpose::STANDARD.decode(raw).ok()
+        });
+        if !decoded.is_some_and(|bytes| bytes.starts_with(&[0xff, 0xd8, 0xff])) {
+            return Err(AppError::BadRequest("invalid_group_greeting_photo".into()));
+        }
+    }
+    let actor = verify_group_actor(&state, &req.auth, "groups_greeting", &group_id)?;
+    let snapshot = state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let current: Option<(String, String, String)> = tx.query_row(
+            "SELECT gm.role, COALESCE(w.body, ''), COALESCE(w.photo_spec, '')
+             FROM groups g JOIN group_members gm ON gm.group_id = g.group_id
+             LEFT JOIN group_greetings w ON w.id = g.greeting_id
+             WHERE g.group_id = ?1 AND gm.public_id = ?2",
+            params![group_id, actor],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).optional()?;
+        let Some((role, previous, previous_photo)) = current else {
+            return Err(AppError::Forbidden("not_group_member".into()));
+        };
+        if role != "OWNER" && !administrator_has_right(&tx, &group_id, &actor, "editGreeting")? {
+            return Err(AppError::Forbidden("insufficient_group_rights".into()));
+        }
+        if previous != body || previous_photo != photo {
+            let now = now_unix();
+            let removed = body.is_empty() && photo.is_empty();
+            let id = if removed {
+                0
+            } else {
+                tx.execute("INSERT INTO group_greetings(group_id, body, photo_spec, created_at) VALUES(?1,?2,?3,?4)",
+                    params![group_id, body, photo, now])?;
+                tx.last_insert_rowid()
+            };
+            tx.execute("UPDATE groups SET greeting_id = ?2, updated_at = ?3 WHERE group_id = ?1",
+                params![group_id, id, now])?;
+            tx.execute(
+                "DELETE FROM group_greetings WHERE group_id = ?1 AND id != ?2
+                 AND NOT EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = ?1 AND gm.join_greeting_id = group_greetings.id)",
+                params![group_id, id],
+            )?;
+            record_group_event(&tx, &group_id, &actor, "GROUP_SETTINGS", "GROUP_INFO",
+                if removed { "greeting_removed" } else { "greeting_updated" }, now)?;
+        }
+        let snapshot = fetch_group_snapshot_conn(&tx, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".into()))?;
+        tx.commit()?;
+        Ok(snapshot)
+    })?;
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({"group": group_snapshot_response(&state, &snapshot, &actor)?})))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModerateGroupMessagesRequest {
     #[serde(flatten)]
     pub auth: GroupAuthFields,
@@ -2076,7 +2258,7 @@ pub async fn moderate_group_messages(
         Ok(snapshot)
     })?;
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "group": group_snapshot_for_viewer(&snapshot, &actor) })))
+    Ok(Json(json!({ "group": group_snapshot_response(&state, &snapshot, &actor)? })))
 }
 
 #[derive(Deserialize)]
@@ -2174,7 +2356,9 @@ pub async fn decide_join_request(
                 )?;
             }
             if inserted > 0 {
-                record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "MEMBER_JOINED_VIA_LINK", &target_id, now)?;
+                assign_join_greeting(&conn, &group_id, &target_id)?;
+                let event = if req_invite_code.is_empty() { "MEMBER_JOINED_PUBLIC" } else { "MEMBER_JOINED_VIA_LINK" };
+                record_group_event(&conn, &group_id, &target_id, "MEMBERS_ADMINS", event, &target_id, now)?;
                 maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
             }
         } else {
@@ -2187,7 +2371,7 @@ pub async fn decide_join_request(
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
-    Ok(Json(json!({ "status": "ok", "group": group_snapshot_for_viewer(&snapshot, &actor_id) })))
+    Ok(Json(json!({ "status": "ok", "group": group_snapshot_response(&state, &snapshot, &actor_id)? })))
 }
 
 #[cfg(test)]

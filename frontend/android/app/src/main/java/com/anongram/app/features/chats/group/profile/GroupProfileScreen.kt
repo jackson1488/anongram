@@ -123,6 +123,7 @@ fun GroupProfileScreen(
     onOpenInviteLinks: () -> Unit,
     onOpenJoinRequests: () -> Unit = {},
     onOpenRecentActions: () -> Unit = {},
+    onOpenGreeting: (() -> Unit)? = null,
     onOpenMemberPermissions: ((com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit)? = null,
     onToggleMute: () -> Unit,
     onMuteForever: () -> Unit,
@@ -274,6 +275,7 @@ fun GroupProfileScreen(
                             onAddAvatarClick = { showAvatarPicker = true },
                             onOpenInviteLinks = onOpenInviteLinks,
                             onOpenRecentActions = onOpenRecentActions,
+                            onOpenGreeting = onOpenGreeting,
                             onOpenQrCode = publicGroupUrl?.let { { showQrModal = true } },
                             onLeaveClick = { showLeaveDialog = true },
                             onCreateShortcut = onCreateShortcut
