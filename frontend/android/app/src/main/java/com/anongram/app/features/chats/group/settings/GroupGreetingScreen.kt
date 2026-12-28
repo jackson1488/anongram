@@ -11,10 +11,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.*
@@ -104,6 +104,10 @@ internal fun GroupGreetingScreen(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val greetings = group.greetings
+    val greetingListState = rememberLazyListState()
+    LaunchedEffect(greetings.lastOrNull()?.id) {
+        if (greetings.isNotEmpty()) greetingListState.scrollToItem(greetings.size + 1)
+    }
     var text by remember(group.groupId) { mutableStateOf("") }
     var photoSpec by remember(group.groupId) { mutableStateOf("") }
     var editingId by remember(group.groupId) { mutableStateOf<Long?>(null) }
@@ -252,8 +256,9 @@ internal fun GroupGreetingScreen(
                                     Text(strings.groupGreetingIntro,color=scheme.textPrimary,textAlign=TextAlign.Center,fontSize=14.sp)
                                     Text(strings.groupGreetingDetails,color=scheme.textSecondary,textAlign=TextAlign.Center,fontSize=11.sp)
                                 }
-                            } else androidx.compose.foundation.lazy.LazyColumn(
+                            } else LazyColumn(
                                 Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = 8.dp),
+                                state = greetingListState,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {

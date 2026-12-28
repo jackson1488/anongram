@@ -27,6 +27,8 @@ const WS_CHALLENGE_TTL_SECS: i64 = 60;
 const OFFLINE_ENVELOPE_TTL_SECS: i64 = 7 * 24 * 3600;
 const WS_AUTH_TIMEOUT_SECS: i64 = 10;
 const WS_MAX_FRAME_BYTES: usize = 512 * 1024;
+// Group snapshots can include 100 configured greetings and a separate join snapshot.
+const MAX_GROUP_COMMAND_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 const WS_MAX_FRAMES_PER_10S: usize = 60;
 
 #[derive(Debug, Deserialize)]
@@ -1543,7 +1545,7 @@ async fn handle_group_command(state: &AppState, session: &AuthSession, frame: &V
         _ => return reply(404, json!({"error": "unsupported_group_command"})),
     };
     let status = http.status().as_u16();
-    let bytes = axum::body::to_bytes(http.into_body(), WS_MAX_FRAME_BYTES).await.unwrap_or_default();
+    let bytes = axum::body::to_bytes(http.into_body(), MAX_GROUP_COMMAND_RESPONSE_BYTES).await.unwrap_or_default();
     match serde_json::from_slice(&bytes) {
         Ok(body) => reply(status, body),
         Err(_) => reply(500, json!({"error": "invalid_group_command_response"})),
