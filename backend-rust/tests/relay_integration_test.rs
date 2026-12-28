@@ -2742,6 +2742,67 @@ async fn limited_invite_approval_and_group_slow_mode() {
         }
     }
 
+    let audit_state = |enabled: bool| json!({
+        "protectContent": enabled,
+        "recentActionsPublic": enabled,
+    });
+    for enabled in [true, false] {
+        let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
+        let mut request = audit_state(enabled);
+        request["publicId"] = json!(owner_id);
+        request["groupId"] = json!(group_id);
+        request["nonce"] = json!(nonce);
+        request["signature"] = sign_auth(&owner_key, "group_update", &owner_id, &nonce, group_id);
+        client.post(format!("{}/api/v1/groups/update", srv.base_url)).json(&request)
+            .send().await.unwrap().error_for_status().unwrap();
+
+        let nonce = fetch_challenge(&client, &srv.base_url, member_id, "groups_recent_actions").await;
+        let response = client.post(format!("{}/api/v1/groups/recent-actions", srv.base_url))
+            .json(&json!({
+                "publicId": member_id, "groupId": group_id, "nonce": nonce,
+                "signature": sign_auth(member_key, "groups_recent_actions", member_id, &nonce, group_id),
+            })).send().await.unwrap();
+        if enabled {
+            let journal: Value = response.error_for_status().unwrap().json().await.unwrap();
+            assert!(journal["events"].as_array().unwrap().iter().any(|e| e["summary"] == "screenshots_blocked"));
+        } else {
+            assert_eq!(response.status().as_u16(), 403);
+        }
+    }
+
+    let extra = format!("{group_id}:message-one");
+    for grant in [false, true] {
+        if grant {
+            let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_member").await;
+            client.post(format!("{}/api/v1/groups/member", srv.base_url))
+                .json(&json!({
+                    "publicId": owner_id, "groupId": group_id, "targetPublicId": member_id,
+                    "action": "promote", "adminRightsJson": r#"{"moderateMessages":true}"#, "nonce": nonce,
+                    "signature": sign_auth(&owner_key, "group_member", &owner_id, &nonce, &format!("{group_id}:promote")),
+                })).send().await.unwrap().error_for_status().unwrap();
+        }
+        let nonce = fetch_challenge(&client, &srv.base_url, member_id, "groups_moderate").await;
+        let result = client.post(format!("{}/api/v1/groups/messages/moderate", srv.base_url))
+            .json(&json!({
+                "publicId": member_id, "deviceId": member_device, "groupId": group_id,
+                "messageIds": ["message-one"], "nonce": nonce,
+                "signature": sign_auth(member_key, "groups_moderate", member_id, &nonce, &extra),
+            })).send().await.unwrap();
+        if grant {
+            let snapshot: Value = result.error_for_status().unwrap().json().await.unwrap();
+            assert_eq!(snapshot["group"]["moderatedMessageIds"], json!(["message-one"]));
+        } else {
+            assert_eq!(result.status().as_u16(), 403);
+        }
+    }
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_member").await;
+    client.post(format!("{}/api/v1/groups/member", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "targetPublicId": member_id,
+            "action": "demote", "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_member", &owner_id, &nonce, &format!("{group_id}:demote")),
+        })).send().await.unwrap().error_for_status().unwrap();
+
     let nonce = fetch_challenge(&client, &srv.base_url, member_id, "group_update").await;
     let denied = client.post(format!("{}/api/v1/groups/update", srv.base_url))
         .json(&json!({
