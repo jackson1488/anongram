@@ -109,7 +109,7 @@ fun GroupMemberPermissionsScreen(
     }
 
     val editingAdmin = !editRestrictionsOnly && (promoteToAdminMode || member.role != GroupMemberRole.MEMBER)
-    val canEditTag = isViewerOwner || editingOwnTag || editingAdmin
+    val canEditTag = editingOwnTag || isViewerOwner && (editRestrictionsOnly || promoteToAdminMode)
     val defaultAdminRights = actingAdminGrants?.copy(pendingAdminPermissions = emptySet())
         ?: GroupPermissionsUi(removeMembers = true, moderateMessages = true, editGreeting = true,
             banMembers = true, appointAdmins = true)
@@ -322,7 +322,7 @@ fun GroupMemberPermissionsScreen(
                     }
                 }
 
-                item(key = "tag_preview_card") {
+                if (canEditTag) item(key = "tag_preview_card") {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(
                             modifier = Modifier

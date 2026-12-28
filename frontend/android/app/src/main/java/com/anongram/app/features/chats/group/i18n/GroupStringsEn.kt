@@ -67,7 +67,7 @@ object GroupStringsEn : GroupStrings {
     override val revokeAdmin = "Dismiss admin"
     override val removeFromGroup = "Remove from group"
     override val banFromGroup = "Ban from group"
-    override val banFromGroupConfirm = "The participant will be removed and cannot rejoin through an invite."
+    override val banFromGroupConfirm = "The participant will keep their existing history. They cannot send or receive new messages until unbanned."
     override fun actionGroupMemberBanned(actor: String) = "$actor banned a member"
     override fun actionGroupMemberUnbanned(actor: String) = "$actor unbanned a member"
     override fun actionGroupAdminAppointed(actor: String, target: String) = "$actor appointed an administrator · $target"

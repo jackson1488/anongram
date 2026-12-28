@@ -1,5 +1,19 @@
 package com.anongram.app.features.chats.group.api
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.features.chats.group.profile.components.GroupMemberActionsMenu
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -232,6 +246,9 @@ fun GroupProfileHost(
                     onOpenMemberPermissions = { openMemberPermissions(it, false) },
                     canEditMember = ::canEditMember,
                     onOpenAdmins = if (canOpenAdmins) { { navigateTo(GroupSubScreen.ADMINS) } } else null,
+                    onOpenMembers = if (!group.hideMembers || group.visibleMembers.isNotEmpty()) {
+                        { navigateTo(GroupSubScreen.MEMBERS) }
+                    } else null,
                     canBanMember = ::canBanMember,
                     onBanMember = ::openMemberBan,
                     onOpenBannedMembers = if (canManageBans) { { navigateTo(GroupSubScreen.BANNED_MEMBERS) } } else null,
@@ -261,7 +278,39 @@ fun GroupProfileHost(
                         id = "dm_$memberId", title = member.name, fingerprint=memberId,
                         lastMessagePreview="",lastMessageEpochMs=0L,isOnline=member.isOnline,
                         avatarUri=member.avatarUri,avatarResId=member.avatarResId)
-                    peerProfileContent(profileSession, ::popBack) { memberProfileInner = it }
+                    Box(Modifier.fillMaxSize()) {
+                        peerProfileContent(profileSession, ::popBack) { memberProfileInner = it }
+                        val editRights = member.role == GroupMemberRole.ADMIN && canEditMember(member)
+                        val restrict = canEditRestrictions(member)
+                        val promote = member.role == GroupMemberRole.MEMBER && canAppointAdmins
+                        val remove = member.role != GroupMemberRole.OWNER &&
+                            effectivePermissions?.removeMembers == true &&
+                            (viewerIsOwner || member.role == GroupMemberRole.MEMBER)
+                        val ban = canBanMember(member)
+                        if (!memberProfileInner && (editRights || restrict || promote || remove || ban)) {
+                            val colors = LocalAnonGramScheme.current
+                            var expanded by remember(member.id) { mutableStateOf(false) }
+                            Box(Modifier.align(Alignment.TopEnd).safeStatusBarPadding()
+                                .padding(top = 8.dp, end = 64.dp)) {
+                                IconButton(
+                                    onClick = { expanded = true },
+                                    modifier = Modifier.clip(CircleShape).background(colors.card)
+                                ) { Icon(Icons.Filled.MoreVert, strings.memberPermissionsTitle, tint = colors.textPrimary) }
+                                GroupMemberActionsMenu(
+                                    member = member,
+                                    expanded = expanded, onDismiss = { expanded = false },
+                                    onEditRights = if (editRights) {{ openMemberPermissions(member, false) }} else null,
+                                    onEditRestrictions = if (restrict) {{ openMemberPermissions(member, true) }} else null,
+                                    onPromote = if (promote) {{
+                                        selectedMemberForPermsId = member.id
+                                        navigateTo(GroupSubScreen.ADD_ADMIN_RIGHTS)
+                                    }} else null,
+                                    onBan = if (ban) {{ openMemberBan(member) }} else null,
+                                    onRemove = if (remove) {{ repository.removeMember(group.groupId, member.id) }} else null
+                                )
+                            }
+                        }
+                    }
                 } else {
                     LaunchedEffect(Unit) { popBack() }
                 }

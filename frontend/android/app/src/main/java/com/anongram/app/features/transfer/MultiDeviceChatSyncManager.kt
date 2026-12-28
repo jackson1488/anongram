@@ -4331,6 +4331,19 @@ object MultiDeviceChatSyncManager {
             if (policy == "MASTER_ONLY" && loadCredentials(context)?.isMaster != true) return
         }
         val mObj = body.optJSONObject("msg") ?: return
+        if (groupId.isNotBlank()) {
+            val repository = com.anongram.app.features.chats.group.data.DbGroupRepository
+            val group = repository.groupsFlow.value[groupId]
+            if (group?.viewerBanned == true) return
+            if (group != null && !isSelfSync) {
+                val payload = runCatching { JSONObject(mObj.optString("payloadRaw", "{}")) }.getOrNull() ?: return
+                if (!payload.optBoolean("isSystemEvent")) {
+                    val attachment = payload.optJSONObject("attachment")?.let(ChatsDbDao::decodeAttachmentJson)
+                    val permissions = repository.effectivePermissionsFor(group, peerSenderPublicId)
+                    if (!permissions.allowsMessage(mObj.optString("text"), attachment)) return
+                }
+            }
+        }
         val msgId = mObj.optString("id", "").ifBlank { return }
         val msgEpochMs = mObj.optLong("epochMs", System.currentTimeMillis())
         if (ChatsDbDao.isMessageDeletedTombstone(chatId, msgId)) return

@@ -168,68 +168,87 @@ fun GroupMemberRow(
         }
 
         if (showManagement) {
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-                containerColor = scheme.card,
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                onPromote?.let { promote ->
-                    DropdownMenuItem(
-                        text = { Text(strings.makeAdmin, color = scheme.textPrimary) },
-                        onClick = { menuExpanded = false; promote() }
-                    )
+            GroupMemberActionsMenu(
+                member = member, expanded = menuExpanded, onDismiss = { menuExpanded = false },
+                onSetRole = onSetRole, onRemove = onRemove, onEditRights = onClick,
+                onBan = onBan, onPromote = onPromote, onEditRestrictions = onEditRestrictions
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GroupMemberActionsMenu(
+    member: GroupMemberUi,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    onSetRole: ((GroupMemberRole) -> Unit)? = null,
+    onRemove: (() -> Unit)? = null,
+    onEditRights: (() -> Unit)? = null,
+    onBan: (() -> Unit)? = null,
+    onPromote: (() -> Unit)? = null,
+    onEditRestrictions: (() -> Unit)? = null
+) {
+    val scheme = LocalAnonGramScheme.current
+    val strings = GroupI18n.current
+    DropdownMenu(
+        expanded = expanded, onDismissRequest = onDismiss, containerColor = scheme.card,
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        onPromote?.let { promote ->
+            DropdownMenuItem(
+                text = { Text(strings.makeAdmin, color = scheme.textPrimary) },
+                onClick = { onDismiss(); promote() }
+            )
+        }
+        onEditRestrictions?.let { edit ->
+            DropdownMenuItem(
+                text = { Text(strings.memberPermissionsTitle, color = scheme.textPrimary) },
+                onClick = { onDismiss(); edit() }
+            )
+        }
+        onEditRights?.let { openPerms ->
+            DropdownMenuItem(
+                text = { Text(if (member.role == GroupMemberRole.ADMIN) strings.adminEditRights else strings.permissions, color = scheme.textPrimary) },
+                onClick = {
+                    onDismiss()
+                    openPerms()
                 }
-                onEditRestrictions?.let { edit ->
-                    DropdownMenuItem(
-                        text = { Text(strings.memberPermissionsTitle, color = scheme.textPrimary) },
-                        onClick = { menuExpanded = false; edit() }
-                    )
-                }
-                onClick?.let { openPerms ->
-                    DropdownMenuItem(
-                        text = { Text(if (member.role == GroupMemberRole.ADMIN) strings.adminEditRights else strings.permissions, color = scheme.textPrimary) },
-                        onClick = {
-                            menuExpanded = false
-                            openPerms()
-                        }
-                    )
-                }
-                onSetRole?.let { setRole ->
-                    if (member.role == GroupMemberRole.ADMIN) {
-                        DropdownMenuItem(
-                            text = { Text(strings.revokeAdmin, color = scheme.textPrimary) },
-                            onClick = {
-                                menuExpanded = false
-                                setRole(GroupMemberRole.MEMBER)
-                            }
-                        )
-                    } else {
-                        DropdownMenuItem(
-                            text = { Text(strings.makeAdmin, color = scheme.textPrimary) },
-                            onClick = {
-                                menuExpanded = false
-                                setRole(GroupMemberRole.ADMIN)
-                            }
-                        )
+            )
+        }
+        onSetRole?.let { setRole ->
+            if (member.role == GroupMemberRole.ADMIN) {
+                DropdownMenuItem(
+                    text = { Text(strings.revokeAdmin, color = scheme.textPrimary) },
+                    onClick = {
+                        onDismiss()
+                        setRole(GroupMemberRole.MEMBER)
                     }
-                }
-                onBan?.let { ban ->
-                    DropdownMenuItem(
-                        text = { Text(strings.banFromGroup, color = MaterialTheme.colorScheme.error) },
-                        onClick = { menuExpanded = false; ban() }
-                    )
-                }
-                onRemove?.let { remove ->
-                    DropdownMenuItem(
-                        text = { Text(strings.removeFromGroup, color = MaterialTheme.colorScheme.error) },
-                        onClick = {
-                            menuExpanded = false
-                            remove()
-                        }
-                    )
-                }
+                )
+            } else {
+                DropdownMenuItem(
+                    text = { Text(strings.makeAdmin, color = scheme.textPrimary) },
+                    onClick = {
+                        onDismiss()
+                        setRole(GroupMemberRole.ADMIN)
+                    }
+                )
             }
+        }
+        onBan?.let { ban ->
+            DropdownMenuItem(
+                text = { Text(strings.banFromGroup, color = MaterialTheme.colorScheme.error) },
+                onClick = { onDismiss(); ban() }
+            )
+        }
+        onRemove?.let { remove ->
+            DropdownMenuItem(
+                text = { Text(strings.removeFromGroup, color = MaterialTheme.colorScheme.error) },
+                onClick = {
+                    onDismiss()
+                    remove()
+                }
+            )
         }
     }
 }

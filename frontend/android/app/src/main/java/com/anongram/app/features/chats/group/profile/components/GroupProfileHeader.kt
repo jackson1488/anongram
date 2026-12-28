@@ -114,6 +114,7 @@ fun GroupProfileHeader(
     onOpenRecentActions: () -> Unit = {},
     onOpenGreeting: (() -> Unit)? = null,
     onOpenAdmins: (() -> Unit)? = null,
+    onOpenMembers: (() -> Unit)? = null,
     onOpenBannedMembers: (() -> Unit)? = null,
     onOpenQrCode: (() -> Unit)? = null,
     onLeaveClick: () -> Unit,
@@ -358,6 +359,12 @@ fun GroupProfileHeader(
                                 overflowExpanded = false
                                 onAddAvatarClick()
                             }
+                        )
+                    }
+                    if (onOpenMembers != null) {
+                        DropdownMenuItem(
+                            text = { Text(strings.members, color = scheme.textPrimary) },
+                            onClick = { overflowExpanded = false; onOpenMembers() }
                         )
                     }
                     if (onOpenAdmins != null) {

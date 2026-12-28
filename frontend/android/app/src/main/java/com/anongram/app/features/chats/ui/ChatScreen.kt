@@ -769,6 +769,7 @@ fun ChatScreen(
         } else 0
 
         if (session is com.anongram.app.features.chats.group.GroupChatSession &&
+            activeGroupForScreen?.viewerBanned != true &&
             state.messages.none { !it.isSystemEvent && it.serviceAction == null } &&
             liveGroupMembersCount <= 1
         ) {
@@ -1190,8 +1191,10 @@ fun ChatScreen(
                 audioController.openSheet()
             },
             onOpenProfile = {
-                groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE
-                isUserProfileOpen = true
+                if (activeGroupForScreen?.viewerBanned != true) {
+                    groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE
+                    isUserProfileOpen = true
+                }
             },
             onOpenDirectP2p = { isDirectP2pOpen = true },
             modifier = Modifier
