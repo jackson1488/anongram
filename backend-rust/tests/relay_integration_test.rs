@@ -3178,4 +3178,49 @@ async fn banned_group_remains_read_only_and_unban_restores_member_role() {
     assert!(visible_other.get("displayName").is_none());
     assert!(visible_other.get("avatarSpec").is_none());
     assert!(member_view["group"].get("bannedMembers").is_none());
+
+    command(&client, &srv.base_url, &owner_key, &owner_id, "transfer-ownership",
+        "group_transfer_ownership", &format!("{gid}:{target_id}"),
+        json!({"groupId": gid, "newOwnerId": target_id}),
+    ).await.error_for_status().unwrap();
+    command(&client, &srv.base_url, &target_key, &target_id, "update", "group_update", gid,
+        json!({"groupId": gid, "joinApprovalRequired": true, "applyToExistingLinks": true,
+               "recentActionsPublic": true, "hiddenChatEvents": ["JOINS"]}),
+    ).await.error_for_status().unwrap();
+
+    let (applicant, _, _, applicant_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "audit_pending_joiner").await;
+    let applicant_key = applicant.master_signing_key();
+    for _ in 0..2 {
+        let pending: Value = command(&client, &srv.base_url, &applicant_key, &applicant_id,
+            "invite/join", "group_invite_join", invite, json!({"code": invite}),
+        ).await.error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(pending["status"], "pending_approval");
+    }
+
+    let activity: Value = command(&client, &srv.base_url, &target_key, &target_id,
+        "recent-actions", "groups_recent_actions", gid, json!({"groupId": gid}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    let log = activity["events"].as_array().unwrap();
+    assert_eq!(log.iter().filter(|e| e["eventType"] == "JOIN_REQUEST_CREATED").count(), 1);
+    assert!(log.iter().any(|e| e["eventType"] == "OWNERSHIP_TRANSFERRED"
+        && e["actorId"] == owner_id && e["summary"] == target_id));
+    assert!(log.iter().any(|e| e["summary"] == "chat_events_updated"
+        && e["changes"] == json!([{"field": "chatEvents.JOINS", "enabled": false}])));
+
+    command(&client, &srv.base_url, &target_key, &target_id, "join-requests/decide",
+        "groups_join_decide", &format!("{gid}:{applicant_id}"),
+        json!({"groupId": gid, "targetPublicId": applicant_id, "approve": true}),
+    ).await.error_for_status().unwrap();
+    let public: Value = command(&client, &srv.base_url, &other_key, &other_id,
+        "recent-actions", "groups_recent_actions", gid, json!({"groupId": gid}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    assert!(!public["events"].as_array().unwrap().iter().any(|e| {
+        matches!(e["eventType"].as_str(), Some("JOIN_REQUEST_CREATED" | "JOIN_REQUEST_APPROVED"))
+    }));
+    let activity: Value = command(&client, &srv.base_url, &target_key, &target_id,
+        "recent-actions", "groups_recent_actions", gid, json!({"groupId": gid}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    assert!(activity["events"].as_array().unwrap().iter().any(|e| e["eventType"] == "JOIN_REQUEST_APPROVED"
+        && e["actorId"] == target_id && e["summary"] == applicant_id));
 }

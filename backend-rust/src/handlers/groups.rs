@@ -14,6 +14,9 @@ use crate::db::{now_unix, Db};
 use crate::error::AppError;
 use crate::state::AppState;
 
+mod audit;
+use audit::{permission_changes as changed_group_permissions, record as record_group_event};
+
 const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
 
 fn administrator_has_right(conn: &Connection, group: &str, actor: &str, right: &str) -> Result<bool, AppError> {
@@ -1105,13 +1108,26 @@ pub async fn update_group(
             let mut values = requested.clone();
             values.sort_unstable();
             values.dedup();
+            let previous: String = conn.query_row(
+                "SELECT hidden_chat_events_json FROM groups WHERE group_id = ?1",
+                params![group_id], |row| row.get(0),
+            )?;
+            let previous: Vec<String> = serde_json::from_str(&previous).unwrap_or_default();
+            let changes: Vec<_> = allowed.iter().filter_map(|category| {
+                let was_hidden = previous.iter().any(|value| value.as_str() == *category);
+                let hidden = values.iter().any(|value| value.as_str() == *category);
+                (was_hidden != hidden).then(|| json!({"field": format!("chatEvents.{category}"), "enabled": !hidden}))
+            }).collect();
             let value = json!(values).to_string();
             if conn.execute(
                 "UPDATE groups SET hidden_chat_events_json = ?2, updated_at = ?3
                  WHERE group_id = ?1 AND hidden_chat_events_json != ?2",
                 params![group_id, value, now],
             )? > 0 {
-                record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "chat_events_updated", now)?;
+                if !changes.is_empty() {
+                    audit::record_with_changes(&conn, &group_id, &actor_id, "GROUP_SETTINGS",
+                        "GROUP_INFO", "chat_events_updated", now, &changes)?;
+                }
             }
         }
         if let Some(ref appearance) = req.appearance_json {
@@ -1131,12 +1147,12 @@ pub async fn update_group(
                     "UPDATE groups SET appearance_json = ?2, updated_at = ?3 WHERE group_id = ?1",
                     params![group_id, appearance.trim(), now],
                 )?;
-                let wallpaper_changed = previous["wallpaperId"].as_str().unwrap_or_default()
-                    != next["wallpaperId"].as_str().unwrap_or_default()
-                    || previous["wallpaperBlur"].as_bool().unwrap_or(false)
-                        != next["wallpaperBlur"].as_bool().unwrap_or(false);
-                let summary = if wallpaper_changed { "wallpaper_updated" } else { "appearance_updated" };
-                record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", summary, now)?;
+                let wallpaper = ["wallpaperId", "wallpaperPhotoSpec", "wallpaperBlur", "wallpaperDim", "wallpaperMotion"];
+                let mut changes = audit::field_changes(&previous, &next, &wallpaper);
+                let summary = if changes.is_empty() { "appearance_updated" } else { "wallpaper_updated" };
+                changes.extend(audit::field_changes(&previous, &next, &["chatTheme", "profileColorIndex"]));
+                audit::record_with_changes(&conn, &group_id, &actor_id, "GROUP_SETTINGS",
+                    "GROUP_INFO", summary, now, &changes)?;
             }
         }
         if let Some(ref gtype) = req.group_type {
@@ -1247,20 +1263,23 @@ pub async fn update_group(
             let action = if audit_after[2].is_empty() { "avatar_removed" } else { "avatar_updated" };
             record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", action, now)?;
         }
-        let changes: Vec<_> = audit_fields.iter().enumerate()
+        let mut changes: Vec<_> = audit_fields.iter().enumerate()
             .filter(|(index, _)| *index != 2 && audit_before[*index] != audit_after[*index])
             .map(|(_, field)| json!({"field": field})).collect();
+        if audit_before[6] != audit_after[6] {
+            changes.extend(audit::permission_changes(
+                &serde_json::from_str(&audit_before[6]).unwrap_or_default(),
+                &serde_json::from_str(&audit_after[6]).unwrap_or_default(),
+            ));
+        }
         if !changes.is_empty() {
             let summary = if changes.len() == 1 && changes[0]["field"] == "title" {
                 "title_updated"
             } else {
                 "settings_updated"
             };
-            record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", summary, now)?;
-            conn.execute(
-                "UPDATE group_events SET changes_json = ?2 WHERE id = ?1",
-                params![conn.last_insert_rowid(), json!(changes).to_string()],
-            )?;
+            audit::record_with_changes(&conn, &group_id, &actor_id, "GROUP_SETTINGS",
+                "GROUP_INFO", summary, now, &changes)?;
         }
 
         let snapshot = fetch_group_snapshot_conn(&conn, &group_id)?
@@ -1742,13 +1761,8 @@ pub async fn manage_group_member(
                     _ => None,
                 };
                 if let Some(event) = event {
-                    record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", event, &target_id, now)?;
-                    if !changed_rights.is_empty() {
-                        conn.execute(
-                            "UPDATE group_events SET changes_json = ?2 WHERE id = ?1",
-                            params![conn.last_insert_rowid(), json!(changed_rights).to_string()],
-                        )?;
-                    }
+                    audit::record_with_changes(conn, &group_id, &actor_id, "MEMBERS_ADMINS",
+                        event, &target_id, now, &changed_rights)?;
                 }
             }
             _ => {}
@@ -1799,7 +1813,9 @@ pub async fn transfer_ownership(
     }
     let now = now_unix();
 
-    let snapshot = state.db.with_conn(|conn| {
+    let snapshot = state.db.with_conn(|connection| {
+        let tx = connection.transaction()?;
+        let conn = &tx;
         let owner_id: Option<String> = conn
             .query_row(
                 "SELECT owner_id FROM groups WHERE group_id = ?1",
@@ -1838,8 +1854,11 @@ pub async fn transfer_ownership(
             params![group_id, new_owner_id, now],
         )?;
 
-        fetch_group_snapshot_conn(conn, &group_id)?
-            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))
+        record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "OWNERSHIP_TRANSFERRED", &new_owner_id, now)?;
+        let snapshot = fetch_group_snapshot_conn(conn, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
+        tx.commit()?;
+        Ok(snapshot)
     })?;
 
     broadcast_group_update(&state, &group_id, &snapshot);
@@ -2102,11 +2121,20 @@ pub async fn join_by_invite(
                     |r| r.get(0),
                 )
                 .unwrap_or_default();
+            let already_requested: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2)",
+                params![group_id, actor_id], |row| row.get(0),
+            )?;
             conn.execute(
-                "INSERT OR REPLACE INTO group_join_requests(group_id, public_id, display_name, invite_code, created_at)
-                 VALUES(?1, ?2, ?3, ?4, ?5)",
+                "INSERT INTO group_join_requests(group_id, public_id, display_name, invite_code, created_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(group_id, public_id) DO UPDATE SET
+                   display_name = excluded.display_name, invite_code = excluded.invite_code",
                 params![group_id, actor_id, disp, matched_invite_code, now],
             )?;
+            if !already_requested {
+                record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "JOIN_REQUEST_CREATED", &actor_id, now)?;
+            }
             let snap = fetch_group_snapshot_conn(&conn, &group_id)?
                 .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
             conn.commit()?;
@@ -2286,40 +2314,6 @@ pub async fn search_public_groups(
     Ok(Json(json!({ "groups": items })))
 }
 
-fn changed_group_permissions(before: &Value, after: &Value) -> Vec<Value> {
-    let keys: std::collections::BTreeSet<_> = before.as_object().into_iter()
-        .chain(after.as_object()).flat_map(|map| map.keys()).collect();
-    keys.into_iter().filter_map(|key| {
-        let previous = before[key].as_bool();
-        let next = after[key].as_bool();
-        (previous != next).then(|| json!({"field": key, "enabled": next}))
-    }).collect()
-}
-
-fn record_group_event(
-    conn: &Connection,
-    group_id: &str,
-    actor_id: &str,
-    category: &str,
-    event_type: &str,
-    summary: &str,
-    now: i64,
-) -> Result<(), rusqlite::Error> {
-    let actor_name: String = conn
-        .query_row(
-            "SELECT display_name FROM accounts WHERE public_id = ?1 LIMIT 1",
-            params![actor_id],
-            |r| r.get(0),
-        )
-        .unwrap_or_default();
-    conn.execute(
-        "INSERT INTO group_events(group_id, actor_id, actor_name, category, event_type, summary, created_at)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![group_id, actor_id, actor_name, category, event_type, summary, now],
-    )?;
-    Ok(())
-}
-
 /// `POST /api/v1/groups/recent-actions`
 pub async fn get_recent_actions(
     State(state): State<AppState>,
@@ -2349,16 +2343,18 @@ pub async fn get_recent_actions(
         if r != "OWNER" && r != "ADMIN" && is_public == 0 {
             return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
         }
+        let can_view_requests = r == "OWNER" || administrator_has_right(conn, &group_id, &actor_id, "addMembers")?;
         let mut stmt = conn.prepare(
             "SELECT e.id, e.actor_id, e.actor_name, e.category, e.event_type, e.summary, e.created_at,
                     COALESCE(NULLIF(a.display_name, ''), ''), e.changes_json
              FROM group_events e LEFT JOIN accounts a ON a.public_id = e.summary
-             WHERE e.group_id = ?1
+             WHERE e.group_id = ?1 AND (?2 OR e.event_type NOT IN
+               ('JOIN_REQUEST_CREATED', 'JOIN_REQUEST_APPROVED', 'JOIN_REQUEST_REJECTED'))
              ORDER BY e.created_at DESC, e.id DESC
              LIMIT 500",
         )?;
         let rows = stmt
-            .query_map(params![group_id], |r| {
+            .query_map(params![group_id, can_view_requests], |r| {
                 Ok(json!({
                     "id": r.get::<_, i64>(0)?,
                     "actorId": r.get::<_, String>(1)?,
@@ -2730,6 +2726,7 @@ pub async fn decide_join_request(
                 assign_join_greeting(&conn, &group_id, &target_id)?;
                 let event = if req_invite_code.is_empty() { "MEMBER_JOINED_PUBLIC" } else { "MEMBER_JOINED_VIA_LINK" };
                 record_group_event(&conn, &group_id, &target_id, "MEMBERS_ADMINS", event, &target_id, now)?;
+                record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "JOIN_REQUEST_APPROVED", &target_id, now)?;
                 maybe_upgrade_encryption_mode(&conn, &group_id, now)?;
             }
         } else {
