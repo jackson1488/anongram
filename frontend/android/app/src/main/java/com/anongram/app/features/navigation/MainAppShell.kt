@@ -679,6 +679,15 @@ fun MainAppShell(
                             viewModel = chatMessagesViewModel,
                             onBack = { closeSession() },
                             activeSessions = if(session.id=="0")(chatsState.sessions+chatsState.archivedSessions).distinctBy{it.id} else chatsState.sessions,
+                            profileSessions = (chatsState.sessions + chatsState.archivedSessions).distinctBy { it.id },
+                            peerViewModel = { peerId ->
+                                viewModel(
+                                    key = "chat_msgs_${currentAccountKey}_${peerId}",
+                                    factory = viewModelFactory {
+                                        initializer { ChatMessagesViewModel(peerId, messagesRepository, chatsRepository) }
+                                    }
+                                )
+                            },
                             onOpenTargetSession = { target -> openSession(target) },
                             onOpenDirectPeer = { name, handleOrPhone, onReady ->
                                 scope.launch {
@@ -737,6 +746,15 @@ fun MainAppShell(
                         viewModel = chatMessagesViewModel,
                         onBack = { closeSession() },
                         activeSessions = if(session.id=="0")(chatsState.sessions+chatsState.archivedSessions).distinctBy{it.id} else chatsState.sessions,
+                        profileSessions = (chatsState.sessions + chatsState.archivedSessions).distinctBy { it.id },
+                        peerViewModel = { peerId ->
+                            viewModel(
+                                key = "chat_msgs_${currentAccountKey}_${peerId}",
+                                factory = viewModelFactory {
+                                    initializer { ChatMessagesViewModel(peerId, messagesRepository, chatsRepository) }
+                                }
+                            )
+                        },
                         onOpenTargetSession = { target -> openSession(target) },
                         onOpenDirectPeer = { name, handleOrPhone, onReady ->
                             scope.launch {

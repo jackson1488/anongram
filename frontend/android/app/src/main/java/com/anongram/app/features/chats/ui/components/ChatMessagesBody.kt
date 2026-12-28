@@ -125,6 +125,7 @@ internal fun ChatMessagesBody(
                 peerName = session.title,
                 listState = listState,
                 groupDetails = groupDetailsForChat,
+                groupAvatarUri = session.avatarUri,
                 onOpenGroupMember = onOpenGroupMember,
                 isPeerTyping = state.isPeerTyping,
                 typingPeers = state.typingGroupPeers,

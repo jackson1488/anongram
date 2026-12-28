@@ -76,7 +76,8 @@ internal fun UserProfileOverflowMenu(
     onOpenEncryptionVerification: () -> Unit = {},
     onStartDirectP2p: () -> Unit = {},
     onReport: () -> Unit,
-    onCreateShortcut: (() -> Unit)? = null
+    onCreateShortcut: (() -> Unit)? = null,
+    hasChatActions: Boolean = true
 ) {
     val scheme = LocalAnonGramScheme.current
     var inAutoDeleteSubmenu by remember(expanded) { mutableStateOf(false) }
@@ -121,7 +122,7 @@ internal fun UserProfileOverflowMenu(
                         onOpenEncryptionVerification()
                     }
                 )
-                MenuRowItem(
+                if (hasChatActions) MenuRowItem(
                     icon = Icons.Outlined.WifiTethering,
                     label = com.anongram.app.features.chats.direct.p2p.i18n.DirectP2pI18n.current.menuStartP2p,
                     onClick = {
@@ -129,7 +130,7 @@ internal fun UserProfileOverflowMenu(
                         onStartDirectP2p()
                     }
                 )
-                MenuRowItem(
+                if (hasChatActions) MenuRowItem(
                     icon = Icons.Outlined.Timer,
                     label = strings.menuAutoDelete,
                     trailingIcon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
@@ -182,7 +183,7 @@ internal fun UserProfileOverflowMenu(
                     )
                 }
             }
-            MenuRowItem(
+            if (hasChatActions) MenuRowItem(
                 icon = Icons.Outlined.ContentCopy,
                 label = strings.menuRestrictCopy,
                 onClick = {

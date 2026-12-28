@@ -344,8 +344,8 @@ internal fun UserProfileHeroHeader(
         isDeleted = isPeerDeleted,
         isLocalOnline = isLocalOnline
     )
-    val avatarResIds = if (isPeerDeleted) emptyList() else session.avatarResIds
-    val primaryAvatar = if (isPeerDeleted) null else (avatarResIds.firstOrNull() ?: session.avatarResId)
+    val avatarResIds = if (isPeerDeleted || remotePeer.peerHidesAvatar) emptyList() else session.avatarResIds
+    val primaryAvatar = if (isPeerDeleted || remotePeer.peerHidesAvatar) null else (avatarResIds.firstOrNull() ?: session.avatarResId)
     val peerAvatarUri = when {
         isPeerDeleted || remotePeer.peerHidesAvatar -> null
         remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec

@@ -72,7 +72,8 @@ fun GroupProfileHost(
     onOpenChat: (() -> Unit)? = null,
     initialMemberProfileId: String? = null,
     appScheme: com.anongram.app.core.theme.AnonGramScheme = com.anongram.app.core.theme.LocalAnonGramScheme.current,
-    onOpenDirectPeer: ((String, String, (com.anongram.app.features.chats.common.IChatSession) -> Unit) -> Unit)? = null
+    onOpenDirectPeer: ((String, String, (com.anongram.app.features.chats.common.IChatSession) -> Unit) -> Unit)? = null,
+    peerProfileContent: @Composable (com.anongram.app.features.chats.common.IChatSession, () -> Unit, (Boolean) -> Unit) -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val currentProfileAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
@@ -121,6 +122,7 @@ fun GroupProfileHost(
     var selectedMemberForPermsId by remember(session.id) { mutableStateOf<String?>(null) }
     var appearanceInner by remember(session.id) { mutableStateOf(false) }
     var memberProfileInner by remember(session.id) { mutableStateOf(false) }
+    var greetingInner by remember(session.id) { mutableStateOf(false) }
 
     fun navigateTo(target: GroupSubScreen) {
         backStack = backStack + target
@@ -134,6 +136,8 @@ fun GroupProfileHost(
     }
 
     fun popBack() {
+        memberProfileInner = false
+        greetingInner = false
         if (backStack.size > 1) {
             backStack = backStack.dropLast(1)
             currentScreen = backStack.last()
@@ -143,14 +147,14 @@ fun GroupProfileHost(
     }
 
     androidx.compose.runtime.SideEffect {
-        onInnerScreenActiveChange(backStack.size > 1 || appearanceInner || memberProfileInner)
+        onInnerScreenActiveChange(backStack.size > 1 || appearanceInner || memberProfileInner || greetingInner)
     }
 
     AnonGramSubScreenTransitionHost(
         targetState = currentScreen,
         previousState = backStack.getOrNull(backStack.size - 2),
         depthOf = { it.depth },
-        canGoBack = backStack.size > 1 && !appearanceInner && !memberProfileInner,
+        canGoBack = backStack.size > 1 && !appearanceInner && !memberProfileInner && !greetingInner,
         onBack = ::popBack,
         swipeEdgeOnly = false,
         captureSwipeInitialPass = true,
@@ -195,7 +199,10 @@ fun GroupProfileHost(
             }
 
             GroupSubScreen.MEMBER_PROFILE -> {
-                val member = group.members.firstOrNull { it.id == selectedMemberProfileId }
+                val member = group.members.firstOrNull {
+                    it.id == selectedMemberProfileId &&
+                        !com.anongram.app.features.chats.group.domain.isOwnGroupMember(it.id, viewerId)
+                }
                 if (member != null) {
                     val memberId = member.id.trim().removePrefix("dm_").removePrefix("0x").lowercase()
                     val peerChat = activeSessions.firstOrNull {
@@ -206,16 +213,7 @@ fun GroupProfileHost(
                         id = "dm_$memberId", title = member.name, fingerprint=memberId,
                         lastMessagePreview="",lastMessageEpochMs=0L,isOnline=member.isOnline,
                         avatarUri=member.avatarUri,avatarResId=member.avatarResId)
-                    com.anongram.app.features.chats.group.profile.GroupMemberProfileScreen(
-                        member = member, session=profileSession,
-                        onBack = ::popBack,
-                        onInnerScreenActiveChange={ memberProfileInner=it },
-                        onOpenChat = if(peerChat!=null) {
-                            { onOpenTargetSession(peerChat) }
-                        } else onOpenDirectPeer?.let { open ->
-                            { open(member.name,memberId,onOpenTargetSession) }
-                        }
-                    )
+                    peerProfileContent(profileSession, ::popBack) { memberProfileInner = it }
                 } else {
                     LaunchedEffect(Unit) { popBack() }
                 }
@@ -345,6 +343,11 @@ fun GroupProfileHost(
                     com.anongram.app.features.chats.group.settings.GroupGreetingScreen(
                         group = group,
                         onSave = { repository.updateGreeting(group.groupId, it) },
+                        sourceSession = session,
+                        activeSessions = activeSessions,
+                        onOpenTargetSession = onOpenTargetSession,
+                        onOpenDirectPeer = onOpenDirectPeer,
+                        onInnerScreenActiveChange = { greetingInner = it },
                         onBack = ::popBack
                     )
                 }

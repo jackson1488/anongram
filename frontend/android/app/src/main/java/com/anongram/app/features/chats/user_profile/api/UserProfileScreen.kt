@@ -153,7 +153,9 @@ fun UserProfileScreen(
     activeSessions: List<IChatSession> = emptyList(),
     onShareContactToChats: (List<IChatSession>, String) -> Unit = { _, _ -> },
     onInnerModalOpenChange: (Boolean) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    hasChatActions: Boolean = true,
+    onOpenChat: (() -> Unit)? = onBack
 ) {
     val context = LocalContext.current
     val lang by LanguageSettingsStore.language.collectAsState()
@@ -273,7 +275,7 @@ fun UserProfileScreen(
             ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
     }
 
-    val hasInnerModal = isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
+    val hasInnerModal = isNotificationSettingsOpen || isMuteDrumOpen || isOverflowOpen || isAvatarFullscreenOpen || selectedKeys.isNotEmpty() || isQrScannerOpen ||
         isQrOverlayOpen || isEncryptionVerificationOpen || isDirectP2pOpen || isCustomAutoDeleteOpen || isMuteMenuOpen ||
         isNewContactSheetOpen || isShareContactPickerOpen || isNoteEditorOpen || isShortcutPreviewOpen
 
@@ -290,6 +292,9 @@ fun UserProfileScreen(
             isEncryptionVerificationOpen -> isEncryptionVerificationOpen = false
             isShareContactPickerOpen -> isShareContactPickerOpen = false
             isNewContactSheetOpen -> isNewContactSheetOpen = false
+            isNotificationSettingsOpen -> isNotificationSettingsOpen = false
+            isMuteDrumOpen -> isMuteDrumOpen = false
+            isOverflowOpen -> isOverflowOpen = false
             isMuteMenuOpen -> isMuteMenuOpen = false
             isQrScannerOpen -> isQrScannerOpen = false
             isQrOverlayOpen -> isQrOverlayOpen = false
@@ -297,7 +302,24 @@ fun UserProfileScreen(
         }
     }
 
-    val hasRealAvatar = !session.avatarUri.isNullOrBlank() || session.avatarResId != null || session.avatarResIds.isNotEmpty()
+    // Use the same live, privacy-filtered avatar as the hero, not the stale
+    // chat-list thumbnail. This keeps both stages of the avatar gesture valid.
+    val profileAvatarUri = when {
+        isPeerDeleted || remotePeerState.peerHidesAvatar -> null
+        remotePeerState.avatarSpec.isNotBlank() -> remotePeerState.avatarSpec
+        remotePeerState.publicId.isNotBlank() -> null
+        else -> session.avatarUri?.takeIf { it.isNotBlank() }
+    }
+    val profileAvatarResIds = if (isPeerDeleted || remotePeerState.peerHidesAvatar) emptyList()
+        else session.avatarResIds
+    val hasRealAvatar = profileAvatarUri != null || profileAvatarResIds.isNotEmpty()
+    LaunchedEffect(hasRealAvatar) {
+        if (!hasRealAvatar) {
+            isExpandedHero = false
+            isAvatarFullscreenOpen = false
+            pullProgress.snapTo(0f)
+        }
+    }
     val density = LocalDensity.current
     val pullThresholdPx = with(density) { 120.dp.toPx() }
     var lockPullUntilRelease by remember { mutableStateOf(false) }
@@ -377,7 +399,7 @@ fun UserProfileScreen(
                             UserProfileActionsRow(
                                 isMuted = isMutedLocal,
                                 isSoundMuted = isSoundMutedLocal,
-                                allowCalls = com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState().value.acceptCalls &&
+                                allowCalls = hasChatActions && com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState().value.acceptCalls &&
                                     !isPeerDeleted && !isBlocked && !remotePeerState.isBlockedByPeer && remotePeerState.allowCalls,
                                 strings = strings,
                                 hazeState = actionHaze,
@@ -400,7 +422,9 @@ fun UserProfileScreen(
                                     }
                                     showBanner(Icons.Outlined.NotificationsOff, strings.disabledNotificationsToast)
                                 },
-                                onChatClick = onBack,
+                                onChatClick = onOpenChat ?: onBack,
+                                showChat = onOpenChat != null && (hasChatActions || !isPeerDeleted),
+                                showMute = hasChatActions,
                                 onMuteToggle = { isMuteMenuOpen = true },
                                 onCallClick = {
                                     showBanner(Icons.Outlined.Call, strings.callSoonToast)
@@ -861,6 +885,7 @@ fun UserProfileScreen(
                         onZoomIn = { gridColumns = (gridColumns - 1).coerceAtLeast(2) },
                         onZoomOut = { gridColumns = (gridColumns + 1).coerceAtMost(6) },
                         onSetSelfDestruct = onSetSelfDestruct,
+                        hasChatActions = hasChatActions,
                         onOpenCustomAutoDelete = { isCustomAutoDeleteOpen = true },
                         onShareContact = {
                             isShareContactPickerOpen = true
@@ -898,7 +923,7 @@ fun UserProfileScreen(
                         onReport = {
                             showBanner(Icons.Outlined.Report, strings.reportToast)
                         },
-                        onCreateShortcut = if (session.id.startsWith("otp_")) null else {
+                        onCreateShortcut = if (!hasChatActions || session.id.startsWith("otp_")) null else {
                             { isShortcutPreviewOpen = true }
                         }
                     )
@@ -906,13 +931,13 @@ fun UserProfileScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             )
 
-            if (isAvatarFullscreenOpen && (session.avatarResIds.isNotEmpty() || !session.avatarUri.isNullOrBlank())) {
+            if (isAvatarFullscreenOpen && hasRealAvatar) {
                 UserProfileAvatarFullscreenOverlay(
-                    avatarResIds = session.avatarResIds,
+                    avatarResIds = profileAvatarResIds,
                     title = session.title,
                     strings = strings,
                     initialPage = currentAvatarIndex,
-                    avatarUri = session.avatarUri,
+                    avatarUri = profileAvatarUri,
                     onClose = { isAvatarFullscreenOpen = false }
                 )
             }

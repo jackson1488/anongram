@@ -132,6 +132,10 @@ interface GroupStrings {
     val groupChatEventOther: String
     val groupChatEventFooter: String
     val groupChatEventSaveFailed: String
+    val groupGreetingIntro: String
+    val groupGreetingNewMembers: String
+    val groupGreetingTapHint: String
+    val groupGreetingDeleteConfirm: String
     val groupGreetingEmpty: String
     val groupGreetingPlaceholder: String
     val groupGreetingDetails: String

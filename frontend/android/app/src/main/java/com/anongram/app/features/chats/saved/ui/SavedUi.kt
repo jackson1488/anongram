@@ -70,19 +70,15 @@ import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.group.GroupChatSession
-import com.anongram.app.features.chats.group.api.GroupProfileHost
-import com.anongram.app.features.contacts.data.InMemoryContactRepository
 import com.anongram.app.features.chats.mainmenu.components.ChatAvatar
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.timeLabel
-import com.anongram.app.features.chats.messages.state.SelfDestruct
 import com.anongram.app.features.chats.saved.domain.*
 import com.anongram.app.features.chats.saved.i18n.SavedI18n
 import com.anongram.app.features.chats.saved.i18n.SavedStrings
 import com.anongram.app.features.chats.saved.state.SavedRoute
 import com.anongram.app.features.chats.saved.state.SavedUiState
-import com.anongram.app.features.chats.user_profile.api.UserProfileScreen
 
 /**
  * Keep the entire chat interactive: only consume a deliberate leftward swipe
@@ -402,9 +398,9 @@ fun SavedOverlayHost(
     sidebarProgress: Float,
     onExit: () -> Unit, onJump: (ChatMessage) -> Unit,
     onClear: (Boolean) -> Unit, onShortcut: () -> Unit, onTags: (String,Set<String>) -> Unit,
-    onOpenTargetSession: (IChatSession) -> Unit, onWallpaper: () -> Unit,
+    onWallpaper: () -> Unit,
     canNavigateBack: Boolean = true,
-    onOpenDirectPeer: ((String,String,(IChatSession)->Unit)->Unit)? = null,
+    peerProfileContent: @Composable (IChatSession,()->Unit,(Boolean)->Unit)->Unit,
     modifier: Modifier = Modifier,
     chatContent: @Composable (String) -> Unit
 ) {
@@ -516,15 +512,7 @@ fun SavedOverlayHost(
                     }
                 }
                 SavedRoute.PROFILE -> ui.profileSession?.let { peer ->
-                    if(peer is GroupChatSession) {
-                        val contacts by InMemoryContactRepository.contactsFlow.collectAsState()
-                        GroupProfileHost(session=peer,messages=emptyList(),contacts=contacts,activeSessions=sessions,
-                            onOpenTargetSession=onOpenTargetSession,onLeaveGroup=back,onClose=back,
-                            onInnerScreenActiveChange={profileInnerBack=it},onOpenDirectPeer=onOpenDirectPeer,
-                            onOpenChat={back();onOpenTargetSession(peer)})
-                    } else UserProfileScreen(session=peer,messages=emptyList(),selfDestruct=SelfDestruct.OFF,onBack=back,
-                        onToggleMute={},onSetSelfDestruct={},onOpenKeyVerification={},onOpenMediaMessage={_,_->},
-                        activeSessions=sessions,onInnerModalOpenChange={profileInnerBack=it})
+                    peerProfileContent(peer,back){profileInnerBack=it}
                 }
             }
         }

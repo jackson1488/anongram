@@ -108,7 +108,8 @@ fun ChatInputBar(
     onCancelRecording: () -> Unit,
     onStopLockedRecording: () -> Unit,
     onPauseVoiceRecording: () -> Unit = {},
-    onOpenFullEditor: () -> Unit = {},
+    onOpenFullEditor: (() -> Unit)? = {},
+    allowAttachWhileEditing: Boolean = false,
     onFocusInput: () -> Unit = {},
     focusRequester: FocusRequester? = null,
     pendingForward: com.anongram.app.features.chats.tools.forward.PendingForwardState? = null,
@@ -264,7 +265,7 @@ fun ChatInputBar(
                                         .fillMaxWidth()
                                         .then(if (isRecording) Modifier.height(34.dp) else Modifier.heightIn(min = 34.dp, max = 160.dp))
                                         .verticalScroll(scrollState)
-                                        .padding(end = if (isMultiline) 28.dp else 0.dp),
+                                        .padding(end = if (isMultiline && onOpenFullEditor != null) 28.dp else 0.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
                                     if (input.isEmpty() || !allowText) {
@@ -305,7 +306,7 @@ fun ChatInputBar(
                                 }
                             }
 
-                            if (editing == null && !canSend && allowAttach) {
+                            if ((editing == null || allowAttachWhileEditing) && (!canSend || allowAttachWhileEditing) && allowAttach) {
                                 IconButton(
                                     onClick = { if (!isRecording) onOpenAttach() },
                                     enabled = !isRecording,
@@ -384,7 +385,7 @@ fun ChatInputBar(
                 }
             }
 
-            if (isMultiline) {
+            if (isMultiline && onOpenFullEditor != null) {
                 val hasTopBar = (replyTo != null || editing != null || pendingForward != null)
                 IconButton(
                     onClick = onOpenFullEditor,

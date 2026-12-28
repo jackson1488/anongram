@@ -5,7 +5,11 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +23,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,14 +33,25 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.anongram.app.core.i18n.LanguageSettingsStore
@@ -48,6 +65,13 @@ import com.anongram.app.features.chats.attach.state.rememberAttachSheetState
 import com.anongram.app.features.chats.attach.tabs.gallery.GalleryAlbumsDropdownOverlay
 import com.anongram.app.features.chats.attach.tabs.gallery.GalleryFloatingTopBar
 import com.anongram.app.features.chats.attach.tabs.gallery.GalleryTab
+import com.anongram.app.features.chats.attach.tabs.gallery.getCachedGalleryBitmap
+import com.anongram.app.features.chats.attach.tabs.gallery.loadMediaThumbnail
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import com.anongram.app.core.navigation.TransitionType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * Шторка выбора фото для обоев на базе компонентов модуля вложений (`features/chats/attach`):
@@ -59,7 +83,11 @@ import com.anongram.app.features.chats.attach.tabs.gallery.GalleryTab
 fun CustomGalleryPickerSheet(
     onPickUri: (Uri) -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    previewUri: Uri? = null,
+    onPreviewBack: () -> Unit = {},
+    previewContent: (@Composable () -> Unit)? = null,
+    busy: Boolean = false
 ) {
     val scheme = LocalAnonGramScheme.current
     val appLanguage by LanguageSettingsStore.language.collectAsState()
@@ -80,7 +108,30 @@ fun CustomGalleryPickerSheet(
         }
     }
 
-    BoxWithConstraints(modifier.fillMaxSize()) {
+    var sheetBounds by remember { mutableStateOf(Rect.Zero) }
+    val progress = remember { Animatable(0f) }
+    var visiblePreviewUri by remember { mutableStateOf<Uri?>(null) }
+    val animationSettings by AnimationsSettingsStore.state.collectAsState()
+    val transitions = animationSettings.toNavigationTransitionConfig()
+    val animate = transitions.transitionType != TransitionType.INSTANT
+    val duration = (220f / animationSettings.transitionSpeedMultiplier).roundToInt()
+
+    LaunchedEffect(previewUri) {
+        if (previewUri != null) {
+            if (visiblePreviewUri != previewUri) progress.snapTo(0f)
+            visiblePreviewUri = previewUri
+            if (animate && animationSettings.enableEnterAnimation) {
+                progress.animateTo(1f, tween(duration, easing = FastOutSlowInEasing))
+            } else progress.snapTo(1f)
+        } else if (visiblePreviewUri != null) {
+            if (animate && animationSettings.enableExitAnimation) {
+                progress.animateTo(0f, tween(duration, easing = FastOutSlowInEasing))
+            } else progress.snapTo(0f)
+            visiblePreviewUri = null
+        }
+    }
+
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { sheetBounds = it.boundsInRoot() }) {
         val totalHeightPx = constraints.maxHeight.toFloat()
         val sheetState = rememberAttachSheetState(AttachTab.GALLERY)
         val dragState = rememberAttachSheetDragState(
@@ -104,6 +155,8 @@ fun CustomGalleryPickerSheet(
 
         BackHandler {
             when {
+                previewUri != null -> onPreviewBack()
+                visiblePreviewUri != null -> Unit // Keep the sheet until the return animation finishes.
                 sheetState.isCameraOpen -> sheetState.isCameraOpen = false
                 sheetState.isAlbumsSheetOpen -> sheetState.isAlbumsSheetOpen = false
                 else -> dragState.requestDismiss()
@@ -117,7 +170,7 @@ fun CustomGalleryPickerSheet(
                 .graphicsLayer {
                     alpha = ((totalHeightPx - dragState.offsetPx) / totalHeightPx * 0.70f).coerceIn(0f, 0.70f)
                 }
-                .background(Color.Black)
+                .background(scheme.overlayScrim.copy(alpha = 1f))
                 .clickable(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() }
@@ -174,7 +227,7 @@ fun CustomGalleryPickerSheet(
                             caption = "",
                             onCaptionChange = {},
                             onSend = {},
-                            capturedMediaItems = sheetState.capturedMediaList,
+                            capturedMediaItems = sheetState.capturedMediaList.toList(),
                             isFullscreen = dragState.isFull,
                             onOpenViewer = { list, idx ->
                                 sheetState.isAlbumsSheetOpen = false
@@ -182,6 +235,8 @@ fun CustomGalleryPickerSheet(
                             },
                             onAlbumsLoaded = { sheetState.availableAlbums = it },
                             showSelectionCircles = false,
+                            allowVideos = false,
+                            onTileBoundsChanged = { id, rect -> sheetState.galleryTileBounds[id] = rect },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -246,6 +301,9 @@ fun CustomGalleryPickerSheet(
                     onResult = { captured ->
                         sheetState.isCameraOpen = false
                         if (!captured.isVideo) {
+                            sheetState.capturedMediaList.add(0, com.anongram.app.features.chats.attach.tabs.gallery.GalleryMedia(
+                                uri = captured.uri, isVideo = false, durationMs = 0L, dateAdded = System.currentTimeMillis()
+                            ))
                             onPickUri(captured.uri)
                         }
                     },
@@ -255,6 +313,87 @@ fun CustomGalleryPickerSheet(
                         .zIndex(20f)
                 )
             }
+
+            // The GalleryTab stays composed under this modal. Its remembered album, lazy-grid
+            // scroll and source tile bounds therefore survive the entire edit/cancel round trip.
+            val showingUri = visiblePreviewUri
+            if (showingUri != null && previewContent != null) {
+                val origin = sheetState.galleryTileBounds[showingUri.toString()]
+                GalleryPhotoPreviewTransition(
+                    uri = showingUri, origin = origin, root = sheetBounds,
+                    progress = progress.value, content = previewContent,
+                    modifier = Modifier.zIndex(100f)
+                )
+            } else if (busy) {
+                Box(
+                    Modifier.fillMaxSize().zIndex(90f).background(scheme.overlayScrim)
+                        .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(color = scheme.accent)
+                }
+            }
         }
     }
+}
+
+/** Zoom the selected photograph from/to its actual measured gallery tile, not a guessed screen corner. */
+@Composable
+private fun GalleryPhotoPreviewTransition(
+    uri: Uri,
+    origin: Rect?,
+    root: Rect,
+    progress: Float,
+    content: @Composable () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    var bitmap by remember(uri) { mutableStateOf(getCachedGalleryBitmap(uri)?.asImageBitmap()) }
+    LaunchedEffect(uri) {
+        if (bitmap == null) bitmap = withContext(Dispatchers.IO) { loadMediaThumbnail(context, uri)?.asImageBitmap() }
+    }
+    val photoBounds = galleryPhotoMorphBounds(origin, root, progress)
+    val canMorph = photoBounds != null && bitmap != null
+    val transitionRunning = progress < 1f
+    Box(modifier.fillMaxSize().clipToBounds().pointerInput(transitionRunning) {
+        // Block clicks to the underlying sheet and don't interact with fading controls.
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (transitionRunning) event.changes.forEach { it.consume() }
+            }
+        }
+    }) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            alpha = if (canMorph) ((progress - .60f) / .40f).coerceIn(0f, 1f) else progress
+        }) { content() }
+        if (photoBounds != null && transitionRunning) {
+            val image = bitmap
+            if (image != null) {
+                val p = progress.coerceIn(0f, 1f)
+                Image(
+                    bitmap = image, contentDescription = null, contentScale = ContentScale.Crop,
+                    modifier = Modifier.offset { IntOffset(photoBounds.left.roundToInt(), photoBounds.top.roundToInt()) }
+                        .requiredSize(with(density) { photoBounds.width.toDp() }, with(density) { photoBounds.height.toDp() })
+                        .graphicsLayer { alpha = ((1f - p) / .25f).coerceIn(0f, 1f) }
+                )
+            }
+        }
+    }
+}
+
+
+// Convert root coordinates to picker-local coordinates, accounting for the sheet translation.
+// No target for external chooser URIs or tiles that no longer intersect the picker.
+internal fun galleryPhotoMorphBounds(origin: Rect?, root: Rect, progress: Float): Rect? {
+    val tile = origin?.takeIf {
+        it.width > 1f && it.height > 1f && root.width > 1f && root.height > 1f &&
+            it.left < root.right && it.right > root.left && it.top < root.bottom && it.bottom > root.top
+    } ?: return null
+    val p = progress.coerceIn(0f, 1f)
+    val left = (tile.left - root.left) * (1f - p)
+    val top = (tile.top - root.top) * (1f - p)
+    return Rect(left, top, left + tile.width + (root.width - tile.width) * p,
+        top + tile.height + (root.height - tile.height) * p)
 }

@@ -103,6 +103,7 @@ internal fun MessagesList(
     peerName: String,
     listState: LazyListState,
     groupDetails: com.anongram.app.features.chats.group.domain.GroupDetailsUi? = null,
+    groupAvatarUri: String? = null,
     isPeerTyping: Boolean = false,
     typingPeers: List<com.anongram.app.features.chats.messages.state.TypingPeerUi> = emptyList(),
     typingSenderName: String? = null,
@@ -364,6 +365,8 @@ internal fun MessagesList(
                     GroupServiceEventRow(
                         msg = item.message,
                         groupDetails = groupDetails,
+                        groupAvatarUri = groupAvatarUri,
+                        groupTitle = peerName,
                         onOpenPhoto = { uri -> onOpenUncompressedPhoto(item.message, uri) }
                     )
                     return@Column
@@ -561,16 +564,19 @@ private fun buildRenderItems(messages: List<ChatMessage>, firstUnreadId: String?
 private fun GroupServiceEventRow(
     msg: ChatMessage,
     groupDetails: com.anongram.app.features.chats.group.domain.GroupDetailsUi?,
-    onOpenPhoto: (String) -> Unit
+    onOpenPhoto: (String) -> Unit,
+    groupAvatarUri: String? = null,
+    groupTitle: String = ""
 ) {
     val scheme = LocalAnonGramScheme.current
     val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
     if (msg.serviceAction == "GROUP_GREETING") {
         com.anongram.app.features.chats.group.settings.GroupGreetingCard(
-            title = groupDetails?.title.orEmpty(),
+            title = groupDetails?.title ?: groupTitle,
             text = msg.text,
             photoSpec = msg.senderAvatarUri.orEmpty(),
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp)
+            modifier = Modifier.padding(vertical = 6.dp),
+            avatarUri = groupAvatarUri
         )
         return
     }

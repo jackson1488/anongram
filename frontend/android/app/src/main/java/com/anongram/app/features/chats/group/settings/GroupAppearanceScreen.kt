@@ -188,6 +188,10 @@ fun GroupAppearanceScreen(
     var galleryOpen by remember(group.groupId) { mutableStateOf(false) }
     var editorOpen by remember(group.groupId) { mutableStateOf(false) }
     var editorWallpaper by remember(group.groupId) { mutableStateOf<ResolvedWallpaper?>(null) }
+    // Gallery preview is a modal child of the still-composed picker, not a replacement
+    // for it. Keep its draft independent of the underlying appearance/current editor.
+    var galleryPreviewUri by remember(group.groupId) { mutableStateOf<Uri?>(null) }
+    var galleryWallpaper by remember(group.groupId) { mutableStateOf<ResolvedWallpaper?>(null) }
     var importJob by remember(group.groupId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     fun closeEditor() {
         importJob?.cancel()
@@ -197,6 +201,15 @@ fun GroupAppearanceScreen(
     }
     val permissions = rememberAttachPermissionCoordinator()
     fun openGallery() { permissions.openWallpaperFlow { galleryOpen=true } }
+    fun closeGalleryPreview() { galleryPreviewUri = null; photoFailed = false }
+    fun closeGallery() {
+        importJob?.cancel()
+        readingPhoto = false
+        galleryPreviewUri = null
+        galleryWallpaper = null
+        galleryOpen = false
+        photoFailed = false
+    }
     androidx.compose.runtime.SideEffect { onInnerScreenActiveChange(editorOpen || galleryOpen || paletteOpen) }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onInnerScreenActiveChange(false) } }
     val context = LocalContext.current
@@ -210,9 +223,8 @@ fun GroupAppearanceScreen(
         else edits.copy(wallpaperId = id, wallpaperPhotoSpec = spec)
         photoFailed = false
     }
-    fun importPhoto(uri: Uri, source: ResolvedWallpaper? = null) {
+    fun importPhoto(uri: Uri, source: ResolvedWallpaper? = null, fromGallery: Boolean = false) {
         if(readingPhoto || saving) return
-        galleryOpen = false
         readingPhoto = true
         photoFailed = false
         val effects = source ?: editorWallpaper?.takeIf { editorOpen } ?: resolveGroupWallpaper(draft)
@@ -220,9 +232,18 @@ fun GroupAppearanceScreen(
         importJob=scope.launch {
             val spec = withContext(Dispatchers.IO) { SharedWallpaperPhoto.encode(context, uri) }
             if (spec != null) {
-                editorWallpaper = effects.copy(source=WallpaperSource.SharedPhoto(spec))
-                editorOpen = true
-            } else photoFailed = true
+                val imported = effects.copy(source=WallpaperSource.SharedPhoto(spec))
+                if (fromGallery) {
+                    galleryWallpaper = imported
+                    galleryPreviewUri = uri
+                } else {
+                    editorWallpaper = imported
+                    editorOpen = true
+                }
+            } else {
+                photoFailed = true
+                if (fromGallery) com.anongram.app.core.ui.AnonToastController.show(strings.appearancePhotoFailed)
+            }
             readingPhoto = false
         }
     }
@@ -561,9 +582,35 @@ fun GroupAppearanceScreen(
             } // animated editor host
             if(galleryOpen) {
                 CustomGalleryPickerSheet(
-                    onPickUri={ uri -> importPhoto(uri) },
-                    onDismiss={galleryOpen=false},
-                    modifier=Modifier.zIndex(50f)
+                    onPickUri={ uri -> importPhoto(uri, fromGallery = true) },
+                    onDismiss=::closeGallery,
+                    modifier=Modifier.zIndex(50f),
+                    previewUri=galleryPreviewUri,
+                    onPreviewBack=::closeGalleryPreview,
+                    busy=readingPhoto,
+                    previewContent={
+                        galleryWallpaper?.let { edited ->
+                            WallpaperEditorContent(
+                                chatId=group.groupId,wallpaper=edited,
+                                dim=edited.dim,blur=edited.blur,motion=edited.motion,
+                                busy=readingPhoto,applyLabel=strings.appearanceUseWallpaper,
+                                onDimChange={galleryWallpaper=galleryWallpaper?.copy(dim=it)},
+                                onToggleBlur={galleryWallpaper=galleryWallpaper?.let{it.copy(blur=!it.blur)}},
+                                onToggleMotion={galleryWallpaper=galleryWallpaper?.let{it.copy(motion=!it.motion)}},
+                                onBack=::closeGalleryPreview,
+                                onChangePhoto=::closeGalleryPreview,
+                                onApply={
+                                    val updated=edits.withEditedWallpaper(edited)
+                                    if(updated!=null) {
+                                        edits=updated
+                                        closeGallery()
+                                        editorOpen=false
+                                    } else photoFailed=true
+                                },
+                                errorText=strings.appearancePhotoFailed.takeIf{photoFailed}
+                            )
+                        }
+                    }
                 )
             }
         }

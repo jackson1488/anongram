@@ -116,7 +116,12 @@ fun ChatScreen(
     onOpenDirectPeer: (name: String, handleOrPhone: String, onSessionReady: (IChatSession) -> Unit) -> Unit = { _, _, _ -> },
     onChildOverlayOpenChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
-) {
+    // The parent supplies its account-scoped VM factory so a member profile
+    // reads the same history as the direct chat, never another repository.
+    peerViewModel: (@Composable (String) -> ChatMessagesViewModel)? = null,
+    profileSessions: List<IChatSession> = activeSessions,
+    profileEntrySourceId: String? = null,
+): Unit {
     val fullState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
     val accountScope = com.anongram.app.core.db.AnonGramEncryptedDb.activeAccountScope
@@ -302,15 +307,25 @@ fun ChatScreen(
     var replaceInitialTab by remember { mutableStateOf(AttachTab.GALLERY) }
     var isMusicSheetOpen by remember { mutableStateOf(false) }
     var isFullEditorOpen by remember { mutableStateOf(false) }
-    var isUserProfileOpen by remember { mutableStateOf(false) }
+    var isUserProfileOpen by remember(session.id) { mutableStateOf(profileEntrySourceId != null) }
+    var profileEntryOpenedChat by remember(session.id) { mutableStateOf(false) }
+    val isProfileOnlyEntry = profileEntrySourceId != null && !profileEntryOpenedChat
+    var isProfileInnerModalOpen by remember { mutableStateOf(false) }
+    fun closeProfileToChat() {
+        profileEntryOpenedChat = true
+        isUserProfileOpen = false
+    }
+    fun dismissUserProfile() {
+        if (isProfileOnlyEntry) onBack() else isUserProfileOpen = false
+    }
     var groupMemberProfileId by remember(session.id) { mutableStateOf<String?>(null) }
     var groupProfileInitialScreen by remember(session.id) {
         mutableStateOf(com.anongram.app.features.chats.group.api.GroupSubScreen.PROFILE)
     }
     var isChatThemeSheetOpen by remember { mutableStateOf(false) }
     var isDirectP2pOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(session.id, session.fingerprint) {
-        viewModel.refreshMessages()
+    LaunchedEffect(session.id, session.fingerprint, isProfileOnlyEntry) {
+        if (!isProfileOnlyEntry) viewModel.refreshMessages()
     }
     LaunchedEffect(isSavedChat,savedUi.route) {
         if(isSavedChat && savedUi.route==SavedRoute.CATALOG) {
@@ -357,12 +372,18 @@ fun ChatScreen(
         }
     }
 
-    DisposableEffect(session.id) {
-        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setActiveOpenChat(session.id)
-        viewModel.onChatScreenEntered()
+    DisposableEffect(session.id, isProfileOnlyEntry) {
+        // Opening a profile is not opening its private conversation. Only
+        // activate read receipts once the actual chat content is entered.
+        if (!isProfileOnlyEntry) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setActiveOpenChat(session.id)
+            viewModel.onChatScreenEntered()
+        }
         onDispose {
-            viewModel.onChatScreenExited()
-            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setActiveOpenChat(null)
+            if (!isProfileOnlyEntry) {
+                viewModel.onChatScreenExited()
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setActiveOpenChat(profileEntrySourceId)
+            }
         }
     }
 
@@ -403,7 +424,11 @@ fun ChatScreen(
     }
 
     val previousMessagesCount = remember(session.id,savedUi.scope) { mutableIntStateOf(state.messages.size) }
-    LaunchedEffect(state.messages.size,listState) {
+    LaunchedEffect(state.messages.size,listState,isProfileOnlyEntry) {
+        if (isProfileOnlyEntry) {
+            previousMessagesCount.intValue = state.messages.size
+            return@LaunchedEffect
+        }
         if (previousMessagesCount.intValue > 0 && state.messages.size > previousMessagesCount.intValue) {
             val lastMessage = state.messages.lastOrNull()
             val isOutgoing = lastMessage?.direction == MessageDirection.OUTGOING
@@ -413,7 +438,7 @@ fun ChatScreen(
                     listState.scrollToItem(12)
                 }
                 listState.animateScrollToItem(0)
-                if (isNearBottom) {
+                if (isNearBottom && !isProfileOnlyEntry) {
                     viewModel.clearUnreadBadge()
                 }
             }
@@ -421,7 +446,8 @@ fun ChatScreen(
         previousMessagesCount.intValue = state.messages.size
     }
 
-    LaunchedEffect(listState) {
+    LaunchedEffect(listState, isProfileOnlyEntry) {
+        if (isProfileOnlyEntry) return@LaunchedEffect
         snapshotFlow { listState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { idx ->
@@ -461,7 +487,7 @@ fun ChatScreen(
     // Publish ownership after every committed composition so outer and inner
     // gesture handlers never intentionally compete for the same Saved page.
     androidx.compose.runtime.SideEffect {
-        onChildOverlayOpenChange(isUserProfileOpen || viewingMediaMessage!=null || isDirectP2pOpen ||
+        onChildOverlayOpenChange((isUserProfileOpen && (!isProfileOnlyEntry || isProfileInnerModalOpen)) || viewingMediaMessage!=null || isDirectP2pOpen ||
             isShortcutPreviewOpen || hasInnerBackTarget)
     }
 
@@ -602,6 +628,56 @@ fun ChatScreen(
                 !savedUi.sidebarOpen && !state.isSelectionMode && !state.isSearchOpen && !isShortcutPreviewOpen)
             .background(effectiveScheme.background)
     ) {
+    val peerProfileContent: @Composable (IChatSession, () -> Unit, (Boolean) -> Unit) -> Unit =
+        { requested, back, inner ->
+            val existing = profileSessions.firstOrNull { candidate ->
+                candidate.id == requested.id ||
+                    (candidate is com.anongram.app.features.chats.direct.DirectChatSession &&
+                     requested is com.anongram.app.features.chats.direct.DirectChatSession &&
+                     com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(candidate.id, requested.fingerprint))
+            }
+            if (existing != null && peerViewModel != null && existing.id != session.id) {
+                val targetViewModel = peerViewModel(existing.id)
+                androidx.compose.runtime.key(existing.id) {
+                    ChatScreen(
+                        session = existing,
+                        viewModel = targetViewModel,
+                        onBack = back,
+                        activeSessions = activeSessions,
+                        onOpenTargetSession = onOpenTargetSession,
+                        onOpenDirectPeer = onOpenDirectPeer,
+                        onChildOverlayOpenChange = inner,
+                        peerViewModel = peerViewModel,
+                        profileSessions = profileSessions,
+                        profileEntrySourceId = if (isProfileOnlyEntry) profileEntrySourceId ?: session.id else session.id
+                    )
+                }
+            } else {
+                // Group member without an existing DM: use the full profile,
+                // but do not fabricate a chat or offer unavailable chat actions.
+                com.anongram.app.features.chats.user_profile.api.UserProfileScreen(
+                    session = requested,
+                    messages = emptyList(),
+                    selfDestruct = com.anongram.app.features.chats.messages.state.SelfDestruct.OFF,
+                    onBack = back,
+                    onOpenChat = {
+                        if (existing != null) onOpenTargetSession(existing)
+                        else onOpenDirectPeer(requested.title, requested.fingerprint, onOpenTargetSession)
+                    },
+                    hasChatActions = false,
+                    onToggleMute = {},
+                    onSetSelfDestruct = {},
+                    onOpenKeyVerification = {},
+                    onOpenMediaMessage = { _, _ -> },
+                    activeSessions = activeSessions,
+                    onShareContactToChats = { targets, comment ->
+                        viewModel.sendContactToChats(targets.map { it.id }, requested.title, requested.fingerprint, comment)
+                    },
+                    onInnerModalOpenChange = inner
+                )
+            }
+        }
+
     val chatContent: @Composable (String) -> Unit = { renderScope ->
     val isActiveScope=!isSavedChat || renderScope==savedUi.scope
     val renderState=if(isActiveScope)state else remember(fullState,renderScope) {
@@ -1204,7 +1280,6 @@ fun ChatScreen(
                 .zIndex(10f)
         ) {
             val jumpScope = androidx.compose.runtime.rememberCoroutineScope()
-            var isProfileInnerModalOpen by remember { mutableStateOf(false) }
             LaunchedEffect(isUserProfileOpen) {
                 if (!isUserProfileOpen) isProfileInnerModalOpen = false
             }
@@ -1212,8 +1287,8 @@ fun ChatScreen(
                 targetState = isUserProfileOpen,
                 previousState = false.takeIf { isUserProfileOpen },
                 depthOf = { if (it) 1 else 0 },
-                canGoBack = isUserProfileOpen && !isProfileInnerModalOpen,
-                onBack = { isUserProfileOpen = false },
+                canGoBack = isUserProfileOpen && !isProfileInnerModalOpen && !isProfileOnlyEntry,
+                onBack = ::dismissUserProfile,
                 swipeEdgeOnly = false,
                 captureSwipeInitialPass = true,
                 keepSwipeBackAvailable = true
@@ -1230,6 +1305,7 @@ fun ChatScreen(
                             initialScreen = groupProfileInitialScreen,
                             initialMemberProfileId = groupMemberProfileId,
                             onOpenDirectPeer = onOpenDirectPeer,
+                            peerProfileContent = peerProfileContent,
                             appScheme = globalScheme,
                             onInnerScreenActiveChange = { isProfileInnerModalOpen = it },
                             onLeaveGroup = {
@@ -1237,7 +1313,8 @@ fun ChatScreen(
                                 viewModel.deleteChat(forEveryone = false)
                                 onBack()
                             },
-                            onClose = { isUserProfileOpen = false }
+                            onOpenChat = ::closeProfileToChat,
+                            onClose = ::dismissUserProfile
                         )
                     } else {
                         com.anongram.app.features.chats.user_profile.api.UserProfileScreen(
@@ -1246,7 +1323,8 @@ fun ChatScreen(
                             selfDestruct = state.selfDestruct,
                             bio = null,
                             birthday = null,
-                            onBack = { isUserProfileOpen = false },
+                            onBack = ::dismissUserProfile,
+                            onOpenChat = ::closeProfileToChat,
                             onToggleMute = viewModel::openNotifications,
                             onSetSelfDestruct = viewModel::setSelfDestruct,
                             onOpenKeyVerification = viewModel::openKeyCheck,
@@ -1257,7 +1335,7 @@ fun ChatScreen(
                                 viewingMediaNewestFirst = true
                             },
                             onShowInChat = { msg ->
-                                isUserProfileOpen = false
+                                closeProfileToChat()
                                 viewModel.highlightMessage(msg.id)
                                 val matchIndex = state.messages.asReversed().indexOfFirst { it.id == msg.id }
                                 if (matchIndex >= 0) {
@@ -1267,7 +1345,7 @@ fun ChatScreen(
                                 }
                             },
                             onForwardMessages = { ids ->
-                                isUserProfileOpen = false
+                                closeProfileToChat()
                                 forwardingMessageIds = ids
                             },
                             onDeleteMessages = { ids ->
@@ -1339,7 +1417,7 @@ fun ChatScreen(
                 onCloseFullTextModal = { fullTextMessageModal = null },
                 viewingGeoMessage = viewingGeoMessage,
                 onCloseGeoViewer = { viewingGeoMessage = null },
-                onBeforeShowInChat = { isUserProfileOpen = false }
+                onBeforeShowInChat = { closeProfileToChat() }
             )
         }
 
@@ -1429,7 +1507,8 @@ fun ChatScreen(
                 if(deleteChat)onBack() else savedUi.select(SAVED_ALL)
             },
             onShortcut={isShortcutPreviewOpen=true},
-            onTags=viewModel::setSavedTags,onOpenTargetSession=onOpenTargetSession,onOpenDirectPeer=onOpenDirectPeer,
+            onTags=viewModel::setSavedTags,
+            peerProfileContent=peerProfileContent,
             onWallpaper={attachPermissionCoordinator.openWallpaperFlow{isWallpaperOpen=true}},
             canNavigateBack=!hasChatLocalBackTarget,
             modifier=Modifier.zIndex(36f),

@@ -64,7 +64,9 @@ internal fun UserProfileActionsRow(
     onOpenMuteSettings: () -> Unit = {},
     onMuteForever: () -> Unit = {},
     hazeState: HazeState? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showChat: Boolean = true,
+    showMute: Boolean = true
 ) {
     Row(
         modifier = modifier
@@ -72,7 +74,7 @@ internal fun UserProfileActionsRow(
             .padding(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        ActionTile(
+        if (showChat) ActionTile(
             icon = Icons.Outlined.ChatBubbleOutline,
             label = strings.actionChat,
             isActive = false,
@@ -80,7 +82,7 @@ internal fun UserProfileActionsRow(
             onClick = onChatClick,
             modifier = Modifier.weight(1f)
         )
-        Box(modifier = Modifier.weight(1f)) {
+        if (showMute) Box(modifier = Modifier.weight(1f)) {
             ActionTile(
                 icon = if (isMuted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
                 label = if (isMuted) strings.actionMuted else strings.actionSound,
