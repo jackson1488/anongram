@@ -126,5 +126,5 @@ internal data class WallpaperSnapshot(
         return if (wallpaper.source is WallpaperSource.None) ResolvedWallpaper.Empty else wallpaper.toResolved()
     }
 
-    companion object { const val COMMON = "__common__" }
+    companion object { const val COMMON = WallpaperProvider.COMMON_CHAT_ID }
 }

@@ -401,7 +401,7 @@ fun GroupEditScreen(
                         GroupSettingRow(
                             icon = Icons.Outlined.Forum,
                             title = strings.appearance,
-                            trailingValue = group.appearance.emojiStatus,
+                            trailingValue = "",
                             onClick = onOpenAppearance
                         )
                         HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))

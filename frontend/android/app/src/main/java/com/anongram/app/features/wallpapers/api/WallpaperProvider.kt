@@ -8,6 +8,10 @@ import kotlinx.coroutines.flow.Flow
  * Чат подписывается на поток обоев по chatId и может сбросить их к дефолту.
  */
 interface WallpaperProvider {
+    companion object {
+        const val COMMON_CHAT_ID = "__common__"
+    }
+
     /**
      * Подписка на текущие разрешённые обои для указанного чата.
      * Применяет цепочку приоритетов: обои чата -> общие обои -> дефолт.

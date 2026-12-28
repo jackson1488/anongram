@@ -501,14 +501,7 @@ object GroupRemoteApi {
         }
         val permsObj = runCatching { JSONObject(obj.optString("permissionsJson", "{}")) }.getOrNull() ?: JSONObject()
         val permissions = parsePermissionsObject(permsObj)
-        val appObj = runCatching { JSONObject(obj.optString("appearanceJson", "{}")) }.getOrNull() ?: JSONObject()
-        val appearance = GroupAppearanceUi(
-            profileColorIndex = appObj.optInt("profileColorIndex", -1),
-            backgroundEmoji = appObj.optString("backgroundEmoji", ""),
-            emojiPackName = appObj.optString("emojiPackName", ""),
-            emojiStatus = appObj.optString("emojiStatus", ""),
-            wallpaperId = appObj.optString("wallpaperId", "")
-        )
+        val appearance = parseAppearance(obj.optString("appearanceJson", "{}"))
         val groupType = if (obj.optString("groupType").equals("PUBLIC", true)) GroupType.PUBLIC else GroupType.PRIVATE
         val histVis = if (obj.optString("historyVisibility").equals("VISIBLE", true)) {
             ChatHistoryVisibility.VISIBLE
@@ -639,12 +632,27 @@ object GroupRemoteApi {
         put("blockScreenshots", p.blockScreenshots)
     }.toString()
 
+    fun parseAppearance(raw: String): GroupAppearanceUi {
+        val value = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        return GroupAppearanceUi(
+            profileColorIndex = value.optInt("profileColorIndex", -1),
+            backgroundEmoji = value.optString("backgroundEmoji"),
+            emojiPackName = value.optString("emojiPackName"),
+            emojiStatus = value.optString("emojiStatus"),
+            wallpaperId = value.optString("wallpaperId"),
+            chatTheme = value.optString("chatTheme"),
+            wallpaperBlur = value.optBoolean("wallpaperBlur")
+        )
+    }
+
     fun encodeAppearance(a: GroupAppearanceUi): String = JSONObject().apply {
         put("profileColorIndex", a.profileColorIndex)
         put("backgroundEmoji", a.backgroundEmoji)
         put("emojiPackName", a.emojiPackName)
         put("emojiStatus", a.emojiStatus)
         put("wallpaperId", a.wallpaperId)
+        put("chatTheme", a.chatTheme)
+        put("wallpaperBlur", a.wallpaperBlur)
     }.toString()
 
     data class GroupRecentActionDto(

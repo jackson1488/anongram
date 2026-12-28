@@ -69,18 +69,19 @@ private object WallpaperBitmapCache {
 fun WallpaperBackground(
     chatId: String,
     modifier: Modifier = Modifier,
-    previewWallpaper: ResolvedWallpaper? = null
+    previewWallpaper: ResolvedWallpaper? = null,
+    blurOverride: Boolean? = null
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
     val provider = remember(context) { WallpaperModule.getProvider(context) }
 
-    // Если передан previewWallpaper (например, в окне выбора темы), используем его для живого превью
-    val resolvedState = remember(provider, chatId) { provider.observe(chatId) }
-        .collectAsState(initial = provider.currentResolved(chatId))
-    // Newly composed Saved collections start from the cached wallpaper, not a
-    // violet adaptive preset. A cold load uses the theme's flat background only.
-    val resolved = previewWallpaper ?: resolvedState.value ?: ResolvedWallpaper.Empty
+    val wallpaper = previewWallpaper ?: run {
+        val resolvedState = remember(provider, chatId) { provider.observe(chatId) }
+            .collectAsState(initial = provider.currentResolved(chatId))
+        resolvedState.value ?: ResolvedWallpaper.Empty
+    }
+    val resolved = blurOverride?.let { wallpaper.copy(blur = it) } ?: wallpaper
 
     // Параллакс-движение при наклоне устройства
     val (tiltX, tiltY) = rememberAccelerometerTilt(enabled = resolved.motion)

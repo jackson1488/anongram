@@ -771,27 +771,7 @@ private fun ChatMessageActionAndSettingsOverlays(
     if (isWallpaperOpen) {
         WallpaperRoute(
             chatId = session.id,
-            onDismiss = {
-                if (session is com.anongram.app.features.chats.group.GroupChatSession && isGroupPrivileged && groupDetails != null) {
-                    scope.launch {
-                        val saved = com.anongram.app.features.wallpapers.api.WallpaperModule
-                            .getRepository(context)
-                            .getWallpaper(session.id)
-                        val newWid = when (val src = saved?.source) {
-                            is com.anongram.app.features.wallpapers.model.WallpaperSource.Theme -> src.themeId
-                            is com.anongram.app.features.wallpapers.model.WallpaperSource.None -> ""
-                            else -> null
-                        }
-                        if (newWid != null && newWid != groupDetails.appearance.wallpaperId) {
-                            com.anongram.app.features.chats.group.data.DbGroupRepository.updateAppearance(
-                                groupId = groupDetails.groupId,
-                                appearance = groupDetails.appearance.copy(wallpaperId = newWid)
-                            )
-                        }
-                    }
-                }
-                onCloseWallpaper()
-            }
+            onDismiss = onCloseWallpaper
         )
     }
 }

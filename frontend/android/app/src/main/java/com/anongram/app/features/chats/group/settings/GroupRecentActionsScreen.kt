@@ -180,8 +180,8 @@ fun GroupRecentActionsScreen(
         }
     }
 
-    val groupWallpaperOverride = remember(liveGroup.appearance.wallpaperId) {
-        resolveGroupWallpaper(liveGroup.appearance.wallpaperId)
+    val groupWallpaperOverride = remember(liveGroup.appearance) {
+        resolveGroupWallpaper(liveGroup.appearance)
     }
 
     LaunchedEffect(group.groupId, liveGroup.recentActionsRevision, isViewerPrivileged, liveGroup.recentActionsPublic) {
@@ -217,8 +217,9 @@ fun GroupRecentActionsScreen(
     AnonGramScreenSurface(applySystemBarsPadding = false, modifier = modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize()) {
             com.anongram.app.features.wallpapers.ui.WallpaperBackground(
-                chatId = group.groupId,
+                chatId = groupWallpaperChatId(liveGroup.groupId, liveGroup.appearance),
                 previewWallpaper = groupWallpaperOverride,
+                blurOverride = liveGroup.appearance.wallpaperBlur,
                 modifier = Modifier
                     .matchParentSize()
                     .hazeSource(hazeState)

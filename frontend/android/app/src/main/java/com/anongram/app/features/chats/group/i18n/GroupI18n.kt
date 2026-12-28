@@ -228,6 +228,23 @@ interface GroupStrings {
     val appearanceNoWallpaper: String
     fun actionWallpaperUpdated(actor: String): String
     fun actionAppearanceUpdated(actor: String): String
+    val appearanceChatTheme: String
+    val appearanceOpenPalette: String
+    val appearanceUseAppTheme: String
+    val appearanceThemeLight: String
+    val appearanceThemeDark: String
+    val appearanceThemeViolet: String
+    val appearanceThemeBlue: String
+    val appearanceThemeGreen: String
+    val appearanceUseAppWallpaper: String
+    val appearanceLocalWallpaper: String
+    val appearanceWallpaperAurora: String
+    val appearanceWallpaperSunset: String
+    val appearanceWallpaperForest: String
+    val appearanceWallpaperGraphite: String
+    val appearanceWallpaperBlur: String
+    val appearanceSaving: String
+    val appearanceSaveFailed: String
     val appearanceApplyChanges: String
     val appearanceNone: String
     val transferOwnership: String

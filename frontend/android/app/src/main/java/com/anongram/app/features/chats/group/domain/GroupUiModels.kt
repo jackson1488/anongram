@@ -170,7 +170,9 @@ data class GroupAppearanceUi(
     val backgroundEmoji: String = "",
     val emojiPackName: String = "",
     val emojiStatus: String = "",
-    val wallpaperId: String = ""
+    val wallpaperId: String = "",
+    val chatTheme: String = "",
+    val wallpaperBlur: Boolean = false
 )
 
 data class GroupJoinRequestUi(

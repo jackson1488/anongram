@@ -511,11 +511,22 @@ fun ChatScreen(
     val imeMetrics = rememberChatImeMetrics(state, isReplaceAttachOpen = isReplaceAttachSheetOpen)
     val isCircleOverlayActive = state.recording.mode == RecordMode.CIRCLE || state.videoReviewDraft != null
     val globalScheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
+    val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+    val isGroupSession = session is com.anongram.app.features.chats.group.GroupChatSession
+    val activeGroupForScreen = if (isGroupSession) liveGroupsMap[session.id] else null
     val perChatSpec = chatThemeSnapshot.themes[session.id].takeIf { chatThemeSnapshot.scope == accountScope }
-    val scheme = remember(perChatSpec, globalScheme, session.id, session.title) {
-        perChatSpec?.let {
-            com.anongram.app.core.theme.ThemePaletteEngine.buildScheme("chat_${session.id}", session.title, it)
-        } ?: globalScheme
+    val groupAppearance = activeGroupForScreen?.appearance
+    val groupScheme = remember(groupAppearance?.chatTheme) {
+        groupAppearance?.let { com.anongram.app.features.chats.group.settings.resolveGroupChatScheme(it) }
+    }
+    val scheme = remember(perChatSpec, globalScheme, groupScheme, isGroupSession, session.id, session.title) {
+        if (isGroupSession) {
+            groupScheme ?: globalScheme
+        } else {
+            perChatSpec?.let {
+                com.anongram.app.core.theme.ThemePaletteEngine.buildScheme("chat_${session.id}", session.title, it)
+            } ?: globalScheme
+        }
     }
 
     val videoReviewKey = state.videoReviewDraft?.uri
@@ -535,11 +546,8 @@ fun ChatScreen(
 
     // The global palette is already animated by AnonGramTheme. Only a
     // genuine per-chat override needs its own animation.
-    val effectiveScheme = if (perChatSpec != null) com.anongram.app.core.theme.rememberLiveRainbowScheme(scheme) else scheme
+    val effectiveScheme = if (groupScheme != null || (!isGroupSession && perChatSpec != null)) com.anongram.app.core.theme.rememberLiveRainbowScheme(scheme) else scheme
     val revealedSpoilersMap = remember(session.id) { androidx.compose.runtime.mutableStateMapOf<String, Set<Int>>() }
-    val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
-    val isGroupSession = session is com.anongram.app.features.chats.group.GroupChatSession
-    val activeGroupForScreen = if (isGroupSession) liveGroupsMap[session.id] else null
     val myPublicIdForScreen = remember(context) {
         com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()
             ?.publicId?.trim()?.lowercase().orEmpty()
@@ -609,14 +617,15 @@ fun ChatScreen(
         if(hasSavedSources && animSettings.glassBlurEnabled)HazeState() else null
     }
     Box(Modifier.fillMaxSize().graphicsLayer { translationX = if(isActiveScope)-size.width*.62f*sidebarProgress else 0f }) {
-        val groupWallpaperOverride = activeGroupForScreen?.appearance?.wallpaperId?.let { wallpaperId ->
-            remember(wallpaperId) {
-                com.anongram.app.features.chats.group.settings.resolveGroupWallpaper(wallpaperId)
-            }
+        val groupWallpaperOverride = remember(groupAppearance) {
+            groupAppearance?.let { com.anongram.app.features.chats.group.settings.resolveGroupWallpaper(it) }
         }
         WallpaperBackground(
-            chatId = session.id,
+            chatId = groupAppearance?.let {
+                com.anongram.app.features.chats.group.settings.groupWallpaperChatId(session.id, it)
+            } ?: session.id,
             previewWallpaper = groupWallpaperOverride,
+            blurOverride = groupAppearance?.wallpaperBlur,
             modifier = Modifier
                 .matchParentSize()
                 .then(if (isCircleOverlayActive || isReplyPreviewOpen) Modifier.blur(22.dp) else Modifier)
@@ -1074,11 +1083,21 @@ fun ChatScreen(
                     onBack={savedUi.back(onBack)},collectionKey=renderScope) }
             } else null,
             onCycleWallpaper = {
-                attachPermissionCoordinator.openWallpaperFlow {
-                    isWallpaperOpen = true
+                if (isGroupSession) {
+                    groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.APPEARANCE
+                    isUserProfileOpen = true
+                } else {
+                    attachPermissionCoordinator.openWallpaperFlow { isWallpaperOpen = true }
                 }
             },
-            onOpenChatTheme = { isChatThemeSheetOpen = true },
+            onOpenChatTheme = {
+                if (isGroupSession) {
+                    groupProfileInitialScreen = com.anongram.app.features.chats.group.api.GroupSubScreen.APPEARANCE
+                    isUserProfileOpen = true
+                } else {
+                    isChatThemeSheetOpen = true
+                }
+            },
             onStartForward = { ids -> forwardingMessageIds = ids },
             onOpenMusicSheet = {
                 isMusicSheetOpen = true
@@ -1201,6 +1220,7 @@ fun ChatScreen(
                             onOpenTargetSession = onOpenTargetSession,
                             initialScreen = groupProfileInitialScreen,
                             initialMemberProfileId = groupMemberProfileId,
+                            appScheme = globalScheme,
                             onInnerScreenActiveChange = { isProfileInnerModalOpen = it },
                             onLeaveGroup = {
                                 isUserProfileOpen = false

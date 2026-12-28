@@ -772,7 +772,7 @@ pub async fn update_group(
                 || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some()
                 || req.reactions_mode.is_some() || req.join_approval_required.is_some()
                 || req.apply_to_existing_links.is_some() || req.recent_actions_public.is_some()
-                || req.protect_content.is_some();
+                || req.protect_content.is_some() || req.appearance_json.is_some();
             if owner_settings || !group_member_right(&conn, &group_id, &actor_id, &role, "changeGroupInfo")? {
                 return Err(AppError::Forbidden("insufficient_group_rights".to_string()));
             }
@@ -852,7 +852,9 @@ pub async fn update_group(
                     params![group_id, appearance.trim(), now],
                 )?;
                 let wallpaper_changed = previous["wallpaperId"].as_str().unwrap_or_default()
-                    != next["wallpaperId"].as_str().unwrap_or_default();
+                    != next["wallpaperId"].as_str().unwrap_or_default()
+                    || previous["wallpaperBlur"].as_bool().unwrap_or(false)
+                        != next["wallpaperBlur"].as_bool().unwrap_or(false);
                 let summary = if wallpaper_changed { "wallpaper_updated" } else { "appearance_updated" };
                 record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", summary, now)?;
             }

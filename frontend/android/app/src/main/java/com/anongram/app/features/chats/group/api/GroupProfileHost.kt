@@ -68,7 +68,8 @@ fun GroupProfileHost(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenChat: (() -> Unit)? = null,
-    initialMemberProfileId: String? = null
+    initialMemberProfileId: String? = null,
+    appScheme: com.anongram.app.core.theme.AnonGramScheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val currentProfileAvatar by com.anongram.app.features.profile.avatar.ProfileAvatarStore.avatar.collectAsState()
@@ -337,13 +338,14 @@ fun GroupProfileHost(
             }
 
             GroupSubScreen.APPEARANCE -> {
-                GroupAppearanceScreen(
-                    group = group,
-                    onApply = { app ->
-                        repository.updateAppearance(group.groupId, app)
-                    },
-                    onBack = ::popBack
-                )
+                if (viewerIsOwner) {
+                    GroupAppearanceScreen(
+                        group = group,
+                        onApply = { appearance -> repository.updateAppearance(group.groupId, appearance) },
+                        onBack = ::popBack,
+                        appScheme = appScheme
+                    )
+                }
             }
 
             GroupSubScreen.INVITE_LINKS -> {

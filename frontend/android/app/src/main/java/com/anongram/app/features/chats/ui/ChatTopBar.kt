@@ -534,7 +534,7 @@ private fun ChatMenu(
                     onOpenSearch()
                 }
 
-                if (!isGroup || isGroupPrivileged) {
+                if (!isGroup || isGroupOwner) {
                     // 4. Тема чата
                     MenuAction(
                         icon = androidx.compose.material.icons.Icons.Outlined.Palette,

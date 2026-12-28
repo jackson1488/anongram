@@ -232,7 +232,6 @@ object DbGroupRepository : IGroupRepository {
                     val avatarRef = gc.getString(13)
                     GroupAvatarStore.loadFromDbSpec(gid, avatarRef)
                     val permsObj = runCatching { JSONObject(gc.getString(7)) }.getOrNull() ?: JSONObject()
-                    val appObj = runCatching { JSONObject(gc.getString(3)) }.getOrNull() ?: JSONObject()
                     val details = GroupDetailsUi(
                         groupId = gid,
                         title = gc.getString(1),
@@ -267,13 +266,7 @@ object DbGroupRepository : IGroupRepository {
                         slowModeSeconds = gc.getInt(8),
                         members = membersByGroup[gid].orEmpty(),
                         inviteLinks = invitesByGroup[gid].orEmpty(),
-                        appearance = GroupAppearanceUi(
-                            profileColorIndex = appObj.optInt("profileColorIndex", -1),
-                            backgroundEmoji = appObj.optString("backgroundEmoji", ""),
-                            emojiPackName = appObj.optString("emojiPackName", ""),
-                            emojiStatus = appObj.optString("emojiStatus", ""),
-                            wallpaperId = appObj.optString("wallpaperId", "")
-                        ),
+                        appearance = GroupRemoteApi.parseAppearance(gc.getString(3)),
                         encryptionMode = gc.getString(11).ifBlank { "PAIRWISE" },
                         epoch = gc.getInt(12).coerceAtLeast(1),
                         joinApprovalRequired = gc.getInt(14) != 0,
@@ -590,17 +583,13 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
-    override fun updateAppearance(groupId: String, appearance: GroupAppearanceUi) {
-        update(groupId) { it.copy(appearance = appearance) }
-        appContext?.let { ctx ->
-            scope.launch {
-                GroupRemoteApi.updateGroup(
-                    ctx,
-                    groupId,
-                    appearanceJson = GroupRemoteApi.encodeAppearance(appearance)
-                ).onSuccess { upsertFromServerSnapshot(it) }
-            }
-        }
+    override suspend fun updateAppearance(groupId: String, appearance: GroupAppearanceUi): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.updateGroup(
+            ctx,
+            groupId,
+            appearanceJson = GroupRemoteApi.encodeAppearance(appearance)
+        ).map { snapshot -> upsertFromServerSnapshot(snapshot) }
     }
 
     suspend fun addMemberConfirmed(groupId: String, member: GroupMemberUi): Result<Unit> {
