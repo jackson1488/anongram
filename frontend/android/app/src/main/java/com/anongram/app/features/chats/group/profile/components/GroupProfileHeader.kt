@@ -104,6 +104,7 @@ fun GroupProfileHeader(
     canViewRecentActions: Boolean = false,
     isOwner: Boolean = false,
     profileColorIndex: Int = -1,
+    backgroundEmoji: String = "",
     hazeState: HazeState,
     onToggleHero: () -> Unit,
     onOpenFullscreen: (Int) -> Unit,
@@ -140,22 +141,10 @@ fun GroupProfileHeader(
         modifier = modifier
             .fillMaxWidth()
             .height(headerHeight)
-            .then(
-                if (!heroActive) {
-                    Modifier.background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                (profileColors?.first ?: scheme.accent).copy(alpha = 0.28f),
-                                profileColors?.second?.copy(alpha = 0.14f) ?: scheme.surface.copy(alpha = 0.92f),
-                                scheme.background
-                            )
-                        )
-                    )
-                } else {
-                    Modifier
-                }
-            )
     ) {
+        if (!heroActive) {
+            GroupProfileBackdrop(profileColorIndex, backgroundEmoji, Modifier.fillMaxSize())
+        }
         if (heroActive) {
             val pagerState = rememberPagerState(pageCount = { avatars.size })
             HorizontalPager(
@@ -244,6 +233,9 @@ fun GroupProfileHeader(
                 Box(
                     modifier = Modifier
                         .size(avatarSize)
+                        .then(if (profileColors != null) Modifier
+                            .border(2.dp, Brush.linearGradient(listOf(profileColors.first, profileColors.second)), CircleShape)
+                            .padding(4.dp) else Modifier)
                         .clip(CircleShape)
                         .background(scheme.accent)
                         .clickable(enabled = hasPhotos || canEditGroupInfo) {
@@ -251,21 +243,11 @@ fun GroupProfileHeader(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    val primary = avatars.firstOrNull()
-                    if (primary != null && primary !is ProfileAvatar.None) {
-                        ProfileAvatarView(
-                            avatar = primary,
-                            displayName = title,
-                            modifier = Modifier.size(avatarSize)
-                        )
-                    } else {
-                        Text(
-                            text = title.take(1).uppercase().ifBlank { "G" },
-                            color = scheme.onAccent,
-                            fontSize = 38.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    ProfileAvatarView(
+                        avatar = avatars.firstOrNull() ?: ProfileAvatar.None,
+                        displayName = title,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
                 Spacer(Modifier.height(12.dp))

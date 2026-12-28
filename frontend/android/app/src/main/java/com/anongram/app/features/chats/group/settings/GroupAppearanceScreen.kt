@@ -67,6 +67,30 @@ import com.anongram.app.features.wallpapers.model.ResolvedWallpaper
 import com.anongram.app.features.wallpapers.model.ThemePreset
 import com.anongram.app.features.wallpapers.model.WallpaperSource
 import com.anongram.app.features.wallpapers.ui.WallpaperBackground
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import com.anongram.app.core.ui.AnonGramIslandCard
+import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import com.anongram.app.features.chats.group.data.GroupAvatarStore
+import com.anongram.app.features.chats.group.domain.GroupAppearanceEdits
+import com.anongram.app.features.chats.group.profile.components.GroupProfileBackdrop
+import com.anongram.app.features.chats.input.emoji.EmojiStickerPanel
+import com.anongram.app.features.profile.avatar.ProfileAvatar
+import com.anongram.app.features.profile.avatar.ProfileAvatarView
+import com.anongram.app.features.settings.animations.data.AnimationsSettingsStore
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.launch
 
 internal const val GROUP_COMMON_WALLPAPER = "app_wallpaper"
@@ -110,7 +134,9 @@ fun GroupAppearanceScreen(
 ) {
     val strings = GroupI18n.current
     val scope = rememberCoroutineScope()
-    var draft by remember(group.groupId) { mutableStateOf(group.appearance) }
+    var edits by remember(group.groupId) { mutableStateOf(GroupAppearanceEdits()) }
+    val draft = edits.applyTo(group.appearance)
+    var emojiOpen by remember(group.groupId) { mutableStateOf(false) }
     var paletteOpen by remember(group.groupId) { mutableStateOf(false) }
     var saving by remember(group.groupId) { mutableStateOf(false) }
     var saveFailed by remember(group.groupId) { mutableStateOf(false) }
@@ -151,174 +177,281 @@ fun GroupAppearanceScreen(
 
     val preview = remember(draft.wallpaperId, draft.wallpaperBlur) { resolveGroupWallpaper(draft) }
 
+    val avatarMap by GroupAvatarStore.avatarsByGroup.collectAsState()
+    val avatar = remember(avatarMap, group.groupId) {
+        GroupAvatarStore.avatarsFor(group.groupId).firstOrNull() ?: ProfileAvatar.None
+    }
+    val listState = rememberLazyListState()
+    val themeScroll = rememberLazyListState()
+    val wallpaperScroll = rememberLazyListState()
+    val haze = remember { HazeState() }
+    val animations by AnimationsSettingsStore.state.collectAsState()
+    val collapseThreshold = with(LocalDensity.current) { 124.dp.toPx() }
+    val scrolled by remember { derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0 } }
+    val collapsed by remember(collapseThreshold) { derivedStateOf {
+        listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset >= collapseThreshold
+    } }
+    val headerColors = GroupProfilePalette.headerColors(draft.profileColorIndex, scheme)
+    val profileColors = GroupProfilePalette.colors(draft.profileColorIndex)
+
     CompositionLocalProvider(LocalAnonGramScheme provides scheme) {
-        AnonGramScreenSurface(modifier = modifier) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack, enabled = !saving) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, strings.back, tint = scheme.textPrimary)
-                    }
-                    Text(
-                        strings.appearance,
-                        modifier = Modifier.weight(1f),
-                        color = scheme.textPrimary,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    IconButton(
-                        onClick = { reveal(previewOrigin) { previewDark = !previewDark } },
-                        modifier = Modifier.onGloballyPositioned { previewOrigin = it.boundsInRoot().center }
+        AnonGramScreenSurface(modifier = modifier, applySystemBarsPadding = false) {
+            Column(Modifier.fillMaxSize().safeNavigationBarPadding()) {
+                Box(Modifier.weight(1f)) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize().hazeSource(haze),
+                        state = listState,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Icon(
-                            if (previewDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                            if (previewDark) strings.appearancePreviewLight else strings.appearancePreviewDark,
-                            tint = scheme.accent
-                        )
-                    }
-                }
-
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    item("profile_color") {
-                        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(strings.appearanceProfileColor, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
-                                if (draft.profileColorIndex != -1) {
-                                    androidx.compose.material3.TextButton(
-                                        enabled = !saving,
-                                        onClick = { draft = draft.copy(profileColorIndex = -1) }
-                                    ) { Text(strings.appearanceResetColor, color = scheme.accent) }
+                        item("profile_header") {
+                            Box(Modifier.fillMaxWidth().height(232.dp)) {
+                                GroupProfileBackdrop(draft.profileColorIndex, draft.backgroundEmoji, Modifier.fillMaxSize())
+                                Column(
+                                    Modifier.align(Alignment.Center).safeStatusBarPadding().padding(top = 24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    val ring = profileColors ?: (scheme.accent to scheme.accentDim)
+                                    Box(Modifier.size(88.dp)
+                                        .border(2.dp, Brush.linearGradient(listOf(ring.first, ring.second)), CircleShape)
+                                        .padding(4.dp).clip(CircleShape)) {
+                                        ProfileAvatarView(avatar, group.title, Modifier.fillMaxSize(), playVideo = false)
+                                    }
+                                    Spacer(Modifier.height(13.dp))
+                                    Text(group.title, color = scheme.textPrimary, fontSize = 22.sp,
+                                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 38.dp))
+                                    Text(strings.membersCount(group.members.size), color = scheme.textSecondary, fontSize = 14.sp)
                                 }
                             }
-                            for (row in (0 until GroupProfilePalette.size).chunked(8)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    for (index in row) {
-                                        val colors = GroupProfilePalette.colors(index) ?: continue
-                                        val selected = draft.profileColorIndex == index
-                                        Box(
-                                            modifier = Modifier.weight(1f).height(40.dp).clip(CircleShape)
-                                                .background(Brush.linearGradient(listOf(colors.first, colors.second)))
-                                                .border(if (selected) 2.dp else 0.dp, scheme.textPrimary, CircleShape)
-                                                .clickable(enabled = !saving, onClickLabel = strings.appearanceProfileColor) {
-                                                    draft = draft.copy(profileColorIndex = index)
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (selected) Icon(Icons.Rounded.Check, null, tint = scheme.textPrimary, modifier = Modifier.size(18.dp))
+                        }
+                        item("profile_color") {
+                            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AnonGramIslandCard {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        for (row in (0 until GroupProfilePalette.size).chunked(8)) {
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                for (index in row) {
+                                                    val colors = GroupProfilePalette.colors(index) ?: continue
+                                                    val selected = draft.profileColorIndex == index
+                                                    Box(Modifier.weight(1f).aspectRatio(1f)
+                                                        .clip(CircleShape)
+                                                        .clickable(enabled = !saving, onClickLabel = strings.appearanceProfileColor) {
+                                                            edits = edits.copy(profileColorIndex = index)
+                                                        }
+                                                        .then(if (selected) Modifier.border(2.dp, colors.first, CircleShape).padding(4.dp) else Modifier)
+                                                        .clip(CircleShape)
+                                                        .background(Brush.linearGradient(
+                                                            0f to colors.first, .5f to colors.first,
+                                                            .5f to colors.second, 1f to colors.second
+                                                        ))) {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(Modifier.fillMaxWidth().clickable(enabled = !saving) { emojiOpen = true }
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(strings.appearanceBgEmoji, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.Medium)
+                                        Text(draft.backgroundEmoji.ifBlank { strings.appearanceNone }, color = scheme.accent, fontSize = 15.sp)
+                                    }
+                                    if (draft.profileColorIndex != -1) {
+                                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(1.dp).background(scheme.divider))
+                                        Text(strings.appearanceResetColor, color = scheme.accent,
+                                            modifier = Modifier.fillMaxWidth().clickable(enabled = !saving) { edits = edits.copy(profileColorIndex = -1) }
+                                                .padding(horizontal = 16.dp, vertical = 14.dp))
+                                    }
+                                }
+                                Text(strings.appearanceColorFooter, color = scheme.textSecondary, fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp))
+                            }
+                        }
+                        item("chat_theme") {
+                            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AnonGramIslandCard {
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(strings.appearanceChatTheme, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                                            IconButton(onClick = { paletteOpen = true }, enabled = !saving) {
+                                                Icon(Icons.Outlined.Palette, strings.appearanceOpenPalette, tint = scheme.accent)
+                                            }
+                                        }
+                                        LazyRow(state = themeScroll,
+                                            modifier = Modifier.deferBackSwipeWhile { themeScroll.canScrollBackward },
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(themes.indices.toList()) { index ->
+                                                val (label, preset) = themes[index]
+                                                val value = if (index == 0) "" else preset.id
+                                                val colors = if (index == 0) appScheme else
+                                                    resolveGroupChatScheme(draft.copy(chatTheme = value), previewDark) ?: preset
+                                                AppearanceChoice(label, draft.chatTheme == value, saving, {
+                                                    edits = edits.copy(chatTheme = value)
+                                                }) {
+                                                    listOf(colors.background, colors.incomingBubbleBg, colors.outgoingBubbleStart).forEach { color ->
+                                                        Box(Modifier.size(13.dp).clip(CircleShape).background(color))
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
+                                Text(strings.appearanceThemeFooter, color = scheme.textSecondary, fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp))
                             }
                         }
-                    }
-                    item("chat_theme") {
-                        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(strings.appearanceChatTheme, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
-                                IconButton(onClick = { paletteOpen = true }, enabled = !saving) {
-                                    Icon(Icons.Outlined.Palette, strings.appearanceOpenPalette, tint = scheme.accent)
-                                }
-                            }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(themes.indices.toList()) { index ->
-                                    val (label, preset) = themes[index]
-                                    val value = if (index == 0) "" else preset.id
-                                    val colors = if (index == 0) appScheme else
-                                        resolveGroupChatScheme(draft.copy(chatTheme = value), previewDark) ?: preset
-                                    AppearanceChoice(label, draft.chatTheme == value, saving, {
-                                        draft = draft.copy(chatTheme = value)
-                                    }) {
-                                        listOf(colors.background, colors.incomingBubbleBg, colors.outgoingBubbleStart).forEach { color ->
-                                            Box(Modifier.size(13.dp).clip(CircleShape).background(color))
+                        item("chat_wallpaper") {
+                            Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AnonGramIslandCard {
+                                    Box(Modifier.fillMaxWidth().height(172.dp)) {
+                                        WallpaperBackground(chatId = groupWallpaperChatId(group.groupId, draft),
+                                            previewWallpaper = preview, blurOverride = draft.wallpaperBlur,
+                                            adaptWallpaperPolarity = true)
+                                        GroupAppearanceMockMessages(Modifier.align(Alignment.Center).padding(12.dp))
+                                    }
+                                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        LazyRow(state = wallpaperScroll,
+                                            modifier = Modifier.deferBackSwipeWhile { wallpaperScroll.canScrollBackward },
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(wallpapers, key = { it.first }) { (id, label) ->
+                                                val choice = draft.copy(wallpaperId = id, wallpaperBlur = false)
+                                                val selected = draft.wallpaperId == id
+                                                val shape = RoundedCornerShape(14.dp)
+                                                Box(Modifier.width(78.dp).height(112.dp)
+                                                    .clip(shape)
+                                                    .border(if (selected) 2.dp else 1.dp, if (selected) scheme.accent else scheme.cardBorder, shape)
+                                                    .clickable(enabled = !saving) { edits = edits.copy(wallpaperId = id) }
+                                                    .padding(3.dp).clip(RoundedCornerShape(11.dp))) {
+                                                    WallpaperBackground(groupWallpaperChatId(group.groupId, choice),
+                                                        previewWallpaper = resolveGroupWallpaper(choice), blurOverride = false,
+                                                        adaptWallpaperPolarity = true)
+                                                    Column(Modifier.align(Alignment.TopCenter).padding(7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                        Box(Modifier.align(Alignment.Start).width(44.dp).height(15.dp)
+                                                            .clip(RoundedCornerShape(9.dp)).background(scheme.incomingBubbleBg))
+                                                        Box(Modifier.align(Alignment.End).width(32.dp).height(15.dp)
+                                                            .clip(RoundedCornerShape(9.dp)).background(scheme.outgoingBubbleStart))
+                                                    }
+                                                    Text(label, color = scheme.textPrimary, fontSize = 10.sp, maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                                            .background(scheme.card.copy(alpha = .92f)).padding(4.dp))
+                                                }
+                                            }
+                                        }
+                                        Text(strings.appearanceWallpaperTitle, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                                        if (draft.wallpaperId.isNotEmpty()) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Text(strings.appearanceWallpaperBlur, Modifier.weight(1f), color = scheme.textPrimary)
+                                                Switch(checked = draft.wallpaperBlur, enabled = !saving,
+                                                    onCheckedChange = { edits = edits.copy(wallpaperBlur = it) },
+                                                    colors = SwitchDefaults.colors(checkedThumbColor = scheme.onAccent, checkedTrackColor = scheme.accent))
+                                            }
                                         }
                                     }
                                 }
+                                Text(strings.appearanceWallpaperFooter, color = scheme.textSecondary, fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp))
                             }
                         }
-                    }
-
-                    item("chat_wallpaper") {
-                        Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(strings.appearanceWallpaperTitle, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(wallpapers, key = { it.first }) { (id, label) ->
-                                    AppearanceChoice(label, draft.wallpaperId == id, saving, {
-                                        draft = draft.copy(wallpaperId = id)
-                                    }) {}
-                                }
-                            }
-                            if (draft.wallpaperId.isNotEmpty()) {
-                                CompositionLocalProvider(LocalAnonGramScheme provides chatScheme) {
-                                    WallpaperBackground(
-                                        chatId = groupWallpaperChatId(group.groupId, draft),
-                                        previewWallpaper = preview,
-                                        blurOverride = draft.wallpaperBlur,
-                                        adaptWallpaperPolarity = true,
-                                        modifier = Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(20.dp))
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(strings.appearanceWallpaperBlur, Modifier.weight(1f), color = scheme.textPrimary)
-                                    Switch(
-                                        checked = draft.wallpaperBlur,
-                                        enabled = !saving,
-                                        onCheckedChange = { draft = draft.copy(wallpaperBlur = it) },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = scheme.onAccent,
-                                            checkedTrackColor = scheme.accent
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (saveFailed) {
-                        item("error") {
+                        if (saveFailed) item("error") {
                             Text(strings.appearanceSaveFailed, Modifier.padding(horizontal = 16.dp), color = scheme.textPrimary)
                         }
+                        item("bottom") { Spacer(Modifier.height(4.dp)) }
+                    }
+
+                    // At rest the controls sit directly on the profile surface; only a
+                    // scrolled header becomes an opaque / optionally blurred top bar.
+                    val topBarModifier = when {
+                        !scrolled -> Modifier
+                        animations.glassBlurEnabled -> Modifier.hazeEffect(
+                            state = haze,
+                            style = HazeStyle(backgroundColor = headerColors.first,
+                                tint = HazeTint(color = headerColors.first.copy(alpha = .84f)), blurRadius = 18.dp))
+                        else -> Modifier.background(headerColors.first)
+                    }
+                    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().then(topBarModifier)
+                        .safeStatusBarPadding().padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onBack, enabled = !saving) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, strings.back, tint = scheme.textPrimary)
+                        }
+                        Text(if (collapsed) strings.appearance else "", Modifier.weight(1f), color = scheme.textPrimary,
+                            fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        IconButton(onClick = { paletteOpen = true }, enabled = !saving) {
+                            Icon(Icons.Outlined.Palette, strings.appearanceOpenPalette, tint = scheme.textPrimary)
+                        }
+                        IconButton(onClick = { reveal(previewOrigin) { previewDark = !previewDark } },
+                            enabled = !saving, modifier = Modifier.onGloballyPositioned { previewOrigin = it.boundsInRoot().center }) {
+                            Icon(if (previewDark) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                if (previewDark) strings.appearancePreviewLight else strings.appearancePreviewDark, tint = scheme.textPrimary)
+                        }
                     }
                 }
 
-                Button(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    enabled = !saving && draft != group.appearance,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent),
-                    onClick = {
-                        scope.launch {
+                Box(Modifier.fillMaxWidth().background(scheme.surface).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    Button(modifier = Modifier.fillMaxWidth().height(50.dp), enabled = !saving && draft != group.appearance,
+                        shape = RoundedCornerShape(25.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent),
+                        onClick = {
                             saving = true
                             saveFailed = false
-                            val result = onApply(draft)
-                            saving = false
-                            if (result.isSuccess) onBack() else saveFailed = true
-                        }
+                            scope.launch {
+                                val result = onApply(draft)
+                                saving = false
+                                if (result.isSuccess) onBack() else saveFailed = true
+                            }
+                        }) {
+                        Text(if (saving) strings.appearanceSaving else strings.appearanceApplyChanges, fontWeight = FontWeight.SemiBold)
                     }
-                ) {
-                    Text(if (saving) strings.appearanceSaving else strings.appearanceApplyChanges)
                 }
             }
 
             if (paletteOpen) {
                 ModalBottomSheet(onDismissRequest = { paletteOpen = false }, containerColor = scheme.surface) {
-                    FullOsColorPaletteSheet(
-                        currentSpec = chatScheme.spec,
+                    FullOsColorPaletteSheet(currentSpec = chatScheme.spec,
                         onSelectSpec = {
                             previewDark = it.polarity == ThemePolarity.DARK
-                            draft = draft.copy(chatTheme = it.encode())
+                            edits = edits.copy(chatTheme = it.encode())
                         },
-                        onReset = { draft = draft.copy(chatTheme = "") },
+                        onReset = { edits = edits.copy(chatTheme = "") },
                         onDone = { paletteOpen = false },
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                }
+            }
+            if (emojiOpen) {
+                ModalBottomSheet(onDismissRequest = { emojiOpen = false }, containerColor = scheme.surface) {
+                    Text(strings.appearanceBgEmoji, color = scheme.textPrimary, fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 16.dp))
+                    androidx.compose.material3.TextButton(onClick = {
+                        edits = edits.copy(backgroundEmoji = "")
+                        emojiOpen = false
+                    }) { Text(strings.appearanceNone, color = scheme.accent) }
+                    EmojiStickerPanel(onEmojiClick = {
+                        edits = edits.copy(backgroundEmoji = it)
+                        emojiOpen = false
+                    }, onStickerClick = { _, _ -> }, allowStickers = false)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun GroupAppearanceMockMessages(modifier: Modifier = Modifier) {
+    val s = LocalAnonGramScheme.current
+    val t = GroupI18n.current
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val incoming = RoundedCornerShape(15.dp,15.dp,15.dp,4.dp)
+        Column(Modifier.align(Alignment.Start).fillMaxWidth(.82f).clip(incoming)
+            .background(s.incomingBubbleBg).border(1.dp,s.incomingBubbleBorder,incoming).padding(9.dp)) {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(s.replyStripIncoming).padding(7.dp)) {
+                Text(t.appearancePreviewGreeting,color=s.incomingText,fontSize=12.sp)
+            }
+            Text(t.appearancePreviewQuestion,color=s.incomingText,fontSize=14.sp,modifier=Modifier.padding(top=5.dp))
+        }
+        val outgoing = RoundedCornerShape(15.dp,15.dp,4.dp,15.dp)
+        Text(t.appearancePreviewReply,color=s.outgoingText,fontSize=14.sp,
+            modifier=Modifier.align(Alignment.End).clip(outgoing)
+                .background(Brush.horizontalGradient(listOf(s.outgoingBubbleStart,s.outgoingBubbleEnd)))
+                .border(1.dp,s.outgoingBubbleBorder,outgoing).padding(horizontal=12.dp,vertical=10.dp))
     }
 }
 

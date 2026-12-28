@@ -267,6 +267,7 @@ fun GroupProfileScreen(
                             canViewRecentActions = canViewRecentActions,
                             isOwner = isViewerOwner,
                             profileColorIndex = group.appearance.profileColorIndex,
+                            backgroundEmoji = group.appearance.backgroundEmoji,
                             hazeState = hazeState,
                             onToggleHero = { isHeroExpanded = !isHeroExpanded },
                             onOpenFullscreen = { idx -> fullscreenIndex = idx },

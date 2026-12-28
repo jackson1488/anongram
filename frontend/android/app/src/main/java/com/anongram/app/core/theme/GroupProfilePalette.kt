@@ -1,6 +1,7 @@
 package com.anongram.app.core.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 
 /** The profile color index is shared by all clients and must retain its persisted ordering. */
 internal object GroupProfilePalette {
@@ -20,6 +21,12 @@ internal object GroupProfilePalette {
     )
 
     val size: Int get() = solids.size + pairs.size
+
+    fun headerColors(index: Int, scheme: AnonGramScheme): Pair<Color, Color> {
+        val palette = colors(index) ?: return scheme.surface to scheme.surface
+        val strength = if (scheme.isDark) 0.52f else 0.25f
+        return lerp(scheme.surface, palette.first, strength) to lerp(scheme.surface, palette.second, strength)
+    }
 
     fun colors(index: Int): Pair<Color, Color>? =
         if (index in solids.indices) solids[index] to solids[index] else pairs.getOrNull(index - solids.size)

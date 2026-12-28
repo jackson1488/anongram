@@ -246,6 +246,10 @@ interface GroupStrings {
     val appearanceNoWallpaper: String
     fun actionWallpaperUpdated(actor: String): String
     fun actionAppearanceUpdated(actor: String): String
+    val appearancePreviewGreeting: String
+    val appearancePreviewQuestion: String
+    val appearancePreviewReply: String
+    val appearanceThemeFooter: String
     val appearanceChatTheme: String
     val appearanceOpenPalette: String
     val appearanceUseAppTheme: String
