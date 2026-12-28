@@ -3,6 +3,9 @@ package com.anongram.app.features.chats.group
 import com.anongram.app.features.chats.group.domain.GroupAppearanceEdits
 import com.anongram.app.features.chats.group.domain.GroupAppearanceUi
 import com.anongram.app.features.chats.group.settings.resolveGroupWallpaper
+import com.anongram.app.features.chats.group.settings.withEditedWallpaper
+import com.anongram.app.features.chats.group.domain.isOwnGroupMember
+import com.anongram.app.features.wallpapers.model.ResolvedWallpaper
 import com.anongram.app.features.wallpapers.data.SharedWallpaperPhoto
 import com.anongram.app.features.wallpapers.model.WallpaperSource
 import org.junit.Assert.*
@@ -52,6 +55,25 @@ class GroupAppearanceEditsTest {
         assertEquals("",preset.wallpaperPhotoSpec)
         assertEquals(WallpaperSource.Theme("forest"),resolveGroupWallpaper(preset)!!.source)
         assertEquals(37,resolveGroupWallpaper(preset)!!.dim)
+    }
+
+    @Test fun groupEditorUpdatesDraftOnlyAndRejectsLocalPhotoPaths() {
+        val original=GroupAppearanceUi(wallpaperId="forest")
+        val initial=GroupAppearanceEdits()
+        val preview=ResolvedWallpaper(WallpaperSource.SharedPhoto("img|AAAA"),dim=56,blur=true,motion=true)
+        assertNull(initial.withEditedWallpaper(preview.copy(source=WallpaperSource.Photo("/local/private.jpg"))))
+        val edited=initial.withEditedWallpaper(preview)!!
+        assertEquals("forest",initial.applyTo(original).wallpaperId)
+        assertEquals(preview,resolveGroupWallpaper(edited.applyTo(original)))
+        assertEquals("forest",original.wallpaperId)
+    }
+
+    @Test fun profileRowsIdentifySelfByAccountIdNotRoleOrName() {
+        assertTrue(isOwnGroupMember(" dm_ABC ","abc"))
+        assertTrue(isOwnGroupMember("abc","0xABC"))
+        assertTrue(isOwnGroupMember("self_owner","abc"))
+        assertFalse(isOwnGroupMember("member-2","abc"))
+        assertFalse(isOwnGroupMember("member-2",null))
     }
 
 }

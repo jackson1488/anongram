@@ -1,7 +1,5 @@
 package com.anongram.app.features.chats.group.settings
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.rounded.Check
@@ -87,11 +86,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.style.TextOverflow
 import com.anongram.app.core.ui.AnonGramIslandCard
 import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.core.ui.safeNavigationBarPadding
 import com.anongram.app.core.navigation.deferBackSwipeWhile
+import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
+import com.anongram.app.features.wallpapers.ui.WallpaperEditorContent
+import com.anongram.app.features.wallpapers.ui.components.CustomGalleryPickerSheet
+import com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator
 import com.anongram.app.features.chats.group.data.GroupAvatarStore
 import com.anongram.app.features.chats.group.domain.GroupAppearanceEdits
 import com.anongram.app.features.chats.group.profile.components.GroupProfileBackdrop
@@ -145,6 +149,23 @@ internal fun resolveGroupWallpaper(appearance: GroupAppearanceUi): ResolvedWallp
 internal fun groupWallpaperChatId(groupId: String, appearance: GroupAppearanceUi): String =
     if (appearance.wallpaperId == GROUP_COMMON_WALLPAPER) WallpaperProvider.COMMON_CHAT_ID else groupId
 
+internal fun GroupAppearanceEdits.withEditedWallpaper(wallpaper: ResolvedWallpaper): GroupAppearanceEdits? {
+    val (id,spec) = when(val src=wallpaper.source) {
+        is WallpaperSource.SharedPhoto -> {
+            if(!SharedWallpaperPhoto.isValidSpec(src.spec)) return null
+            SharedWallpaperPhoto.id(src.spec) to src.spec
+        }
+        is WallpaperSource.Theme -> ThemePreset.find(src.themeId).id to ""
+        is WallpaperSource.Shader -> "shader:" + src.config.encode() to ""
+        WallpaperSource.None -> "" to ""
+        is WallpaperSource.Photo -> return null // Local paths never become shared group metadata.
+    }
+    return copy(wallpaperId=id,wallpaperPhotoSpec=spec,
+        wallpaperDim=if(id.isEmpty()) 0 else wallpaper.dim.coerceIn(0,100),
+        wallpaperBlur=id.isNotEmpty() && wallpaper.blur,
+        wallpaperMotion=id.isNotEmpty() && wallpaper.motion)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GroupAppearanceScreen(
@@ -152,7 +173,8 @@ fun GroupAppearanceScreen(
     onApply: suspend (GroupAppearanceUi) -> Result<Unit>,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    appScheme: AnonGramScheme = LocalAnonGramScheme.current
+    appScheme: AnonGramScheme = LocalAnonGramScheme.current,
+    onInnerScreenActiveChange: (Boolean) -> Unit = {}
 ) {
     val strings = GroupI18n.current
     val scope = rememberCoroutineScope()
@@ -163,6 +185,20 @@ fun GroupAppearanceScreen(
     var saveFailed by remember(group.groupId) { mutableStateOf(false) }
     var readingPhoto by remember(group.groupId) { mutableStateOf(false) }
     var photoFailed by remember(group.groupId) { mutableStateOf(false) }
+    var galleryOpen by remember(group.groupId) { mutableStateOf(false) }
+    var editorOpen by remember(group.groupId) { mutableStateOf(false) }
+    var editorWallpaper by remember(group.groupId) { mutableStateOf<ResolvedWallpaper?>(null) }
+    var importJob by remember(group.groupId) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun closeEditor() {
+        importJob?.cancel()
+        readingPhoto=false
+        photoFailed=false
+        editorOpen=false
+    }
+    val permissions = rememberAttachPermissionCoordinator()
+    fun openGallery() { permissions.openWallpaperFlow { galleryOpen=true } }
+    androidx.compose.runtime.SideEffect { onInnerScreenActiveChange(editorOpen || galleryOpen || paletteOpen) }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { onInnerScreenActiveChange(false) } }
     val context = LocalContext.current
     val provider = remember(context) { WallpaperModule.getProvider(context) }
     val localWallpaperId = groupWallpaperChatId(group.groupId, group.appearance)
@@ -175,33 +211,33 @@ fun GroupAppearanceScreen(
         photoFailed = false
     }
     fun importPhoto(uri: Uri, source: ResolvedWallpaper? = null) {
+        if(readingPhoto || saving) return
+        galleryOpen = false
         readingPhoto = true
         photoFailed = false
-        scope.launch {
+        val effects = source ?: editorWallpaper?.takeIf { editorOpen } ?: resolveGroupWallpaper(draft)
+            ?.takeUnless { it.isNone } ?: ResolvedWallpaper.Empty.copy(dim=20)
+        importJob=scope.launch {
             val spec = withContext(Dispatchers.IO) { SharedWallpaperPhoto.encode(context, uri) }
             if (spec != null) {
-                selectWallpaper(SharedWallpaperPhoto.id(spec),spec)
-                if(source != null) edits = edits.copy(wallpaperDim = source.dim, wallpaperBlur = source.blur, wallpaperMotion = source.motion)
+                editorWallpaper = effects.copy(source=WallpaperSource.SharedPhoto(spec))
+                editorOpen = true
             } else photoFailed = true
             readingPhoto = false
         }
     }
-    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null && !saving && !readingPhoto) importPhoto(uri)
+    fun openWallpaperEditor(current: ResolvedWallpaper?) {
+        val wallpaper=current ?: return
+        if(wallpaper.source is WallpaperSource.Photo) {
+            importPhoto(Uri.fromFile(File(wallpaper.source.path)),wallpaper)
+        } else {
+            editorWallpaper=wallpaper
+            photoFailed=false
+            editorOpen=true
+        }
     }
     fun useCurrentWallpaper() {
-        val current = resolveGroupWallpaper(group.appearance)?.takeUnless { it.isNone } ?: currentLocalWallpaper ?: return
-        when(val src=current.source) {
-            is WallpaperSource.Photo -> {
-                importPhoto(Uri.fromFile(File(src.path)),current)
-                return
-            }
-            is WallpaperSource.SharedPhoto -> selectWallpaper(SharedWallpaperPhoto.id(src.spec),src.spec)
-            is WallpaperSource.Shader -> selectWallpaper("shader:" + src.config.encode())
-            is WallpaperSource.Theme -> selectWallpaper(ThemePreset.find(src.themeId).id)
-            WallpaperSource.None -> selectWallpaper("")
-        }
-        edits = edits.copy(wallpaperDim=current.dim,wallpaperBlur=current.blur,wallpaperMotion=current.motion)
+        openWallpaperEditor(resolveGroupWallpaper(group.appearance)?.takeUnless { it.isNone } ?: currentLocalWallpaper)
     }
     var previewDark by remember(group.groupId, appScheme.isDark) { mutableStateOf(appScheme.isDark) }
     var previewOrigin by remember { mutableStateOf(Offset.Zero) }
@@ -258,7 +294,27 @@ fun GroupAppearanceScreen(
     val profileColors = GroupProfilePalette.colors(draft.profileColorIndex)
 
     CompositionLocalProvider(LocalAnonGramScheme provides scheme) {
-        AnonGramScreenSurface(modifier = modifier, applySystemBarsPadding = false) {
+        Box(modifier.fillMaxSize().deferBackSwipeWhile { galleryOpen || paletteOpen }) {
+            AnonGramSubScreenTransitionHost(
+                targetState=editorOpen, previousState=false.takeIf { editorOpen },
+                depthOf={if(it)1 else 0}, canGoBack=editorOpen && !galleryOpen,
+                onBack=::closeEditor, captureSwipeInitialPass=true, keepSwipeBackAvailable=true
+            ) { editorRoute ->
+                if(editorRoute) editorWallpaper?.let { edited ->
+                    WallpaperEditorContent(
+                        chatId=group.groupId,wallpaper=edited,dim=edited.dim,blur=edited.blur,motion=edited.motion,
+                        busy=readingPhoto,applyLabel=strings.appearanceUseWallpaper,
+                        onDimChange={editorWallpaper=editorWallpaper?.copy(dim=it)},
+                        onToggleBlur={editorWallpaper=editorWallpaper?.let{it.copy(blur=!it.blur)}},
+                        onToggleMotion={editorWallpaper=editorWallpaper?.let{it.copy(motion=!it.motion)}},
+                        onBack=::closeEditor,onChangePhoto=::openGallery,
+                        onApply={
+                            val updated=edits.withEditedWallpaper(edited)
+                            if(updated!=null) { edits=updated;editorOpen=false } else photoFailed=true
+                        },
+                        errorText=strings.appearancePhotoFailed.takeIf{photoFailed}
+                    )
+                } else AnonGramScreenSurface(applySystemBarsPadding = false) {
             Column(Modifier.fillMaxSize().safeNavigationBarPadding()) {
                 Box(Modifier.weight(1f)) {
                     LazyColumn(
@@ -358,7 +414,10 @@ fun GroupAppearanceScreen(
                         item("chat_wallpaper") {
                             Column(Modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AnonGramIslandCard {
-                                    Box(Modifier.fillMaxWidth().height(172.dp)) {
+                                    Box(Modifier.fillMaxWidth().height(172.dp).clickable(enabled=!saving && !readingPhoto) {
+                                        val current=preview ?: currentLocalWallpaper
+                                        if(current!=null && !current.isNone)openWallpaperEditor(current) else openGallery()
+                                    }) {
                                         WallpaperBackground(chatId = groupWallpaperChatId(group.groupId, draft),
                                             previewWallpaper = preview, blurOverride = draft.wallpaperBlur,
                                             adaptWallpaperPolarity = false)
@@ -367,7 +426,7 @@ fun GroupAppearanceScreen(
                                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             AppearanceChoice(strings.appearanceCurrentWallpaper,false,saving || readingPhoto,{ useCurrentWallpaper() }, modifier=Modifier.weight(1f)) {}
-                                            AppearanceChoice(strings.appearanceChooseGallery,false,saving || readingPhoto,{ gallery.launch("image/*") }, modifier=Modifier.weight(1f)) {
+                                            AppearanceChoice(strings.appearanceChooseGallery,false,saving || readingPhoto,{ openGallery() }, modifier=Modifier.weight(1f)) {
                                                 Icon(Icons.Outlined.AddPhotoAlternate,null,tint=scheme.accent,modifier=Modifier.size(18.dp))
                                             }
                                         }
@@ -403,7 +462,12 @@ fun GroupAppearanceScreen(
                                                 }
                                             }
                                         }
-                                        Text(strings.appearanceWallpaperTitle, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                                        Row(verticalAlignment=Alignment.CenterVertically) {
+                                            Text(strings.appearanceWallpaperTitle, Modifier.weight(1f), color=scheme.textPrimary,fontWeight=FontWeight.SemiBold)
+                                            if(draft.wallpaperId.isNotEmpty()) IconButton(onClick={openWallpaperEditor(preview?:currentLocalWallpaper)},enabled=!saving && !readingPhoto) {
+                                                Icon(Icons.Outlined.Edit,strings.appearanceEditWallpaper,tint=scheme.accent)
+                                            }
+                                        }
                                         if (draft.wallpaperId.isNotEmpty()) {
                                             Text(strings.appearanceWallpaperDim + ": " + draft.wallpaperDim + "%", color = scheme.textPrimary)
                                             Slider(value=draft.wallpaperDim.toFloat(), onValueChange={edits=edits.copy(wallpaperDim=it.toInt())},
@@ -493,6 +557,15 @@ fun GroupAppearanceScreen(
                 }
             }
 
+                } // root appearance
+            } // animated editor host
+            if(galleryOpen) {
+                CustomGalleryPickerSheet(
+                    onPickUri={ uri -> importPhoto(uri) },
+                    onDismiss={galleryOpen=false},
+                    modifier=Modifier.zIndex(50f)
+                )
+            }
         }
     }
 }

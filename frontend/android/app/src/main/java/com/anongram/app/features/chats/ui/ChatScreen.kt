@@ -1229,6 +1229,7 @@ fun ChatScreen(
                             onOpenTargetSession = onOpenTargetSession,
                             initialScreen = groupProfileInitialScreen,
                             initialMemberProfileId = groupMemberProfileId,
+                            onOpenDirectPeer = onOpenDirectPeer,
                             appScheme = globalScheme,
                             onInnerScreenActiveChange = { isProfileInnerModalOpen = it },
                             onLeaveGroup = {
@@ -1428,7 +1429,7 @@ fun ChatScreen(
                 if(deleteChat)onBack() else savedUi.select(SAVED_ALL)
             },
             onShortcut={isShortcutPreviewOpen=true},
-            onTags=viewModel::setSavedTags,onOpenTargetSession=onOpenTargetSession,
+            onTags=viewModel::setSavedTags,onOpenTargetSession=onOpenTargetSession,onOpenDirectPeer=onOpenDirectPeer,
             onWallpaper={attachPermissionCoordinator.openWallpaperFlow{isWallpaperOpen=true}},
             canNavigateBack=!hasChatLocalBackTarget,
             modifier=Modifier.zIndex(36f),

@@ -27,6 +27,13 @@ enum class GroupReactionsMode {
     OFF
 }
 
+/** Group profile rows use actual account identity, never their visible role/tag or display name. */
+internal fun isOwnGroupMember(memberId: String, viewerId: String?): Boolean {
+    val member = memberId.trim().lowercase().removePrefix("dm_").removePrefix("0x")
+    val viewer = viewerId.orEmpty().trim().lowercase().removePrefix("dm_").removePrefix("0x")
+    return member == "self_owner" || (viewer.isNotEmpty() && member == viewer)
+}
+
 data class GroupMemberUi(
     val id: String,
     val name: String,

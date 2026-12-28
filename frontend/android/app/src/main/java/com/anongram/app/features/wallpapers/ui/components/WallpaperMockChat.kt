@@ -37,6 +37,7 @@ fun WallpaperMockChat(
     modifier: Modifier = Modifier
 ) {
     val scheme = LocalAnonGramScheme.current
+    val strings = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current
     val incomingShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 4.dp)
     val outgoingShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 4.dp)
 
@@ -54,7 +55,7 @@ fun WallpaperMockChat(
                 .padding(horizontal = 12.dp, vertical = 4.dp)
         ) {
             Text(
-                text = "Сегодня",
+                text = strings.wallpaperEditorToday,
                 color = scheme.textSecondary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium
@@ -75,7 +76,7 @@ fun WallpaperMockChat(
         ) {
             Column {
                 Text(
-                    text = "Привет! Как тебе новый фон чата? 🔥",
+                    text = strings.wallpaperEditorIncoming,
                     color = scheme.incomingText,
                     fontSize = 14.sp
                 )
@@ -107,7 +108,7 @@ fun WallpaperMockChat(
         ) {
             Column {
                 Text(
-                    text = "Выглядит шикарно, очень стильно и анонимно! 🚀",
+                    text = strings.wallpaperEditorOutgoing,
                     color = scheme.outgoingText,
                     fontSize = 14.sp
                 )

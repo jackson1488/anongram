@@ -513,20 +513,12 @@ fun GroupProfileScreen(
                                                 .background(scheme.card)
                                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                         ) {
-                                            val canRemoveMembers = com.anongram.app.features.chats.group.data.DbGroupRepository
-                                                .effectivePermissionsFor(group, myViewerId).removeMembers
                                             group.members.forEachIndexed { idx, member ->
-                                                val canManageMember = isViewerOwner && member.role == GroupMemberRole.MEMBER
-                                                val canRemoveMember = member.role == GroupMemberRole.MEMBER && canRemoveMembers
+                                                val isOwnRow = com.anongram.app.features.chats.group.domain.isOwnGroupMember(member.id,myViewerId)
                                                 GroupMemberRow(
                                                     member = member,
-                                                    canManage = canManageMember || canRemoveMember,
-                                                    onSetRole = if (canManageMember) ({ role -> onSetMemberRole(member.id, role) }) else null,
-                                                    onRemove = if (canRemoveMember) ({ onRemoveMember(member.id) }) else null,
-                                                    onClick = if (canManageMember && onOpenMemberPermissions != null) {
-                                                        { onOpenMemberPermissions(member) }
-                                                    } else null,
-                                                    onOpenProfile = onOpenMemberProfile?.let { open -> { open(member) } }
+                                                    canManage = false,
+                                                    onOpenProfile = if(isOwnRow) null else onOpenMemberProfile?.let { open -> { open(member) } }
                                                 )
                                                 if (idx < group.members.lastIndex) {
                                                     HorizontalDivider(

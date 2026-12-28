@@ -404,6 +404,7 @@ fun SavedOverlayHost(
     onClear: (Boolean) -> Unit, onShortcut: () -> Unit, onTags: (String,Set<String>) -> Unit,
     onOpenTargetSession: (IChatSession) -> Unit, onWallpaper: () -> Unit,
     canNavigateBack: Boolean = true,
+    onOpenDirectPeer: ((String,String,(IChatSession)->Unit)->Unit)? = null,
     modifier: Modifier = Modifier,
     chatContent: @Composable (String) -> Unit
 ) {
@@ -519,7 +520,7 @@ fun SavedOverlayHost(
                         val contacts by InMemoryContactRepository.contactsFlow.collectAsState()
                         GroupProfileHost(session=peer,messages=emptyList(),contacts=contacts,activeSessions=sessions,
                             onOpenTargetSession=onOpenTargetSession,onLeaveGroup=back,onClose=back,
-                            onInnerScreenActiveChange={profileInnerBack=it},
+                            onInnerScreenActiveChange={profileInnerBack=it},onOpenDirectPeer=onOpenDirectPeer,
                             onOpenChat={back();onOpenTargetSession(peer)})
                     } else UserProfileScreen(session=peer,messages=emptyList(),selfDestruct=SelfDestruct.OFF,onBack=back,
                         onToggleMute={},onSetSelfDestruct={},onOpenKeyVerification={},onOpenMediaMessage={_,_->},

@@ -228,6 +228,8 @@ object GroupStringsEn : GroupStrings {
     override val appearanceColorFooter = "Choose a color for the group profile."
     override val appearanceEmojiPackFooter = "You can choose an emoji pack available to all members in this group."
     override val appearanceStatusFooter = "You can choose a status displayed next to the group name."
+    override val appearanceUseWallpaper = "Use wallpaper"
+    override val appearanceEditWallpaper = "Edit wallpaper"
     override val appearanceCurrentWallpaper = "Current wallpaper"
     override val appearanceChooseGallery = "From gallery"
     override val appearancePhotoLoading = "Preparing photo…"

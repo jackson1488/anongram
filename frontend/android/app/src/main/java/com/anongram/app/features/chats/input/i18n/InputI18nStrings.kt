@@ -259,6 +259,10 @@ interface InputI18nStrings {
     val themeFilterLight: String
 
     // Раздел «Обои чата»
+    val wallpaperEditorApplyLocal: String
+    val wallpaperEditorToday: String
+    val wallpaperEditorIncoming: String
+    val wallpaperEditorOutgoing: String
     val chatWallpapersTitle: String
     val chatWallpapersSubtitle: String
     val chatWallpapersGalleryBtn: String

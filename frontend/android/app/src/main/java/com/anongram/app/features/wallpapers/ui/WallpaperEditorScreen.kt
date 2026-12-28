@@ -3,7 +3,6 @@ package com.anongram.app.features.wallpapers.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,7 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.BlurOn
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.ScreenRotation
-import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,9 +38,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalConfiguration
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import com.anongram.app.core.ui.safeStatusBarPadding
+import com.anongram.app.core.ui.safeNavigationBarPadding
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,190 +67,121 @@ fun WallpaperEditorScreen(
     onApplied: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scheme = LocalAnonGramScheme.current
     val state by viewModel.uiState.collectAsState()
-    val screenWidthPx = LocalConfiguration.current.screenWidthDp * 2.5f
+    val strings = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current
+    WallpaperEditorContent(
+        chatId = chatId,
+        wallpaper = state.photoPath?.let {
+            com.anongram.app.features.wallpapers.model.ResolvedWallpaper(
+                com.anongram.app.features.wallpapers.model.WallpaperSource.Photo(it), state.dim, state.blur, state.motion)
+        },
+        dim = state.dim,
+        blur = state.blur,
+        motion = state.motion,
+        busy = state.isSaving,
+        applyLabel = strings.wallpaperEditorApplyLocal,
+        onDimChange = viewModel::setDim,
+        onToggleBlur = viewModel::toggleBlur,
+        onToggleMotion = viewModel::toggleMotion,
+        onBack = onBack,
+        onChangePhoto = onChangePhoto,
+        onApply = { viewModel.applyWallpaper(onApplied) },
+        modifier = modifier
+    )
+}
+
+/** Shared presentation: group callers supply their own draft and never mutate the local wallpaper repository. */
+@Composable
+internal fun WallpaperEditorContent(
+    chatId: String,
+    wallpaper: com.anongram.app.features.wallpapers.model.ResolvedWallpaper?,
+    dim: Int,
+    blur: Boolean,
+    motion: Boolean,
+    busy: Boolean,
+    applyLabel: String,
+    onDimChange: (Int) -> Unit,
+    onToggleBlur: () -> Unit,
+    onToggleMotion: () -> Unit,
+    onBack: () -> Unit,
+    onChangePhoto: () -> Unit,
+    onApply: () -> Unit,
+    modifier: Modifier = Modifier,
+    errorText: String? = null,
+    adaptWallpaperPolarity: Boolean = false
+) {
+    val base = LocalAnonGramScheme.current
+    val strings = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current
+    var darkPreview by remember(base.isDark) { mutableStateOf(base.isDark) }
+    val scheme = remember(base, darkPreview) {
+        if (base.isDark == darkPreview) base else com.anongram.app.core.theme.ThemePaletteEngine.buildScheme(
+            base.id, base.displayName, base.spec.copy(
+                polarity = if(darkPreview) com.anongram.app.core.theme.ThemePolarity.DARK
+                    else com.anongram.app.core.theme.ThemePolarity.LIGHT))
+    }
+    val latestDim by androidx.compose.runtime.rememberUpdatedState(dim)
+    val changeDim by androidx.compose.runtime.rememberUpdatedState(onDimChange)
     var accumulatedDrag by remember { mutableFloatStateOf(0f) }
+    val pill = RoundedCornerShape(24.dp)
 
-    Box(
-        modifier = modifier.fillMaxSize()
-    ) {
-        // Подложка обоев с живым превью (размытие, затемнение, параллакс)
-        WallpaperBackground(
-            chatId = chatId,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // Контент поверх фона
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-        ) {
-            // Верхняя панель (TopBar)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                IconButton(onClick = onBack) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Назад",
-                        tint = scheme.textPrimary
-                    )
+    androidx.compose.runtime.CompositionLocalProvider(LocalAnonGramScheme provides scheme) {
+        com.anongram.app.core.ui.AnonGramScreenSurface(modifier = modifier, applySystemBarsPadding = false) {
+            WallpaperBackground(chatId = chatId, previewWallpaper = wallpaper,
+                adaptWallpaperPolarity = adaptWallpaperPolarity, modifier = Modifier.fillMaxSize())
+            Column(Modifier.fillMaxSize().safeStatusBarPadding().safeNavigationBarPadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),
+                    verticalAlignment=Alignment.CenterVertically) {
+                    IconButton(onClick=onBack,modifier=Modifier.size(42.dp).clip(CircleShape)
+                        .background(scheme.islandBg.copy(alpha=.86f))) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack,strings.back,tint=scheme.textPrimary)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(strings.chatWallpapersTitle,color=scheme.textPrimary,fontSize=20.sp,
+                        fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                    IconButton(onClick=onChangePhoto,enabled=!busy,modifier=Modifier.size(42.dp).clip(CircleShape)
+                        .background(scheme.islandBg.copy(alpha=.86f))) {
+                        Icon(Icons.Outlined.Brush,strings.chatWallpapersGalleryBtn,tint=scheme.textPrimary)
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(onClick={darkPreview=!darkPreview},modifier=Modifier.size(42.dp).clip(CircleShape)
+                        .background(scheme.islandBg.copy(alpha=.86f))) {
+                        Icon(if(darkPreview) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                            if(darkPreview) strings.themePolarityLight else strings.themePolarityDark,tint=scheme.textPrimary)
+                    }
                 }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                Text(
-                    text = "Обои",
-                    color = scheme.textPrimary,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-
-                // Кисть: сменить фон
-                IconButton(
-                    onClick = onChangePhoto,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Brush,
-                        contentDescription = "Сменить фон",
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box(Modifier.align(Alignment.CenterHorizontally).clip(pill)
+                    .background(scheme.islandBg.copy(alpha=.88f)).border(1.dp,scheme.islandBorder,pill)
+                    .padding(horizontal=14.dp,vertical=6.dp)) {
+                    Text(strings.chatWallpapersDimLabel + " ${dim}%",color=scheme.textPrimary,fontSize=12.sp)
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Солнце/луна
-                IconButton(
-                    onClick = { /* превью темы */ },
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.45f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.WbSunny,
-                        contentDescription = "Вариант темы",
-                        tint = Color(0xFFFFD54F),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-            }
-
-            // Плашка "Затемнение N%"
-            Spacer(modifier = Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.Black.copy(alpha = 0.6f))
-                    .border(1.dp, Color.White.copy(alpha = 0.15f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "Затемнение ${state.dim}% (проведите пальцем)",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-            }
-
-            // Центральная интерактивная зона со свайпом затемнения (0..100%)
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                Box(Modifier.weight(1f).fillMaxWidth()
+                    .deferBackSwipeWhile { true }
                     .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = {
-                                accumulatedDrag = state.dim.toFloat()
-                            },
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                accumulatedDrag = (accumulatedDrag + (dragAmount.x / 5f)).coerceIn(0f, 100f)
-                                viewModel.setDim(accumulatedDrag.toInt())
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                WallpaperMockChat()
-            }
-
-            // Нижняя панель управления (чипы + кнопка)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .background(scheme.card.copy(alpha = 0.95f))
-                    .border(1.dp, scheme.cardBorder, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
-            ) {
-                // Чипы «Размытие» и «Движение»
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    EditorOptionChip(
-                        title = "Размытие",
-                        icon = Icons.Outlined.BlurOn,
-                        isActive = state.blur,
-                        onClick = viewModel::toggleBlur,
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    EditorOptionChip(
-                        title = "Движение",
-                        icon = Icons.Outlined.ScreenRotation,
-                        isActive = state.motion,
-                        onClick = viewModel::toggleMotion,
-                        modifier = Modifier.weight(1f)
-                    )
+                        detectHorizontalDragGestures(
+                            onDragStart = { accumulatedDrag = latestDim.toFloat() }
+                        ) { change, amount ->
+                            change.consume()
+                            accumulatedDrag = (accumulatedDrag+amount/5f).coerceIn(0f,100f)
+                            changeDim(accumulatedDrag.toInt())
+                        }
+                    },contentAlignment=Alignment.Center) {
+                    WallpaperMockChat()
                 }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Кнопка "Применить у меня"
-                Button(
-                    onClick = {
-                        viewModel.applyWallpaper(onApplied)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = scheme.accent,
-                        contentColor = scheme.onAccent
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    enabled = !state.isSaving,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    if (state.isSaving) {
-                        CircularProgressIndicator(
-                            color = scheme.onAccent,
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Text(
-                            text = "Применить у меня",
-                            color = scheme.onAccent,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=24.dp,topEnd=24.dp))
+                    .background(scheme.card.copy(alpha=.96f)).padding(16.dp)) {
+                    androidx.compose.material3.Slider(value=dim.toFloat(),onValueChange={onDimChange(it.toInt())},
+                        valueRange=0f..100f,enabled=!busy,colors=androidx.compose.material3.SliderDefaults.colors(
+                            thumbColor=scheme.accent,activeTrackColor=scheme.accent,inactiveTrackColor=scheme.surface))
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        EditorOptionChip(strings.chatWallpapersBlurLabel,Icons.Outlined.BlurOn,blur,onToggleBlur,Modifier.weight(1f))
+                        EditorOptionChip(strings.chatWallpapersMotionLabel,Icons.Outlined.ScreenRotation,motion,onToggleMotion,Modifier.weight(1f))
+                    }
+                    if(errorText!=null) Text(errorText,color=scheme.textSecondary,fontSize=13.sp,modifier=Modifier.padding(top=8.dp))
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick=onApply,enabled=!busy,shape=pill,modifier=Modifier.fillMaxWidth().height(48.dp),
+                        colors=ButtonDefaults.buttonColors(containerColor=scheme.accent,contentColor=scheme.onAccent)) {
+                        if(busy) CircularProgressIndicator(color=scheme.onAccent,modifier=Modifier.size(20.dp),strokeWidth=2.dp)
+                        else Text(applyLabel,color=scheme.onAccent,fontSize=15.sp,fontWeight=FontWeight.SemiBold)
                     }
                 }
             }
@@ -278,9 +209,9 @@ private fun EditorOptionChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(22.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp)
     ) {

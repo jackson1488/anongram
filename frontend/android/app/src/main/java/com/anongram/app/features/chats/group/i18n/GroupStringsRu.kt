@@ -237,6 +237,8 @@ object GroupStringsRu : GroupStrings {
     override val appearanceColorFooter = "Выберите цвет профиля группы."
     override val appearanceEmojiPackFooter = "Вы можете выбрать набор эмодзи, который будет доступен всем участникам в этой группе."
     override val appearanceStatusFooter = "Вы можете выбрать статус, который будет отображаться рядом с названием группы."
+    override val appearanceUseWallpaper = "Использовать обои"
+    override val appearanceEditWallpaper = "Редактировать обои"
     override val appearanceCurrentWallpaper = "Текущие обои"
     override val appearanceChooseGallery = "Из галереи"
     override val appearancePhotoLoading = "Подготовка фото…"

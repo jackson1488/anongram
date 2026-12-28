@@ -238,6 +238,10 @@ object InputStringsEn : InputI18nStrings {
     override val themeFilterDark: String = "Dark"
     override val themeFilterLight: String = "Light"
 
+    override val wallpaperEditorApplyLocal = "Apply for me"
+    override val wallpaperEditorToday = "Today"
+    override val wallpaperEditorIncoming = "Hi! How do you like the new chat wallpaper? 🔥"
+    override val wallpaperEditorOutgoing = "Looks great! 🚀"
     override val chatWallpapersTitle: String = "Chat Wallpapers"
     override val chatWallpapersSubtitle: String = "Patterned backgrounds, gallery photos & effects"
     override val chatWallpapersGalleryBtn: String = "Choose Photo"

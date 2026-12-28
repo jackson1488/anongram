@@ -238,6 +238,10 @@ object InputStringsRu : InputI18nStrings {
     override val themeFilterDark: String = "Тёмные"
     override val themeFilterLight: String = "Светлые"
 
+    override val wallpaperEditorApplyLocal = "Применить у меня"
+    override val wallpaperEditorToday = "Сегодня"
+    override val wallpaperEditorIncoming = "Привет! Как тебе новый фон чата? 🔥"
+    override val wallpaperEditorOutgoing = "Выглядит шикарно! 🚀"
     override val chatWallpapersTitle: String = "Обои чата"
     override val chatWallpapersSubtitle: String = "Модные узоры, фото из галереи и эффекты"
     override val chatWallpapersGalleryBtn: String = "Из галереи"

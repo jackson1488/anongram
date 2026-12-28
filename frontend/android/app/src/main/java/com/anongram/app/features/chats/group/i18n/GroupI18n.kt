@@ -241,6 +241,8 @@ interface GroupStrings {
     val appearanceColorFooter: String
     val appearanceEmojiPackFooter: String
     val appearanceStatusFooter: String
+    val appearanceUseWallpaper: String
+    val appearanceEditWallpaper: String
     val appearanceCurrentWallpaper: String
     val appearanceChooseGallery: String
     val appearancePhotoLoading: String
