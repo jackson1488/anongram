@@ -2803,9 +2803,9 @@ async fn limited_invite_approval_and_group_slow_mode() {
 async fn group_audit_access_and_delegated_moderation() {
     let srv = spawn_test_server().await;
     let client = Client::new();
-    let (owner, _, _, owner_id, _, _) =
+    let (owner, owner_device_key, owner_device, owner_id, _, _) =
         register_identity(&client, &srv.base_url, None, "audit_owner").await;
-    let (member, _, member_device, member_id, _, _) =
+    let (member, member_device_key, member_device, member_id, _, _) =
         register_identity(&client, &srv.base_url, None, "audit_member").await;
     let owner_key = owner.master_signing_key();
     let member_key = member.master_signing_key();
@@ -2874,6 +2874,43 @@ async fn group_audit_access_and_delegated_moderation() {
             assert_eq!(result.status().as_u16(), 403);
         }
     }
+    let (_owner_ws, mut owner_rx) = ws_connect_and_auth(
+        &srv.ws_url, &owner_id, &hex::encode(owner_device), &owner_device_key, true,
+    ).await;
+    let (mut admin_ws, mut admin_rx) =
+        ws_connect_and_auth(&srv.ws_url, member_id, member_device, &member_device_key, true).await;
+    let nonce = fetch_challenge(&client, &srv.base_url, member_id, "groups_moderate").await;
+    admin_ws.send(WsMsg::Text(json!({
+        "type": "group_command", "requestId": "37a739a5-7492-4cc0-93d7-47c8604d4271",
+        "path": "/api/v1/groups/messages/moderate",
+        "body": {
+            "publicId": member_id, "deviceId": member_device, "groupId": group_id,
+            "messageIds": ["message-two"], "nonce": nonce,
+            "signature": sign_auth(member_key, "groups_moderate", member_id, &nonce, &format!("{group_id}:message-two")),
+        }
+    }).to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame: Value = serde_json::from_str(
+                &admin_rx.next().await.unwrap().unwrap().into_text().unwrap()
+            ).unwrap();
+            if frame["type"] == "group_command_result" {
+                assert_eq!(frame["status"], 200);
+                break;
+            }
+        }
+    }).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame: Value = serde_json::from_str(
+                &owner_rx.next().await.unwrap().unwrap().into_text().unwrap()
+            ).unwrap();
+            if frame["type"] == "group_updated" {
+                assert_eq!(frame["group"]["moderatedMessageIds"], json!(["message-two", "message-one"]));
+                break;
+            }
+        }
+    }).await.unwrap();
     let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_member").await;
     client.post(format!("{}/api/v1/groups/member", srv.base_url))
         .json(&json!({
