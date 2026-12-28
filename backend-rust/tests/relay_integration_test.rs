@@ -2883,3 +2883,121 @@ async fn group_audit_access_and_delegated_moderation() {
         })).send().await.unwrap().error_for_status().unwrap();
 
 }
+
+#[tokio::test]
+async fn group_greetings_and_chat_event_visibility() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let (owner, owner_device_key, owner_device, owner_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "greeting_owner").await;
+    let (editor, _, _, editor_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "greeting_editor").await;
+    let (newcomer, _, _, newcomer_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "greeting_newcomer").await;
+    let owner_key = owner.master_signing_key();
+    let editor_key = editor.master_signing_key();
+    let newcomer_key = newcomer.master_signing_key();
+    let title = "Greeting fixture";
+
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_create").await;
+    let created: Value = client.post(format!("{}/api/v1/groups/create", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "title": title, "memberIds": [editor_id], "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_create", &owner_id, &nonce, title),
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let group_id = created["group"]["groupId"].as_str().unwrap();
+    let invite = created["group"]["invites"][0]["code"].as_str().unwrap();
+
+    let device_id = hex::encode(owner_device);
+    let (mut owner_ws, mut owner_rx) =
+        ws_connect_and_auth(&srv.ws_url, &owner_id, &device_id, &owner_device_key, true).await;
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "groups_greeting").await;
+    owner_ws.send(WsMsg::Text(json!({
+        "type": "group_command", "requestId": "80a3f5d6-43c7-49cf-a123-46c18bc4c239",
+        "path": "/api/v1/groups/greeting",
+        "body": {
+            "publicId": owner_id, "deviceId": device_id, "groupId": group_id,
+            "text": "Welcome from the owner", "nonce": nonce,
+            "signature": sign_auth(&owner_key, "groups_greeting", &owner_id, &nonce, group_id),
+        }
+    }).to_string())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let raw = owner_rx.next().await.unwrap().unwrap().into_text().unwrap();
+            let frame: Value = serde_json::from_str(&raw).unwrap();
+            if frame["type"] == "group_command_result" {
+                assert_eq!(frame["status"], 200);
+                assert_eq!(frame["body"]["group"]["greeting"]["text"], "Welcome from the owner");
+                break;
+            }
+        }
+    }).await.unwrap();
+    drop(owner_ws);
+    drop(owner_rx);
+
+    for granted in [false, true] {
+        if granted {
+            let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_member").await;
+            client.post(format!("{}/api/v1/groups/member", srv.base_url))
+                .json(&json!({
+                    "publicId": owner_id, "groupId": group_id, "targetPublicId": editor_id,
+                    "action": "promote", "adminRightsJson": r#"{"editGreeting":true}"#, "nonce": nonce,
+                    "signature": sign_auth(&owner_key, "group_member", &owner_id, &nonce, &format!("{group_id}:promote")),
+                })).send().await.unwrap().error_for_status().unwrap();
+        }
+        let nonce = fetch_challenge(&client, &srv.base_url, &editor_id, "groups_greeting").await;
+        let response = client.post(format!("{}/api/v1/groups/greeting", srv.base_url))
+            .json(&json!({
+                "publicId": editor_id, "groupId": group_id, "text": "Welcome from the administrator", "nonce": nonce,
+                "signature": sign_auth(&editor_key, "groups_greeting", &editor_id, &nonce, group_id),
+            })).send().await.unwrap();
+        assert_eq!(response.status().as_u16(), if granted { 200 } else { 403 });
+    }
+
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
+    client.post(format!("{}/api/v1/groups/update", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "hiddenChatEvents": ["JOINS"], "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_update", &owner_id, &nonce, group_id),
+        })).send().await.unwrap().error_for_status().unwrap();
+
+    let nonce = fetch_challenge(&client, &srv.base_url, &newcomer_id, "group_invite_join").await;
+    let joined: Value = client.post(format!("{}/api/v1/groups/invite/join", srv.base_url))
+        .json(&json!({
+            "publicId": newcomer_id, "code": invite, "nonce": nonce,
+            "signature": sign_auth(&newcomer_key, "group_invite_join", &newcomer_id, &nonce, invite),
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(joined["group"]["receivedGreeting"]["text"], "Welcome from the administrator");
+    assert!(joined["group"]["greeting"].is_null());
+    assert_eq!(joined["group"]["hiddenChatEvents"], json!(["JOINS"]));
+    assert!(joined["group"]["memberActivity"].as_array().unwrap().iter()
+        .any(|event| event["type"] == "MEMBER_JOINED_VIA_LINK" && event["actorId"] == newcomer_id));
+
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_member").await;
+    let (_, _, _, direct_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "greeting_direct").await;
+    let added: Value = client.post(format!("{}/api/v1/groups/member", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "targetPublicId": direct_id,
+            "action": "add", "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_member", &owner_id, &nonce, &format!("{group_id}:add")),
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert!(added["group"]["memberActivity"].as_array().unwrap().iter().any(|event| {
+        event["type"] == "MEMBER_ADDED" && event["actorId"] == owner_id && event["memberId"] == direct_id
+    }));
+
+    let nonce = fetch_challenge(&client, &srv.base_url, &editor_id, "groups_greeting").await;
+    client.post(format!("{}/api/v1/groups/greeting", srv.base_url))
+        .json(&json!({
+            "publicId": editor_id, "groupId": group_id, "text": "", "nonce": nonce,
+            "signature": sign_auth(&editor_key, "groups_greeting", &editor_id, &nonce, group_id),
+        })).send().await.unwrap().error_for_status().unwrap();
+    let nonce = fetch_challenge(&client, &srv.base_url, &newcomer_id, "group_snapshot").await;
+    let snapshot: Value = client.post(format!("{}/api/v1/groups/snapshot", srv.base_url))
+        .json(&json!({
+            "publicId": newcomer_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(&newcomer_key, "group_snapshot", &newcomer_id, &nonce, group_id),
+        })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(snapshot["group"]["greetingEnabled"], false);
+    assert_eq!(snapshot["group"]["receivedGreeting"]["text"], "Welcome from the administrator");
+}
