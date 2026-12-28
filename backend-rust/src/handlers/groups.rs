@@ -769,11 +769,16 @@ fn load_group_greetings(conn: &Connection, group: &str, revision: i64) -> Result
 
 fn group_snapshot_with_greeting(conn: &Connection, snapshot: &Value, viewer: &str) -> Result<Value, AppError> {
     let group_id = snapshot["groupId"].as_str().unwrap_or_default();
-    if group_member_banned(conn, group_id, viewer)? {
+    let banned_avatar: Option<Option<String>> = conn.query_row(
+        "SELECT avatar_spec FROM group_bans WHERE group_id = ?1 AND public_id = ?2",
+        params![group_id, viewer], |row| row.get(0),
+    ).optional()?;
+    if let Some(avatar) = banned_avatar {
+        let avatar = avatar.map(Value::String).unwrap_or_else(|| snapshot["avatarSpec"].clone());
         return Ok(json!({
             "groupId": group_id,
             "title": snapshot["title"],
-            "avatarSpec": snapshot["avatarSpec"],
+            "avatarSpec": avatar,
             "appearanceJson": snapshot["appearanceJson"],
             "epoch": snapshot["epoch"],
             "recentActionsRevision": snapshot["recentActionsRevision"],
@@ -1541,9 +1546,10 @@ pub async fn manage_group_member(
                 check_member_removal_target(is_owner, target_role.as_deref())?;
                 if action == "ban" {
                     conn.execute(
-                        "INSERT INTO group_bans(group_id, public_id, banned_at, restricted_rights_json)
-                         SELECT group_id, public_id, ?3, restricted_rights_json FROM group_members
-                         WHERE group_id = ?1 AND public_id = ?2",
+                        "INSERT INTO group_bans(group_id, public_id, banned_at, restricted_rights_json, avatar_spec)
+                         SELECT gm.group_id, gm.public_id, ?3, gm.restricted_rights_json, g.avatar_spec
+                         FROM group_members gm JOIN groups g ON g.group_id = gm.group_id
+                         WHERE gm.group_id = ?1 AND gm.public_id = ?2",
                         params![group_id, target_id, now],
                     )?;
                     conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2",

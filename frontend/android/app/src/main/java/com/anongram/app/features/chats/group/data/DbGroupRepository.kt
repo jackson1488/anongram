@@ -413,8 +413,8 @@ object DbGroupRepository : IGroupRepository {
         if (current != null && (current.epoch > group.epoch ||
             current.recentActionsRevision > group.recentActionsRevision && group.recentActionsRevision > 0L)) return
         group.avatarSpecFromServer?.let { spec ->
-            if (spec.isBlank()) GroupAvatarStore.clearGroup(group.groupId)
-            else GroupAvatarStore.loadFromDbSpec(group.groupId, spec)
+            if (spec.isNotBlank()) GroupAvatarStore.loadFromDbSpec(group.groupId, spec)
+            else if (!group.viewerBanned) GroupAvatarStore.clearGroup(group.groupId)
         }
         _groupsFlow.update { it + (group.groupId to group) }
         persistGroupToDb(group)

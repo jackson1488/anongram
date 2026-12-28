@@ -562,7 +562,7 @@ class InMemoryChatListRepository(
                 if (cur != null) {
                     val updated = cur.copy(
                         title = group.title,
-                        avatarUri = avatarSpec,
+                        avatarUri = avatarSpec ?: cur.avatarUri.takeIf { group.viewerBanned },
                         memberCount = group.members.size,
                         description = group.description,
                         isPublic = group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,
@@ -585,7 +585,7 @@ class InMemoryChatListRepository(
                     mutedUntil = saved?.mutedUntilMs,
                     unreadCount = saved?.unreadCount ?: 0,
                     tier = ChatSecurityTier.POST_QUANTUM,
-                    avatarUri = avatarSpec,
+                    avatarUri = avatarSpec ?: saved?.avatarUri.takeIf { group.viewerBanned },
                     memberCount = group.members.size,
                     description = group.description,
                     isPublic = group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,

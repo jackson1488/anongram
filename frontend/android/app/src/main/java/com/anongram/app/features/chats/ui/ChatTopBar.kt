@@ -184,6 +184,7 @@ internal fun ChatTopBar(
                     else -> session.title
                 }
                 val effectiveAvatarUri = when {
+                    isGroupSession -> session.avatarUri
                     isPeerDeleted || remotePeer.peerHidesAvatar -> null
                     remotePeer.avatarSpec.isNotBlank() -> remotePeer.avatarSpec
                     remotePeer.publicId.isNotBlank() -> null
@@ -195,7 +196,7 @@ internal fun ChatTopBar(
                         displayName = displayTitle,
                         modifier = Modifier.size(34.dp).clip(CircleShape)
                     )
-                } else if (isPeerDeleted) {
+                } else if (!isGroupSession && isPeerDeleted) {
                     com.anongram.app.features.chats.direct.DeletedAccountGhostAvatar(
                         modifier = Modifier.size(34.dp)
                     )

@@ -3113,6 +3113,11 @@ async fn banned_group_remains_read_only_and_unban_restores_member_role() {
     ).await.error_for_status().unwrap().json().await.unwrap();
     let gid = created["group"]["groupId"].as_str().unwrap();
     let invite = created["group"]["invites"][0]["code"].as_str().unwrap();
+    let old_avatar = "emoji|🌙|-16777216|-16777216";
+    let new_avatar = "emoji|⭐|-16777216|-16777216";
+    command(&client, &srv.base_url, &owner_key, &owner_id, "update", "group_update", gid,
+        json!({"groupId": gid, "avatarSpec": old_avatar}),
+    ).await.error_for_status().unwrap();
 
     command(&client, &srv.base_url, &owner_key, &owner_id, "member", "group_member",
         &format!("{gid}:promote"),
@@ -3125,6 +3130,9 @@ async fn banned_group_remains_read_only_and_unban_restores_member_role() {
     ).await.error_for_status().unwrap().json().await.unwrap();
     assert_eq!(result["group"]["bannedMembers"][0]["publicId"], target_id);
     let banned_epoch = result["group"]["epoch"].as_i64().unwrap();
+    command(&client, &srv.base_url, &owner_key, &owner_id, "update", "group_update", gid,
+        json!({"groupId": gid, "avatarSpec": new_avatar}),
+    ).await.error_for_status().unwrap();
 
     let banned: Value = command(&client, &srv.base_url, &target_key, &target_id,
         "my", "group_list", "", json!({}),
@@ -3132,6 +3140,7 @@ async fn banned_group_remains_read_only_and_unban_restores_member_role() {
     let readonly = &banned["groups"][0];
     assert_eq!(readonly["groupId"], gid);
     assert_eq!(readonly["viewerBanned"], true);
+    assert_eq!(readonly["avatarSpec"], old_avatar);
     assert!(readonly.get("members").is_none());
     assert!(readonly.get("description").is_none());
     assert!(readonly.get("invites").is_none());
@@ -3154,6 +3163,7 @@ async fn banned_group_remains_read_only_and_unban_restores_member_role() {
     assert_eq!(restored["role"], "MEMBER");
     assert_eq!(restored["adminRightsJson"], "{}");
     assert_eq!(unbanned["group"]["bannedMembers"], json!([]));
+    assert_eq!(unbanned["group"]["avatarSpec"], new_avatar);
     assert!(unbanned["group"]["epoch"].as_i64().unwrap() > banned_epoch);
 
     command(&client, &srv.base_url, &owner_key, &owner_id, "update", "group_update",
