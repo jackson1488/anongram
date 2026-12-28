@@ -34,6 +34,7 @@ import com.anongram.app.core.navigation.AnonGramSubScreenTransitionHost
 import com.anongram.app.core.navigation.deferBackSwipeWhile
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
+import com.anongram.app.core.ui.safeStatusBarPadding
 import com.anongram.app.core.ui.AnonToastController
 import com.anongram.app.features.chats.attach.permissions.rememberAttachPermissionCoordinator
 import com.anongram.app.features.chats.common.IChatSession
@@ -202,7 +203,9 @@ internal fun GroupGreetingScreen(
                                 ?: AnonToastController.show(strings.groupGreetingFailed)
                         }
                     )
-                } else AnonGramScreenSurface {
+                } else AnonGramScreenSurface(applySystemBarsPadding = false) {
+                    // Wallpaper occupies the entire window, including both system bars.
+                    // Only the interactive content is inset, like the ordinary chat.
                     WallpaperBackground(
                         chatId = groupWallpaperChatId(group.groupId, group.appearance),
                         previewWallpaper = wallpaper,
@@ -210,7 +213,7 @@ internal fun GroupGreetingScreen(
                         adaptWallpaperPolarity = false,
                         modifier = Modifier.matchParentSize()
                     )
-                    Column(Modifier.fillMaxSize().imePadding()) {
+                    Column(Modifier.fillMaxSize().safeStatusBarPadding().navigationBarsPadding().imePadding()) {
                         Box(Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=6.dp).height(48.dp)) {
                             IconButton(onClick=onBack, modifier=Modifier.align(Alignment.CenterStart).size(48.dp)
                                 .clip(CircleShape).background(scheme.islandBg)) {
