@@ -87,6 +87,7 @@ fun GroupMemberPermissionsScreen(
     promoteToAdminMode: Boolean = false,
     actingAdminGrants: GroupPermissionsUi? = null,
     editingOwnTag: Boolean = false,
+    editRestrictionsOnly: Boolean = false,
     onSave: suspend (permissions: GroupPermissionsUi?, customTag: String?, tagColor: Int) -> Result<Unit>,
     onBan: (() -> Unit)? = null,
     onTransferOwnership: () -> Unit = {},
@@ -107,12 +108,16 @@ fun GroupMemberPermissionsScreen(
         }
     }
 
-    val editingAdmin = promoteToAdminMode || member.role != GroupMemberRole.MEMBER
+    val editingAdmin = !editRestrictionsOnly && (promoteToAdminMode || member.role != GroupMemberRole.MEMBER)
+    val canEditTag = isViewerOwner || editingOwnTag || editingAdmin
+    val defaultAdminRights = actingAdminGrants?.copy(pendingAdminPermissions = emptySet())
+        ?: GroupPermissionsUi(removeMembers = true, moderateMessages = true, editGreeting = true,
+            banMembers = true, appointAdmins = true)
     val canSave = isViewerOwner || actingAdminGrants != null || editingOwnTag
     val saveScope = androidx.compose.runtime.rememberCoroutineScope()
     var saving by remember(member.id) { mutableStateOf(false) }
     var perms by remember(member.id, editingAdmin) {
-        mutableStateOf(if (editingAdmin) member.adminPermissions
+        mutableStateOf(if (promoteToAdminMode) defaultAdminRights else if (editingAdmin) member.adminPermissions
             ?: GroupPermissionsUi(addMembers = false, changeGroupInfo = false, pinMessages = false)
         else member.customPermissions ?: group.permissions)
     }
@@ -418,6 +423,7 @@ fun GroupMemberPermissionsScreen(
                                     }
                                     BasicTextField(
                                         value = tag,
+                                        readOnly = !canEditTag,
                                         onValueChange = {
                                             val count = it.codePointCount(0, it.length).coerceAtMost(24)
                                             tag = it.substring(0, it.offsetByCodePoints(0, count))
@@ -428,7 +434,7 @@ fun GroupMemberPermissionsScreen(
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                if (tag.isNotEmpty()) {
+                                if (canEditTag && tag.isNotEmpty()) {
                                     Icon(
                                         imageVector = Icons.Outlined.DeleteOutline,
                                         contentDescription = null,
@@ -456,7 +462,7 @@ fun GroupMemberPermissionsScreen(
                         MemberPermissionAction(strings.banFromGroup, MaterialTheme.colorScheme.error, onBan)
                     }
                 }
-                if (isViewerOwner && member.role != GroupMemberRole.OWNER && !promoteToAdminMode) {
+                if (isViewerOwner && member.role != GroupMemberRole.OWNER && !promoteToAdminMode && !editRestrictionsOnly) {
                     if (onDemote != null) {
                         item(key = "demote_btn") {
                             MemberPermissionAction(strings.revokeAdmin, MaterialTheme.colorScheme.error) {
@@ -507,7 +513,7 @@ fun GroupMemberPermissionsScreen(
                             modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (editingAdmin && canSave) {
+                    if (canEditTag && canSave) {
                         Box {
                             androidx.compose.material3.IconButton(onClick = { showPalette = !showPalette }) {
                                 Icon(Icons.Outlined.Palette, strings.adminPaletteDescription, tint = groupTagColor(tagColor))
@@ -527,7 +533,7 @@ fun GroupMemberPermissionsScreen(
                         text = when {
                             member.role == GroupMemberRole.OWNER -> strings.ownerPermissionsTitle
                             editingAdmin -> strings.adminPermissionsTitle
-                            else -> strings.permissionsTitle
+                            else -> strings.memberPermissionsTitle
                         },
                         color = scheme.textPrimary,
                         fontSize = 18.sp,

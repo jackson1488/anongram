@@ -3080,3 +3080,92 @@ async fn group_greetings_and_chat_event_visibility() {
     assert_eq!(snapshot["group"]["receivedGreeting"]["photoSpec"], greeting_photo);
     assert_eq!(snapshot["group"]["receivedGreetings"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn banned_group_remains_read_only_and_unban_restores_member_role() {
+    let srv = spawn_test_server().await;
+    let client = Client::new();
+    let (owner, _, _, owner_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "ban_owner").await;
+    let (target, _, _, target_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "ban_target").await;
+    let (other, _, _, other_id, _, _) =
+        register_identity(&client, &srv.base_url, None, "ban_other").await;
+    let owner_key = owner.master_signing_key();
+    let target_key = target.master_signing_key();
+    let other_key = other.master_signing_key();
+
+    async fn command(
+        client: &Client, base: &str, key: &HybridSigningKey, actor: &str,
+        route: &str, action: &str, extra: &str, mut body: Value,
+    ) -> reqwest::Response {
+        let nonce = fetch_challenge(client, base, actor, action).await;
+        body["publicId"] = json!(actor);
+        body["signature"] = json!(sign_auth(key, action, actor, &nonce, extra));
+        body["nonce"] = json!(nonce);
+        client.post(format!("{base}/api/v1/groups/{route}")).json(&body).send().await.unwrap()
+    }
+
+    let title = "Moderation fixture";
+    let created: Value = command(
+        &client, &srv.base_url, &owner_key, &owner_id, "create", "group_create", title,
+        json!({"title": title, "description": "Private details", "memberIds": [target_id, other_id]}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    let gid = created["group"]["groupId"].as_str().unwrap();
+    let invite = created["group"]["invites"][0]["code"].as_str().unwrap();
+
+    command(&client, &srv.base_url, &owner_key, &owner_id, "member", "group_member",
+        &format!("{gid}:promote"),
+        json!({"groupId": gid, "action": "promote", "targetPublicId": target_id,
+               "adminRightsJson": "{\"appointGroupAdmins\":true}"}),
+    ).await.error_for_status().unwrap();
+
+    let result: Value = command(&client, &srv.base_url, &owner_key, &owner_id, "member", "group_member",
+        &format!("{gid}:ban"), json!({"groupId": gid, "action": "ban", "targetPublicId": target_id}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(result["group"]["bannedMembers"][0]["publicId"], target_id);
+    let banned_epoch = result["group"]["epoch"].as_i64().unwrap();
+
+    let banned: Value = command(&client, &srv.base_url, &target_key, &target_id,
+        "my", "group_list", "", json!({}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    let readonly = &banned["groups"][0];
+    assert_eq!(readonly["groupId"], gid);
+    assert_eq!(readonly["viewerBanned"], true);
+    assert!(readonly.get("members").is_none());
+    assert!(readonly.get("description").is_none());
+    assert!(readonly.get("invites").is_none());
+
+    let response = command(&client, &srv.base_url, &target_key, &target_id,
+        "invite/join", "group_invite_join", invite, json!({"code": invite}),
+    ).await;
+    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let unauthorized = command(&client, &srv.base_url, &other_key, &other_id, "member", "group_member",
+        &format!("{gid}:unban"), json!({"groupId": gid, "action": "unban", "targetPublicId": target_id}),
+    ).await;
+    assert_eq!(unauthorized.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let unbanned: Value = command(&client, &srv.base_url, &owner_key, &owner_id, "member", "group_member",
+        &format!("{gid}:unban"), json!({"groupId": gid, "action": "unban", "targetPublicId": target_id}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    let restored = unbanned["group"]["members"].as_array().unwrap().iter()
+        .find(|m| m["publicId"] == target_id).unwrap();
+    assert_eq!(restored["role"], "MEMBER");
+    assert_eq!(restored["adminRightsJson"], "{}");
+    assert_eq!(unbanned["group"]["bannedMembers"], json!([]));
+    assert!(unbanned["group"]["epoch"].as_i64().unwrap() > banned_epoch);
+
+    command(&client, &srv.base_url, &owner_key, &owner_id, "update", "group_update",
+        gid, json!({"groupId": gid, "hideMembers": true}),
+    ).await.error_for_status().unwrap();
+    let member_view: Value = command(&client, &srv.base_url, &target_key, &target_id,
+        "snapshot", "group_snapshot", gid, json!({"groupId": gid}),
+    ).await.error_for_status().unwrap().json().await.unwrap();
+    let visible_other = member_view["group"]["members"].as_array().unwrap().iter()
+        .find(|m| m["publicId"] == other_id).unwrap();
+    assert_eq!(visible_other["hiddenFromRoster"], true);
+    assert!(visible_other.get("displayName").is_none());
+    assert!(visible_other.get("avatarSpec").is_none());
+    assert!(member_view["group"].get("bannedMembers").is_none());
+}

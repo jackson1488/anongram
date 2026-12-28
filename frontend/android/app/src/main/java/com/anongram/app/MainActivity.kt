@@ -503,6 +503,9 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                     }
+                    if (isInRecentsOrPaused && com.anongram.app.core.ui.isSecureContentVisible(window)) {
+                        Box(Modifier.fillMaxSize().background(scheme.surface).zIndex(210f))
+                    }
                     com.anongram.app.core.ui.AnonToastHost(modifier = Modifier.zIndex(200f))
                 }
             }

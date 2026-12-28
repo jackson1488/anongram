@@ -3093,7 +3093,9 @@ object MultiDeviceChatSyncManager {
                 val amIMember = myPid.isNotBlank() && snap.members.any {
                     it.id.trim().lowercase().removePrefix("dm_") == myPid
                 }
-                if (amIMember) {
+                if (snap.viewerBanned) {
+                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(snap)
+                } else if (amIMember) {
                     com.anongram.app.features.chats.group.data.DbGroupRepository.upsertJoinedGroupFromServerSnapshot(snap)
                 }
             }
@@ -3652,7 +3654,7 @@ object MultiDeviceChatSyncManager {
                 repository.syncFromServer(context)
                 return@withLock null
             }
-            if (group.deliveryDevices == "MASTER_ONLY" && !creds.isMaster) {
+            if (group.viewerBanned || group.deliveryDevices == "MASTER_ONLY" && !creds.isMaster) {
                 return@withLock serverSeq.takeIf { it > 0 }
             }
             if (!isSelfSync && group.members.none {
@@ -5314,7 +5316,7 @@ object MultiDeviceChatSyncManager {
         val appCtx = context.applicationContext
         val creds = loadCredentials(appCtx) ?: return
         val group = groupOverride ?: com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId] ?: return
-        if (group.deliveryDevices == "MASTER_ONLY" && !creds.isMaster) return
+        if (group.viewerBanned || group.deliveryDevices == "MASTER_ONLY" && !creds.isMaster) return
         if (body.optString("kind") == "chat_msg_upsert") {
             val envelope = body.optJSONObject("msg") ?: return
             val payload = envelope.optString("payloadRaw", "{}")

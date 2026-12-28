@@ -55,6 +55,7 @@ enum class GroupSubScreen(val depth: Int) {
     RECENT_ACTIONS(2),
     ADMINS(2),
     MEMBERS(2),
+    BANNED_MEMBERS(3),
     ADD_ADMIN(3),
     ADD_ADMIN_RIGHTS(4),
     MEMBER_PERMISSIONS(3),
@@ -115,6 +116,13 @@ fun GroupProfileHost(
     val strings = GroupI18n.current
     val scope = rememberCoroutineScope()
     var banTarget by remember(session.id) { mutableStateOf<GroupMemberUi?>(null) }
+    var unbanTarget by remember(session.id) { mutableStateOf<GroupMemberUi?>(null) }
+    val canManageBans = viewerIsOwner || adminGrants?.banMembers == true
+
+    fun canEditRestrictions(member: GroupMemberUi): Boolean =
+        member.id != viewer?.id && member.role != GroupMemberRole.OWNER &&
+            (viewerIsOwner || adminGrants?.banMembers == true && member.role == GroupMemberRole.MEMBER)
+
 
     fun canEditMember(member: GroupMemberUi): Boolean = when {
         member.role == GroupMemberRole.OWNER -> viewerIsOwner && member.id == viewer?.id
@@ -145,6 +153,11 @@ fun GroupProfileHost(
     var backStack by remember(session.id, initialScreen) { mutableStateOf(listOf(initialScreen)) }
     var selectedMemberProfileId by remember(session.id, initialMemberProfileId) { mutableStateOf(initialMemberProfileId) }
     var selectedMemberForPermsId by remember(session.id) { mutableStateOf<String?>(null) }
+    var editRestrictionsOnly by remember(session.id) { mutableStateOf(false) }
+
+    LaunchedEffect(group.viewerBanned) {
+        if (group.viewerBanned) onClose()
+    }
     var appearanceInner by remember(session.id) { mutableStateOf(false) }
     var memberProfileInner by remember(session.id) { mutableStateOf(false) }
     var greetingInner by remember(session.id) { mutableStateOf(false) }
@@ -175,8 +188,9 @@ fun GroupProfileHost(
         onInnerScreenActiveChange(backStack.size > 1 || appearanceInner || memberProfileInner || greetingInner)
     }
 
-    fun openMemberPermissions(member: GroupMemberUi) {
-        if (!canEditMember(member)) return
+    fun openMemberPermissions(member: GroupMemberUi, restrictionsOnly: Boolean) {
+        if (restrictionsOnly && !canEditRestrictions(member) || !restrictionsOnly && !canEditMember(member)) return
+        editRestrictionsOnly = restrictionsOnly
         selectedMemberForPermsId = member.id
         navigateTo(GroupSubScreen.MEMBER_PERMISSIONS)
     }
@@ -215,11 +229,12 @@ fun GroupProfileHost(
                     } else null,
                     onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
                     onOpenMemberProfile = ::openMemberProfile,
-                    onOpenMemberPermissions = ::openMemberPermissions,
+                    onOpenMemberPermissions = { openMemberPermissions(it, false) },
                     canEditMember = ::canEditMember,
                     onOpenAdmins = if (canOpenAdmins) { { navigateTo(GroupSubScreen.ADMINS) } } else null,
                     canBanMember = ::canBanMember,
                     onBanMember = ::openMemberBan,
+                    onOpenBannedMembers = if (canManageBans) { { navigateTo(GroupSubScreen.BANNED_MEMBERS) } } else null,
                     onToggleMute = { repository.setMuted(group.groupId, !group.isMuted) },
                     onMuteForever = { repository.setMuted(group.groupId, true) },
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
@@ -470,7 +485,7 @@ fun GroupProfileHost(
                     onOpenAddMembers = { navigateTo(GroupSubScreen.MEMBERS) },
                     onOpenAddAdmin = { navigateTo(GroupSubScreen.ADD_ADMIN) },
                     onOpenInviteLinks = { if (canManageInviteLinks) navigateTo(GroupSubScreen.INVITE_LINKS) },
-                    onOpenMemberPermissions = ::openMemberPermissions,
+                    onOpenMemberPermissions = { openMemberPermissions(it, false) },
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     canManageMembers = viewerIsOwner,
@@ -529,10 +544,24 @@ fun GroupProfileHost(
                     adminsOnly = false,
                     onOpenAddMembers = { navigateTo(GroupSubScreen.ADD_MEMBERS) },
                     onOpenInviteLinks = { if (canManageInviteLinks) navigateTo(GroupSubScreen.INVITE_LINKS) },
-                    onOpenMemberPermissions = ::openMemberPermissions,
+                    onOpenMemberPermissions = { openMemberPermissions(it, false) },
                     canEditMember = ::canEditMember,
                     canBanMember = ::canBanMember,
                     onBanMember = ::openMemberBan,
+                    onOpenBannedMembers = if (canManageBans) { { navigateTo(GroupSubScreen.BANNED_MEMBERS) } } else null,
+                    onPromoteMember = if (canAppointAdmins) {{
+                        selectedMemberForPermsId = it.id
+                        navigateTo(GroupSubScreen.ADD_ADMIN_RIGHTS)
+                    }} else null,
+                    onEditRestrictions = { openMemberPermissions(it, true) },
+                    canEditRestrictions = ::canEditRestrictions,
+                    onHideMembersChange = if (viewerIsOwner) {{ hidden ->
+                        scope.launch {
+                            DbGroupRepository.setMembersHidden(group.groupId, hidden).onFailure {
+                                AnonToastController.show(strings.groupMemberUpdateFailed)
+                            }
+                        }
+                    }} else null,
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
                     canManageMembers = viewerIsOwner,
@@ -545,9 +574,21 @@ fun GroupProfileHost(
                 )
             }
 
+            GroupSubScreen.BANNED_MEMBERS -> {
+                if (canManageBans) {
+                    GroupMembersListScreen(
+                        group = group, adminsOnly = false, onOpenAddMembers = {},
+                        onSetMemberRole = { _, _ -> }, onRemoveMember = {},
+                        onUnbanMember = { unbanTarget = it }, onBack = ::popBack
+                    )
+                }
+            }
+
             GroupSubScreen.MEMBER_PERMISSIONS -> {
                 val targetMember = group.members.firstOrNull { it.id == selectedMemberForPermsId }
-                if (targetMember != null && canEditMember(targetMember)) {
+                if (targetMember != null && (if (editRestrictionsOnly) {
+                    canEditRestrictions(targetMember)
+                } else canEditMember(targetMember))) {
                     val editingSelf = targetMember.id == viewer?.id
                     GroupMemberPermissionsScreen(
                         group = group,
@@ -555,14 +596,16 @@ fun GroupProfileHost(
                         isViewerOwner = viewerIsOwner,
                         actingAdminGrants = adminGrants,
                         editingOwnTag = editingSelf,
+                        editRestrictionsOnly = editRestrictionsOnly,
                         onSave = { perms, newTag, tagColor ->
-                            if (targetMember.role != GroupMemberRole.MEMBER) {
+                            if (!editRestrictionsOnly && targetMember.role != GroupMemberRole.MEMBER) {
                                 DbGroupRepository.saveAdminPermissions(
                                     group.groupId, targetMember.id, perms, newTag, tagColor, promote = false
                                 )
                             } else {
-                                repository.updateMemberPermissionsAndTag(group.groupId, targetMember.id, perms, newTag)
-                                Result.success(Unit)
+                                DbGroupRepository.saveMemberRestrictions(
+                                    group.groupId, targetMember.id, perms, newTag, tagColor, canEditTag = viewerIsOwner
+                                )
                             }
                         },
                         onBan = if (canBanMember(targetMember)) { { openMemberBan(targetMember) } } else null,
@@ -578,6 +621,27 @@ fun GroupProfileHost(
                 }
             }
         }
+    }
+    unbanTarget?.let { target ->
+        val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
+        AlertDialog(
+            onDismissRequest = { unbanTarget = null },
+            containerColor = scheme.card,
+            title = { Text(strings.groupUnbanMember, color = scheme.textPrimary) },
+            text = { Text(strings.groupUnbanConfirm, color = scheme.textSecondary) },
+            dismissButton = {
+                TextButton(onClick = { unbanTarget = null }) { Text(strings.cancel, color = scheme.textPrimary) }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    unbanTarget = null
+                    scope.launch {
+                        DbGroupRepository.updateGroupBan(group.groupId, target.id, banned = false)
+                            .onFailure { AnonToastController.show(strings.groupMemberUpdateFailed) }
+                    }
+                }) { Text(strings.groupUnbanMember, color = scheme.accent) }
+            }
+        )
     }
     banTarget?.let { target ->
         val scheme = com.anongram.app.core.theme.LocalAnonGramScheme.current

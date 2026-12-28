@@ -207,6 +207,9 @@ object AnonGramGroupsDb {
             )
             """.trimIndent()
         )
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN recent_actions_revision INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN viewer_banned INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN hide_members INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN join_approval_required INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN recent_actions_public INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE groups ADD COLUMN greeting_config_json TEXT NOT NULL DEFAULT '{}'") }
@@ -244,6 +247,7 @@ object AnonGramGroupsDb {
                 PRIMARY KEY(group_id, position)
             )""".trimIndent()
         )
+        runCatching { db.execSQL("ALTER TABLE group_members ADD COLUMN hidden_from_roster INTEGER NOT NULL DEFAULT 0") }
         runCatching { db.execSQL("ALTER TABLE group_members ADD COLUMN appointed_by TEXT NOT NULL DEFAULT ''") }
 
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members (group_id)")

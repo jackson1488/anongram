@@ -104,6 +104,9 @@ import java.util.Locale
 private val ALL_EVENT_TYPES = setOf(
     "ADMIN_RIGHTS",
     "MEMBER_BANNED",
+    "MEMBER_UNBANNED",
+    "ADMIN_APPOINTED",
+    "ADMIN_REVOKED",
     "MEMBER_REMOVED",
     "MEMBER_JOINED",
     "MEMBER_JOINED_VIA_LINK",
@@ -579,6 +582,9 @@ private fun RecentActionsFilterSheet(
         listOf(
             "ADMIN_RIGHTS" to if (isRu) "Новые права админов" else "New admin rights",
             "MEMBER_BANNED" to strings.banFromGroup,
+            "MEMBER_UNBANNED" to strings.groupUnbanMember,
+            "ADMIN_APPOINTED" to strings.makeAdmin,
+            "ADMIN_REVOKED" to strings.revokeAdmin,
             "MEMBER_REMOVED" to strings.removeFromGroup,
             "MEMBER_JOINED_VIA_LINK" to strings.groupInviteJoinFilter,
             "MEMBER_JOINED_PUBLIC" to strings.groupChatEventJoins,
@@ -958,7 +964,7 @@ private fun FilterCheckCircle(checked: Boolean) {
 private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: Boolean): String {
     val actor = ev.actorName.ifBlank { ev.actorId.take(8) }
     val localized = if (isRu) GroupStringsRu else GroupStringsEn
-    return when (ev.eventType) {
+    val summary = when (ev.eventType) {
         "GROUP_INFO" -> when (ev.summary) {
             "avatar_removed" -> localized.serviceAvatarRemoved(actor)
             "avatar_updated" -> if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
@@ -971,6 +977,9 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
             "recent_actions_opened" -> localized.actionRecentActionsOpened(actor)
             "recent_actions_closed" -> localized.actionRecentActionsClosed(actor)
             "chat_events_updated" -> localized.actionChatEventsUpdated(actor)
+            "members_hidden" -> "$actor · ${localized.groupHideMembers}"
+            "members_visible" -> localized.actionGroupSettingsChanged(actor)
+            "title_updated" -> localized.actionGroupSettingsChanged(actor)
             "greeting_updated" -> localized.actionGreetingUpdated(actor)
             "greeting_removed" -> localized.actionGreetingRemoved(actor)
             "group_created" -> if (isRu) "$actor создал(а) группу" else "$actor created the group"
@@ -984,6 +993,9 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
         "MEMBER_JOINED", "MEMBER_ADDED" -> localized.serviceMemberAdded(actor, ev.targetName.ifBlank { ev.summary.take(10) })
         "MEMBER_LEFT" -> if (isRu) "$actor покинул(а) группу" else "$actor left the group"
         "MEMBER_BANNED" -> localized.actionGroupMemberBanned(actor)
+        "MEMBER_UNBANNED" -> localized.actionGroupMemberUnbanned(actor)
+        "ADMIN_APPOINTED" -> localized.actionGroupAdminAppointed(actor, ev.targetName.ifBlank { ev.summary.take(10) })
+        "ADMIN_REVOKED" -> localized.actionGroupAdminRevoked(actor, ev.targetName.ifBlank { ev.summary.take(10) })
         "MEMBER_REMOVED" -> if (isRu) "$actor исключил(а) участника" else "$actor removed a member"
         "ADMIN_RIGHTS" -> if (isRu) "$actor изменил(а) права администратора" else "$actor updated admin rights"
         "MEMBER_TAG" -> if (isRu) "$actor изменил(а) тег участника" else "$actor changed a member's tag"
@@ -1005,4 +1017,42 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
         "VIDEO_CHATS" -> if (isRu) "$actor начал(а) видеочат" else "$actor started a video chat"
         else -> if (isRu) "$actor выполнил(а) действие" else "$actor performed an action"
     }
+
+    val labels = mapOf(
+        "sendText" to localized.permSendText,
+        "sendPhotos" to localized.permPhotos,
+        "sendVideos" to localized.permVideos,
+        "sendVoiceMessages" to localized.permVoice,
+        "sendVideoMessages" to localized.permVideoMessages,
+        "sendStickersAndGifs" to localized.permStickersGifs,
+        "addMembers" to localized.adminInviteLinksRight,
+        "pinMessages" to localized.permPinMessages,
+        "changeGroupInfo" to localized.permChangeGroupInfo,
+        "moderateMessages" to localized.adminDeleteMessagesRight,
+        "removeMembers" to localized.adminRemoveMembersRight,
+        "editGreeting" to localized.adminGreetingsRight,
+        "manageGroupBans" to localized.adminBanMembersRight,
+        "appointGroupAdmins" to localized.adminAppointRight,
+        "title" to localized.groupNamePlaceholder,
+        "description" to localized.descriptionOptional,
+        "publicUsername" to localized.inviteLinks,
+        "groupType" to localized.groupType,
+        "historyVisibility" to localized.chatHistory,
+        "permissionsJson" to localized.permissionsTitle,
+        "slowModeSeconds" to localized.slowModeTitle,
+        "sendFiles" to localized.permFiles,
+        "sendMusic" to localized.permMusic,
+        "embedLinks" to localized.permEmbedLinks,
+        "sendPolls" to localized.permPolls,
+        "sendContactsAndGeo" to localized.permContactsGeo
+    )
+    val details = ev.changes.mapNotNull { change ->
+        val label = labels[change.field] ?: return@mapNotNull null
+        when (change.enabled) {
+            true -> "$label ↑"
+            false -> "$label ↓"
+            null -> label
+        }
+    }
+    return if (details.isEmpty()) summary else "$summary · ${details.joinToString(", ")}"
 }

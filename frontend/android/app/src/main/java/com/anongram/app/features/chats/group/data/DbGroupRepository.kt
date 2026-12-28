@@ -94,6 +94,14 @@ object DbGroupRepository : IGroupRepository {
             return GroupPermissionsUi(blockScreenshots = group.permissions.blockScreenshots, removeMembers = true, moderateMessages = true, editGreeting = true)
         }
         val memberPermissions = member?.customPermissions ?: group.permissions
+        if (group.viewerBanned) {
+            return memberPermissions.withAllMedia(false).copy(
+                sendText = false, sendStickersAndGifs = false, sendVoiceMessages = false,
+                sendVideoMessages = false, addMembers = false, pinMessages = false,
+                changeGroupInfo = false, changeOwnTag = false, removeMembers = false,
+                moderateMessages = false, editGreeting = false
+            )
+        }
         val permissions = memberPermissions.copy(
             blockScreenshots = group.permissions.blockScreenshots || memberPermissions.blockScreenshots,
             removeMembers = false,
@@ -187,7 +195,7 @@ object DbGroupRepository : IGroupRepository {
             }
             val membersByGroup = mutableMapOf<String, MutableList<GroupMemberUi>>()
             db.query(
-                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}'), admin_rights_json, tag_color, appointed_by FROM group_members ORDER BY joined_at ASC",
+                "SELECT group_id, public_id, display_name, role, custom_title, avatar_ref, COALESCE(restricted_rights_json, '{}'), admin_rights_json, tag_color, appointed_by, hidden_from_roster FROM group_members ORDER BY joined_at ASC",
                 emptyArray()
             ).use { mc ->
                 while (mc.moveToNext()) {
@@ -203,7 +211,8 @@ object DbGroupRepository : IGroupRepository {
                             customPermissions = GroupRemoteApi.parsePermissionsOrNull(mc.getString(6)),
                             adminPermissions = if (role == GroupMemberRole.ADMIN) GroupRemoteApi.parseAdminPermissions(mc.getString(7)) else null,
                             tagColor = mc.getInt(8),
-                            appointedBy = mc.getString(9)
+                            appointedBy = mc.getString(9),
+                            hiddenFromRoster = mc.getInt(10) != 0
                         )
                     )
                 }
@@ -236,7 +245,7 @@ object DbGroupRepository : IGroupRepository {
             }
 
             db.query(
-                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0), delivery_devices, hidden_chat_events_json, greeting_config_json, greeting_enabled FROM groups ORDER BY updated_at DESC",
+                "SELECT group_id, title, description, appearance_json, group_type, public_username, history_visibility, permissions_json, slow_mode_seconds, auto_delete_seconds, reactions_mode, encryption_mode, epoch, avatar_ref, COALESCE(join_approval_required, 0), COALESCE(recent_actions_public, 0), COALESCE(protect_content, 0), delivery_devices, hidden_chat_events_json, greeting_config_json, greeting_enabled, viewer_banned, hide_members, recent_actions_revision FROM groups ORDER BY updated_at DESC",
                 emptyArray()
             ).use { gc ->
                 while (gc.moveToNext()) {
@@ -293,7 +302,10 @@ object DbGroupRepository : IGroupRepository {
                             runCatching { JSONObject(gc.getString(19)) }.getOrNull()
                                 ?.takeIf { it.optLong("id") > 0 }?.let(GroupRemoteApi::parseGreeting)
                         ),
-                        greetingEnabled = gc.getInt(20) != 0
+                        greetingEnabled = gc.getInt(20) != 0,
+                        viewerBanned = gc.getInt(21) != 0,
+                        hideMembers = gc.getInt(22) != 0,
+                        recentActionsRevision = gc.getLong(23)
                     )
                     loaded[gid] = details
                 }
@@ -329,6 +341,9 @@ object DbGroupRepository : IGroupRepository {
                 put("join_approval_required", if (details.joinApprovalRequired) 1 else 0)
                 put("recent_actions_public", if (details.recentActionsPublic) 1 else 0)
                 put("protect_content", if (details.protectContent) 1 else 0)
+                put("viewer_banned", if (details.viewerBanned) 1 else 0)
+                put("hide_members", if (details.hideMembers) 1 else 0)
+                put("recent_actions_revision", details.recentActionsRevision)
                 put("hidden_chat_events_json", JSONArray(details.hiddenChatEvents.map { it.name }).toString())
                 put("greeting_config_json", "{}")
                 put("greeting_enabled", if (details.greetingEnabled) 1 else 0)
@@ -357,6 +372,7 @@ object DbGroupRepository : IGroupRepository {
                     put("custom_title", m.customTag.orEmpty())
                     put("tag_color", m.tagColor)
                     put("appointed_by", m.appointedBy)
+                    put("hidden_from_roster", if (m.hiddenFromRoster) 1 else 0)
                     put("avatar_ref", m.avatarUri.orEmpty())
                     put("admin_rights_json", m.adminPermissions?.let(GroupRemoteApi::encodeAdminPermissions) ?: "{}")
                     put("restricted_rights_json", m.customPermissions?.let { GroupRemoteApi.encodePermissions(it) } ?: "{}")
@@ -390,11 +406,16 @@ object DbGroupRepository : IGroupRepository {
         upsertFromServerSnapshot(group)
     }
 
+    @Synchronized
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
         val current = _groupsFlow.value[group.groupId]
         if (current != null && (current.epoch > group.epoch ||
             current.recentActionsRevision > group.recentActionsRevision && group.recentActionsRevision > 0L)) return
+        group.avatarSpecFromServer?.let { spec ->
+            if (spec.isBlank()) GroupAvatarStore.clearGroup(group.groupId)
+            else GroupAvatarStore.loadFromDbSpec(group.groupId, spec)
+        }
         _groupsFlow.update { it + (group.groupId to group) }
         persistGroupToDb(group)
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
@@ -423,7 +444,7 @@ object DbGroupRepository : IGroupRepository {
                     senderName = event.actorName,
                     isSystemEvent = true,
                     serviceAction = event.serviceAction,
-                    serviceTargetName = event.displayName.takeIf { event.serviceAction == "MEMBER_ADDED" }
+                    serviceTargetName = event.displayName.takeIf { it.isNotBlank() }
                 )
             }
             val welcomes = group.receivedGreetings.mapIndexedNotNull { index, greeting ->
@@ -802,9 +823,37 @@ object DbGroupRepository : IGroupRepository {
         ).map { upsertFromServerSnapshot(it) }
     }
 
-    suspend fun banMember(groupId: String, memberId: String): Result<Unit> {
+    suspend fun banMember(groupId: String, memberId: String): Result<Unit> =
+        updateGroupBan(groupId, memberId, banned = true)
+
+    suspend fun updateGroupBan(groupId: String, memberId: String, banned: Boolean): Result<Unit> {
         val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
-        return GroupRemoteApi.manageMember(ctx, groupId, "ban", memberId).map { upsertFromServerSnapshot(it) }
+        return GroupRemoteApi.manageMember(ctx, groupId, if (banned) "ban" else "unban", memberId)
+            .map { upsertFromServerSnapshot(it) }
+    }
+
+    suspend fun setMembersHidden(groupId: String, hidden: Boolean): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.updateGroup(ctx, groupId, hideMembers = hidden)
+            .map { upsertFromServerSnapshot(it) }
+    }
+
+    suspend fun saveMemberRestrictions(
+        groupId: String,
+        memberId: String,
+        permissions: GroupPermissionsUi?,
+        tag: String?,
+        tagColor: Int,
+        canEditTag: Boolean
+    ): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        val rights = permissions?.let(GroupRemoteApi::encodePermissions) ?: "{}"
+        return GroupRemoteApi.manageMember(
+            ctx, groupId, "restrict", memberId,
+            restrictedRightsJson = rights,
+            customTitle = if (canEditTag) tag.orEmpty() else null,
+            tagColor = tagColor.takeIf { canEditTag }
+        ).map { upsertFromServerSnapshot(it) }
     }
 
     override fun updateMemberPermissionsAndTag(

@@ -124,6 +124,7 @@ fun GroupProfileScreen(
     onOpenJoinRequests: () -> Unit = {},
     onOpenRecentActions: () -> Unit = {},
     onOpenAdmins: (() -> Unit)? = null,
+    onOpenBannedMembers: (() -> Unit)? = null,
     canEditMember: (com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Boolean = { false },
     canBanMember: (com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Boolean = { false },
     onBanMember: (com.anongram.app.features.chats.group.domain.GroupMemberUi) -> Unit = {},
@@ -179,7 +180,7 @@ fun GroupProfileScreen(
     val publicHandle = group.publicHandle.trim().removePrefix("@")
     val publicGroupUrl = if (group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
         publicHandle.isNotBlank()
-    ) "https://api.anongram.kairat.engineer/$publicHandle" else null
+    ) "https://api.anongram.kairat.engineer/$publicHandle" else group.primaryInviteLink?.url
 
     var pendingMedia by remember { mutableStateOf<Triple<Uri, Boolean, Long>?>(null) }
 
@@ -232,9 +233,11 @@ fun GroupProfileScreen(
     }
 
     val buckets = remember(messages) { extractProfileBuckets(messages) }
-    val tabs = remember(buckets) {
+    val visibleMembers = group.visibleMembers
+    val showRoster = !group.hideMembers || visibleMembers.isNotEmpty()
+    val tabs = remember(buckets, showRoster) {
         buildList {
-            add(GroupProfileTab.MEMBERS)
+            if (showRoster) add(GroupProfileTab.MEMBERS)
             if (buckets.media.isNotEmpty()) add(GroupProfileTab.MEDIA)
             if (buckets.files.isNotEmpty()) add(GroupProfileTab.FILES)
             if (buckets.links.isNotEmpty()) add(GroupProfileTab.LINKS)
@@ -261,7 +264,7 @@ fun GroupProfileScreen(
                     Box(modifier = Modifier.fillMaxWidth()) {
                         GroupProfileHeader(
                             title = group.title,
-                            membersCountText = strings.membersCount(group.members.size),
+                            membersCountText = if (showRoster) strings.membersCount(group.members.size) else "",
                             avatars = avatars,
                             isHeroExpanded = isHeroExpanded,
                             expandProgress = pullProgress.value,
@@ -280,6 +283,7 @@ fun GroupProfileScreen(
                             onOpenRecentActions = onOpenRecentActions,
                             onOpenGreeting = onOpenGreeting,
                             onOpenAdmins = onOpenAdmins,
+                            onOpenBannedMembers = onOpenBannedMembers,
                             onOpenQrCode = publicGroupUrl?.let { { showQrModal = true } },
                             onLeaveClick = { showLeaveDialog = true },
                             onCreateShortcut = onCreateShortcut
@@ -423,7 +427,7 @@ fun GroupProfileScreen(
                 }
 
                 // Прилипающая матовая панель вкладок (свайпаемая)
-                stickyHeader(key = "profile_tabs_sticky") {
+                if (tabs.isNotEmpty()) stickyHeader(key = "profile_tabs_sticky") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -490,7 +494,7 @@ fun GroupProfileScreen(
                 }
 
                 // Свайпаемый HorizontalPager между разделами + минимальная высота для скролла до конца при 1 медиа
-                item(key = "tabs_pager") {
+                if (tabs.isNotEmpty()) item(key = "tabs_pager") {
                     HorizontalPager(
                         state = pagerState,
                         key = { tabs[it] },
@@ -507,7 +511,7 @@ fun GroupProfileScreen(
                         ) {
                             when (pageTab) {
                                 GroupProfileTab.MEMBERS -> {
-                                    if (group.members.isEmpty()) {
+                                    if (visibleMembers.isEmpty()) {
                                         GroupEmptyTabCard(strings.emptySectionLabel)
                                     } else {
                                         Column(
@@ -518,7 +522,7 @@ fun GroupProfileScreen(
                                                 .background(scheme.card)
                                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                                         ) {
-                                            group.members.forEachIndexed { idx, member ->
+                                            visibleMembers.forEachIndexed { idx, member ->
                                                 val isOwnRow = com.anongram.app.features.chats.group.domain.isOwnGroupMember(member.id,myViewerId)
                                                 GroupMemberRow(
                                                     member = member,
@@ -528,7 +532,7 @@ fun GroupProfileScreen(
                                                         onOpenMemberPermissions?.takeIf { canEditMember(member) }?.let { open -> { open(member) } }
                                                     } else onOpenMemberProfile?.let { open -> { open(member) } }
                                                 )
-                                                if (idx < group.members.lastIndex) {
+                                                if (idx < visibleMembers.lastIndex) {
                                                     HorizontalDivider(
                                                         color = scheme.divider,
                                                         thickness = 0.5.dp,
@@ -599,7 +603,7 @@ fun GroupProfileScreen(
                 Box(modifier = Modifier.fillMaxSize().zIndex(35f)) {
                     GroupVideoChatOverlay(
                         groupTitle = group.title,
-                        membersCountText = strings.membersCount(group.members.size),
+                        membersCountText = if (showRoster) strings.membersCount(group.members.size) else "",
                         primaryAvatar = avatars.firstOrNull() ?: ProfileAvatar.None,
                         onClose = { showVideoChat = false }
                     )

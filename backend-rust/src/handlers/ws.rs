@@ -1142,6 +1142,10 @@ pub(crate) fn fetch_offline_envelopes_paged(
             "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_id, group_id
              FROM offline_envelopes
              WHERE recipient_id = ?1 AND target_device_id = ?2 AND id > ?3
+               AND (group_id = '' OR EXISTS (
+                   SELECT 1 FROM group_members gm
+                   WHERE gm.group_id = offline_envelopes.group_id AND gm.public_id = ?1
+               ))
              ORDER BY id ASC
              LIMIT ?4",
         )?;

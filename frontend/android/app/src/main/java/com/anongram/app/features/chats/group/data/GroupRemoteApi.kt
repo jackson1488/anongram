@@ -146,7 +146,8 @@ object GroupRemoteApi {
         protectContent: Boolean? = null,
         encryptionMode: String? = null,
         deliveryDevices: String? = null,
-        hiddenChatEvents: Set<GroupChatEventCategory>? = null
+        hiddenChatEvents: Set<GroupChatEventCategory>? = null,
+        hideMembers: Boolean? = null
     ): Result<GroupDetailsUi> = signedPost(
         context = context,
         path = "/api/v1/groups/update",
@@ -154,6 +155,7 @@ object GroupRemoteApi {
         extra = groupId
     ) {
         put("groupId", groupId)
+        hideMembers?.let { put("hideMembers", it) }
         title?.let { put("title", it) }
         description?.let { put("description", it) }
         avatarSpec?.let { put("avatarSpec", it) }
@@ -468,6 +470,7 @@ object GroupRemoteApi {
                 customTag = m.optString("customTitle").takeIf { it.isNotBlank() },
                 tagColor = m.optInt("tagColor", -1),
                 appointedBy = m.optString("appointedBy"),
+                hiddenFromRoster = m.optBoolean("hiddenFromRoster"),
                 avatarUri = m.optString("avatarSpec").takeIf { it.isNotBlank() && !it.equals("null", true) },
                 customPermissions = parsePermissionsOrNull(m.optString("restrictedRightsJson")),
                 adminPermissions = parseAdminPermissions(m.optString("adminRightsJson"))
@@ -518,10 +521,16 @@ object GroupRemoteApi {
         }.getOrDefault(GroupReactionsMode.ALL)
 
         val gid = obj.optString("groupId")
-        val avatarSpec = obj.optString("avatarSpec", "").trim()
-        if (gid.isNotBlank() && obj.has("avatarSpec")) {
-            if (avatarSpec.isBlank()) GroupAvatarStore.clearGroup(gid)
-            else GroupAvatarStore.loadFromDbSpec(gid, avatarSpec)
+        val avatarSpec = if (obj.has("avatarSpec")) obj.optString("avatarSpec", "").trim() else null
+        val banned = obj.optJSONArray("bannedMembers") ?: JSONArray()
+        val bannedMembers = (0 until banned.length()).mapNotNull { index ->
+            val entry = banned.optJSONObject(index) ?: return@mapNotNull null
+            val id = entry.optString("publicId").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            GroupMemberUi(
+                id = id,
+                name = entry.optString("displayName").ifBlank { id.take(10) },
+                avatarUri = entry.optString("avatarSpec").takeIf { it.isNotBlank() }
+            )
         }
         val jrArr = obj.optJSONArray("pendingJoinRequests") ?: JSONArray()
         val joinRequests = (0 until jrArr.length()).mapNotNull { i ->
@@ -536,23 +545,31 @@ object GroupRemoteApi {
             )
         }
         val events = obj.optJSONArray("memberActivity") ?: obj.optJSONArray("memberJoinEvents") ?: JSONArray()
-        val memberJoinEvents = (0 until events.length()).mapNotNull { index ->
-            val event = events.optJSONObject(index) ?: return@mapNotNull null
-            val id = event.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
-            val memberId = event.optString("memberId")
-            val memberName = event.optString("memberName").ifBlank { event.optString("displayName") }.ifBlank { memberId.take(10) }
-            val added = event.optString("type") == "MEMBER_ADDED"
-            val action = when (event.optString("type")) {
-                "MEMBER_ADDED" -> "MEMBER_ADDED"
-                "MEMBER_JOINED_PUBLIC" -> "MEMBER_JOINED"
-                else -> "MEMBER_JOINED_LINK"
+        val chatEvents = obj.optJSONArray("chatActivity") ?: JSONArray()
+        val memberJoinEvents = listOf(events, chatEvents).flatMap { source ->
+            (0 until source.length()).mapNotNull { index ->
+                val event = source.optJSONObject(index) ?: return@mapNotNull null
+                val id = event.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
+                val type = event.optString("type")
+                val targetId = event.optString("memberId")
+                val targetName = event.optString("memberName").ifBlank { event.optString("displayName") }
+                val action = when (type) {
+                    "MEMBER_JOINED_PUBLIC" -> "MEMBER_JOINED"
+                    "MEMBER_JOINED_VIA_LINK", "" -> "MEMBER_JOINED_LINK"
+                    else -> type
+                }
+                val joining = action == "MEMBER_JOINED" || action == "MEMBER_JOINED_LINK"
+                val actorId = if (joining) targetId else event.optString("actorId")
+                val actorName = if (joining) targetName.ifBlank { actorId.take(10) }
+                    else event.optString("actorName").ifBlank { actorId.take(10) }
+                com.anongram.app.features.chats.group.domain.GroupJoinEventUi(
+                    id = id, memberId = targetId, displayName = targetName.ifBlank { targetId.takeIf {
+                        action.startsWith("MEMBER_") || action.startsWith("ADMIN_")
+                    }?.take(10).orEmpty() },
+                    createdAtSec = event.optLong("createdAt"), serviceAction = action,
+                    actorId = actorId, actorName = actorName
+                )
             }
-            com.anongram.app.features.chats.group.domain.GroupJoinEventUi(
-                id = id, memberId = memberId, displayName = memberName, createdAtSec = event.optLong("createdAt"),
-                serviceAction = action,
-                actorId = if (added) event.optString("actorId") else memberId,
-                actorName = if (added) event.optString("actorName").ifBlank { event.optString("actorId").take(10) } else memberName
-            )
         }
         return GroupDetailsUi(
             groupId = gid,
@@ -577,6 +594,10 @@ object GroupRemoteApi {
             recentActionsRevision = obj.optLong("recentActionsRevision"),
             memberJoinEvents = memberJoinEvents,
             hiddenChatEvents = parseHiddenChatEvents(obj.optJSONArray("hiddenChatEvents")),
+            viewerBanned = obj.optBoolean("viewerBanned"),
+            bannedMembers = bannedMembers,
+            hideMembers = obj.optBoolean("hideMembers"),
+            avatarSpecFromServer = avatarSpec,
             greetingEnabled = obj.optBoolean("greetingEnabled"),
             canEditGreeting = obj.optBoolean("canEditGreeting"),
             greetings = parseGreetings(obj, "greetings", "greeting"),
@@ -742,6 +763,8 @@ object GroupRemoteApi {
         put("messageIds", JSONArray(messageIds))
     }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
+    data class GroupActionChange(val field: String, val enabled: Boolean?)
+
     data class GroupRecentActionDto(
         val id: Long,
         val actorId: String,
@@ -750,7 +773,8 @@ object GroupRemoteApi {
         val eventType: String,
         val summary: String,
         val createdAtSec: Long,
-        val targetName: String = ""
+        val targetName: String = "",
+        val changes: List<GroupActionChange> = emptyList()
     )
 
     suspend fun fetchRecentActions(
@@ -775,7 +799,13 @@ object GroupRemoteApi {
                 eventType = o.optString("eventType", "GROUP_INFO"),
                 summary = o.optString("summary", ""),
                 createdAtSec = o.optLong("createdAt", 0L),
-                targetName = o.optString("targetName")
+                targetName = o.optString("targetName"),
+                changes = o.optJSONArray("changes")?.let { entries ->
+                    (0 until entries.length()).mapNotNull { index ->
+                        val change = entries.optJSONObject(index) ?: return@mapNotNull null
+                        GroupActionChange(change.optString("field"), change.opt("enabled") as? Boolean)
+                    }
+                }.orEmpty()
             )
         }
     }

@@ -999,7 +999,7 @@ fun ChatScreen(
 
             if (isSavedChat && renderScope != SAVED_ALL && renderScope != SAVED_NOTES && state.editing == null) {
                 // A source collection is a private history view, never a conversation with its author.
-            } else if (groupDeviceRestricted || !canSendAnythingInGroup || slowModeSecondsLeft > 0) {
+            } else if (groupDetailForInput?.viewerBanned == true || groupDeviceRestricted || !canSendAnythingInGroup || slowModeSecondsLeft > 0) {
                 Box(
                     modifier = Modifier
                         .zIndex(3f)
@@ -1019,11 +1019,12 @@ fun ChatScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (groupDeviceRestricted) {
-                                groupStrings.groupMasterOnlyHere
-                            } else if (slowModeSecondsLeft > 0) {
-                                String.format(groupStrings.slowModeWaitToast, slowModeSecondsLeft)
-                            } else groupStrings.groupMessagingRestrictedBanner,
+                            text = when {
+                                groupDetailForInput?.viewerBanned == true -> groupStrings.groupYouAreBanned
+                                groupDeviceRestricted -> groupStrings.groupMasterOnlyHere
+                                slowModeSecondsLeft > 0 -> String.format(groupStrings.slowModeWaitToast, slowModeSecondsLeft)
+                                else -> groupStrings.groupMessagingRestrictedBanner
+                            },
                             color = scheme.textSecondary,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,

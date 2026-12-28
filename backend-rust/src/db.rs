@@ -332,6 +332,9 @@ impl Db {
         ")?;
         // Idempotent column migrations for existing production databases
         let migrations = [
+            "ALTER TABLE group_events ADD COLUMN changes_json TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE group_bans ADD COLUMN restricted_rights_json TEXT NOT NULL DEFAULT '{}'",
+            "ALTER TABLE groups ADD COLUMN hide_members INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE group_greetings ADD COLUMN entries_json TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE group_members ADD COLUMN appointed_by TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE groups ADD COLUMN greeting_id INTEGER NOT NULL DEFAULT 0",

@@ -47,7 +47,8 @@ data class GroupMemberUi(
     val customPermissions: GroupPermissionsUi? = null,
     val adminPermissions: GroupPermissionsUi? = null,
     val tagColor: Int = -1,
-    val appointedBy: String = ""
+    val appointedBy: String = "",
+    val hiddenFromRoster: Boolean = false
 )
 
 /**
@@ -257,8 +258,15 @@ data class GroupDetailsUi(
     val recentActionsRevision: Long = 0,
     val memberJoinEvents: List<GroupJoinEventUi> = emptyList(),
     val moderatedMessageIds: List<String> = emptyList(),
-    val hiddenChatEvents: Set<GroupChatEventCategory> = emptySet()
+    val hiddenChatEvents: Set<GroupChatEventCategory> = emptySet(),
+    val viewerBanned: Boolean = false,
+    val bannedMembers: List<GroupMemberUi> = emptyList(),
+    val hideMembers: Boolean = false,
+    val avatarSpecFromServer: String? = null
 ) {
+    val visibleMembers: List<GroupMemberUi>
+        get() = members.filterNot { it.hiddenFromRoster }
+
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }
 

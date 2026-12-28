@@ -21,6 +21,13 @@ internal fun groupServiceLabel(
         "MEMBER_JOINED_LINK" -> groupStrings.serviceMemberJoinedViaLink(actor)
         "MEMBER_ADDED" -> groupStrings.serviceMemberAdded(actor, target)
         "MEMBER_REMOVED" -> groupStrings.serviceMemberRemoved(actor, target)
+        "MEMBER_BANNED" -> groupStrings.actionGroupMemberBanned(actor)
+        "MEMBER_UNBANNED" -> groupStrings.actionGroupMemberUnbanned(actor)
+        "ADMIN_APPOINTED" -> groupStrings.actionGroupAdminAppointed(actor, target)
+        "ADMIN_REVOKED" -> groupStrings.actionGroupAdminRevoked(actor, target)
+        "ADMIN_RIGHTS", "MEMBER_RIGHTS", "MEMBER_TAG" -> "$actor · ${groupStrings.groupMemberRightsChanged}"
+        "GROUP_INFO" -> groupStrings.actionGroupSettingsChanged(actor)
+        "INVITE_LINKS" -> groupStrings.actionGroupInviteChanged(actor)
         "MEMBER_LEFT" -> groupStrings.serviceMemberLeft(actor)
         "TITLE_CHANGED" -> groupStrings.serviceTitleChanged(actor, target)
         "AVATAR_UPDATED" -> groupStrings.serviceAvatarUpdated(actor)

@@ -56,13 +56,15 @@ fun GroupMemberRow(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onOpenProfile: (() -> Unit)? = null,
-    onBan: (() -> Unit)? = null
+    onBan: (() -> Unit)? = null,
+    onPromote: (() -> Unit)? = null,
+    onEditRestrictions: (() -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
     var menuExpanded by remember { mutableStateOf(false) }
     val showManagement = canManage && member.role != GroupMemberRole.OWNER &&
-        (onSetRole != null || onRemove != null || onClick != null || onBan != null)
+        (onSetRole != null || onRemove != null || onClick != null || onBan != null || onPromote != null || onEditRestrictions != null)
 
     val roleLabel = when (member.role) {
         GroupMemberRole.OWNER -> strings.roleOwner
@@ -172,6 +174,18 @@ fun GroupMemberRow(
                 containerColor = scheme.card,
                 shape = RoundedCornerShape(16.dp)
             ) {
+                onPromote?.let { promote ->
+                    DropdownMenuItem(
+                        text = { Text(strings.makeAdmin, color = scheme.textPrimary) },
+                        onClick = { menuExpanded = false; promote() }
+                    )
+                }
+                onEditRestrictions?.let { edit ->
+                    DropdownMenuItem(
+                        text = { Text(strings.memberPermissionsTitle, color = scheme.textPrimary) },
+                        onClick = { menuExpanded = false; edit() }
+                    )
+                }
                 onClick?.let { openPerms ->
                     DropdownMenuItem(
                         text = { Text(if (member.role == GroupMemberRole.ADMIN) strings.adminEditRights else strings.permissions, color = scheme.textPrimary) },

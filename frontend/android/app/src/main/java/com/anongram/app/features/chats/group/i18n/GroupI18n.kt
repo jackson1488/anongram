@@ -76,6 +76,11 @@ interface GroupStrings {
     val banFromGroup: String
     val banFromGroupConfirm: String
     fun actionGroupMemberBanned(actor: String): String
+    fun actionGroupMemberUnbanned(actor: String): String
+    fun actionGroupAdminAppointed(actor: String, target: String): String
+    fun actionGroupAdminRevoked(actor: String, target: String): String
+    fun actionGroupSettingsChanged(actor: String): String
+    fun actionGroupInviteChanged(actor: String): String
     val ownerPermissionsTitle: String
     val groupMemberUpdateFailed: String
     val addAdminTitle: String
@@ -334,6 +339,16 @@ interface GroupStrings {
     val leaveGroupOnly: String
     val resetCustomPermissions: String
     val groupMessagingRestrictedBanner: String
+    val groupYouAreBanned: String
+    val groupBannedMembers: String
+    val groupBannedMembersEmpty: String
+    val groupUnbanMember: String
+    val groupUnbanConfirm: String
+    val groupHideMembers: String
+    val groupHideMembersHint: String
+    val memberPermissionsTitle: String
+    val groupChatEventsAll: String
+    val groupChatEventsAllHint: String
     val groupTextRestrictedPlaceholder: String
     val joinRequestsToggle: String
     val applyToExistingLinksTitle: String

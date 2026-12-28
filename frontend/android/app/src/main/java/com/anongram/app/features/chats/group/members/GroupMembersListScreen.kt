@@ -88,7 +88,13 @@ fun GroupMembersListScreen(
     canRemoveMembers: Boolean = false,
     canAddMembers: Boolean = false,
     canManageInviteLinks: Boolean = false,
-    onOpenMemberProfile: ((GroupMemberUi) -> Unit)? = null
+    onOpenMemberProfile: ((GroupMemberUi) -> Unit)? = null,
+    onPromoteMember: ((GroupMemberUi) -> Unit)? = null,
+    onEditRestrictions: (GroupMemberUi) -> Unit = {},
+    canEditRestrictions: (GroupMemberUi) -> Boolean = { false },
+    onOpenBannedMembers: (() -> Unit)? = null,
+    onHideMembersChange: ((Boolean) -> Unit)? = null,
+    onUnbanMember: ((GroupMemberUi) -> Unit)? = null
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = GroupI18n.current
@@ -105,9 +111,13 @@ fun GroupMembersListScreen(
     var isSearchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
-    val list = remember(group.members, adminsOnly, searchQuery) {
-        val base = if (adminsOnly) group.members.filter { it.role != GroupMemberRole.MEMBER }
-        else group.members
+    val bannedOnly = onUnbanMember != null
+    val list = remember(group, adminsOnly, bannedOnly, searchQuery) {
+        val base = when {
+            bannedOnly -> group.bannedMembers
+            adminsOnly -> group.visibleMembers.filter { it.role != GroupMemberRole.MEMBER }
+            else -> group.visibleMembers
+        }
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) base else base.filter { it.name.lowercase().contains(q) || (it.customTag?.lowercase()?.contains(q) == true) }
     }
@@ -126,6 +136,25 @@ fun GroupMembersListScreen(
                 contentPadding = PaddingValues(top = statusBarTop + 88.dp, bottom = 36.dp, start = 14.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!adminsOnly && !bannedOnly && onHideMembersChange != null) {
+                    item(key = "hide_members") {
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(scheme.card)
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(strings.groupHideMembers, color = scheme.textPrimary, modifier = Modifier.weight(1f))
+                                androidx.compose.material3.Switch(
+                                    checked = group.hideMembers, onCheckedChange = onHideMembersChange,
+                                    colors = androidx.compose.material3.SwitchDefaults.colors(
+                                        checkedThumbColor = scheme.onAccent, checkedTrackColor = scheme.accent
+                                    )
+                                )
+                            }
+                            Text(strings.groupHideMembersHint, color = scheme.textSecondary, fontSize = 13.sp)
+                        }
+                    }
+                }
                 item(key = "list_card") {
                     Column(
                         modifier = Modifier
@@ -134,7 +163,7 @@ fun GroupMembersListScreen(
                             .background(scheme.card)
                             .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
                     ) {
-                        if (adminsOnly && canAppointAdmins) {
+                        if (!bannedOnly && adminsOnly && canAppointAdmins) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -162,7 +191,7 @@ fun GroupMembersListScreen(
                             if (list.isNotEmpty()) {
                                 HorizontalDivider(color = scheme.divider, thickness = 0.5.dp)
                             }
-                        } else if (!adminsOnly && canAddMembers) {
+                        } else if (!bannedOnly && !adminsOnly && canAddMembers) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -185,7 +214,7 @@ fun GroupMembersListScreen(
                                 )
                             }
                         }
-                        if (!adminsOnly && canManageInviteLinks) {
+                        if (!bannedOnly && !adminsOnly && canManageInviteLinks) {
                             HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
                             Row(
                                 modifier = Modifier
@@ -213,22 +242,37 @@ fun GroupMembersListScreen(
                             }
                         }
 
+                        if (!bannedOnly && onOpenBannedMembers != null) {
+                            Text(
+                                strings.groupBannedMembers, color = scheme.accent,
+                                modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenBannedMembers)
+                                    .padding(horizontal = 16.dp, vertical = 15.dp)
+                            )
+                            if (list.isNotEmpty()) HorizontalDivider(color = scheme.divider)
+                        }
+                        if (bannedOnly && list.isEmpty()) {
+                            Text(strings.groupBannedMembersEmpty, color = scheme.textSecondary, modifier = Modifier.padding(16.dp))
+                        }
                         list.forEachIndexed { idx, member ->
-                            val canEdit = canEditMember(member)
-                            val canBan = canBanMember(member)
-                            val canRemove = !adminsOnly && canRemoveMembers &&
+                            val canEdit = !bannedOnly && canEditMember(member)
+                            val canBan = !bannedOnly && canBanMember(member)
+                            val canRestrict = !bannedOnly && !adminsOnly && canEditRestrictions(member)
+                            val promote = onPromoteMember?.takeIf { !bannedOnly && !adminsOnly && member.role == GroupMemberRole.MEMBER }
+                            val canRemove = !bannedOnly && !adminsOnly && canRemoveMembers &&
                                 (canManageMembers && member.role != GroupMemberRole.OWNER || member.role == GroupMemberRole.MEMBER)
                             GroupMemberRow(
                                 member = member,
-                                canManage = canEdit || canRemove || canBan,
+                                canManage = canEdit || canRemove || canBan || canRestrict || promote != null,
+                                onPromote = promote?.let { action -> { action(member) } },
+                                onEditRestrictions = if (canRestrict) ({ onEditRestrictions(member) }) else null,
                                 onBan = if (canBan) ({ onBanMember(member) }) else null,
-                                onClick = if (canEdit) ({ onOpenMemberPermissions(member) }) else null,
+                                onClick = if (canEdit && member.role != GroupMemberRole.MEMBER) ({ onOpenMemberPermissions(member) }) else null,
                                 onSetRole = if (canManageMembers && canEdit && member.role == GroupMemberRole.ADMIN) ({ role -> onSetMemberRole(member.id, role) }) else null,
                                 onRemove = if (canRemove) ({ onRemoveMember(member.id) }) else null,
-                                onOpenProfile = if (canEdit && (adminsOnly || member.id == viewerId)) {
-                                    { onOpenMemberPermissions(member) }
-                                } else {
-                                    onOpenMemberProfile?.let { open -> { open(member) } }
+                                onOpenProfile = when {
+                                    onUnbanMember != null -> { { onUnbanMember(member) } }
+                                    canEdit && (adminsOnly || member.id == viewerId) -> { { onOpenMemberPermissions(member) } }
+                                    else -> onOpenMemberProfile?.let { open -> { open(member) } }
                                 }
                             )
                             if (idx < list.lastIndex) {
@@ -285,7 +329,7 @@ fun GroupMembersListScreen(
                             exit = androidx.compose.animation.fadeOut()
                         ) {
                             Text(
-                                text = if (adminsOnly) strings.administrators else strings.members,
+                                text = when { bannedOnly -> strings.groupBannedMembers; adminsOnly -> strings.administrators; else -> strings.members },
                                 color = scheme.textPrimary,
                                 fontSize = 19.sp,
                                 fontWeight = FontWeight.Bold

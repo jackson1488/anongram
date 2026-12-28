@@ -43,6 +43,8 @@ internal fun GroupChatEventsScreen(
     val strings = GroupI18n.current
     val scope = rememberCoroutineScope()
     var draft by remember(hiddenEvents) { mutableStateOf(hiddenEvents) }
+    val categories = GroupChatEventCategory.entries.toSet()
+    var lastCategories by remember(hiddenEvents) { mutableStateOf(hiddenEvents.takeUnless { it == categories }.orEmpty()) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val labels = listOf(
@@ -59,14 +61,29 @@ internal fun GroupChatEventsScreen(
                 }
                 Text(strings.groupChatEventSettings, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
             }
-            Text(strings.groupChatEventFooter, color = scheme.textSecondary)
+            Text(strings.groupChatEventsAllHint, color = scheme.textSecondary)
             Column(Modifier.fillMaxWidth().background(scheme.card, RoundedCornerShape(20.dp))) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(strings.groupChatEventsAll, Modifier.weight(1f), color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                    Switch(
+                        checked = draft != categories,
+                        enabled = !saving,
+                        onCheckedChange = { visible ->
+                            if (visible) draft = lastCategories
+                            else {
+                                lastCategories = draft
+                                draft = categories
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = scheme.onAccent, checkedTrackColor = scheme.accent)
+                    )
+                }
                 for ((category, label) in labels) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(label, Modifier.weight(1f), color = scheme.textPrimary)
                         Switch(
                             checked = category !in draft,
-                            enabled = !saving,
+                            enabled = !saving && draft != categories,
                             onCheckedChange = { visible -> draft = if (visible) draft - category else draft + category },
                             colors = SwitchDefaults.colors(checkedThumbColor = scheme.onAccent, checkedTrackColor = scheme.accent)
                         )
