@@ -112,7 +112,7 @@ fun GroupProfileHeader(
     onAddAvatarClick: () -> Unit,
     onOpenInviteLinks: () -> Unit,
     onOpenRecentActions: () -> Unit = {},
-    onOpenQrCode: () -> Unit = {},
+    onOpenQrCode: (() -> Unit)? = null,
     onLeaveClick: () -> Unit,
     modifier: Modifier = Modifier,
     onCreateShortcut: (() -> Unit)? = null
@@ -133,15 +133,7 @@ fun GroupProfileHeader(
     )
     val headerHeight = baseHeight + pullExtraDp
 
-    val paletteTint = remember(profileColorIndex, scheme.accent) {
-        val swatches = listOf(
-            Color(0xFF4285F4), Color(0xFF43A047), Color(0xFFD97724), Color(0xFFC65345),
-            Color(0xFF8E54E9), Color(0xFF2FA4B8), Color(0xFFB44374), Color(0xFF748494)
-        )
-        if (profileColorIndex in swatches.indices) swatches[profileColorIndex]
-        else if (profileColorIndex >= 8 && (profileColorIndex - 8) in swatches.indices) swatches[profileColorIndex - 8]
-        else scheme.accent
-    }
+    val profileColors = com.anongram.app.core.theme.GroupProfilePalette.colors(profileColorIndex)
 
     Box(
         modifier = modifier
@@ -152,8 +144,8 @@ fun GroupProfileHeader(
                     Modifier.background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                paletteTint.copy(alpha = 0.28f),
-                                scheme.surface.copy(alpha = 0.92f),
+                                (profileColors?.first ?: scheme.accent).copy(alpha = 0.28f),
+                                profileColors?.second?.copy(alpha = 0.14f) ?: scheme.surface.copy(alpha = 0.92f),
                                 scheme.background
                             )
                         )
@@ -329,7 +321,7 @@ fun GroupProfileHeader(
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (canEditGroupInfo || canViewRecentActions) {
+                    if (canEditGroupInfo) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
@@ -384,6 +376,15 @@ fun GroupProfileHeader(
                             }
                         )
                     }
+                    if (canViewRecentActions) {
+                        DropdownMenuItem(
+                            text = { Text(strings.recentActions, color = scheme.textPrimary) },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenRecentActions()
+                            }
+                        )
+                    }
                     if (canInviteLinks) {
                         DropdownMenuItem(
                             text = { Text(strings.inviteLinks, color = scheme.textPrimary) },
@@ -393,21 +394,23 @@ fun GroupProfileHeader(
                             }
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text(strings.qrCodeTitle, color = scheme.textPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.QrCode2,
-                                contentDescription = null,
-                                tint = scheme.textPrimary,
-                                modifier = Modifier.size(19.dp)
-                            )
-                        },
-                        onClick = {
-                            overflowExpanded = false
-                            onOpenQrCode()
-                        }
-                    )
+                    if (onOpenQrCode != null) {
+                        DropdownMenuItem(
+                            text = { Text(strings.qrCodeTitle, color = scheme.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.QrCode2,
+                                    contentDescription = null,
+                                    tint = scheme.textPrimary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenQrCode()
+                            }
+                        )
+                    }
                     if (onCreateShortcut != null) {
                         DropdownMenuItem(
                             text = { Text(com.anongram.app.features.chats.shortcuts.i18n.ShortcutI18n.current.create, color = scheme.textPrimary) },

@@ -70,7 +70,8 @@ fun WallpaperBackground(
     chatId: String,
     modifier: Modifier = Modifier,
     previewWallpaper: ResolvedWallpaper? = null,
-    blurOverride: Boolean? = null
+    blurOverride: Boolean? = null,
+    adaptWallpaperPolarity: Boolean = false
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -121,7 +122,8 @@ fun WallpaperBackground(
                 }
                 ThemePatternCanvas(
                     preset = preset,
-                    modifier = themeModifier
+                    modifier = themeModifier,
+                    adaptPolarity = adaptWallpaperPolarity
                 )
             }
 
@@ -222,7 +224,8 @@ private fun PhotoWallpaper(
 @Composable
 fun ThemePatternCanvas(
     preset: ThemePreset,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    adaptPolarity: Boolean = false
 ) {
     val scheme = LocalAnonGramScheme.current
     val dotColor = if (scheme.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.07f)
@@ -235,6 +238,11 @@ fun ThemePatternCanvas(
         preset.adaptsToTheme -> listOf(
             scheme.accent.copy(alpha = if (scheme.isDark) 0.36f else 0.24f),
             scheme.accentDim.copy(alpha = if (scheme.isDark) 0.32f else 0.20f),
+            scheme.background
+        )
+        adaptPolarity -> listOf(
+            androidx.compose.ui.graphics.lerp(scheme.background, preset.primaryColor, if (scheme.isDark) 0.32f else 0.25f),
+            androidx.compose.ui.graphics.lerp(scheme.background, preset.secondaryColor, if (scheme.isDark) 0.36f else 0.22f),
             scheme.background
         )
         else -> listOf(

@@ -96,6 +96,7 @@ import com.anongram.app.features.settings.animations.data.AnimationsSettingsStor
 import com.anongram.app.features.settings.common.ui.settingsGlassPill
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -115,7 +116,7 @@ private val ALL_EVENT_TYPES = setOf(
     "VIDEO_CHATS",
     "MSG_DELETED",
     "MSG_EDITED",
-    "MSG_PINNED"
+    "MSG_PINNED", "MSG_MODERATED"
 )
 
 /**
@@ -125,7 +126,7 @@ private val ALL_EVENT_TYPES = setOf(
 @Composable
 fun GroupRecentActionsScreen(
     group: GroupDetailsUi,
-    onTogglePublicAccess: (Boolean) -> Unit = {},
+    onTogglePublicAccess: suspend (Boolean) -> Result<Unit> = { Result.success(Unit) },
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -220,6 +221,7 @@ fun GroupRecentActionsScreen(
                 chatId = groupWallpaperChatId(liveGroup.groupId, liveGroup.appearance),
                 previewWallpaper = groupWallpaperOverride,
                 blurOverride = liveGroup.appearance.wallpaperBlur,
+                adaptWallpaperPolarity = true,
                 modifier = Modifier
                     .matchParentSize()
                     .hazeSource(hazeState)
@@ -526,18 +528,15 @@ fun GroupRecentActionsScreen(
     }
 
     if (showFilterSheet) {
-        val myId = remember {
-            com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-        }
-        val canConfigureVisibility = remember(admins, myId) {
-            admins.any { it.id.trim().lowercase().removePrefix("dm_") == myId } || group.members.firstOrNull()?.id == "self_owner"
+        val canConfigureVisibility = liveGroup.members.any {
+            it.id.trim().lowercase().removePrefix("dm_") == myPublicId && it.role == GroupMemberRole.OWNER
         }
         RecentActionsFilterSheet(
             admins = admins,
             initialTypes = selectedEventTypes,
             initialAdminIds = selectedAdminIds,
             canConfigureVisibility = canConfigureVisibility,
-            recentActionsPublic = group.recentActionsPublic,
+            recentActionsPublic = liveGroup.recentActionsPublic,
             onTogglePublicAccess = onTogglePublicAccess,
             isRu = isRu,
             onApply = { types, adminIds ->
@@ -558,7 +557,7 @@ private fun RecentActionsFilterSheet(
     initialAdminIds: Set<String>,
     canConfigureVisibility: Boolean,
     recentActionsPublic: Boolean,
-    onTogglePublicAccess: (Boolean) -> Unit,
+    onTogglePublicAccess: suspend (Boolean) -> Result<Unit>,
     isRu: Boolean,
     onApply: (Set<String>, Set<String>) -> Unit,
     onDismiss: () -> Unit
@@ -589,6 +588,7 @@ private fun RecentActionsFilterSheet(
         listOf(
             "GROUP_INFO" to if (isRu) "Информация о группе" else "Group info",
             "GROUP_ENCRYPTION" to strings.encryptionSettings,
+            "MSG_MODERATED" to strings.adminDeleteMessagesRight,
             "INVITE_LINKS" to if (isRu) "Пригласительные ссылки" else "Invite links",
             "VIDEO_CHATS" to if (isRu) "Видеочаты" else "Video chats"
         )
@@ -625,18 +625,24 @@ private fun RecentActionsFilterSheet(
             )
 
             if (canConfigureVisibility) {
-                var draftPublic by remember(recentActionsPublic) { mutableStateOf(recentActionsPublic) }
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                var saving by remember { mutableStateOf(false) }
+                var failed by remember { mutableStateOf(false) }
+                fun updateVisibility(next: Boolean) {
+                    if (saving) return
+                    saving = true
+                    scope.launch {
+                        failed = onTogglePublicAccess(next).isFailure
+                        saving = false
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(scheme.surface)
                         .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(18.dp))
-                        .clickable {
-                            val next = !draftPublic
-                            draftPublic = next
-                            onTogglePublicAccess(next)
-                        }
+                        .clickable(enabled = !saving) { updateVisibility(!recentActionsPublic) }
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -666,11 +672,9 @@ private fun RecentActionsFilterSheet(
                         }
                         Spacer(Modifier.width(10.dp))
                         androidx.compose.material3.Switch(
-                            checked = draftPublic,
-                            onCheckedChange = { next ->
-                                draftPublic = next
-                                onTogglePublicAccess(next)
-                            },
+                            checked = recentActionsPublic,
+                            enabled = !saving,
+                            onCheckedChange = ::updateVisibility,
                             colors = androidx.compose.material3.SwitchDefaults.colors(
                                 checkedThumbColor = scheme.onAccent,
                                 checkedTrackColor = scheme.accent,
@@ -679,6 +683,7 @@ private fun RecentActionsFilterSheet(
                             )
                         )
                     }
+                    if (failed) Text(strings.recentActionsVisibilityFailed, color = scheme.textPrimary)
                 }
             }
 
@@ -952,9 +957,16 @@ private fun formatActionSummary(ev: GroupRemoteApi.GroupRecentActionDto, isRu: B
             "avatar_updated" -> if (isRu) "$actor изменил(а) фото группы" else "$actor changed the group photo"
             "wallpaper_updated" -> localized.actionWallpaperUpdated(actor)
             "appearance_updated" -> localized.actionAppearanceUpdated(actor)
+            "screenshots_blocked" -> localized.actionScreenshotsBlocked(actor)
+            "screenshots_allowed" -> localized.actionScreenshotsAllowed(actor)
+            "copy_forward_blocked" -> localized.actionCopyForwardBlocked(actor)
+            "copy_forward_allowed" -> localized.actionCopyForwardAllowed(actor)
+            "recent_actions_opened" -> localized.actionRecentActionsOpened(actor)
+            "recent_actions_closed" -> localized.actionRecentActionsClosed(actor)
             "group_created" -> if (isRu) "$actor создал(а) группу" else "$actor created the group"
             else -> if (isRu) "$actor обновил(а) настройки группы" else "$actor updated group settings"
         }
+        "MSG_MODERATED" -> localized.actionMessageModerated(actor)
         "MEMBER_JOINED_VIA_LINK" -> {
             if (ev.summary == ev.actorId) localized.serviceMemberJoinedViaLink(actor)
             else "$actor · ${localized.groupInviteJoinFilter}"

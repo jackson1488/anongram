@@ -90,19 +90,21 @@ object DbGroupRepository : IGroupRepository {
             }
         } else null
         if (member?.role == GroupMemberRole.OWNER) {
-            return GroupPermissionsUi(blockScreenshots = group.permissions.blockScreenshots, removeMembers = true)
+            return GroupPermissionsUi(blockScreenshots = group.permissions.blockScreenshots, removeMembers = true, moderateMessages = true)
         }
         val memberPermissions = member?.customPermissions ?: group.permissions
         val permissions = memberPermissions.copy(
             blockScreenshots = group.permissions.blockScreenshots || memberPermissions.blockScreenshots,
-            removeMembers = false
+            removeMembers = false,
+            moderateMessages = false
         )
         if (member?.role == GroupMemberRole.ADMIN) {
             return permissions.copy(
                 addMembers = member.adminPermissions?.addMembers == true,
                 changeGroupInfo = permissions.changeGroupInfo || member.adminPermissions?.changeGroupInfo == true,
                 pinMessages = permissions.pinMessages || member.adminPermissions?.pinMessages == true,
-                removeMembers = member.adminPermissions?.removeMembers == true
+                removeMembers = member.adminPermissions?.removeMembers == true,
+                moderateMessages = member.adminPermissions?.moderateMessages == true
             )
         }
         return permissions
@@ -364,6 +366,14 @@ object DbGroupRepository : IGroupRepository {
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
         com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(group, primarySpec)
         val ctx = appContext
+        if (group.moderatedMessageIds.isNotEmpty()) {
+            val removed = group.moderatedMessageIds.filterNot { ChatsDbDao.isMessageDeletedTombstone(group.groupId, it) }
+            removed.forEach { id ->
+                ChatsDbDao.markMessageDeletedTombstone(group.groupId, id)
+                ChatsDbDao.markMessageDeleted(id, expectedChatId = group.groupId)
+            }
+            if (removed.isNotEmpty()) ChatsDbDao.notifyChatUpdated(group.groupId)
+        }
         if (ctx != null && (group.deliveryDevices != "MASTER_ONLY" || KeystoreVault(ctx).isMasterDevice())) {
             val cleared = ChatsDbDao.getChatClearedBefore(group.groupId)
             val notices = group.memberJoinEvents.mapNotNull { event ->
@@ -590,6 +600,19 @@ object DbGroupRepository : IGroupRepository {
             groupId,
             appearanceJson = GroupRemoteApi.encodeAppearance(appearance)
         ).map { snapshot -> upsertFromServerSnapshot(snapshot) }
+    }
+
+    suspend fun moderateGroupMessages(groupId: String, messageIds: List<String>): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.moderateMessages(ctx, groupId, messageIds).map { snapshot ->
+            upsertFromServerSnapshot(snapshot)
+        }
+    }
+
+    override suspend fun setRecentActionsAccess(groupId: String, allowAllMembers: Boolean): Result<Unit> {
+        val ctx = appContext ?: return Result.failure(IllegalStateException("group_not_initialized"))
+        return GroupRemoteApi.updateGroup(ctx, groupId, recentActionsPublic = allowAllMembers)
+            .map { upsertFromServerSnapshot(it) }
     }
 
     suspend fun addMemberConfirmed(groupId: String, member: GroupMemberUi): Result<Unit> {

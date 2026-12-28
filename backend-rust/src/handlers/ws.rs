@@ -1537,6 +1537,7 @@ async fn handle_group_command(state: &AppState, session: &AuthSession, frame: &V
         "/api/v1/groups/invite/revoke" => run_group!(revoke_invite),
         "/api/v1/groups/recent-actions" => run_group!(get_recent_actions),
         "/api/v1/groups/event" => run_group!(log_group_event),
+        "/api/v1/groups/messages/moderate" => run_group!(moderate_group_messages),
         "/api/v1/groups/join-requests/decide" => run_group!(decide_join_request),
         _ => return reply(404, json!({"error": "unsupported_group_command"})),
     };

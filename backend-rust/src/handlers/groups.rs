@@ -537,6 +537,16 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         })))?.collect::<Result<Vec<_>, _>>()?;
         events
     };
+    let moderated_message_ids = {
+        let mut stmt = conn.prepare(
+            "SELECT summary FROM group_events
+             WHERE group_id = ?1 AND event_type = 'MSG_MODERATED'
+             ORDER BY id DESC LIMIT 500",
+        )?;
+        let rows = stmt.query_map(params![group_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
     Ok(Some(json!({
         "groupId": group_id,
         "title": title,
@@ -558,6 +568,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "recentActionsPublic": recent_actions_public != 0,
         "recentActionsRevision": recent_actions_revision,
         "memberJoinEvents": member_join_events,
+        "moderatedMessageIds": moderated_message_ids,
         "protectContent": protect_content != 0,
         "pendingJoinRequests": join_requests,
         "memberCount": members.len(),
@@ -778,6 +789,18 @@ pub async fn update_group(
             }
         }
 
+        let policy_before = if req.protect_content.is_some() || req.permissions_json.is_some()
+            || req.recent_actions_public.is_some()
+        {
+            Some(conn.query_row(
+                "SELECT protect_content, permissions_json, recent_actions_public FROM groups WHERE group_id = ?1",
+                params![group_id],
+                |row| Ok((row.get::<_, i64>(0)? != 0, row.get::<_, String>(1)?, row.get::<_, i64>(2)? != 0)),
+            )?)
+        } else {
+            None
+        };
+
         if req.encryption_mode.is_some() || req.delivery_devices.is_some() {
             if role != "OWNER" {
                 return Err(AppError::Forbidden("group_owner_required".into()));
@@ -936,10 +959,36 @@ pub async fn update_group(
             )?;
         }
 
+        if let Some((protected, permissions, recent_public)) = policy_before {
+            let flags = |raw: &str, protected: bool| {
+                let value = serde_json::from_str::<Value>(raw).unwrap_or_default();
+                (
+                    protected || value["blockScreenshots"].as_bool().unwrap_or(false),
+                    protected || value["restrictCopyForward"].as_bool().unwrap_or(false),
+                )
+            };
+            let before = flags(&permissions, protected);
+            let after = flags(
+                req.permissions_json.as_deref().unwrap_or(&permissions),
+                req.protect_content.unwrap_or(protected),
+            );
+            for (changed, new_value, enabled, disabled) in [
+                (before.0 != after.0, after.0, "screenshots_blocked", "screenshots_allowed"),
+                (before.1 != after.1, after.1, "copy_forward_blocked", "copy_forward_allowed"),
+                (req.recent_actions_public.is_some_and(|value| value != recent_public),
+                    req.recent_actions_public.unwrap_or(recent_public), "recent_actions_opened", "recent_actions_closed"),
+            ] {
+                if changed {
+                    record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO",
+                        if new_value { enabled } else { disabled }, now)?;
+                }
+            }
+        }
+
         if req.avatar_spec.is_some() {
             let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "avatar_updated", now);
         }
-        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.recent_actions_public.is_some() || req.protect_content.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
+        if req.title.is_some() || req.description.is_some() || req.group_type.is_some() || req.public_username.is_some() || req.history_visibility.is_some() || req.permissions_json.is_some() || req.slow_mode_seconds.is_some() || req.auto_delete_seconds.is_some() || req.reactions_mode.is_some() || req.join_approval_required.is_some() {
             let _ = record_group_event(&conn, &group_id, &actor_id, "GROUP_SETTINGS", "GROUP_INFO", "settings_updated", now);
         }
 
@@ -1961,6 +2010,73 @@ pub async fn log_group_event(
     })?;
     broadcast_group_update(&state, &group_id, &snapshot);
     Ok(Json(json!({ "status": "logged" })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModerateGroupMessagesRequest {
+    #[serde(flatten)]
+    pub auth: GroupAuthFields,
+    pub group_id: String,
+    pub message_ids: Vec<String>,
+}
+
+pub async fn moderate_group_messages(
+    State(state): State<AppState>,
+    Json(req): Json<ModerateGroupMessagesRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group_id = normalize_hex_id(&req.group_id);
+    if group_id.is_empty() || req.message_ids.is_empty() || req.message_ids.len() > 100
+        || req.message_ids.iter().any(|id| id.is_empty() || id.len() > 128
+            || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    {
+        return Err(AppError::BadRequest("invalid_group_messages".into()));
+    }
+    let extra = format!("{group_id}:{}", req.message_ids.join(","));
+    let actor = verify_group_actor(&state, &req.auth, "groups_moderate", &extra)?;
+    let snapshot = state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let role: Option<String> = tx.query_row(
+            "SELECT role FROM group_members WHERE group_id = ?1 AND public_id = ?2",
+            params![group_id, actor],
+            |row| row.get(0),
+        ).optional()?;
+        if role.as_deref() != Some("OWNER")
+            && !administrator_has_right(&tx, &group_id, &actor, "moderateMessages")?
+        {
+            return Err(AppError::Forbidden("insufficient_group_rights".into()));
+        }
+        let device_id = normalize_hex_id(&req.auth.device_id);
+        let can_delete: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices d JOIN groups g ON g.group_id = ?3
+             WHERE d.public_id = ?1 AND d.device_id = ?2 AND d.revoked = 0
+               AND (d.session_expires_at = 0 OR d.session_expires_at > ?4 OR d.role = 'master')
+               AND (d.role = 'master' OR (d.can_delete_everyone = 1 AND g.delivery_devices != 'MASTER_ONLY')))",
+            params![actor, device_id, group_id, now_unix()],
+            |row| row.get(0),
+        )?;
+        if !can_delete {
+            return Err(AppError::Forbidden("group_device_not_allowed".into()));
+        }
+        let now = now_unix();
+        for id in &req.message_ids {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_events WHERE group_id = ?1
+                    AND event_type = 'MSG_MODERATED' AND summary = ?2)",
+                params![group_id, id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                record_group_event(&tx, &group_id, &actor, "MESSAGES", "MSG_MODERATED", id, now)?;
+            }
+        }
+        let snapshot = fetch_group_snapshot_conn(&tx, &group_id)?
+            .ok_or_else(|| AppError::NotFound("group_not_found".into()))?;
+        tx.commit()?;
+        Ok(snapshot)
+    })?;
+    broadcast_group_update(&state, &group_id, &snapshot);
+    Ok(Json(json!({ "group": group_snapshot_for_viewer(&snapshot, &actor) })))
 }
 
 #[derive(Deserialize)]

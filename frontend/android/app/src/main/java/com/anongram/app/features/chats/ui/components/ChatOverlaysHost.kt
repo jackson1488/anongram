@@ -676,8 +676,13 @@ private fun ChatMessageActionAndSettingsOverlays(
     val deleteSnapshotRegistry = LocalMessageSnapshotRegistry.current
     val deleteCoroutineScope = rememberCoroutineScope()
     state.deleteDialogFor?.let { targets ->
-        val canDeleteEveryoneInGroup = if (groupDetails == null || isGroupPrivileged) {
+        val canModerateGroup = groupDetails?.let {
+            com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(it, myPublicId).moderateMessages
+        } == true
+        val canDeleteEveryoneInGroup = if (groupDetails == null) {
             true
+        } else if (canModerateGroup) {
+            targets.all { '#' !in it }
         } else {
             targets.all { targetKey ->
                 val baseId = targetKey.substringBefore('#')

@@ -387,17 +387,7 @@ fun GroupProfileHost(
                 com.anongram.app.features.chats.group.settings.GroupRecentActionsScreen(
                     group = group,
                     onTogglePublicAccess = { allowAll ->
-                        repository.updateGroupSettings(
-                            groupId = group.groupId,
-                            groupType = group.groupType,
-                            publicHandle = group.publicHandle,
-                            historyVisibility = group.historyVisibility,
-                            topicsEnabled = group.topicsEnabled,
-                            reactionsMode = group.reactionsMode,
-                            greetingEnabled = group.greetingEnabled,
-                            protectContent = group.protectContent,
-                            recentActionsPublic = allowAll
-                        )
+                        repository.setRecentActionsAccess(group.groupId, allowAll)
                     },
                     onBack = ::popBack
                 )

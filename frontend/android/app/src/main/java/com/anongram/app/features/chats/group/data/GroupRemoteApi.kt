@@ -559,7 +559,10 @@ object GroupRemoteApi {
             protectContent = obj.optBoolean("protectContent", false),
             pendingJoinRequests = joinRequests,
             recentActionsRevision = obj.optLong("recentActionsRevision"),
-            memberJoinEvents = memberJoinEvents
+            memberJoinEvents = memberJoinEvents,
+            moderatedMessageIds = obj.optJSONArray("moderatedMessageIds")?.let { ids ->
+                (0 until ids.length()).mapNotNull { index -> ids.optString(index).takeIf { it.isNotBlank() } }
+            }.orEmpty()
         )
     }
 
@@ -570,6 +573,7 @@ object GroupRemoteApi {
             changeGroupInfo = rights?.optBoolean("changeGroupInfo") == true,
             pinMessages = rights?.optBoolean("pinMessages") == true,
             removeMembers = rights?.optBoolean("removeMembers") == true,
+            moderateMessages = rights?.optBoolean("moderateMessages") == true,
             pendingAdminPermissions = com.anongram.app.features.chats.group.domain.PendingGroupAdminPermission.entries
                 .filter { rights?.optBoolean(it.wireName) == true }
                 .toSet()
@@ -581,6 +585,7 @@ object GroupRemoteApi {
         put("changeGroupInfo", permissions.changeGroupInfo)
         put("pinMessages", permissions.pinMessages)
         put("removeMembers", permissions.removeMembers)
+        put("moderateMessages", permissions.moderateMessages)
         permissions.pendingAdminPermissions.forEach { put(it.wireName, true) }
     }.toString()
 
@@ -654,6 +659,20 @@ object GroupRemoteApi {
         put("chatTheme", a.chatTheme)
         put("wallpaperBlur", a.wallpaperBlur)
     }.toString()
+
+    suspend fun moderateMessages(
+        context: Context,
+        groupId: String,
+        messageIds: List<String>
+    ): Result<GroupDetailsUi> = signedPost(
+        context = context,
+        path = "/api/v1/groups/messages/moderate",
+        action = "groups_moderate",
+        extra = "$groupId:${messageIds.joinToString(",")}"
+    ) {
+        put("groupId", groupId)
+        put("messageIds", JSONArray(messageIds))
+    }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
 
     data class GroupRecentActionDto(
         val id: Long,

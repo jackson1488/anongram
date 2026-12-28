@@ -171,6 +171,11 @@ fun GroupProfileScreen(
     var showVideoChat by remember { mutableStateOf(false) }
     var showAvatarPicker by remember { mutableStateOf(false) }
     var showQrModal by remember { mutableStateOf(false) }
+    val publicHandle = group.publicHandle.trim().removePrefix("@")
+    val publicGroupUrl = if (group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
+        publicHandle.isNotBlank()
+    ) "https://api.anongram.kairat.engineer/$publicHandle" else null
+
     var pendingMedia by remember { mutableStateOf<Triple<Uri, Boolean, Long>?>(null) }
 
     val listState = rememberLazyListState()
@@ -269,7 +274,7 @@ fun GroupProfileScreen(
                             onAddAvatarClick = { showAvatarPicker = true },
                             onOpenInviteLinks = onOpenInviteLinks,
                             onOpenRecentActions = onOpenRecentActions,
-                            onOpenQrCode = { showQrModal = true },
+                            onOpenQrCode = publicGroupUrl?.let { { showQrModal = true } },
                             onLeaveClick = { showLeaveDialog = true },
                             onCreateShortcut = onCreateShortcut
                         )
@@ -306,69 +311,49 @@ fun GroupProfileScreen(
                     }
                 }
 
-                val displayGroupUrl = when {
-                    group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC &&
-                        group.publicHandle.isNotBlank() ->
-                        "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
-                    canManageInviteLinks && !group.primaryInviteLink?.url.isNullOrBlank() ->
-                        group.primaryInviteLink!!.url
-                    else -> ""
-                }
-                if (displayGroupUrl.isNotBlank()) {
-                    item(key = "public_link_profile_card") {
-                        val ctx = androidx.compose.ui.platform.LocalContext.current
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
+                if (group.description.isNotBlank() || publicGroupUrl != null) {
+                    item(key = "group_information") {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+                                .clip(RoundedCornerShape(20.dp)).background(scheme.card)
                                 .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .clickable {
-                                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", displayGroupUrl))
-                                    android.widget.Toast.makeText(ctx, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            if (group.description.isNotBlank()) {
                                 Text(
-                                    text = if (group.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC) {
-                                        strings.publicGroupLinkLabel
-                                    } else {
-                                        strings.inviteLinkCardTitle
-                                    },
-                                    color = scheme.textSecondary,
-                                    fontSize = 12.sp
-                                )
-                                Text(
-                                    text = displayGroupUrl,
-                                    color = scheme.accent,
+                                    group.description,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    color = scheme.textPrimary,
                                     fontSize = 15.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    lineHeight = 20.sp
                                 )
                             }
-                            Spacer(Modifier.width(10.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(scheme.accent.copy(alpha = 0.14f))
-                                    .clickable { showQrModal = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.QrCode2,
-                                    contentDescription = strings.qrCodeTitle,
-                                    tint = scheme.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            if (group.description.isNotBlank() && publicGroupUrl != null) {
+                                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = scheme.divider)
+                            }
+                            if (publicGroupUrl != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable {
+                                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                                                    as? android.content.ClipboardManager
+                                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", publicGroupUrl))
+                                                android.widget.Toast.makeText(context, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                                    ) {
+                                        Text(strings.publicGroupLinkLabel, color = scheme.textSecondary, fontSize = 12.sp)
+                                        Text(publicGroupUrl, color = scheme.accent, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    androidx.compose.material3.IconButton(onClick = { showQrModal = true }) {
+                                        Icon(Icons.Outlined.QrCode2, strings.qrCodeTitle, tint = scheme.accent)
+                                    }
+                                }
                             }
                         }
                     }
@@ -418,27 +403,6 @@ fun GroupProfileScreen(
                     }
                 }
 
-                if (group.description.isNotBlank()) {
-                    item(key = "description") {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(scheme.card)
-                                .border(0.6.dp, scheme.cardBorder, RoundedCornerShape(20.dp))
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                        ) {
-                            Text(
-                                text = group.description,
-                                color = scheme.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp
-                            )
-                        }
-                    }
-                }
-
                 if (canAddGroupMembers) {
                     item(key = "add_members_card") {
                         Row(
@@ -452,12 +416,13 @@ fun GroupProfileScreen(
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PersonAdd,
-                                contentDescription = strings.addMembers,
-                                tint = scheme.accent,
-                                modifier = Modifier.size(22.dp)
-                            )
+                            Box(
+                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(scheme.accentSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Outlined.PersonAdd, null, tint = scheme.accent, modifier = Modifier.size(20.dp))
+                            }
                             Spacer(Modifier.width(14.dp))
                             Text(
                                 text = strings.addMembers,
@@ -749,7 +714,7 @@ fun GroupProfileScreen(
                 )
             }
 
-            if (showQrModal) {
+            if (showQrModal && publicGroupUrl != null) {
                 com.anongram.app.features.chats.group.invites.GroupQrModal(
                     group = group,
                     sourceSession = sourceSession,

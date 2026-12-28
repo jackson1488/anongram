@@ -516,8 +516,8 @@ fun ChatScreen(
     val activeGroupForScreen = if (isGroupSession) liveGroupsMap[session.id] else null
     val perChatSpec = chatThemeSnapshot.themes[session.id].takeIf { chatThemeSnapshot.scope == accountScope }
     val groupAppearance = activeGroupForScreen?.appearance
-    val groupScheme = remember(groupAppearance?.chatTheme) {
-        groupAppearance?.let { com.anongram.app.features.chats.group.settings.resolveGroupChatScheme(it) }
+    val groupScheme = remember(groupAppearance?.chatTheme, globalScheme.isDark) {
+        groupAppearance?.let { com.anongram.app.features.chats.group.settings.resolveGroupChatScheme(it, globalScheme.isDark) }
     }
     val scheme = remember(perChatSpec, globalScheme, groupScheme, isGroupSession, session.id, session.title) {
         if (isGroupSession) {
@@ -626,6 +626,7 @@ fun ChatScreen(
             } ?: session.id,
             previewWallpaper = groupWallpaperOverride,
             blurOverride = groupAppearance?.wallpaperBlur,
+            adaptWallpaperPolarity = isGroupSession,
             modifier = Modifier
                 .matchParentSize()
                 .then(if (isCircleOverlayActive || isReplyPreviewOpen) Modifier.blur(22.dp) else Modifier)

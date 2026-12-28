@@ -46,7 +46,6 @@ data class GroupMemberUi(
  * Детализированные разрешения участников группы (как в Telegram: 6 основных + 10 подтипов медиа).
  */
 enum class PendingGroupAdminPermission(val wireName: String) {
-    DELETE_MESSAGES("deleteMessages"),
     BAN_MEMBERS("banMembers"),
     EDIT_MEMBER_TAGS("editMemberTags"),
     MANAGE_GREETINGS("manageGreetings"),
@@ -74,6 +73,7 @@ data class GroupPermissionsUi(
     val restrictCopyForward: Boolean = false,
     val blockScreenshots: Boolean = false,
     val removeMembers: Boolean = false,
+    val moderateMessages: Boolean = false,
     val pendingAdminPermissions: Set<PendingGroupAdminPermission> = emptySet()
 ) {
     val mediaEnabledCount: Int
@@ -210,7 +210,8 @@ data class GroupDetailsUi(
     val recentActionsPublic: Boolean = false,
     val pendingJoinRequests: List<GroupJoinRequestUi> = emptyList(),
     val recentActionsRevision: Long = 0,
-    val memberJoinEvents: List<GroupJoinEventUi> = emptyList()
+    val memberJoinEvents: List<GroupJoinEventUi> = emptyList(),
+    val moderatedMessageIds: List<String> = emptyList()
 ) {
     val primaryInviteLink: GroupInviteLinkUi?
         get() = inviteLinks.firstOrNull { it.isPrimary && !it.isRevoked } ?: inviteLinks.firstOrNull { !it.isRevoked }

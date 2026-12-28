@@ -404,6 +404,18 @@ object ChatsDbDao {
         }
     }
 
+    fun groupMessageAuthor(chatId: String, messageId: String): String? {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
+        return runCatching {
+            db.query(
+                "SELECT payload_json FROM messages WHERE chat_id = ? AND message_id = ? AND is_deleted = 0 LIMIT 1",
+                arrayOf(chatId, messageId)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) JSONObject(cursor.getString(0)).optString("senderId").takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
+    }
+
     fun markMessageDeleted(messageId: String, expectedChatId: String? = null) {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {

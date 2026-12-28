@@ -3922,6 +3922,11 @@ object MultiDeviceChatSyncManager {
                     )
                     val messageId = body.optString("messageId", "").trim()
                     if (targetChatId != null && messageId.isNotBlank()) {
+                        val isGroup = com.anongram.app.features.chats.group.data.DbGroupRepository
+                            .isGroup(targetChatId)
+                        if (isGroup && !isSelfSync &&
+                            !senderId.equals(ChatsDbDao.groupMessageAuthor(targetChatId, messageId), ignoreCase = true)
+                        ) return@withLock null
                         ChatsDbDao.markMessageDeletedTombstone(targetChatId, messageId)
                         if (!ChatsDbDao.isMessageDeletedTombstone(targetChatId, messageId)) return@withLock null
                         ChatsDbDao.markMessageDeleted(messageId, expectedChatId = targetChatId)

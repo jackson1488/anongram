@@ -245,6 +245,22 @@ interface GroupStrings {
     val appearanceWallpaperBlur: String
     val appearanceSaving: String
     val appearanceSaveFailed: String
+    val appearanceProfileColor: String
+    val appearanceThemeMonochrome: String
+    val appearanceThemeRed: String
+    val appearanceThemeAmber: String
+    val appearancePreviewLight: String
+    val appearancePreviewDark: String
+    val appearanceMatchChatTheme: String
+    val recentActionsVisibilityFailed: String
+    val groupModerationDeleteFailed: String
+    fun actionScreenshotsBlocked(actor: String): String
+    fun actionScreenshotsAllowed(actor: String): String
+    fun actionCopyForwardBlocked(actor: String): String
+    fun actionCopyForwardAllowed(actor: String): String
+    fun actionRecentActionsOpened(actor: String): String
+    fun actionRecentActionsClosed(actor: String): String
+    fun actionMessageModerated(actor: String): String
     val appearanceApplyChanges: String
     val appearanceNone: String
     val transferOwnership: String
@@ -316,9 +332,12 @@ interface GroupStrings {
 }
 
 object GroupI18n {
+    fun forLanguage(language: AppLanguage): GroupStrings =
+        if (language == AppLanguage.EN) GroupStringsEn else GroupStringsRu
+
     val current: GroupStrings
         @Composable get() {
             val lang by LanguageSettingsStore.language.collectAsState()
-            return if (lang == AppLanguage.EN) GroupStringsEn else GroupStringsRu
+            return forLanguage(lang)
         }
 }

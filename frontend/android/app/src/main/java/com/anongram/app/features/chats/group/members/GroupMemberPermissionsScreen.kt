@@ -598,7 +598,9 @@ private fun AdminPermissionRows(
         enabled = enabled && !inheritedPermissions.changeGroupInfo,
         onInherited = onInherited.takeIf { enabled && inheritedPermissions.changeGroupInfo }
     ) { onChange(permissions.copy(changeGroupInfo = it)) }
-    PendingAdminPermissionRow(PendingGroupAdminPermission.DELETE_MESSAGES, strings.adminDeleteMessagesRight, permissions, enabled, onChange)
+    MemberPermSwitch(strings.adminDeleteMessagesRight, permissions.moderateMessages, enabled = enabled) {
+        onChange(permissions.copy(moderateMessages = it))
+    }
     PendingAdminPermissionRow(PendingGroupAdminPermission.BAN_MEMBERS, strings.adminBanMembersRight, permissions, enabled, onChange)
     MemberPermSwitch(strings.adminRemoveMembersRight, permissions.removeMembers, enabled = enabled) {
         onChange(permissions.copy(removeMembers = it))

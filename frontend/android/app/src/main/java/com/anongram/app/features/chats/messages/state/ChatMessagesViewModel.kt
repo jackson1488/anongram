@@ -1595,9 +1595,28 @@ class ChatMessagesViewModel(
     fun requestDelete(messageIds: List<String>) =
         _uiState.update { it.copy(deleteDialogFor = messageIds, actionMenuFor = null) }
 
+    private suspend fun moderateGroupDeletion(ids: Collection<String>, forEveryone: Boolean): Boolean? {
+        if (!forEveryone) return null
+        val context = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull() ?: return null
+        val groups = com.anongram.app.features.chats.group.data.DbGroupRepository
+        val group = groups.groupsFlow.value[sessionId] ?: return null
+        val self = com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId.orEmpty()
+        if (!groups.effectivePermissionsFor(group, self).moderateMessages) return null
+        val validIds = ids.isNotEmpty() && ids.size <= 100 && ids.none { '#' in it }
+        if (validIds && groups.moderateGroupMessages(sessionId, ids.toList()).isSuccess) return true
+        val strings = com.anongram.app.features.chats.group.i18n.GroupI18n.forLanguage(
+            com.anongram.app.core.i18n.LanguageSettingsStore.language.value
+        )
+        android.widget.Toast.makeText(context, strings.groupModerationDeleteFailed, android.widget.Toast.LENGTH_SHORT).show()
+        return false
+    }
+
     fun confirmDelete(forEveryone: Boolean) {
         val targets = _uiState.value.deleteDialogFor ?: return
         viewModelScope.launch {
+            val moderated = moderateGroupDeletion(targets, forEveryone)
+            if (moderated == false) return@launch
+            val syncForEveryone = forEveryone && moderated != true
             val fullDeleteIds = targets.filter { "#" !in it }.toMutableSet()
 
             fun parseDeleteSubIndices(prefix: String): Map<String, List<Int>> =
@@ -1618,7 +1637,7 @@ class ChatMessagesViewModel(
             val updatedMessages = mutableListOf<ChatMessage>()
             for (msg in _uiState.value.messages) {
                 if (msg.id in fullDeleteIds) {
-                    repository.deleteMessage(sessionId, msg.id, forEveryone)
+                    repository.deleteMessage(sessionId, msg.id, syncForEveryone)
                     continue
                 }
                 val photoIndicesToDelete = photoDeletesByMsgId[msg.id]?.toSet()
@@ -1632,7 +1651,7 @@ class ChatMessagesViewModel(
                             when {
                                 remaining.isEmpty() -> {
                                     fullDeleteIds.add(msg.id)
-                                    repository.deleteMessage(sessionId, msg.id, forEveryone)
+                                    repository.deleteMessage(sessionId, msg.id, syncForEveryone)
                                 }
                                 remaining.size == 1 -> {
                                     val single = remaining[0]
@@ -1669,7 +1688,7 @@ class ChatMessagesViewModel(
                             when {
                                 remaining.isEmpty() -> {
                                     fullDeleteIds.add(msg.id)
-                                    repository.deleteMessage(sessionId, msg.id, forEveryone)
+                                    repository.deleteMessage(sessionId, msg.id, syncForEveryone)
                                 }
                                 remaining.size == 1 -> {
                                     val modified = msg.copy(attachment = remaining[0])
@@ -1692,7 +1711,7 @@ class ChatMessagesViewModel(
                             when {
                                 remaining.isEmpty() -> {
                                     fullDeleteIds.add(msg.id)
-                                    repository.deleteMessage(sessionId, msg.id, forEveryone)
+                                    repository.deleteMessage(sessionId, msg.id, syncForEveryone)
                                 }
                                 remaining.size == 1 -> {
                                     val modified = msg.copy(attachment = remaining[0])
@@ -1733,7 +1752,7 @@ class ChatMessagesViewModel(
                 if (sessionId == SAVED_CHAT_ID) persistAndSyncPinned(it)
                 else com.anongram.app.core.db.schema.chats.ChatsDbDao.savePinnedMessageIds(sessionId, it, notify = false)
             }
-            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
+            if (syncForEveryone && com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
                     com.anongram.app.features.chats.group.data.GroupRemoteApi.logRecentAction(
                         appCtx, sessionId, "MESSAGES", "MSG_DELETED", "${fullDeleteIds.size}"
@@ -1750,15 +1769,18 @@ class ChatMessagesViewModel(
         if (ids.isEmpty()) return
         val idSet = ids.toSet()
         viewModelScope.launch {
+            val moderated = moderateGroupDeletion(idSet, forEveryone)
+            if (moderated == false) return@launch
+            val syncForEveryone = forEveryone && moderated != true
             val groupInfo = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId]
             val deletedIncomingTargets = _uiState.value.messages
                 .filter { it.id in idSet && it.direction == MessageDirection.INCOMING && !it.isSystemEvent }
                 .mapNotNull { it.senderName?.takeIf { n -> n.isNotBlank() } }
                 .distinct()
             idSet.forEach { messageId ->
-                repository.deleteMessage(sessionId, messageId, forEveryone)
+                repository.deleteMessage(sessionId, messageId, syncForEveryone)
             }
-            if (groupInfo != null && forEveryone && deletedIncomingTargets.isNotEmpty()) {
+            if (groupInfo != null && syncForEveryone && deletedIncomingTargets.isNotEmpty()) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
                     com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
                         context = appCtx,
