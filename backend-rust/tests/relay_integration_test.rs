@@ -2671,6 +2671,51 @@ async fn limited_invite_approval_and_group_slow_mode() {
         .send().await.unwrap().error_for_status().unwrap();
 
     let (member_id, member_key, member_device) = &applicants[0];
+    let appearance = json!({
+        "chatTheme": "anon_violet_dark",
+        "wallpaperId": "aurora",
+        "wallpaperBlur": true,
+    }).to_string();
+    let nonce = fetch_challenge(&client, &srv.base_url, member_id, "group_update").await;
+    let denied = client.post(format!("{}/api/v1/groups/update", srv.base_url))
+        .json(&json!({
+            "publicId": member_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(member_key, "group_update", member_id, &nonce, group_id),
+            "appearanceJson": appearance,
+        }))
+        .send().await.unwrap();
+    assert_eq!(denied.status().as_u16(), 403);
+
+    let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_update").await;
+    client.post(format!("{}/api/v1/groups/update", srv.base_url))
+        .json(&json!({
+            "publicId": owner_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(&owner_key, "group_update", &owner_id, &nonce, group_id),
+            "appearanceJson": appearance,
+        }))
+        .send().await.unwrap().error_for_status().unwrap();
+
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame: Value = serde_json::from_str(
+                &ws_rx.next().await.unwrap().unwrap().into_text().unwrap()
+            ).unwrap();
+            if frame["type"] == "group_updated" && frame["group"]["appearanceJson"] == appearance {
+                assert_eq!(frame["group"]["epoch"], group_epoch);
+                break;
+            }
+        }
+    }).await.unwrap();
+
+    let nonce = fetch_challenge(&client, &srv.base_url, member_id, "group_snapshot").await;
+    let member_snapshot: Value = client.post(format!("{}/api/v1/groups/snapshot", srv.base_url))
+        .json(&json!({
+            "publicId": member_id, "groupId": group_id, "nonce": nonce,
+            "signature": sign_auth(member_key, "group_snapshot", member_id, &nonce, group_id),
+        }))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(member_snapshot["group"]["appearanceJson"], appearance);
+
     for (id, level, expected) in [
         ("message-one", "pq_v2_pairwise", 200),
         ("message-one", "pq_v2_pairwise", 200),
