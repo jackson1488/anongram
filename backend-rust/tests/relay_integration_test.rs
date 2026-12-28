@@ -2983,6 +2983,7 @@ async fn group_greetings_and_chat_event_visibility() {
     drop(owner_ws);
     drop(owner_rx);
 
+    let greeting_photo = "img|/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDCooor3jpP/9k=";
     for granted in [false, true] {
         if granted {
             let nonce = fetch_challenge(&client, &srv.base_url, &owner_id, "group_member").await;
@@ -2996,7 +2997,7 @@ async fn group_greetings_and_chat_event_visibility() {
         let nonce = fetch_challenge(&client, &srv.base_url, &editor_id, "groups_greeting").await;
         let response = client.post(format!("{}/api/v1/groups/greeting", srv.base_url))
             .json(&json!({
-                "publicId": editor_id, "groupId": group_id, "text": "Welcome from the administrator", "nonce": nonce,
+                "publicId": editor_id, "groupId": group_id, "text": "Welcome from the administrator", "photoSpec": greeting_photo, "nonce": nonce,
                 "signature": sign_auth(&editor_key, "groups_greeting", &editor_id, &nonce, group_id),
             })).send().await.unwrap();
         assert_eq!(response.status().as_u16(), if granted { 200 } else { 403 });
@@ -3016,6 +3017,7 @@ async fn group_greetings_and_chat_event_visibility() {
             "signature": sign_auth(&newcomer_key, "group_invite_join", &newcomer_id, &nonce, invite),
         })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(joined["group"]["receivedGreeting"]["text"], "Welcome from the administrator");
+    assert_eq!(joined["group"]["receivedGreeting"]["photoSpec"], greeting_photo);
     assert!(joined["group"]["greeting"].is_null());
     assert_eq!(joined["group"]["hiddenChatEvents"], json!(["JOINS"]));
     assert!(joined["group"]["memberActivity"].as_array().unwrap().iter()
@@ -3048,4 +3050,5 @@ async fn group_greetings_and_chat_event_visibility() {
         })).send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
     assert_eq!(snapshot["group"]["greetingEnabled"], false);
     assert_eq!(snapshot["group"]["receivedGreeting"]["text"], "Welcome from the administrator");
+    assert_eq!(snapshot["group"]["receivedGreeting"]["photoSpec"], greeting_photo);
 }
