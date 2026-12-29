@@ -71,7 +71,9 @@ import kotlinx.coroutines.withContext
 import com.anongram.app.core.theme.AnonGramTheme
 import com.anongram.app.core.theme.SharedPrefsThemeRepository
 import com.anongram.app.core.theme.ThemeController
+import com.anongram.app.core.ui.isSecureContentVisible
 import com.anongram.app.core.ui.safeNavigationBarPadding
+import com.anongram.app.core.ui.shouldBlurSecureContent
 import com.anongram.app.features.auth.data.repository.AuthRepositoryImpl
 import com.anongram.app.features.auth.domain.model.AuthState
 import com.anongram.app.features.auth.ui.navigation.AuthNavGraph
@@ -152,7 +154,10 @@ class MainActivity : FragmentActivity() {
             val authState by authViewModel.authState.collectAsState()
 
             AnonGramTheme(scheme = scheme, controller = themeController) {
-                Box(modifier = Modifier.fillMaxSize()) {
+                val showSecureCover = isInRecentsOrPaused && isSecureContentVisible(window)
+                val blurSecureCover = showSecureCover && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    shouldBlurSecureContent(window)
+                Box(modifier = Modifier.fillMaxSize().then(if (blurSecureCover) Modifier.blur(44.dp) else Modifier)) {
                     AnimatedContent(
                     targetState = authState,
                     transitionSpec = { fadeIn() togetherWith fadeOut() },
@@ -320,7 +325,7 @@ class MainActivity : FragmentActivity() {
                                 }
                             }
 
-                            val shouldBlurRecents = (!hasWindowFocus || isInRecentsOrPaused) && blurInRecents
+                            val shouldBlurRecents = (!hasWindowFocus || isInRecentsOrPaused) && blurInRecents && !showSecureCover
 
                             Box(
                                 modifier = Modifier
@@ -506,8 +511,9 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                     }
-                    if (isInRecentsOrPaused && com.anongram.app.core.ui.isSecureContentVisible(window)) {
-                        Box(Modifier.fillMaxSize().background(scheme.surface).zIndex(210f))
+                    if (showSecureCover) {
+                        val cover = if (blurSecureCover) scheme.surface.copy(alpha = 0.64f) else scheme.surface
+                        Box(Modifier.fillMaxSize().background(cover).zIndex(210f))
                     }
                     com.anongram.app.core.ui.AnonToastHost(modifier = Modifier.zIndex(200f))
                 }

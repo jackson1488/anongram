@@ -12,37 +12,51 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.ui.platform.LocalContext
 
-private data class SecureWindowRequest(val initiallySecure: Boolean, var count: Int = 1)
+private data class SecureWindowRequest(
+    val initiallySecure: Boolean,
+    val count: Int,
+    val blurCount: Int
+)
+
 private val secureWindows = mutableStateMapOf<Window, SecureWindowRequest>()
 
 internal fun isSecureContentVisible(window: Window): Boolean = window in secureWindows
 
+internal fun shouldBlurSecureContent(window: Window): Boolean =
+    secureWindows[window]?.let { it.blurCount == it.count } == true
+
 @Composable
-internal fun SecureWindowCapture(enabled: Boolean) {
+internal fun SecureWindowCapture(enabled: Boolean, blurOnBackground: Boolean = false) {
     val context = LocalContext.current
     val window = remember(context) { context.findWindow() }
-    DisposableEffect(window, enabled) {
+    DisposableEffect(window, enabled, blurOnBackground) {
         if (!enabled || window == null) return@DisposableEffect onDispose {}
+        val blurCount = if (blurOnBackground) 1 else 0
         val existing = secureWindows[window]
         if (existing == null) {
-            secureWindows[window] = SecureWindowRequest((window.attributes.flags and FLAG_SECURE) != 0)
+            secureWindows[window] = SecureWindowRequest(
+                initiallySecure = (window.attributes.flags and FLAG_SECURE) != 0,
+                count = 1,
+                blurCount = blurCount
+            )
             window.addFlags(FLAG_SECURE)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.findActivity()?.setRecentsScreenshotEnabled(false)
             }
         } else {
-            existing.count++
+            secureWindows[window] = existing.copy(count = existing.count + 1, blurCount = existing.blurCount + blurCount)
         }
 
         onDispose {
             val request = secureWindows.getValue(window)
-            request.count--
-            if (request.count == 0) {
+            if (request.count == 1) {
                 secureWindows.remove(window)
                 if (!request.initiallySecure) window.clearFlags(FLAG_SECURE)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     context.findActivity()?.setRecentsScreenshotEnabled(true)
                 }
+            } else {
+                secureWindows[window] = request.copy(count = request.count - 1, blurCount = request.blurCount - blurCount)
             }
         }
     }

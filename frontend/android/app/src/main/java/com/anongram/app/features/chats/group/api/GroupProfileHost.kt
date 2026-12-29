@@ -158,7 +158,8 @@ fun GroupProfileHost(
         com.anongram.app.features.chats.group.data.DbGroupRepository.effectivePermissionsFor(group, it)
     }
     com.anongram.app.core.ui.SecureWindowCapture(
-        group.protectContent || group.permissions.blockScreenshots || effectivePermissions?.blockScreenshots == true
+        enabled = group.protectContent || group.permissions.blockScreenshots || effectivePermissions?.blockScreenshots == true,
+        blurOnBackground = true
     )
 
     val canManageGreeting = viewerIsOwner || group.canEditGreeting || effectivePermissions?.editGreeting == true

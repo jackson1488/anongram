@@ -625,7 +625,7 @@ fun ChatScreen(
         (activeGroupForScreen?.protectContent == true || activeGroupForScreen?.permissions?.blockScreenshots == true ||
             effectivePermsForScreen?.blockScreenshots == true)
 
-    com.anongram.app.core.ui.SecureWindowCapture(isScreenshotBlockedForScreen)
+    com.anongram.app.core.ui.SecureWindowCapture(isScreenshotBlockedForScreen, blurOnBackground = true)
 
     CompositionLocalProvider(
         com.anongram.app.core.theme.LocalAnonGramScheme provides effectiveScheme,
