@@ -240,7 +240,7 @@ internal fun BoxScope.ChatInputDock(
     val liveState by viewModel.liveTranscription.state.collectAsState()
     val voiceAudioLevel by viewModel.voiceAudioLevel.collectAsState()
     val voiceRecording=state.recording.mode==RecordMode.VOICE
-    val voiceDraft=state.voiceReviewDraft!=null && state.editing==null
+    val voiceDraft=state.voiceReviewDraft!=null && state.editing==null && !state.voiceAudioSending
     val showLivePanel=com.anongram.app.features.chats.messages.state.shouldShowVoiceTranscriptPanel(
         searching=state.isSearchOpen,lockedVoice=voiceRecording&&state.recording.isLocked,
         liveEnabled=livePreferences.liveEnabled,pausedDraft=voiceDraft,
@@ -348,7 +348,7 @@ internal fun BoxScope.ChatInputDock(
                         }
                     )
                 } else {
-                    val hasTrimOverlay = state.voiceReviewDraft != null || state.videoReviewDraft != null || (state.voiceCaptureBusy && !state.voiceTextSending)
+                    val hasTrimOverlay = (state.voiceReviewDraft != null && !state.voiceAudioSending) || state.videoReviewDraft != null || (state.voiceCaptureBusy && !state.voiceTextSending && !state.voiceAudioSending)
                     val isEditingVoice = state.editing?.attachment is MessageAttachment.Voice
                     val isEditingVideo = state.editing?.attachment is MessageAttachment.VideoCircle
 
@@ -497,7 +497,7 @@ internal fun BoxScope.ChatInputDock(
                             focusRequester = inputFocusRequester
                         )
 
-                        androidx.compose.animation.AnimatedVisibility(visible=state.voiceReviewDraft!=null,
+                        androidx.compose.animation.AnimatedVisibility(visible=state.voiceReviewDraft!=null && !state.voiceAudioSending,
                             enter=fadeIn(tween(panelTime))+expandVertically(expandFrom=Alignment.Bottom,animationSpec=tween(panelTime)),
                             exit=fadeOut(tween(panelTime))+shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))) {
                             VoiceTrimBar(
@@ -512,7 +512,7 @@ internal fun BoxScope.ChatInputDock(
                                 modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp)
                             )
                         }
-                        if (state.voiceCaptureBusy && !state.voiceTextSending && state.voiceReviewDraft==null) {
+                        if (state.voiceCaptureBusy && !state.voiceTextSending && !state.voiceAudioSending && state.voiceReviewDraft==null) {
                             Box(Modifier.fillMaxWidth().height(52.dp),contentAlignment=Alignment.Center) {
                                 androidx.compose.material3.CircularProgressIndicator(modifier=Modifier.size(24.dp),strokeWidth=2.dp)
                             }

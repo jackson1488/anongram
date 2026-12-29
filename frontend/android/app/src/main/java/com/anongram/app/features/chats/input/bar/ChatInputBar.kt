@@ -7,6 +7,13 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import com.anongram.app.core.navigation.deferBackSwipeWhile
@@ -124,6 +131,13 @@ fun ChatInputBar(
     val strings = LocalInputStrings.current
     val isRecording = recording.mode != RecordMode.NONE
     val isLockedRecording = recording.isLocked && isRecording
+    var cancelProgress by remember { mutableFloatStateOf(0f) }
+    val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+    val swipeAnimMs = if(motion.reduceMotionEnabled) 0 else (150*motion.speedMultiplier).toInt()
+    val composerAlpha by animateFloatAsState(if(isRecording) 0f else 1f,tween(swipeAnimMs),label="voiceComposerAlpha")
+    val shownCancelProgress by animateFloatAsState(cancelProgress,tween(swipeAnimMs),label="voiceCancelProgress")
+    var lastRecordingLabel by remember { mutableStateOf(recording.timeLabel) }
+    androidx.compose.runtime.SideEffect { if(isRecording) lastRecordingLabel=recording.timeLabel }
 
     val scrollState = rememberScrollState()
     val isMultiline = !isRecording && !isHiddenByTrim && (input.lines().size >= 3 || input.length >= 60)
@@ -233,7 +247,7 @@ fun ChatInputBar(
                             verticalAlignment = Alignment.Bottom,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .alpha(if (isRecording) 0f else 1f)
+                                .alpha(composerAlpha)
                         ) {
                             if (allowEmoji || allowStickers) {
                                 IconButton(
@@ -329,7 +343,9 @@ fun ChatInputBar(
                         }
 
                         // Строка удержания записи поверх скрытого ввода
-                        if (isRecording && !isLockedRecording) {
+                        androidx.compose.animation.AnimatedVisibility(visible=isRecording && !isLockedRecording,
+                            enter=fadeIn(tween(swipeAnimMs)),
+                            exit=fadeOut(tween(swipeAnimMs))+slideOutHorizontally(tween(swipeAnimMs)){ -it/5 }) {
                             val infiniteTransition = rememberInfiniteTransition(label = "pulseDot")
                             val pulseAlpha by infiniteTransition.animateFloat(
                                 initialValue = 0.3f,
@@ -343,9 +359,22 @@ fun ChatInputBar(
                                     .padding(start = 12.dp, end = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.Delete, strings.deleteRecording,
-                                    tint = scheme.textMuted, modifier = Modifier.size(22.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
+                                AnimatedVisibility(
+                                    visible=cancelProgress>0.02f,
+                                    enter=fadeIn(tween(swipeAnimMs))+scaleIn(tween(swipeAnimMs),initialScale=.65f)+slideInHorizontally(tween(swipeAnimMs)){ -it },
+                                    exit=fadeOut(tween(swipeAnimMs))+scaleOut(tween(swipeAnimMs),targetScale=.65f)+slideOutHorizontally(tween(swipeAnimMs)){ -it }
+                                ) {
+                                    Row(verticalAlignment=Alignment.CenterVertically) {
+                                        Icon(Icons.Outlined.Delete, strings.deleteRecording,
+                                            tint = scheme.textPrimary.copy(alpha=.6f+.4f*shownCancelProgress),
+                                            modifier = Modifier.size(22.dp).graphicsLayer {
+                                                rotationZ = if(motion.reduceMotionEnabled) 0f else -18f*shownCancelProgress
+                                                scaleX=1f+.10f*shownCancelProgress
+                                                scaleY=scaleX
+                                            })
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(10.dp)
@@ -354,7 +383,7 @@ fun ChatInputBar(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = recording.timeLabel,
+                                    text = if(isRecording) recording.timeLabel else lastRecordingLabel,
                                     color = scheme.textPrimary,
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 15.sp,
@@ -364,7 +393,8 @@ fun ChatInputBar(
                                 Text(
                                     text = strings.slideLeftToCancel,
                                     color = scheme.textMuted,
-                                    fontSize = 13.sp
+                                    fontSize = 13.sp,
+                                    modifier=Modifier.graphicsLayer { alpha=1f-.65f*shownCancelProgress }
                                 )
                             }
                         }
@@ -388,6 +418,7 @@ fun ChatInputBar(
                         onStopLockedRecording = onStopLockedRecording,
                         onLockRecording = onLockRecording,
                         onCancelRecording = onCancelRecording,
+                        onCancelSwipeProgress = { cancelProgress=it },
                         modifier = Modifier.padding(bottom = 2.dp)
                     )
                 }

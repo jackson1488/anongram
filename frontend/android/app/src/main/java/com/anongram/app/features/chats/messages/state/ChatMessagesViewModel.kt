@@ -2275,7 +2275,7 @@ class ChatMessagesViewModel(
         recordingJob?.cancel();recordingJob=null
         val ctx=voiceContext() ?: run {voiceRecorder.cancel();liveTranscription.cancel();_uiState.update { it.copy(recording=RecordingState()) };return}
         val accountEpoch=AnonGramEncryptedDb.scopeStateFlow.value.epoch
-        _uiState.update { it.copy(recording=RecordingState(),voiceCaptureBusy=true,voiceCaptureError=null) }
+        _uiState.update { it.copy(recording=RecordingState(),voiceCaptureBusy=true,voiceAudioSending=sendNow,voiceCaptureError=null) }
         viewModelScope.launch {
             var segment:VoiceRecordResult?=null
             var oldMaterialized:VoiceRecordResult?=null
@@ -2283,10 +2283,14 @@ class ChatMessagesViewModel(
             var preserveTransient=false
             val old=localVoiceCaptureDraft
             val oldTransient=transientVoiceReview
+            val snapshot=liveTranscription.state.value
             try {
+                // Sending audio does not need a final transcript: cancel inference
+                // immediately and retain a snapshot only if audio dispatch fails.
+                if(sendNow) liveTranscription.cancel()
                 segment=withContext(Dispatchers.IO){voiceRecorder.stop()}
-                val recognized=liveTranscription.finish()
-                val language=liveTranscription.state.value.language
+                val recognized=if(sendNow) snapshot.text else liveTranscription.finish()
+                val language=if(sendNow) snapshot.language else liveTranscription.state.value.language
                 if(AnonGramEncryptedDb.scopeStateFlow.value.epoch!=accountEpoch || !AnonGramEncryptedDb.isUnlocked()) return@launch
                 if(segment==null) {
                     old?.let {liveTranscription.setText(it.transcript,it.language)}
@@ -2341,9 +2345,11 @@ class ChatMessagesViewModel(
                         transientVoiceReview=result;preserveTransient=true
                         _uiState.update {it.copy(voiceReviewDraft=attachment,voiceCaptureError="draft_failed")}
                     }
+                    if(sendNow) liveTranscription.setText(recognized,language)
                     persistDraft()
                 }
             } catch (_: Exception) {
+                if(sendNow && (old!=null || oldTransient!=null)) liveTranscription.setText(snapshot.text,snapshot.language)
                 _uiState.update {it.copy(voiceReviewDraft=old?.toVoice()?:oldTransient?.toVoice(),voiceCaptureError="draft_failed")}
             } finally {
                 val retain=if(preserveTransient)combined?.file else null
@@ -2351,7 +2357,7 @@ class ChatMessagesViewModel(
                     listOfNotNull(segment?.file,oldMaterialized?.file,combined?.file).distinct().filter{it!=retain}.forEach(::wipeVoiceFile)
                     if(oldTransient!=null && oldTransient.file!=retain && transientVoiceReview!=oldTransient) wipeVoiceFile(oldTransient.file)
                 }
-                _uiState.update {it.copy(voiceCaptureBusy=voiceTextDispatching)}
+                _uiState.update {it.copy(voiceCaptureBusy=voiceTextDispatching,voiceAudioSending=false)}
             }
         }
     }
@@ -2474,7 +2480,7 @@ class ChatMessagesViewModel(
         val stored=localVoiceCaptureDraft?.takeIf{it.uri.toString()==voice.uri}
         val editing=current.editing?.attachment is MessageAttachment.Voice
         val tempReview=transientVoiceReview
-        _uiState.update{it.copy(voiceCaptureBusy=true,voiceCaptureError=null)}
+        _uiState.update{it.copy(voiceCaptureBusy=true,voiceAudioSending=true,voiceCaptureError=null)}
         viewModelScope.launch {
             var scratch:VoiceRecordResult?=null
             var editScratch:java.io.File?=null
@@ -2542,7 +2548,7 @@ class ChatMessagesViewModel(
                     wipeVoiceFile(scratch?.file);wipeVoiceFile(editScratch);if(trimmed!=null && trimmed!=scratch?.file)wipeVoiceFile(trimmed)
                     if(handed && tempReview?.file?.absolutePath==voice.uri)wipeVoiceFile(tempReview?.file)
                 }
-                _uiState.update{it.copy(voiceCaptureBusy=false)}
+                _uiState.update{it.copy(voiceCaptureBusy=false,voiceAudioSending=false)}
             }
         }
     }
