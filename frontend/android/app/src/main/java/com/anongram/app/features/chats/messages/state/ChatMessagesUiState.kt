@@ -89,6 +89,8 @@ data class ChatMessagesUiState(
     val isLoadingOlder: Boolean = false,
     val hasMoreOlder: Boolean = true,
     val expandedVideoCircle: com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle? = null,
+    val voiceCaptureBusy: Boolean = false,
+    val voiceCaptureError: String? = null,
     val voiceReviewDraft: com.anongram.app.features.chats.messages.domain.MessageAttachment.Voice? = null,
     val videoReviewDraft: com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle? = null
 ) {

@@ -26,6 +26,7 @@ sealed interface SettingsRoute {
     data object Language : SettingsRoute
     data object Modules : SettingsRoute
     data object ModulesVoice : SettingsRoute
+    data object ModulesTinyAsr : SettingsRoute
     data object ModulesTranslation : SettingsRoute
     data object ModulesLocalAi : SettingsRoute
     data object ModulesFonts : SettingsRoute

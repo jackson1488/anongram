@@ -57,7 +57,8 @@ fun VoiceModuleSection(
     settings: ModulesSettingsState,
     assetStates: Map<String, AssetDownloadState>,
     assetManager: ExternalAssetManager,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenTinyAsrModule: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -105,6 +106,16 @@ fun VoiceModuleSection(
             isRecommended = true,
             selected = settings.voiceEngine == VoiceSttEngine.VOSK,
             onClick = { ModulesSettingsStore.setVoiceEngine(context, VoiceSttEngine.VOSK) }
+        )
+        HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+
+        EngineFlatRow(
+            title = "TinyASR",
+            description = if (strings.isRussian) "Локальное потоковое распознавание • 75 языков" else "Local streaming recognition • 75 languages",
+            badgeText = strings.recommendedBadge,
+            isRecommended = true,
+            selected = settings.voiceEngine == VoiceSttEngine.TINY_ASR,
+            onClick = { ModulesSettingsStore.setVoiceEngine(context, VoiceSttEngine.TINY_ASR) }
         )
         HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
 
@@ -200,6 +211,15 @@ fun VoiceModuleSection(
                 }
             }
 
+            VoiceSttEngine.TINY_ASR -> {
+                Text(
+                    text = if (strings.isRussian) "Настройки TinyASR и языковые модели" else "TinyASR settings and language models",
+                    color = scheme.accent,
+                    modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenTinyAsrModule)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    fontSize = 15.sp
+                )
+            }
             VoiceSttEngine.SYSTEM_GOOGLE -> {
                 val isApi33Plus = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 Text(

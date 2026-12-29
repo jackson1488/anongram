@@ -21,16 +21,15 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anongram.app.features.chats.input.recording.RecordingReviewHintMode
+import com.anongram.app.features.chats.input.recording.rememberRecordingReviewHint
 
 /**
  * Плавающая верхняя плашка над строкой ввода при заблокированной записи голосового (Фото 1 и 3 в стиле Telegram):
@@ -41,7 +40,7 @@ fun VoiceLockedTopControls(
     onPauseReview: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var showTooltip by remember { mutableStateOf(true) }
+    var showTooltip by rememberRecordingReviewHint(RecordingReviewHintMode.VOICE, active = true)
 
     Box(
         modifier = modifier

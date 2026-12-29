@@ -24,6 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Mic
+import android.media.MediaMetadataRetriever
+import android.media.MediaDataSource
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,12 +79,15 @@ fun VoiceTrimBar(
     onSend: (startFraction: Float, endFraction: Float) -> Unit,
     modifier: Modifier = Modifier,
     isEditingMode: Boolean = false,
+    onResume: (() -> Unit)? = null,
+    resumeLabel: String = "",
+    busy: Boolean = false,
     fallbackDurationSeconds: Int = 4,
     fallbackWaveform: List<Int> = remember { listOf(4, 9, 6, 14, 8, 12, 5, 10, 7, 13, 6, 11, 4, 9, 7, 12, 8, 14, 6, 10) }
 ) {
     val scheme = LocalAnonGramScheme.current
     val density = LocalDensity.current
-    val effectiveWaveform = if (voice != null && voice.waveform.isNotEmpty()) voice.waveform else fallbackWaveform
+    val effectiveWaveform = voice?.waveform?.takeIf { it.isNotEmpty() } ?: fallbackWaveform
 
     val fallbackSec = remember(voice?.durationLabel, fallbackDurationSeconds) {
         if (voice != null) {
@@ -97,12 +104,20 @@ fun VoiceTrimBar(
     var trimStartFraction by remember(voice?.uri) { mutableFloatStateOf(0f) }
     var trimEndFraction by remember(voice?.uri) { mutableFloatStateOf(1f) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var vaultSource by remember { mutableStateOf<MediaDataSource?>(null) }
 
     LaunchedEffect(voice?.uri) {
         val path = voice?.uri
         if (!path.isNullOrBlank()) {
             val ms = withContext(Dispatchers.IO) {
-                MediaTrimmer.readDurationMs(File(path))
+                val source=MediaVaultManager.openMediaDataSource(path)
+                if(source==null) MediaTrimmer.readDurationMs(File(path))
+                else source.use { ds ->
+                    val meta=MediaMetadataRetriever()
+                    try {meta.setDataSource(ds);meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}
+                    catch(_:Exception){0L}
+                    finally {runCatching{meta.release()}}
+                }
             }
             if (ms > 0L) actualDurationMs = ms.toInt()
         }
@@ -115,24 +130,29 @@ fun VoiceTrimBar(
                 release()
             }
             mediaPlayer = null
+            runCatching { vaultSource?.close() }
+            vaultSource=null
         }
     }
 
     fun ensurePlayer(): MediaPlayer? {
         mediaPlayer?.let { return it }
         val uriStr = voice?.uri ?: return null
+        val ds=MediaVaultManager.openMediaDataSource(uriStr)
         val file = File(uriStr)
-        if (!file.exists()) return null
+        if (ds==null&&!file.exists()) return null
+        var created:MediaPlayer?=null
         return try {
-            MediaPlayer().apply {
+            MediaPlayer().also{created=it}.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
-                setDataSource(file.absolutePath)
+                if(ds!=null)setDataSource(ds) else setDataSource(file.absolutePath)
                 prepare()
+                vaultSource=ds
                 if (duration > 0) actualDurationMs = duration
                 setOnCompletionListener {
                     isPlaying = false
@@ -141,6 +161,8 @@ fun VoiceTrimBar(
                 mediaPlayer = this
             }
         } catch (_: Exception) {
+            runCatching { created?.release() }
+            runCatching { ds?.close() }
             null
         }
     }
@@ -169,17 +191,12 @@ fun VoiceTrimBar(
                     currentProgress
                 }
                 currentProgress = startPos
-                runCatching {
+                isPlaying = runCatching {
                     mp.seekTo((startPos * dur).toInt())
                     mp.start()
-                }
-                isPlaying = true
-            } else {
-                if (currentProgress < trimStartFraction || currentProgress >= trimEndFraction) {
-                    currentProgress = trimStartFraction
-                }
-                isPlaying = true
-            }
+                    true
+                }.getOrDefault(false)
+            } else isPlaying=false
         }
     }
 
@@ -197,12 +214,7 @@ fun VoiceTrimBar(
                     currentProgress = trimStartFraction
                 }
             } else if (mp == null) {
-                val step = 50f / actualDurationMs.toFloat().coerceAtLeast(1000f)
-                currentProgress += step
-                if (currentProgress >= trimEndFraction) {
-                    currentProgress = trimStartFraction
-                    isPlaying = false
-                }
+                isPlaying=false
             }
         }
     }
@@ -228,12 +240,14 @@ fun VoiceTrimBar(
     ) {
         // Кнопка удаления / сброса слева
         IconButton(
+            enabled = !busy,
             onClick = {
                 mediaPlayer?.run {
                     runCatching { stop() }
                     release()
                 }
                 mediaPlayer = null
+                runCatching { vaultSource?.close() };vaultSource=null
                 onDiscard()
             },
             modifier = Modifier.size(42.dp)
@@ -410,12 +424,13 @@ fun VoiceTrimBar(
                 .size(44.dp)
                 .clip(CircleShape)
                 .background(scheme.accent)
-                .clickable {
+                .clickable(enabled=!busy) {
                     mediaPlayer?.run {
                         runCatching { stop() }
                         release()
                     }
                     mediaPlayer = null
+                    runCatching { vaultSource?.close() };vaultSource=null
                     onSend(trimStartFraction, trimEndFraction)
                 },
             contentAlignment = Alignment.Center

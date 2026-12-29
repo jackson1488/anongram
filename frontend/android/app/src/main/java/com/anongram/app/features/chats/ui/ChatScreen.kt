@@ -387,6 +387,16 @@ fun ChatScreen(
         }
     }
 
+    val voiceLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(voiceLifecycleOwner, viewModel, isProfileOnlyEntry) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if(!isProfileOnlyEntry && event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE)
+                viewModel.preserveVoiceCapture()
+        }
+        voiceLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { voiceLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(session.id, session.fingerprint) {
         if (isSavedChat) return@LaunchedEffect
         val rawPid = when {
@@ -460,7 +470,8 @@ fun ChatScreen(
     val hasMessageLocalBackTarget = fullTextMessageModal != null ||
         isFullEditorOpen ||
         state.videoReviewDraft != null ||
-        state.voiceReviewDraft != null ||
+        (state.voiceReviewDraft != null && state.editing != null) ||
+        state.voiceCaptureBusy ||
         state.expandedVideoCircle != null ||
         isMusicSheetOpen ||
         isReplaceAttachSheetOpen ||
@@ -503,7 +514,8 @@ fun ChatScreen(
             fullTextMessageModal != null -> fullTextMessageModal = null
             isFullEditorOpen -> isFullEditorOpen = false
             state.videoReviewDraft != null -> viewModel.discardVideoReview()
-            state.voiceReviewDraft != null -> viewModel.discardVoiceReview()
+            state.voiceReviewDraft != null && state.editing != null -> viewModel.discardVoiceReview()
+            state.voiceCaptureBusy -> Unit
             state.expandedVideoCircle != null -> viewModel.closeExpandedVideoCircle()
             isMusicSheetOpen -> isMusicSheetOpen = false
             isReplaceAttachSheetOpen -> isReplaceAttachSheetOpen = false

@@ -179,6 +179,7 @@ object InputStringsRu : InputI18nStrings {
     override val pauseAndTrim: String = "Пауза и обрезка"
     override val deleteVideo: String = "Удалить видео"
     override val tapToTrimOrListen: String = "Нажмите для обрезки или прослушивания"
+    override val tapToTrimOrWatch: String = "Нажмите для обрезки или просмотра"
     override val pauseOrTrim: String = "Пауза / обрезка"
     override val cancelUpper: String = "ОТМЕНА"
     override val deleteRecording: String = "Удалить запись"

@@ -50,6 +50,8 @@ data class IndexedMediaEntry(
  */
 object MediaVaultManager {
 
+    /** Local unsent recordings are vault assets, never ordinary chat cache. */
+    internal const val VOICE_DRAFT_CHAT_ID = "__voice_capture_drafts__"
     private const val ROOT_DIR = "media_enc"
     private const val TRANSFORMATION = "AES/CTR/NoPadding"
     private const val KEY_BYTES = 32
@@ -265,8 +267,8 @@ object MediaVaultManager {
         return runCatching {
             val map = linkedMapOf<MediaVaultCategory, Long>()
             db.query(
-                "SELECT media_type, SUM(size_bytes) FROM media_index GROUP BY media_type",
-                emptyArray()
+                "SELECT media_type, SUM(size_bytes) FROM media_index WHERE chat_id != ? GROUP BY media_type",
+                arrayOf(VOICE_DRAFT_CHAT_ID)
             ).use { c ->
                 while (c.moveToNext()) {
                     val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == c.getString(0) }
@@ -280,10 +282,14 @@ object MediaVaultManager {
 
     fun clearCategory(context: Context, category: MediaVaultCategory) {
         val dir = File(accountMediaRoot(context), category.folderName)
-        if (dir.exists()) dir.deleteRecursively()
+        if (dir.exists()) {
+            if (category == MediaVaultCategory.VOICE) {
+                dir.listFiles()?.filter { it.name != VOICE_DRAFT_CHAT_ID }?.forEach { it.deleteRecursively() }
+            } else dir.deleteRecursively()
+        }
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
-            db.delete("media_index", "media_type = ?", arrayOf(category.folderName))
+            db.delete("media_index", "media_type = ? AND chat_id != ?", arrayOf(category.folderName, VOICE_DRAFT_CHAT_ID))
         }
     }
 
@@ -371,8 +377,8 @@ object MediaVaultManager {
             val out = mutableListOf<IndexedMediaEntry>()
             db.query(
                 "SELECT file_id, chat_id, media_type, enc_path, mime_type, size_bytes, duration_ms, created_at " +
-                    "FROM media_index ORDER BY created_at DESC LIMIT ?",
-                arrayOf(limit.toString())
+                    "FROM media_index WHERE chat_id != ? ORDER BY created_at DESC LIMIT ?",
+                arrayOf(VOICE_DRAFT_CHAT_ID, limit.toString())
             ).use { c ->
                 while (c.moveToNext()) {
                     val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == c.getString(2) }

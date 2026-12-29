@@ -13,9 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import com.anongram.app.features.settings.modules.data.TinyAsrSettingsStore
+import com.anongram.app.features.chats.input.voice.tinyasr.LiveTranscriptionPanel
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -221,6 +225,13 @@ internal fun BoxScope.ChatInputDock(
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    LaunchedEffect(context) { TinyAsrSettingsStore.ensureInitialized(context) }
+    val livePreferences by TinyAsrSettingsStore.state.collectAsState()
+    val liveState by viewModel.liveTranscription.state.collectAsState()
+    val voiceRecording=state.recording.mode==RecordMode.VOICE
+    val voiceDraft=state.voiceReviewDraft!=null && state.editing==null
+    val showLivePanel=(voiceRecording||voiceDraft||state.voiceCaptureBusy) &&
+        (livePreferences.liveEnabled||liveState.text.isNotBlank()) && !state.isSearchOpen
 
     Box(
         modifier = modifier
@@ -248,8 +259,22 @@ internal fun BoxScope.ChatInputDock(
             }
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
+                imeMetrics.imeState.inputBarHeightPx=coordinates.size.height
+            }
         ) {
+            if(showLivePanel) {
+                LiveTranscriptionPanel(
+                    state=liveState,recording=voiceRecording,busy=state.voiceCaptureBusy,error=state.voiceCaptureError,
+                    allowText=allowText,allowVoice=allowVoice,
+                    onLanguage=viewModel::setVoiceTranscriptionLanguage,onEdit=viewModel::editVoiceTranscript,
+                    onSendText=viewModel::sendVoiceTranscript,onImprove=viewModel::improveVoiceTranscript,
+                    onResume={
+                        if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
+                        else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO))
+                    }
+                )
+            }
             if (state.recording.isLocked && state.recording.mode == RecordMode.VOICE) {
                 VoiceLockedTopControls(
                     onPauseReview = viewModel::pauseVoiceRecordingToDraft,
@@ -258,11 +283,7 @@ internal fun BoxScope.ChatInputDock(
             }
 
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coordinates ->
-                        imeMetrics.imeState.inputBarHeightPx = coordinates.size.height
-                    }
+                modifier = Modifier.fillMaxWidth()
             ) {
                 if (state.isSearchOpen) {
                     val strings = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current
@@ -285,7 +306,7 @@ internal fun BoxScope.ChatInputDock(
                         }
                     )
                 } else {
-                    val hasTrimOverlay = state.voiceReviewDraft != null || state.videoReviewDraft != null
+                    val hasTrimOverlay = state.voiceReviewDraft != null || state.videoReviewDraft != null || state.voiceCaptureBusy
                     val isEditingVoice = state.editing?.attachment is MessageAttachment.Voice
                     val isEditingVideo = state.editing?.attachment is MessageAttachment.VideoCircle
 
@@ -433,7 +454,11 @@ internal fun BoxScope.ChatInputDock(
                             focusRequester = inputFocusRequester
                         )
 
-                        if (state.voiceReviewDraft != null) {
+                        if (state.voiceCaptureBusy && state.voiceReviewDraft==null) {
+                            Box(Modifier.fillMaxWidth().height(52.dp),contentAlignment=Alignment.Center) {
+                                androidx.compose.material3.CircularProgressIndicator(modifier=Modifier.size(24.dp),strokeWidth=2.dp)
+                            }
+                        } else if (state.voiceReviewDraft != null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -446,6 +471,12 @@ internal fun BoxScope.ChatInputDock(
                                 VoiceTrimBar(
                                     voice = state.voiceReviewDraft,
                                     isEditingMode = isEditingVoice,
+                                    busy=state.voiceCaptureBusy,
+                                    onResume=if(!isEditingVoice&&!showLivePanel&&allowVoice) {
+                                        { if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
+                                            else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO)) }
+                                    } else null,
+                                    resumeLabel=com.anongram.app.features.chats.input.voice.tinyasr.liveResumeLabel(),
                                     onDiscard = viewModel::discardVoiceReview,
                                     onSend = { startFrac, endFrac ->
                                         viewModel.sendVoiceReview(startFrac, endFrac, context)
