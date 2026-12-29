@@ -168,6 +168,13 @@ interface GroupStrings {
     val addToCommunityFooter: String
     val deleteAndLeaveGroup: String
     val encryptionSettings: String
+    val rosterVerification: String
+    val rosterReadOnly: String
+    val rosterReview: String
+    val rosterConfirm: String
+    val rosterCode: String
+    val rosterVerified: String
+    val rosterVerificationFailed: String
     val pairwiseMode: String
     val senderKeysMode: String
     val groupMasterOnly: String

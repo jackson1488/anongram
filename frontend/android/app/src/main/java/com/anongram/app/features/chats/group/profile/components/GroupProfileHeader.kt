@@ -112,6 +112,7 @@ fun GroupProfileHeader(
     onAddAvatarClick: () -> Unit,
     onOpenInviteLinks: () -> Unit,
     onOpenRecentActions: () -> Unit = {},
+    onOpenRosterVerification: (() -> Unit)? = null,
     onOpenGreeting: (() -> Unit)? = null,
     onOpenAdmins: (() -> Unit)? = null,
     onOpenMembers: (() -> Unit)? = null,
@@ -395,6 +396,12 @@ fun GroupProfileHeader(
                                 overflowExpanded = false
                                 onOpenRecentActions()
                             }
+                        )
+                    }
+                    if (onOpenRosterVerification != null) {
+                        DropdownMenuItem(
+                            text = { Text(strings.rosterVerification, color = scheme.textPrimary) },
+                            onClick = { overflowExpanded = false; onOpenRosterVerification() }
                         )
                     }
                     if (canInviteLinks) {

@@ -120,6 +120,7 @@ object AnonGramGroupsDb {
             }
 
             ensureSchema(writable)
+            pinLegacyGroupOwners(writable)
             activeHelper = helper
             activeDb = writable
             activeHelperScope = cleanScope
@@ -252,6 +253,24 @@ object AnonGramGroupsDb {
 
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_group_members_group ON group_members (group_id)")
 
+        db.execSQL("""CREATE TABLE IF NOT EXISTS group_roster_trust (
+            group_id TEXT PRIMARY KEY NOT NULL,
+            owner_id TEXT NOT NULL,
+            checkpoint_epoch INTEGER NOT NULL DEFAULT 0,
+            checkpoint_digest TEXT NOT NULL DEFAULT '',
+            checkpoint_json TEXT NOT NULL DEFAULT ''
+        )""".trimIndent())
+        db.execSQL("""CREATE TABLE IF NOT EXISTS group_db_migrations (
+            name TEXT PRIMARY KEY NOT NULL
+        )""".trimIndent())
+        db.execSQL("""CREATE TABLE IF NOT EXISTS group_verified_epochs (
+            group_id TEXT NOT NULL,
+            epoch INTEGER NOT NULL,
+            digest TEXT NOT NULL,
+            body_json TEXT NOT NULL,
+            PRIMARY KEY(group_id, epoch)
+        )""".trimIndent())
+
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS group_invites (
@@ -314,6 +333,24 @@ object AnonGramGroupsDb {
             )
             """.trimIndent()
         )
+    }
+
+    private fun pinLegacyGroupOwners(db: SupportSQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            db.execSQL("""INSERT OR IGNORE INTO group_roster_trust(group_id, owner_id)
+                SELECT g.group_id, lower(trim(g.owner_id)) FROM groups g
+                WHERE length(trim(g.owner_id)) = 64 AND lower(trim(g.owner_id)) NOT GLOB '*[^0-9a-f]*'
+                  AND (SELECT count(*) FROM group_members m WHERE m.group_id = g.group_id AND m.role = 'OWNER') = 1
+                  AND EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.group_id AND m.role = 'OWNER'
+                              AND lower(trim(m.public_id)) = lower(trim(g.owner_id)))
+                  AND NOT EXISTS (SELECT 1 FROM group_db_migrations WHERE name = 'pin_legacy_group_owners_v1')
+            """.trimIndent())
+            db.execSQL("INSERT OR IGNORE INTO group_db_migrations(name) VALUES('pin_legacy_group_owners_v1')")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     // --- Group Tombstones & Physical Wipe ---

@@ -129,6 +129,20 @@ object NativeCryptoBridge : ICryptoBridge {
 
     private external fun nativeVerifiedGroup(sender: String, group: String, level: String, raw: ByteArray): ByteArray?
 
+    fun signGroupDevice(seed: ByteArray, transcript: ByteArray): ByteArray? =
+        if (loaded) runCatching { nativeSignGroupDevice(seed, transcript) }.getOrNull() else null
+
+    fun verifyGroupDevice(key: ByteArray, transcript: ByteArray, signature: ByteArray): Boolean =
+        loaded && runCatching { nativeVerifyGroupDevice(key, transcript, signature) }.getOrDefault(false)
+
+    private external fun nativeSignGroupDevice(seed: ByteArray, transcript: ByteArray): ByteArray?
+    private external fun nativeVerifyGroupDevice(key: ByteArray, transcript: ByteArray, signature: ByteArray): Boolean
+
+    fun verifyGroupTransition(previous: ByteArray, proof: ByteArray, passport: Boolean = false): ByteArray? =
+        if (loaded) runCatching { nativeVerifyGroupTransition(previous, proof, passport) }.getOrNull() else null
+
+    private external fun nativeVerifyGroupTransition(previous: ByteArray, proof: ByteArray, passport: Boolean): ByteArray?
+
     fun verifiedPrekey(expectedId: String, json: ByteArray): ByteArray? =
         if (loaded) runCatching { nativeVerifiedPrekey(expectedId, json) }.getOrNull() else null
 
