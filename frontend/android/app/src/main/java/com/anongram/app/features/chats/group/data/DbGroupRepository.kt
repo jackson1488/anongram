@@ -411,6 +411,7 @@ object DbGroupRepository : IGroupRepository {
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
         val roster = com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+        val previousEpoch = roster.head(group.groupId)?.epoch ?: 0
         val accepted = roster.accept(group)
         val current = _groupsFlow.value[group.groupId]
         if (current != null && (current.epoch > group.epoch ||
@@ -424,6 +425,9 @@ object DbGroupRepository : IGroupRepository {
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
         com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(group, primarySpec)
         val ctx = appContext
+        if (accepted && ctx != null && group.epoch > previousEpoch) {
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.retryGroupInbox(ctx)
+        }
         if (!accepted && ctx != null && group.rosterCheckpoint != null && roster.head(group.groupId) != null &&
             pendingRosterHistory.add(group.groupId)
         ) {

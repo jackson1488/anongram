@@ -1372,6 +1372,9 @@ pub async fn delete_group(
             physical_delete_group_conn(conn, &group_id)?;
             Ok(DeleteOutcome::Dissolved(member_ids))
         } else {
+            if roster::requires_approved_join(conn, &group_id)? {
+                return Err(AppError::Conflict("group_roster_transition_required".into()));
+            }
             conn.execute(
                 "DELETE FROM group_members WHERE group_id = ?1 AND public_id = ?2",
                 params![group_id, actor_id],
