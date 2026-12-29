@@ -3,9 +3,6 @@ package com.anongram.app.features.chats.input.voice.tinyasr
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.window.PopupProperties
@@ -31,6 +28,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -117,9 +119,6 @@ internal fun LiveTranscriptionPanel(
     var languageMenu by remember{mutableStateOf(false)}
     var quickMenu by remember{mutableStateOf(false)}
     var textFocused by remember{mutableStateOf(false)}
-    var editLive by remember { mutableStateOf(false) }
-    val focusRequester=remember { FocusRequester() }
-    val keyboard=LocalSoftwareKeyboardController.current
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text,TextRange(state.text.length))) }
     LaunchedEffect(state.text) {
         if(fieldValue.text!=state.text) {
@@ -131,24 +130,20 @@ internal fun LiveTranscriptionPanel(
                 composition=old.composition?.takeIf { it.max<=n && state.text.startsWith(old.text.substring(0,it.max)) })
         }
     }
-    LaunchedEffect(editLive) {
-        if(editLive) {
-            focusRequester.requestFocus()
-            keyboard?.show()
-        }
-    }
     val reportEditorActive by rememberUpdatedState(onEditorActiveChange)
     SideEffect { reportEditorActive(textFocused || quickMenu || languageMenu) }
     DisposableEffect(Unit) { onDispose { reportEditorActive(false) } }
     BackHandler(quickMenu || languageMenu) { quickMenu=false;languageMenu=false }
     var hintVisible by rememberRecordingReviewHint(RecordingReviewHintMode.VOICE,active=recording)
     val scroll=rememberScrollState()
-    LaunchedEffect(scroll.maxValue,recording,textFocused){if(recording&&!textFocused)scroll.animateScrollTo(scroll.maxValue)}
+    LaunchedEffect(scroll.maxValue,recording,textFocused){if(recording&&!textFocused)scroll.scrollTo(scroll.maxValue)}
     val maxH=(LocalConfiguration.current.screenHeightDp*.30f).coerceIn(100f,224f).dp
     val sendEnabled=allowText&&!busy&&state.text.isNotBlank()
-    Column(modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp).animateContentSize(),
+    val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+    val resizeDuration=if(motion.reduceMotionEnabled)0 else (120*motion.speedMultiplier).toInt()
+    Column(modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp),
         verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().height(40.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             Box {
                 Box(Modifier.size(36.dp).recordingMatte(CircleShape).clickable { quickMenu=true },
@@ -198,8 +193,10 @@ internal fun LiveTranscriptionPanel(
             }
             if(recording) {
                 if(state.text.isNotBlank() && allowText) {
-                    Box(contentAlignment=Alignment.Center) {
-                        RecordingAudioHalo(audioLevel,true,Modifier.requiredSize(100.dp))
+                    Box(Modifier.height(36.dp),contentAlignment=Alignment.Center) {
+                        // Match parent size: glow is visual overflow only. It must
+                        // never increase the measured toolbar height.
+                        RecordingAudioHalo(audioLevel,true,Modifier.matchParentSize(),visualDiameter=100.dp)
                         Row(Modifier.height(36.dp).recordingMatte(CircleShape)
                             .clickable(enabled=sendEnabled,onClick=onSendText).padding(horizontal=9.dp),
                             verticalAlignment=Alignment.CenterVertically) {
@@ -216,12 +213,11 @@ internal fun LiveTranscriptionPanel(
             }
         }
 
-        if(recording) VoiceReviewHint(hintVisible,{hintVisible=false},Modifier.align(Alignment.End))
-
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(6.dp)) {
             Box(Modifier.weight(1f).recordingMatte(RoundedCornerShape(19.dp))
-                .heightIn(min=44.dp,max=maxH).verticalScroll(scroll).padding(horizontal=12.dp,vertical=9.dp)) {
+                .heightIn(min=44.dp,max=maxH).animateContentSize(tween(resizeDuration))
+                .verticalScroll(scroll).padding(horizontal=12.dp,vertical=9.dp)) {
                 val hint=when(state.phase.name){
                     "PREPARING"->t.preparing
                     "MODEL_MISSING"->t.missing
@@ -229,34 +225,43 @@ internal fun LiveTranscriptionPanel(
                     "FINISHING"->t.finishing
                     else->t.listen
                 }
-                if(recording&&!editLive || busy&&!editLive&&!textFocused) {
-                    Box(Modifier.fillMaxWidth().clickable(enabled=recording&&!busy) { editLive=true }) {
-                        if(state.text.isEmpty())Text(hint,color=s.textMuted,fontSize=14.sp)
-                        else StreamingTranscriptText(state.confirmedText,state.partialText)
-                    }
-                } else {
-                    BasicTextField(value=fieldValue,onValueChange={ next ->
-                        val previous=fieldValue.text
-                        fieldValue=next
-                        if(next.text!=previous) onEdit(next.text,previous)
-                    }, readOnly=busy,
-                        textStyle=TextStyle(color=s.textPrimary,fontSize=15.sp,lineHeight=21.sp),
-                        cursorBrush=SolidColor(s.accent),modifier=Modifier.fillMaxWidth()
-                            .focusRequester(focusRequester).onFocusChanged {
-                                val wasFocused=textFocused
-                                textFocused=it.isFocused
-                                if(wasFocused && !it.isFocused && recording && !quickMenu && !languageMenu) editLive=false
-                            },
-                        decorationBox={ inner ->
-                            Box {
-                                if(fieldValue.text.isBlank()) Text(hint,color=s.textMuted,fontSize=14.sp)
-                                inner()
+                // One permanent text field for active, paused, and resumed
+                // recording. No mode-dependent replacement/readOnly toggles;
+                // these restart Android's input session and collapse the IME.
+                val streamOverlay=recording&&!textFocused
+                BasicTextField(value=fieldValue,onValueChange={ next ->
+                    val previous=fieldValue.text
+                    fieldValue=next
+                    if(next.text!=previous) onEdit(next.text,previous)
+                },
+                    textStyle=TextStyle(color=s.textPrimary,fontSize=15.sp,lineHeight=21.sp),
+                    cursorBrush=SolidColor(s.accent),
+                    modifier=Modifier.fillMaxWidth().onFocusChanged { textFocused=it.isFocused },
+                    decorationBox={ inner ->
+                        Box(Modifier.fillMaxWidth()) {
+                            Box(Modifier.alpha(if(streamOverlay)0f else 1f)) { inner() }
+                            if(streamOverlay && state.text.isNotBlank()) {
+                                StreamingTranscriptText(state.confirmedText,state.partialText)
+                            } else if(fieldValue.text.isBlank()) {
+                                Text(hint,color=s.textMuted,fontSize=14.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
                             }
-                        })
-                }
+                        }
+                    })
             }
-            if(recording) VoiceReviewAction(false,{hintVisible=false;onPause()},enabled=!busy)
-            else Box(Modifier.size(40.dp).clip(CircleShape)
+            if(recording) {
+                Box(Modifier.size(40.dp)) {
+                    VoiceReviewAction(false,{hintVisible=false;onPause()},enabled=!busy)
+                    if(hintVisible) {
+                        val density=LocalDensity.current
+                        Popup(alignment=Alignment.TopEnd,
+                            offset=IntOffset(0,with(density){(-42).dp.roundToPx()}),
+                            properties=PopupProperties(focusable=false),
+                            onDismissRequest={hintVisible=false}) {
+                            VoiceReviewHint(true,{hintVisible=false})
+                        }
+                    }
+                }
+            } else Box(Modifier.size(40.dp).clip(CircleShape)
                 .background(s.accent.copy(alpha=if(sendEnabled)1f else .45f))
                 .clickable(enabled=sendEnabled,onClick=onSendText),contentAlignment=Alignment.Center) {
                 Icon(Icons.AutoMirrored.Filled.Send,t.send,tint=s.onAccent,modifier=Modifier.size(20.dp))
@@ -293,10 +298,15 @@ private fun StreamingTranscriptText(confirmed:String,partial:String) {
             delay(stepDelay)
         }
     }
-    val displayed=if(!animate) text else visible.commonPrefixWith(text)
-    val boundary=confirmed.length.coerceAtMost(displayed.length)
+    val revealedLength=voiceTranscriptRevealBoundary(text,visible,animate)
+    val confirmedEnd=confirmed.length.coerceAtMost(text.length)
     Text(buildAnnotatedString {
-        withStyle(SpanStyle(color=scheme.textPrimary)) { append(displayed.substring(0,boundary)) }
-        withStyle(SpanStyle(color=scheme.textSecondary)) { append(displayed.substring(boundary)) }
-    },fontSize=15.sp,lineHeight=21.sp)
+        fun appendRange(start:Int,end:Int,color:androidx.compose.ui.graphics.Color) {
+            val revealEnd=revealedLength.coerceIn(start,end)
+            if(revealEnd>start) withStyle(SpanStyle(color=color)) { append(text.substring(start,revealEnd)) }
+            if(end>revealEnd) withStyle(SpanStyle(color=color.copy(alpha=0f))) { append(text.substring(revealEnd,end)) }
+        }
+        appendRange(0,confirmedEnd,scheme.textPrimary)
+        appendRange(confirmedEnd,text.length,scheme.textSecondary)
+    },style=TextStyle(fontSize=15.sp,lineHeight=21.sp))
 }

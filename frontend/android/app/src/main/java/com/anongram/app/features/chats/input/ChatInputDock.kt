@@ -126,7 +126,7 @@ internal fun rememberChatImeMetrics(
         }
     }
 
-    val isRecordingActive = state.recording.mode != RecordMode.NONE
+    val isRecordingActive = state.recording.mode == RecordMode.CIRCLE
     LaunchedEffect(isRecordingActive) {
         if (isRecordingActive) {
             val currentBottom = imeInsets.getBottom(density)
@@ -245,10 +245,10 @@ internal fun BoxScope.ChatInputDock(
         searching=state.isSearchOpen,lockedVoice=voiceRecording&&state.recording.isLocked,
         liveEnabled=livePreferences.liveEnabled,pausedDraft=voiceDraft,
         transcript=liveState.text,editorActive=voiceEditorActive)
-    var focusComposerAfterDiscard by remember { mutableStateOf(false) }
-    LaunchedEffect(state.voiceReviewDraft,state.voiceCaptureBusy) {
-        if(focusComposerAfterDiscard && state.voiceReviewDraft==null && !state.voiceCaptureBusy) {
-            focusComposerAfterDiscard=false
+    // Transfer focus while both fields are still mounted. Android keeps the
+    // same keyboard window instead of closing and reopening it after deletion/send.
+    fun keepKeyboardInComposer() {
+        if(allowText && imeMetrics.isKeyboardVisible) {
             runCatching { inputFocusRequester.requestFocus() }
             keyboardController?.show()
         }
@@ -296,7 +296,7 @@ internal fun BoxScope.ChatInputDock(
                     audioLevel=voiceAudioLevel,
                     allowText=allowText,allowVoice=allowVoice,
                     onLanguage=viewModel::setVoiceTranscriptionLanguage,onEdit=viewModel::editVoiceTranscript,
-                    onSendText=viewModel::sendVoiceTranscript,onPause=viewModel::pauseVoiceRecordingToDraft,
+                    onSendText={ keepKeyboardInComposer();viewModel.sendVoiceTranscript() },onPause=viewModel::pauseVoiceRecordingToDraft,
                     onResume={
                         if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
                         else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO))
@@ -490,8 +490,8 @@ internal fun BoxScope.ChatInputDock(
                             },
                             onFinishRecording = { viewModel.endPress() },
                             onLockRecording = viewModel::lockRecording,
-                            onCancelRecording = viewModel::cancelRecording,
-                            onStopLockedRecording = viewModel::stopLockedRecording,
+                            onCancelRecording = { keepKeyboardInComposer();viewModel.cancelRecording() },
+                            onStopLockedRecording = { keepKeyboardInComposer();viewModel.stopLockedRecording() },
                             onPauseVoiceRecording = viewModel::pauseVoiceRecordingToDraft,
                             onOpenFullEditor = onOpenFullEditor,
                             focusRequester = inputFocusRequester
@@ -505,10 +505,10 @@ internal fun BoxScope.ChatInputDock(
                                 isEditingMode=isEditingVoice,
                                 busy=state.voiceCaptureBusy||state.voiceReviewDraft==null,
                                 onDiscard={
-                                    focusComposerAfterDiscard=voiceEditorActive||imeMetrics.isKeyboardVisible
+                                    keepKeyboardInComposer()
                                     viewModel.discardVoiceReview()
                                 },
-                                onSend={ startFrac,endFrac -> viewModel.sendVoiceReview(startFrac,endFrac,context) },
+                                onSend={ startFrac,endFrac -> keepKeyboardInComposer();viewModel.sendVoiceReview(startFrac,endFrac,context) },
                                 modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp)
                             )
                         }

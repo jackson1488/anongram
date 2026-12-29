@@ -2382,10 +2382,19 @@ class ChatMessagesViewModel(
     }
 
     fun editVoiceTranscript(text:String,previous:String) {
-        val recording=_uiState.value.recording
-        if(recording.mode==RecordMode.VOICE && recording.isLocked) {
+        val ui=_uiState.value
+        val recording=ui.recording
+        if((recording.mode==RecordMode.VOICE && recording.isLocked) || ui.voicePausePreparing) {
             liveTranscription.editLiveText(text,previous)
             lastSentTranscript=null
+            if(ui.voicePausePreparing) {
+                voiceDraftTextJob?.cancel()
+                voiceDraftTextJob=viewModelScope.launch {
+                    delay(250)
+                    if(_uiState.value.recording.mode==RecordMode.NONE && _uiState.value.voiceReviewDraft!=null)
+                        persistVoiceTranscript()
+                }
+            }
             return
         }
         if(recording.mode!=RecordMode.NONE || _uiState.value.voiceCaptureBusy) return
