@@ -43,6 +43,7 @@ object DbGroupRepository : IGroupRepository {
     private val _groupsFlow = MutableStateFlow<Map<String, GroupDetailsUi>>(emptyMap())
     override val groupsFlow: StateFlow<Map<String, GroupDetailsUi>> = _groupsFlow.asStateFlow()
     private val pendingCreateIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pendingRosterHistory = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var appContext: Context? = null
@@ -409,7 +410,8 @@ object DbGroupRepository : IGroupRepository {
     @Synchronized
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
-        com.anongram.app.features.chats.group.crypto.GroupRosterTrust.accept(group)
+        val roster = com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+        val accepted = roster.accept(group)
         val current = _groupsFlow.value[group.groupId]
         if (current != null && (current.epoch > group.epoch ||
             current.recentActionsRevision > group.recentActionsRevision && group.recentActionsRevision > 0L)) return
@@ -422,6 +424,19 @@ object DbGroupRepository : IGroupRepository {
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
         com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(group, primarySpec)
         val ctx = appContext
+        if (!accepted && ctx != null && group.rosterCheckpoint != null && roster.head(group.groupId) != null &&
+            pendingRosterHistory.add(group.groupId)
+        ) {
+            scope.launch {
+                try {
+                    if (roster.catchUp(ctx, group)) {
+                        com.anongram.app.features.transfer.MultiDeviceChatSyncManager.retryGroupInbox(ctx)
+                    }
+                } finally {
+                    pendingRosterHistory.remove(group.groupId)
+                }
+            }
+        }
         if (group.moderatedMessageIds.isNotEmpty()) {
             val removed = group.moderatedMessageIds.filterNot { ChatsDbDao.isMessageDeletedTombstone(group.groupId, it) }
             removed.forEach { id ->

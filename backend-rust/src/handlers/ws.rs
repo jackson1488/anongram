@@ -1154,7 +1154,10 @@ pub(crate) fn fetch_offline_envelopes_paged(
                        JOIN group_roster_devices active ON active.group_id = old.group_id AND active.public_id = old.public_id
                            AND active.device_id = old.device_id AND active.device_key = old.device_key
                        WHERE old.group_id = g.group_id AND old.epoch = offline_envelopes.group_epoch AND active.epoch = g.epoch
-                       AND old.public_id = ?1 AND old.device_id = ?2 AND active.device_key = lower(d.device_pk_hex)))
+                       AND old.public_id = ?1 AND old.device_id = ?2 AND active.device_key = lower(d.device_pk_hex)
+                       AND (SELECT count(*) FROM group_roster_devices kept WHERE kept.group_id = g.group_id
+                           AND kept.public_id = old.public_id AND kept.device_id = old.device_id AND kept.device_key = old.device_key
+                           AND kept.epoch BETWEEN old.epoch AND g.epoch) = g.epoch - old.epoch + 1))
                ))
              ORDER BY id ASC
              LIMIT ?4",
@@ -1549,6 +1552,7 @@ async fn handle_group_command(state: &AppState, session: &AuthSession, frame: &V
         "/api/v1/groups/delete" => run_group!(delete_group),
         "/api/v1/groups/snapshot" => run_group!(get_group_snapshot),
         "/api/v1/groups/roster/confirm" => run_group!(confirm_roster),
+        "/api/v1/groups/roster/history" => run_group!(roster_history),
         "/api/v1/groups/my" => run_group!(list_my_groups),
         "/api/v1/groups/member" => run_group!(manage_group_member),
         "/api/v1/groups/transfer-ownership" => run_group!(transfer_ownership),

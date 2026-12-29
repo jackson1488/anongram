@@ -662,9 +662,26 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
         let bytes = Zeroizing::new(env.convert_byte_array(seed).ok()?);
         let seed: &[u8; 32] = bytes.as_slice().try_into().ok()?;
         let message = env.convert_byte_array(transcript).ok()?;
-        if !message.starts_with(b"ANONGRAM_GROUP_DEVICE_V1|") { return None; }
+        if !message.starts_with(b"ANONGRAM_GROUP_DEVICE_V1|")
+            && !message.starts_with(identity::group_roster::TRANSITION_PREFIX) { return None; }
         let signature = sign_ed25519_raw(seed, &message);
         Some(env.byte_array_from_slice(&signature).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifyGroupTransition(
+    env: JNIEnv,
+    _class: JClass,
+    previous: JByteArray,
+    proof: JByteArray,
+) -> jbyteArray {
+    let result = (|| {
+        let previous = env.convert_byte_array(previous).ok()?;
+        let proof = serde_json::from_slice(&env.convert_byte_array(proof).ok()?).ok()?;
+        let (_, body) = identity::group_roster::verify_transition(&previous, &proof).ok()?;
+        Some(env.byte_array_from_slice(&body).ok()?.into_raw())
     })();
     result.unwrap_or(std::ptr::null_mut())
 }

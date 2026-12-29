@@ -439,6 +439,7 @@ impl Db {
                 owner_id TEXT NOT NULL,
                 digest TEXT NOT NULL,
                 proof_json TEXT NOT NULL,
+                body_json TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY(group_id, epoch)
             );
             CREATE TABLE IF NOT EXISTS group_roster_devices (
@@ -472,6 +473,7 @@ impl Db {
                 AND group_id IN (SELECT group_id FROM group_members WHERE public_id = OLD.public_id);
             END;
         ")?;
+        let _ = conn.execute_batch("ALTER TABLE group_roster_checkpoints ADD COLUMN body_json TEXT NOT NULL DEFAULT ''");
 
         // Гарантируем, что у всех не-мастер устройств без явного разрешения Master право подключения ВЫКЛ,
         // а нулевые временные метки added_at / revoked_at восстановлены для точного таймера сеансов.
@@ -730,6 +732,54 @@ pub fn now_unix() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_reconnect_returns_offline_messages_across_complete_roster_epochs() {
+        let db = Db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::new(db.clone(), dir.path());
+        db.with_conn(|conn| {
+            conn.execute_batch("\
+                INSERT INTO groups (group_id, title, owner_id, created_at, updated_at, delivery_devices)
+                    VALUES ('group', 'Example', 'owner', 1, 1, 'ALL');
+                INSERT INTO group_members (group_id, public_id, role, joined_at) VALUES
+                    ('group', 'owner', 'OWNER', 1), ('group', 'retained', 'MEMBER', 1), ('group', 'returning', 'MEMBER', 1);
+                INSERT INTO devices (public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at) VALUES
+                    ('retained', 'primary', 'retained-key', 'Retained', 'master', 1, 1),
+                    ('returning', 'primary', 'returning-key', 'Returning', 'master', 1, 1),
+                    ('newcomer', 'primary', 'new-key', 'New', 'master', 1, 1);")?;
+
+            let checkpoint = |label: &str| -> rusqlite::Result<()> {
+                conn.execute("INSERT INTO group_roster_checkpoints(group_id, epoch, owner_id, digest, proof_json)
+                    SELECT group_id, epoch, owner_id, ?1, '{}' FROM groups", [label])?;
+                conn.execute("INSERT INTO group_roster_devices(group_id, epoch, public_id, device_id, device_key)
+                    SELECT g.group_id, g.epoch, d.public_id, d.device_id, d.device_pk_hex
+                    FROM groups g JOIN group_members m ON m.group_id = g.group_id
+                    JOIN devices d ON d.public_id = m.public_id WHERE d.revoked = 0", [])?;
+                conn.execute("INSERT INTO offline_envelopes (recipient_id, target_device_id, sender_id, sender_device_id,
+                    shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, group_id, group_epoch, client_msg_id)
+                    SELECT public_id, device_id, 'owner', 'primary', 'pq_v2_pairwise', 'wrap', 'cipher', ?1, ?2, rd.group_id, rd.epoch, ?3
+                    FROM group_roster_devices rd JOIN groups g ON g.group_id = rd.group_id AND g.epoch = rd.epoch",
+                    params![now_unix(), now_unix() + 60, label])?;
+                Ok(())
+            };
+            checkpoint("initial")?;
+            conn.execute("DELETE FROM group_members WHERE group_id = 'group' AND public_id = 'returning'", [])?;
+            checkpoint("after-removal")?;
+            conn.execute("INSERT INTO group_members (group_id, public_id, role, joined_at) VALUES ('group', 'returning', 'MEMBER', 2)", [])?;
+            checkpoint("after-return")?;
+            conn.execute("INSERT INTO group_members (group_id, public_id, role, joined_at) VALUES ('group', 'newcomer', 'MEMBER', 3)", [])?;
+            checkpoint("after-invite")?;
+            Ok(())
+        }).unwrap();
+        let pull = |account: &str| {
+            crate::handlers::ws::fetch_offline_envelopes(&state, account, "primary", None, None)
+                .iter().map(|frame| frame["clientMsgId"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(pull("retained"), ["initial", "after-removal", "after-return", "after-invite"]);
+        assert_eq!(pull("returning"), ["after-return", "after-invite"]);
+        assert_eq!(pull("newcomer"), ["after-invite"]);
+    }
 
     #[test]
     fn old_group_queue_is_kept_only_for_continuously_authorized_devices() {

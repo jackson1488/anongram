@@ -1870,6 +1870,10 @@ object MultiDeviceChatSyncManager {
         }
     }
 
+    internal fun retryGroupInbox(context: Context) {
+        syncScope.launch { pullOfflineEnvelopesHttpFallback(context.applicationContext) }
+    }
+
     private fun handleEnvelopeAckResult(
         appCtx: Context,
         trackingId: String,
@@ -4985,7 +4989,7 @@ object MultiDeviceChatSyncManager {
         )
     }
 
-    private fun loadMyEd25519Seed(context: Context): ByteArray? {
+    internal fun loadMyEd25519Seed(context: Context): ByteArray? {
         val vault = KeystoreVault(context)
         val identity = vault.loadIdentity() ?: return null
         if (vault.isMasterDevice()) {

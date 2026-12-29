@@ -3,6 +3,7 @@ package com.anongram.app.features.chats.group.data
 import android.content.Context
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
 import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.auth.data.remote.ServerConfigStore
 import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
@@ -31,6 +32,7 @@ object GroupRemoteApi {
         path: String,
         action: String,
         extra: String,
+        rosterTransition: (suspend () -> JSONObject?)? = null,
         bodyBuilder: JSONObject.() -> Unit
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!DevModeStore.isNetworkEnabled(context)) {
@@ -42,6 +44,7 @@ object GroupRemoteApi {
             val publicId = identity.publicId
             val deviceIdHex = vault.loadDeviceIdHex().orEmpty()
             val isMaster = identity.deviceRole == com.anongram.app.features.auth.domain.model.DeviceRole.MASTER
+            val transition = rosterTransition?.invoke()
             val nonce = AuthRemoteApi.fetchChallenge(context, publicId, action).getOrThrow()
             val msg = KeyGenerator.buildAuthSigningMessage(
                 action = action,
@@ -72,6 +75,7 @@ object GroupRemoteApi {
                     if (mlB64.isNotBlank()) put("mldsaBase64", mlB64)
                 })
                 bodyBuilder()
+                if (transition != null) put("rosterTransition", transition)
             }
 
             val ws = com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupCommandOverWs(path, payload)
@@ -109,6 +113,12 @@ object GroupRemoteApi {
             put("groupId", groupId)
             put("proof", proof)
         }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
+    internal suspend fun fetchRosterHistory(context: Context, groupId: String, afterEpoch: Int): Result<JSONObject> =
+        signedPost(context, "/api/v1/groups/roster/history", "group_roster_history", "$groupId:$afterEpoch") {
+            put("groupId", groupId)
+            put("afterEpoch", afterEpoch)
+        }
 
     suspend fun createGroup(
         context: Context,
@@ -158,7 +168,10 @@ object GroupRemoteApi {
         context = context,
         path = "/api/v1/groups/update",
         action = "group_update",
-        extra = groupId
+        extra = groupId,
+        rosterTransition = if (encryptionMode != null || deliveryDevices != null || permissionsJson != null) {{
+            GroupRosterTrust.settingsTransition(context, groupId, encryptionMode, deliveryDevices, permissionsJson)
+        }} else null
     ) {
         put("groupId", groupId)
         hideMembers?.let { put("hideMembers", it) }
@@ -220,7 +233,8 @@ object GroupRemoteApi {
         context = context,
         path = "/api/v1/groups/member",
         action = "group_member",
-        extra = "$groupId:$action"
+        extra = "$groupId:$action",
+        rosterTransition = { GroupRosterTrust.memberTransition(context, groupId, action, targetPublicId, role?.name, adminRightsJson, restrictedRightsJson) }
     ) {
         put("groupId", groupId)
         put("action", action)
@@ -240,7 +254,8 @@ object GroupRemoteApi {
         context = context,
         path = "/api/v1/groups/transfer-ownership",
         action = "group_transfer_ownership",
-        extra = "$groupId:$newOwnerId"
+        extra = "$groupId:$newOwnerId",
+        rosterTransition = { GroupRosterTrust.memberTransition(context, groupId, "transfer", newOwnerId) }
     ) {
         put("groupId", groupId)
         put("newOwnerId", newOwnerId)
@@ -392,7 +407,8 @@ object GroupRemoteApi {
         context = context,
         path = "/api/v1/groups/join-requests/decide",
         action = "groups_join_decide",
-        extra = "$groupId:${targetPublicId.trim().lowercase().removePrefix("dm_")}"
+        extra = "$groupId:${targetPublicId.trim().lowercase().removePrefix("dm_")}",
+        rosterTransition = if (approve) {{ GroupRosterTrust.memberTransition(context, groupId, "add", targetPublicId) }} else null
     ) {
         put("groupId", groupId)
         put("targetPublicId", targetPublicId.trim().lowercase().removePrefix("dm_"))

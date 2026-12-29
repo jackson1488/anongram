@@ -1,14 +1,15 @@
 use axum::{extract::State, Json};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto::sign::HybridSignature;
+use identity::group_roster::{self, Device, Member, Roster, Transition, APPOINT, BAN, INVITE, REMOVE};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::{
-    broadcast_group_update, fetch_group_snapshot_conn, group_snapshot_response, verify_group_actor,
-    GroupAuthFields,
+    administrator_has_right, broadcast_group_update, fetch_group_snapshot_conn, group_member_right,
+    group_snapshot_response, verify_group_actor, GroupAuthFields,
 };
 use crate::{
     crypto_auth::{decode_master_vk, normalize_hex_id},
@@ -39,30 +40,46 @@ pub struct ConfirmRosterRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Roster {
+pub struct RosterHistoryRequest {
+    #[serde(flatten)]
+    auth: GroupAuthFields,
     group_id: String,
-    owner_id: String,
-    epoch: i64,
-    previous_digest: String,
-    encryption_mode: String,
-    delivery_devices: String,
-    members: Vec<Member>,
+    after_epoch: i64,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct Member {
-    public_id: String,
-    role: String,
-    devices: Vec<Device>,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-struct Device {
-    device_id: String,
-    key: String,
-    master: bool,
+pub async fn roster_history(
+    State(state): State<AppState>,
+    Json(req): Json<RosterHistoryRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group = normalize_hex_id(&req.group_id);
+    if !(0..i64::from(i32::MAX)).contains(&req.after_epoch) {
+        return Err(AppError::BadRequest("invalid_roster_epoch".into()));
+    }
+    let actor = verify_group_actor(&state, &req.auth, "group_roster_history", &format!("{group}:{}", req.after_epoch))?;
+    let (records, has_more) = state.db.with_conn(|conn| {
+        let member: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND public_id = ?2)",
+            params![group, actor], |row| row.get(0),
+        )?;
+        if !member { return Err(AppError::Forbidden("not_group_member".into())); }
+        let mut stmt = conn.prepare(
+            "SELECT proof_json FROM group_roster_checkpoints WHERE group_id = ?1 AND epoch > ?2 ORDER BY epoch LIMIT 9",
+        )?;
+        let rows = stmt.query_map(params![group, req.after_epoch], |row| row.get::<_, String>(0))?;
+        let mut records = Vec::new();
+        let mut bytes = 0usize;
+        for row in rows {
+            let raw = row?;
+            if records.len() == 8 || (!records.is_empty() && bytes + raw.len() > 400 * 1024) {
+                return Ok((records, true));
+            }
+            bytes += raw.len();
+            records.push(serde_json::from_str::<Value>(&raw)
+                .map_err(|_| AppError::Internal("invalid_stored_roster_checkpoint".into()))?);
+        }
+        Ok((records, false))
+    })?;
+    Ok(Json(json!({ "records": records, "hasMore": has_more })))
 }
 
 fn live_members(
@@ -85,6 +102,13 @@ fn live_members(
     let mut result = Vec::new();
     for row in rows {
         let (public_id, role) = row?;
+        let mut grants = 0;
+        if role != "OWNER" && group_member_right(conn, group, &public_id, &role, "addMembers")? { grants |= INVITE; }
+        if role == "ADMIN" {
+            for (grant, right) in [(REMOVE, "removeMembers"), (BAN, "manageGroupBans"), (APPOINT, "appointGroupAdmins")] {
+                if administrator_has_right(conn, group, &public_id, right)? { grants |= grant; }
+            }
+        }
         let keys = devices
             .query_map(params![public_id, now, policy], |r| {
                 Ok(Device {
@@ -97,6 +121,7 @@ fn live_members(
         result.push(Member {
             public_id,
             role,
+            grants,
             devices: keys,
         });
     }
@@ -121,6 +146,54 @@ pub(super) fn current_checkpoint(
                 .map_err(|_| AppError::Internal("invalid_stored_roster_checkpoint".into()))
         })
         .transpose()
+}
+
+fn store_checkpoint(conn: &Connection, roster: &Roster, proof: &Value, body: &[u8]) -> Result<(), AppError> {
+    let digest = hex::encode(Sha256::digest(body));
+    let body_json = std::str::from_utf8(body).map_err(|_| AppError::BadRequest("invalid_roster_checkpoint".into()))?;
+    conn.execute(
+        "INSERT INTO group_roster_checkpoints(group_id, epoch, owner_id, digest, proof_json, body_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![roster.group_id, roster.epoch, roster.owner_id, digest, proof.to_string(), body_json],
+    )?;
+    for member in &roster.members {
+        for device in &member.devices {
+            conn.execute(
+                "INSERT INTO group_roster_devices(group_id, epoch, public_id, device_id, device_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![roster.group_id, roster.epoch, member.public_id, device.device_id, device.key],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn finish_transition(
+    conn: &Connection, group: &str, actor: &str, device_id: &str, proof: Option<&Transition>, now: i64,
+) -> Result<(), AppError> {
+    let head: Option<String> = conn.query_row(
+        "SELECT body_json FROM group_roster_checkpoints WHERE group_id = ?1 ORDER BY epoch DESC LIMIT 1",
+        [group], |row| row.get(0),
+    ).optional()?;
+    let Some(previous) = head else { return Ok(()); };
+    let old: Roster = serde_json::from_str(&previous).map_err(|_| AppError::Conflict("group_roster_not_confirmed".into()))?;
+    let (epoch, owner, mode, policy): (i32, String, String, String) = conn.query_row(
+        "SELECT epoch, owner_id, encryption_mode, delivery_devices FROM groups WHERE group_id = ?1",
+        [group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let members = live_members(conn, group, &policy, now)?;
+    if epoch == old.epoch && owner == old.owner_id && mode == old.encryption_mode && policy == old.delivery_devices && members == old.members {
+        return Ok(());
+    }
+    let proof = proof.ok_or_else(|| AppError::Conflict("group_roster_transition_required".into()))?;
+    if proof.actor_id != actor || proof.device_id != device_id {
+        return Err(AppError::Forbidden("wrong_group_roster_signer".into()));
+    }
+    let (next, bytes) = group_roster::verify_transition(previous.as_bytes(), proof)
+        .map_err(|_| AppError::Conflict("invalid_group_roster_transition".into()))?;
+    if next.owner_id != owner || next.encryption_mode != mode || next.delivery_devices != policy || next.members != members {
+        return Err(AppError::Conflict("group_roster_changed".into()));
+    }
+    conn.execute("UPDATE groups SET epoch = ?2 WHERE group_id = ?1", params![group, next.epoch])?;
+    store_checkpoint(conn, &next, &json!({"transition": proof}), &bytes)
 }
 
 pub async fn confirm_roster(
@@ -152,13 +225,13 @@ pub async fn confirm_roster(
     let roster: Roster = serde_json::from_slice(&body).map_err(|_| bad_proof())?;
     if roster.group_id != group
         || roster.owner_id != owner
-        || roster.epoch != i64::from(proof.epoch)
+        || roster.epoch != proof.epoch || !group_roster::valid_roster(&roster)
     {
         return Err(bad_proof());
     }
     let digest = hex::encode(Sha256::digest(&body));
     let now = now_unix();
-    let proof_json = json!({ "ownerId": owner, "proof": proof }).to_string();
+    let proof_json = json!({ "ownerId": owner, "proof": proof });
     let snapshot = state.db.with_conn(|conn| {
         let tx = conn.transaction()?;
         let valid_device: bool = tx.query_row(
@@ -187,7 +260,7 @@ pub async fn confirm_roster(
         };
         if head.as_ref().is_some_and(|(_, _, pinned)| pinned != &owner)
             || head.as_ref().map_or("", |(_, digest, _)| digest.as_str()) != roster.previous_digest
-            || next_epoch != Some(roster.epoch)
+            || next_epoch != Some(i64::from(roster.epoch))
             || mode != roster.encryption_mode
             || !matches!(roster.delivery_devices.as_str(), "MASTER_ONLY" | "ALL")
             || (policy != "LEGACY" && policy != roster.delivery_devices)
@@ -199,18 +272,7 @@ pub async fn confirm_roster(
             "UPDATE groups SET epoch = ?2, delivery_devices = ?3, updated_at = ?4 WHERE group_id = ?1",
             params![group, roster.epoch, roster.delivery_devices, now],
         )?;
-        tx.execute(
-            "INSERT INTO group_roster_checkpoints(group_id, epoch, owner_id, digest, proof_json) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![group, roster.epoch, owner, digest, proof_json],
-        )?;
-        for member in &roster.members {
-            for device in &member.devices {
-                tx.execute(
-                    "INSERT INTO group_roster_devices(group_id, epoch, public_id, device_id, device_key) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![group, roster.epoch, member.public_id, device.device_id, device.key],
-                )?;
-            }
-        }
+        store_checkpoint(&tx, &roster, &proof_json, &body)?;
         let snapshot = fetch_group_snapshot_conn(&tx, &group)?.ok_or_else(|| AppError::NotFound("group_not_found".into()))?;
         tx.commit()?;
         Ok(snapshot)

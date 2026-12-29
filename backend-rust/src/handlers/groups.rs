@@ -16,7 +16,7 @@ use crate::state::AppState;
 
 mod audit;
 mod roster;
-pub use roster::confirm_roster;
+pub use roster::{confirm_roster, roster_history};
 use audit::{permission_changes as changed_group_permissions, record as record_group_event};
 
 const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
@@ -222,6 +222,8 @@ pub struct UpdateGroupRequest {
     pub encryption_mode: Option<String>,
     #[serde(default)]
     pub delivery_devices: Option<String>,
+    #[serde(default)]
+    pub roster_transition: Option<identity::group_roster::Transition>,
 }
 
 #[derive(Deserialize)]
@@ -260,6 +262,8 @@ pub struct ManageGroupMemberRequest {
     pub admin_rights_json: Option<String>,
     #[serde(default)]
     pub restricted_rights_json: Option<String>,
+    #[serde(default)]
+    pub roster_transition: Option<identity::group_roster::Transition>,
 }
 
 #[derive(Deserialize)]
@@ -269,6 +273,8 @@ pub struct TransferOwnershipRequest {
     pub auth: GroupAuthFields,
     pub group_id: String,
     pub new_owner_id: String,
+    #[serde(default)]
+    pub roster_transition: Option<identity::group_roster::Transition>,
 }
 
 #[derive(Deserialize)]
@@ -1286,6 +1292,7 @@ pub async fn update_group(
                 "GROUP_INFO", summary, now, &changes)?;
         }
 
+        roster::finish_transition(&conn, &group_id, &actor_id, &req.auth.device_id, req.roster_transition.as_ref(), now)?;
         let snapshot = fetch_group_snapshot_conn(&conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
         conn.commit()?;
@@ -1779,6 +1786,7 @@ pub async fn manage_group_member(
             )?;
         }
         maybe_upgrade_encryption_mode(conn, &group_id, now)?;
+        roster::finish_transition(conn, &group_id, &actor_id, &req.auth.device_id, req.roster_transition.as_ref(), now)?;
         let snap = fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
         tx.commit()?;
@@ -1846,11 +1854,11 @@ pub async fn transfer_ownership(
         }
 
         conn.execute(
-            "UPDATE group_members SET role = 'ADMIN' WHERE group_id = ?1 AND public_id = ?2",
+            "UPDATE group_members SET role = 'ADMIN', admin_rights_json = '{}' WHERE group_id = ?1 AND public_id = ?2",
             params![group_id, actor_id],
         )?;
         conn.execute(
-            "UPDATE group_members SET role = 'OWNER' WHERE group_id = ?1 AND public_id = ?2",
+            "UPDATE group_members SET role = 'OWNER', admin_rights_json = '{}' WHERE group_id = ?1 AND public_id = ?2",
             params![group_id, new_owner_id],
         )?;
         conn.execute(
@@ -1859,6 +1867,7 @@ pub async fn transfer_ownership(
         )?;
 
         record_group_event(conn, &group_id, &actor_id, "MEMBERS_ADMINS", "OWNERSHIP_TRANSFERRED", &new_owner_id, now)?;
+        roster::finish_transition(conn, &group_id, &actor_id, &req.auth.device_id, req.roster_transition.as_ref(), now)?;
         let snapshot = fetch_group_snapshot_conn(conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
         tx.commit()?;
@@ -2637,6 +2646,8 @@ pub struct DecideJoinRequest {
     pub group_id: String,
     pub target_public_id: String,
     pub approve: bool,
+    #[serde(default)]
+    pub roster_transition: Option<identity::group_roster::Transition>,
 }
 
 fn validate_invite_usage(conn: &Connection, group_id: &str, code: &str, now: i64) -> Result<(), AppError> {
@@ -2736,6 +2747,7 @@ pub async fn decide_join_request(
         } else {
             record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", "JOIN_REQUEST_REJECTED", &target_id, now)?;
         }
+        roster::finish_transition(&conn, &group_id, &actor_id, &req.auth.device_id, req.roster_transition.as_ref(), now)?;
         let snapshot = fetch_group_snapshot_conn(&conn, &group_id)?
             .ok_or_else(|| AppError::NotFound("group_not_found".to_string()))?;
         conn.commit()?;

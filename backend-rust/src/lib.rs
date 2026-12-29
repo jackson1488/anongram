@@ -245,6 +245,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/groups/delete", post(groups::delete_group))
         .route("/api/v1/groups/snapshot", post(groups::get_group_snapshot))
         .route("/api/v1/groups/roster/confirm", post(groups::confirm_roster))
+        .route("/api/v1/groups/roster/history", post(groups::roster_history))
         .route("/api/v1/groups/my", post(groups::list_my_groups))
         .route("/api/v1/groups/member", post(groups::manage_group_member))
         .route("/api/v1/groups/transfer-ownership", post(groups::transfer_ownership))
