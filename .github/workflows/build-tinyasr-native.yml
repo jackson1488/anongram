@@ -29,7 +29,7 @@ jobs:
         working-directory: frontend/tinyasr-native
         shell: bash
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           # Use only the pinned local source. There are no Rust dependencies in this snapshot.
           NDK_DIR="${ANDROID_NDK_HOME:-}"
           if [[ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" ]]; then
@@ -49,8 +49,13 @@ jobs:
             -ldl -llog -lm -landroid -latomic \
             -o out/libanongram_tinyasr.so
           "$BIN/llvm-strip" --strip-unneeded out/libanongram_tinyasr.so
-          "$BIN/llvm-readelf" -h out/libanongram_tinyasr.so | grep -q 'AArch64'
-          "$BIN/llvm-readelf" -lW out/libanongram_tinyasr.so | awk '/ LOAD / { if ($NF != "0x4000") bad=1; count++ } END { if (bad || !count) exit 1 }'
+          # Never pipe LLVM's output into grep -q with pipefail enabled: early
+          # grep exit can cause LLVM to return EX_IOERR (74) for a broken pipe.
+          "$BIN/llvm-readelf" -h out/libanongram_tinyasr.so > out/elf-header.txt
+          grep -q 'AArch64' out/elf-header.txt
+          "$BIN/llvm-readelf" -lW out/libanongram_tinyasr.so > out/elf-segments.txt
+          cat out/elf-segments.txt
+          awk '$1 == "LOAD" { if (tolower($NF) != "0x4000") bad=1; count++ } END { if (bad || !count) exit 1 }' out/elf-segments.txt
           "$BIN/llvm-nm" -D --defined-only out/libanongram_tinyasr.so > out/exports.txt
           for symbol in nativeVersion loadModel freeModel startSession push finish freeSession startFile pushFile finishFile nextFile freeFile loadLid identifyLid freeLid; do
             grep -q " Java_com_anongram_app_features_chats_media_voice_stt_tinyasr_TinyAsrNative_${symbol}$" out/exports.txt
