@@ -467,7 +467,8 @@ fun ChatScreen(
             }
     }
 
-    val hasMessageLocalBackTarget = fullTextMessageModal != null ||
+    var voiceEditorActive by remember(session.id) { mutableStateOf(false) }
+    val hasMessageLocalBackTarget = voiceEditorActive || fullTextMessageModal != null ||
         isFullEditorOpen ||
         state.videoReviewDraft != null ||
         (state.voiceReviewDraft != null && state.editing != null) ||
@@ -506,6 +507,7 @@ fun ChatScreen(
 
     BackHandler(enabled = hasInnerBackTarget) {
         when {
+            voiceEditorActive -> { focusManager.clearFocus(); keyboardController?.hide(); voiceEditorActive=false }
             isShortcutPreviewOpen -> isShortcutPreviewOpen=false
             isSavedChat && !savedUi.isMessageRoute -> {
                 if(savedUi.catalogSearching)keyboardController?.hide()
@@ -1130,6 +1132,8 @@ fun ChatScreen(
                     allowVoice = allowGroupVoice,
                     allowVideo = allowGroupVideo,
                     textRestrictedPlaceholder = groupStrings.groupTextRestrictedPlaceholder,
+                    voiceEditorActive = voiceEditorActive,
+                    onVoiceEditorActiveChange = { voiceEditorActive=it },
                     modifier = Modifier
                         .zIndex(3f)
                         .align(Alignment.BottomCenter)

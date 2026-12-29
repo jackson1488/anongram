@@ -1,6 +1,11 @@
 package com.anongram.app.features.chats.input.voice.tinyasr
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -91,6 +96,7 @@ internal fun LiveTranscriptionPanel(
     onSendText:()->Unit,
     onPause:()->Unit,
     onResume:()->Unit,
+    onEditorActiveChange:(Boolean)->Unit,
     modifier:Modifier=Modifier
 ) {
     val s=LocalAnonGramScheme.current
@@ -103,6 +109,11 @@ internal fun LiveTranscriptionPanel(
         ?: if(prefs.autoLanguage)t.auto else TinyAsrAssets.languageLabel(prefs.language,ru)
     var languageMenu by remember{mutableStateOf(false)}
     var quickMenu by remember{mutableStateOf(false)}
+    var textFocused by remember{mutableStateOf(false)}
+    val reportEditorActive by rememberUpdatedState(onEditorActiveChange)
+    SideEffect { reportEditorActive(textFocused || quickMenu || languageMenu) }
+    DisposableEffect(Unit) { onDispose { reportEditorActive(false) } }
+    BackHandler(quickMenu || languageMenu) { quickMenu=false;languageMenu=false }
     var hintVisible by rememberRecordingReviewHint(RecordingReviewHintMode.VOICE,active=recording)
     val scroll=rememberScrollState()
     LaunchedEffect(state.text,recording){if(recording)scroll.animateScrollTo(scroll.maxValue)}
@@ -117,7 +128,8 @@ internal fun LiveTranscriptionPanel(
                     contentAlignment=Alignment.Center) {
                     Icon(Icons.Filled.Settings,t.gear,tint=s.textPrimary,modifier=Modifier.size(19.dp))
                 }
-                DropdownMenu(expanded=quickMenu,onDismissRequest={quickMenu=false},containerColor=s.card) {
+                DropdownMenu(expanded=quickMenu,onDismissRequest={quickMenu=false},containerColor=s.card,
+                    properties=PopupProperties(focusable=false)) {
                     QuickSwitchRow(t.live,prefs.liveEnabled){TinyAsrSettingsStore.setLiveEnabled(context,it)}
                     QuickSwitchRow(t.autoLanguage,prefs.autoLanguage){
                         TinyAsrSettingsStore.setAutoLanguage(context,it);onLanguage(if(it)null else prefs.language);quickMenu=false
@@ -136,7 +148,7 @@ internal fun LiveTranscriptionPanel(
                     Icon(Icons.Filled.ExpandMore,null,tint=s.textPrimary,modifier=Modifier.size(16.dp))
                 }
                 DropdownMenu(expanded=languageMenu,onDismissRequest={languageMenu=false},containerColor=s.card,
-                    modifier=Modifier.heightIn(max=360.dp)) {
+                    properties=PopupProperties(focusable=false),modifier=Modifier.heightIn(max=360.dp)) {
                     DropdownMenuItem(text={Text(t.auto,color=s.textPrimary)},onClick={
                         TinyAsrSettingsStore.setAutoLanguage(context,true);onLanguage(null);languageMenu=false
                     })
@@ -179,16 +191,12 @@ internal fun LiveTranscriptionPanel(
                 }
                 if(recording||busy) {
                     if(state.text.isEmpty())Text(hint,color=s.textMuted,fontSize=14.sp)
-                    else Text(buildAnnotatedString{
-                        withStyle(SpanStyle(color=s.textPrimary)){append(state.confirmedText)}
-                        if(state.confirmedText.isNotBlank()&&state.partialText.isNotBlank())append(" ")
-                        withStyle(SpanStyle(color=s.textSecondary)){append(state.partialText)}
-                    },fontSize=15.sp,lineHeight=21.sp)
+                    else StreamingTranscriptText(state.confirmedText,state.partialText)
+
                 } else {
                     BasicTextField(value=state.text,onValueChange=onEdit,
                         textStyle=TextStyle(color=s.textPrimary,fontSize=15.sp,lineHeight=21.sp),
-                        cursorBrush=SolidColor(s.accent),modifier=Modifier.fillMaxWidth(),
-                        decorationBox={inner->Box { if(state.text.isEmpty())Text(hint,color=s.textMuted,fontSize=14.sp);inner() }})
+                        cursorBrush=SolidColor(s.accent),modifier=Modifier.fillMaxWidth().onFocusChanged { textFocused=it.isFocused })
                 }
             }
             if(recording) VoiceReviewAction(false,{hintVisible=false;onPause()},enabled=!busy)
@@ -204,4 +212,48 @@ internal fun LiveTranscriptionPanel(
             else->t.draftFailed
         },color=s.textSecondary,fontSize=12.sp,modifier=Modifier.padding(horizontal=5.dp))
     }
+}
+
+
+/** Newly recognized text fades in at the live boundary without retyping stable
+ * text or inventing tokens. Revisions from the decoder replace only the suffix. */
+@Composable
+private fun StreamingTranscriptText(confirmed:String,partial:String) {
+    val scheme=LocalAnonGramScheme.current
+    val text=if(confirmed.isNotBlank()&&partial.isNotBlank()) "$confirmed $partial" else confirmed+partial
+    var previous by remember { mutableStateOf("") }
+    var stableLength by remember { mutableIntStateOf(0) }
+    val progress=remember { Animatable(0f) }
+    val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+    val tokens=com.anongram.app.features.chats.ui.animations.splitIntoStreamTokens(
+        text.substring(stableLength.coerceIn(0,text.length)))
+    LaunchedEffect(text,motion.reduceMotionEnabled,motion.messageAppearEnabled) {
+        stableLength=previous.commonPrefixWith(text,ignoreCase=false).length
+        // Avoid splitting a surrogate pair on a decoder correction.
+        if(stableLength>0 && stableLength<text.length && Character.isLowSurrogate(text[stableLength])) stableLength--
+        previous=text
+        val count=com.anongram.app.features.chats.ui.animations.splitIntoStreamTokens(text.substring(stableLength)).size
+        progress.snapTo(0f)
+        if(!motion.reduceMotionEnabled&&motion.messageAppearEnabled&&count>0) {
+            val duration=(count*motion.tokenStreamSpeed.tokenDelayMs*motion.speedMultiplier).toInt().coerceIn(80,420)
+            progress.animateTo(count.toFloat()+1f,tween(duration))
+        } else progress.snapTo(count.toFloat()+1f)
+    }
+    val boundary=stableLength.coerceIn(0,text.length)
+    val confirmedEnd=confirmed.length.coerceAtMost(text.length)
+    Text(buildAnnotatedString {
+        fun add(start:Int,end:Int,factor:Float) {
+            val breakPoint=confirmedEnd.coerceIn(start,end)
+            if(start<breakPoint) withStyle(SpanStyle(color=scheme.textPrimary.copy(alpha=factor))) { append(text.substring(start,breakPoint)) }
+            if(breakPoint<end) withStyle(SpanStyle(color=scheme.textSecondary.copy(alpha=factor))) { append(text.substring(breakPoint,end)) }
+        }
+        add(0,boundary,1f)
+        var start=boundary
+        tokens.forEachIndexed { index,token ->
+            val end=(start+token.length).coerceAtMost(text.length)
+            val factor=if(motion.reduceMotionEnabled||!motion.messageAppearEnabled)1f
+                else (progress.value-index+.3f).coerceIn(.12f,1f)
+            add(start,end,factor);start=end
+        }
+    },fontSize=15.sp,lineHeight=21.sp)
 }

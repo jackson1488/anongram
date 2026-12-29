@@ -84,6 +84,7 @@ class ChatMessagesViewModel(
     private var selectedVoiceLanguage: String? = null
     private var voiceDraftTextJob: Job? = null
     private var lastSentTranscript: String? = null
+    private var voiceTextDispatching = false
     private fun voiceContext(): Context? = AnonGramEncryptedDb.getAppContextOrNull()
         ?.takeIf { AnonGramEncryptedDb.activeAccountScope==voiceAccountScope && AnonGramEncryptedDb.isUnlocked() }
     private fun wipeVoiceFile(file:java.io.File?) = com.anongram.app.core.db.SecureWipeEngine.shredFile(file)
@@ -582,7 +583,12 @@ class ChatMessagesViewModel(
         enqueueNewText(text, clearComposer = true)
     }
 
-    private fun enqueueNewText(text: String, clearComposer: Boolean): Boolean {
+    private fun enqueueNewText(
+        text: String,
+        clearComposer: Boolean,
+        onStored: (suspend () -> Unit)? = null,
+        onStoreFailure: (() -> Unit)? = null
+    ): Boolean {
         if (text.isBlank() || !canSendGroupContent(sessionId, text, null)) return false
         val state = _uiState.value
         com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
@@ -603,15 +609,22 @@ class ChatMessagesViewModel(
             linkPreview = buildLinkPreview(text)
         )
         viewModelScope.launch {
-            if (clearComposer) {
-                chatsRepository.saveDraft(sessionId, "")
-                ChatDraftsRepository.instance.clearDraft(sessionId)
+            try {
+                if (clearComposer) {
+                    chatsRepository.saveDraft(sessionId, "")
+                    ChatDraftsRepository.instance.clearDraft(sessionId)
+                }
+                chatsRepository.updateLastMessage(sessionId, text, message.epochMs, null)
+                repository.addMessage(sessionId, message)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (onStoreFailure != null) { onStoreFailure(); return@launch }
+                throw e
             }
-            chatsRepository.updateLastMessage(sessionId, text, message.epochMs, null)
-            repository.addMessage(sessionId, message)
             _uiState.update { s ->
                 s.copy(messages = s.messages + message, input = if(clearComposer) "" else s.input, replyTo = null, replyToSubIndex = null)
             }
+            if (onStored != null) onStored()
             if (!clearComposer) persistDraft()
             if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
@@ -655,8 +668,9 @@ class ChatMessagesViewModel(
         )
     }
 
-    fun sendAttachment(attachment: MessageAttachment, caption: String = "") {
-        if (!canSendGroupContent(sessionId, caption, attachment)) return
+    fun sendAttachment(attachment: MessageAttachment, caption: String = "", keepComposerDraft: Boolean = false,
+        onLocalStored: ((Boolean) -> Unit)? = null) {
+        if (!canSendGroupContent(sessionId, caption, attachment)) { onLocalStored?.invoke(false); return }
         typingIdleJob?.cancel()
         lastTypingSentMs = 0L
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendPeerTyping(
@@ -675,11 +689,21 @@ class ChatMessagesViewModel(
             attachment = attachment
         )
         viewModelScope.launch {
-            chatsRepository.saveDraft(sessionId, "")
-            ChatDraftsRepository.instance.clearDraft(sessionId)
-            chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, attachment)
-            repository.addMessage(sessionId, message)
+            try {
+                if (!keepComposerDraft) {
+                    chatsRepository.saveDraft(sessionId, "")
+                    ChatDraftsRepository.instance.clearDraft(sessionId)
+                }
+                chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, attachment)
+                repository.addMessage(sessionId, message)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) {
+                if (onLocalStored != null) { onLocalStored(false);return@launch }
+                throw e
+            }
             _uiState.update { s -> s.copy(messages = s.messages + message, replyTo = null, replyToSubIndex = null) }
+            onLocalStored?.invoke(true)
+            if (keepComposerDraft) persistDraft()
             if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
                 com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
                     val payloadRaw = com.anongram.app.core.db.schema.chats.ChatsDbDao.encodeMessagePayload(message)
@@ -2292,14 +2316,15 @@ class ChatMessagesViewModel(
                 val sendUri=if(sendNow&&canSendGroupContent(sessionId,"",attachment))withContext(Dispatchers.IO){
                     encryptVoiceForSend(ctx,result.file,result.durationMs)
                 } else null
-                if(sendUri!=null && canSendGroupContent(sessionId,"",attachment)) {
+                val accepted=if(sendUri!=null && canSendGroupContent(sessionId,"",attachment)) {
                     val editing = _uiState.value.editing?.attachment is MessageAttachment.Voice
                     val outgoing=attachment.copy(uri=sendUri,isVoiceListened=true)
-                    if(editing) replaceEditingAttachment(outgoing) else sendAttachment(outgoing)
-                    localVoiceCaptureDraft=null;transientVoiceReview=null
-                    withContext(Dispatchers.IO){VoiceCaptureDraftStore.delete(ctx,sessionId,voiceAccountScope)}
-                    liveTranscription.cancel();lastSentTranscript=null
-                    _uiState.update {it.copy(voiceReviewDraft=null)}
+                    if(editing) { replaceEditingAttachment(outgoing);true }
+                    else enqueueCapturedVoice(outgoing)
+                } else false
+                if(accepted) {
+                    if(!clearCapturedVoice(keepTranscript=false))
+                        _uiState.update{it.copy(voiceCaptureError="draft_failed")}
                 } else if(_uiState.value.editing!=null) {
                     // Editing a sent voice is not a persisted unsent voice draft.
                     transientVoiceReview=result; preserveTransient=true
@@ -2325,7 +2350,7 @@ class ChatMessagesViewModel(
                     listOfNotNull(segment?.file,oldMaterialized?.file,combined?.file).distinct().filter{it!=retain}.forEach(::wipeVoiceFile)
                     if(oldTransient!=null && oldTransient.file!=retain && transientVoiceReview!=oldTransient) wipeVoiceFile(oldTransient.file)
                 }
-                _uiState.update {it.copy(voiceCaptureBusy=false)}
+                _uiState.update {it.copy(voiceCaptureBusy=voiceTextDispatching)}
             }
         }
     }
@@ -2368,8 +2393,61 @@ class ChatMessagesViewModel(
 
     private fun sendCapturedText() {
         val text=liveTranscription.state.value.text.trim()
-        if(text.isEmpty() || text==lastSentTranscript || _uiState.value.editing!=null) return
-        if(enqueueNewText(text,clearComposer=false)) lastSentTranscript=text
+        if(text.isEmpty() || text==lastSentTranscript || voiceTextDispatching || _uiState.value.editing!=null) return
+        if (!canSendGroupContent(sessionId,text,null)) return
+        voiceTextDispatching=true
+        lastSentTranscript=text
+        _uiState.update {it.copy(voiceCaptureBusy=true)}
+        val enqueued=enqueueNewText(text,clearComposer=false,onStored={
+            // Only consume the competing audio after the text entered the local outbox.
+            try {
+                if(!clearCapturedVoice(keepTranscript=false)) {
+                    _uiState.update {it.copy(voiceCaptureError="draft_failed")}
+                }
+            } finally {
+                voiceTextDispatching=false
+                _uiState.update {it.copy(voiceCaptureBusy=false)}
+            }
+        },onStoreFailure={
+            lastSentTranscript=null
+            voiceTextDispatching=false
+            _uiState.update {it.copy(voiceCaptureBusy=false,voiceCaptureError="draft_failed")}
+        })
+        if(!enqueued) {
+            lastSentTranscript=null
+            voiceTextDispatching=false
+            _uiState.update {it.copy(voiceCaptureBusy=false)}
+        }
+    }
+
+    /** Consume only the voice capture; preserve an unrelated composer draft.
+     * Deleting the voice from preview promotes its transcript into the regular
+     * composer. Sending either alternative consumes the transcript and audio. */
+    private suspend fun enqueueCapturedVoice(voice: MessageAttachment.Voice):Boolean {
+        val stored=kotlinx.coroutines.CompletableDeferred<Boolean>()
+        sendAttachment(voice,keepComposerDraft=true,onLocalStored={stored.complete(it)})
+        return stored.await()
+    }
+
+    private suspend fun clearCapturedVoice(keepTranscript:Boolean):Boolean {
+        voiceDraftTextJob?.cancel()
+        val text=if(keepTranscript)liveTranscription.state.value.text else ""
+        val ctx=voiceContext()
+        val deleted=ctx!=null && withContext(Dispatchers.IO) {
+            val a=VoiceCaptureDraftStore.delete(ctx,sessionId,voiceAccountScope)
+            val b=VoiceCaptureDraftStore.delete(ctx,pendingVoiceDraftKey,voiceAccountScope)
+            a && b
+        }
+        if(!deleted && (localVoiceCaptureDraft!=null||pendingVoiceDraft!=null)) return false
+        withContext(Dispatchers.IO){wipeVoiceFile(transientVoiceReview?.file)}
+        localVoiceCaptureDraft=null;transientVoiceReview=null;pendingVoiceDraft=null
+        liveTranscription.cancel();lastSentTranscript=null
+        _uiState.update { state ->
+            state.copy(voiceReviewDraft=null,voiceCaptureError=null,
+                input=mergeVoiceTranscriptIntoComposer(state.input,text))
+        }
+        persistDraft()
+        return true
     }
 
 
@@ -2433,16 +2511,19 @@ class ChatMessagesViewModel(
                 if(media.isNullOrBlank()) {_uiState.update{it.copy(voiceCaptureError="draft_failed")};return@launch}
                 val message=voice.copy(uri=media,durationLabel=label,waveform=waveform,isVoiceListened=true)
                 if(!canSendGroupContent(sessionId,"",message))return@launch
-                if(editing)replaceEditingAttachment(message) else sendAttachment(message)
-                handed=true
-                _uiState.update{it.copy(voiceReviewDraft=null)}
-                if(!editing) {
-                    withContext(Dispatchers.IO){VoiceCaptureDraftStore.delete(ctx,sessionId,voiceAccountScope)}
-                    localVoiceCaptureDraft=null
+                if(editing) {
+                    replaceEditingAttachment(message)
+                    _uiState.update{it.copy(voiceReviewDraft=null)}
                     transientVoiceReview=null
-                    liveTranscription.cancel();lastSentTranscript=null
-                    ChatDraftsRepository.instance.clearDraft(sessionId)
+                } else {
+                    if(!enqueueCapturedVoice(message)) {
+                        _uiState.update{it.copy(voiceCaptureError="draft_failed")}
+                        return@launch
+                    }
+                    if(!clearCapturedVoice(keepTranscript=false))
+                        _uiState.update{it.copy(voiceCaptureError="draft_failed")}
                 }
+                handed=true
             } catch(_:Exception) {_uiState.update{it.copy(voiceCaptureError="draft_failed")}}
             finally {
                 withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO){
@@ -2459,20 +2540,11 @@ class ChatMessagesViewModel(
         if(state.voiceCaptureBusy)return
         val editingUri=(state.editing?.attachment as? MessageAttachment.Voice)?.uri
         if(state.editing==null) {
-            val ctx=voiceContext()
             _uiState.update{it.copy(voiceCaptureBusy=true)}
             viewModelScope.launch {
                 try {
-                    val deleted=ctx!=null && withContext(Dispatchers.IO){
-                        VoiceCaptureDraftStore.delete(ctx,sessionId,voiceAccountScope) &&
-                            VoiceCaptureDraftStore.delete(ctx,pendingVoiceDraftKey,voiceAccountScope)
-                    }
-                    if(!deleted && (localVoiceCaptureDraft!=null||pendingVoiceDraft!=null)){_uiState.update{it.copy(voiceCaptureError="draft_failed")};return@launch}
-                    withContext(Dispatchers.IO){wipeVoiceFile(transientVoiceReview?.file)}
-                    localVoiceCaptureDraft=null;transientVoiceReview=null;pendingVoiceDraft=null
-                    liveTranscription.cancel();lastSentTranscript=null
-                    _uiState.update{it.copy(voiceReviewDraft=null,voiceCaptureError=null)}
-                    ChatDraftsRepository.instance.clearDraft(sessionId)
+                    if(!clearCapturedVoice(keepTranscript=true))
+                        _uiState.update{it.copy(voiceCaptureError="draft_failed")}
                 } finally {_uiState.update{it.copy(voiceCaptureBusy=false)}}
             }
         } else {
