@@ -4,8 +4,8 @@ import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.anongram.app.core.db.AnonGramEncryptedDb
-import com.anongram.app.core.db.SecureWipeEngine
 import com.anongram.app.core.db.schema.core.SecureKvDao
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.LinkPreview
@@ -173,9 +173,6 @@ object ChatsDbDao {
         }.getOrDefault(emptyList())
     }
 
-    private val vaultUriRegex = Regex("content://com\\.anongram\\.app\\.vault/([a-zA-Z0-9-]+)")
-    private val vaultSchemeRegex = Regex("vault://([a-zA-Z0-9-]+)")
-    private val localFilePathRegex = Regex("\"(?:file://)?(/(?:data|storage|sdcard)[^\"\\\\]+)\"")
 
     private fun ensureTombstonesTable(db: SupportSQLiteDatabase) {
         db.execSQL(
@@ -252,7 +249,6 @@ object ChatsDbDao {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             val candidateFileIds = linkedSetOf<String>()
-            val candidateLocalPaths = linkedSetOf<String>()
             val msgIds = mutableListOf<String>()
             db.query(
                 "SELECT message_id, payload_json FROM messages WHERE chat_id = ? AND created_at <= ?",
@@ -262,7 +258,6 @@ object ChatsDbDao {
                     msgIds.add(c.getString(0))
                     val payloadRaw = c.getString(1)
                     candidateFileIds.addAll(extractVaultFileIds(payloadRaw))
-                    candidateLocalPaths.addAll(extractLocalFilePaths(payloadRaw))
                 }
             }
 
@@ -285,7 +280,7 @@ object ChatsDbDao {
                 val removed = msgIds.toSet()
                 savePinnedMessageIds(chatId, loadPinnedMessageIds(chatId).filterNot { it in removed }, notify = false)
             }
-            shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
+            shredUnreferencedMedia(db, candidateFileIds)
             recomputeChatLastMessageMeta(db, chatId)
             AnonGramEncryptedDb.runCheckpointTruncate()
             _chatUpdatesFlow.tryEmit(chatId)
@@ -367,13 +362,15 @@ object ChatsDbDao {
         return true
     }
 
-    fun upsertMessage(chatId: String, message: ChatMessage) {
-        val db = AnonGramEncryptedDb.getDbOrNull() ?: return
-        runCatching {
+    fun upsertMessage(chatId: String, message: ChatMessage, groupPeer: String? = null): Boolean {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
+        return runCatching {
             db.beginTransaction()
             try {
                 if (isMessageDeletedTombstone(chatId, message.id) ||
-                    (chatId == "0" && !acceptSavedUpsert(db,message))) return@runCatching
+                    (chatId == "0" && !acceptSavedUpsert(db,message)) ||
+                    !canUpsert(db, chatId, message.id, groupPeer, message.isEdited)
+                ) return@runCatching false
                 db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, message))
                 upsertFtsRow(db, chatId, message)
                 db.setTransactionSuccessful()
@@ -381,7 +378,32 @@ object ChatsDbDao {
                 db.endTransaction()
             }
             _chatUpdatesFlow.tryEmit(chatId)
-        }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun canReceiveMessage(chatId: String, messageId: String, groupPeer: String?, isEdited: Boolean): Boolean {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
+        return runCatching { canUpsert(db, chatId, messageId, groupPeer, isEdited) }.getOrDefault(false)
+    }
+
+    private fun canUpsert(
+        db: SupportSQLiteDatabase,
+        chatId: String,
+        messageId: String,
+        groupPeer: String?,
+        isEdited: Boolean
+    ): Boolean = db.query(
+        "SELECT chat_id, sender_id, payload_json, is_deleted FROM messages WHERE message_id = ? LIMIT 1",
+        arrayOf(messageId)
+    ).use { row ->
+        if (!row.moveToFirst()) return@use groupPeer == null || !isEdited
+        if (row.getString(0) != chatId || row.getInt(3) != 0) return@use false
+        if (groupPeer == null) return@use true
+        if (!isEdited || row.getString(1) != MessageDirection.INCOMING.name) return@use false
+        val payload = JSONObject(row.getString(2))
+        !payload.optBoolean("isSystemEvent") && payload.optString("serviceAction").isBlank() &&
+            payload.optString("senderId").equals(groupPeer, ignoreCase = true)
     }
 
     fun upsertMessagesBatch(chatId: String, messages: List<ChatMessage>) {
@@ -393,6 +415,7 @@ object ChatsDbDao {
                 for (msg in messages) {
                     if (isMessageDeletedTombstone(chatId, msg.id)) continue
                     if (chatId == "0" && !acceptSavedUpsert(db,msg)) continue
+                    if (!canUpsert(db, chatId, msg.id, groupPeer = null, isEdited = msg.isEdited)) continue
                     db.insert("messages", SQLiteDatabase.CONFLICT_REPLACE, toContentValues(chatId, msg))
                     upsertFtsRow(db, chatId, msg)
                 }
@@ -430,12 +453,11 @@ object ChatsDbDao {
                 }
             }
             val candidateFileIds = extractVaultFileIds(payloadRaw)
-            val candidateLocalPaths = extractLocalFilePaths(payloadRaw)
 
             db.delete("messages", predicate, args)
             db.delete("messages_fts", predicate, args)
 
-            shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
+            shredUnreferencedMedia(db, candidateFileIds)
             chatId?.let { cid ->
                 val curPinned = loadPinnedMessageIds(cid)
                 if (messageId in curPinned) {
@@ -453,12 +475,10 @@ object ChatsDbDao {
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
             val candidateFileIds = linkedSetOf<String>()
-            val candidateLocalPaths = linkedSetOf<String>()
             db.query("SELECT payload_json FROM messages WHERE chat_id = ?", arrayOf(chatId)).use { c ->
                 while (c.moveToNext()) {
                     val payloadRaw = c.getString(0)
                     candidateFileIds.addAll(extractVaultFileIds(payloadRaw))
-                    candidateLocalPaths.addAll(extractLocalFilePaths(payloadRaw))
                 }
             }
             db.query("SELECT file_id FROM media_index WHERE chat_id = ?", arrayOf(chatId)).use { c ->
@@ -471,7 +491,7 @@ object ChatsDbDao {
             db.delete("messages_fts", "chat_id = ?", arrayOf(chatId))
             clearPinnedMessageIds(chatId)
 
-            shredUnreferencedMedia(db, candidateFileIds, candidateLocalPaths)
+            shredUnreferencedMedia(db, candidateFileIds)
             recomputeChatLastMessageMeta(db, chatId)
             AnonGramEncryptedDb.runCheckpointTruncate()
             _chatUpdatesFlow.tryEmit(chatId)
@@ -1191,45 +1211,33 @@ object ChatsDbDao {
     )
 
     private fun extractVaultFileIds(raw: String?): Set<String> {
-        if (raw.isNullOrBlank()) return emptySet()
-        val ids = linkedSetOf<String>()
-        vaultUriRegex.findAll(raw).forEach { ids.add(it.groupValues[1]) }
-        vaultSchemeRegex.findAll(raw).forEach { ids.add(it.groupValues[1]) }
-        return ids
+        val attachment = raw?.let { runCatching { JSONObject(it).optJSONObject("attachment") }.getOrNull() }
+            ?: return emptySet()
+        return buildSet {
+            visitAttachmentUris(attachment) { item, field ->
+                MediaVaultManager.extractFileId(item.optString(field))?.let(::add)
+            }
+        }
     }
 
-    private fun extractLocalFilePaths(raw: String?): Set<String> {
-        if (raw.isNullOrBlank()) return emptySet()
-        return localFilePathRegex.findAll(raw)
-            .map { it.groupValues[1] }
-            .filter { it.isNotBlank() }
-            .toSet()
+    fun visitAttachmentUris(attachment: JSONObject, visit: (JSONObject, String) -> Unit) {
+        fun visitItem(item: JSONObject) {
+            if (item.has("uri")) visit(item, "uri")
+            if (item.has("coverUri")) visit(item, "coverUri")
+        }
+        visitItem(attachment)
+        attachment.optJSONArray("items")?.let { items ->
+            for (index in 0 until items.length()) items.optJSONObject(index)?.let(::visitItem)
+        }
     }
 
-    private fun shredUnreferencedMedia(
-        db: SupportSQLiteDatabase,
-        candidateFileIds: Set<String>,
-        candidateLocalPaths: Set<String>
-    ) {
+    private fun shredUnreferencedMedia(db: SupportSQLiteDatabase, candidateFileIds: Set<String>) {
         // Физически удаляем .enc-файл только если это была последняя ссылка (пересланные копии не ломаются)
         candidateFileIds.forEach { fileId ->
             if (!isVaultFileReferenced(db, fileId)) {
-                com.anongram.app.features.chats.media.data.MediaVaultManager.deleteMediaFile(fileId)
+                MediaVaultManager.deleteMediaFile(fileId)
             }
         }
-        candidateLocalPaths.forEach { path ->
-            if (!isLocalPathReferenced(db, path)) {
-                SecureWipeEngine.shredFile(java.io.File(path))
-            }
-        }
-    }
-
-    private fun isLocalPathReferenced(db: SupportSQLiteDatabase, path: String): Boolean {
-        val pattern = "%$path%"
-        return db.query(
-            "SELECT 1 FROM messages WHERE is_deleted = 0 AND payload_json LIKE ? LIMIT 1",
-            arrayOf(pattern)
-        ).use { it.moveToFirst() }
     }
 
     private fun isVaultFileReferenced(db: SupportSQLiteDatabase, fileId: String): Boolean {

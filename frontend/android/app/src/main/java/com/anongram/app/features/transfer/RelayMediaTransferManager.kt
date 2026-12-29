@@ -50,7 +50,10 @@ data class EphemeralMediaDescriptor(
     val thumbB64: String = "",
     val chatId: String = "",
     val myPublicId: String = ""
-)
+) {
+    fun hasValidReference(): Boolean = MediaVaultManager.isValidFileId(fileId) &&
+        blobId.matches(Regex("[0-9a-f]{32}")) && mediaKeyB64.isNotBlank()
+}
 
 data class PendingMediaUiState(
     val descriptor: EphemeralMediaDescriptor,
@@ -105,7 +108,7 @@ object PendingMediaDownloadStore {
                     chatId = o.optString("chatId"),
                     myPublicId = o.optString("myPublicId")
                 )
-                if (d.fileId.isNotBlank() && d.blobId.isNotBlank()) {
+                if (d.hasValidReference()) {
                     map[d.fileId] = d
                     loadedMap[d.fileId] = PendingMediaUiState(d, isDownloading = false)
                 }
@@ -124,6 +127,7 @@ object PendingMediaDownloadStore {
     }
 
     fun enqueue(descriptor: EphemeralMediaDescriptor) {
+        if (!descriptor.hasValidReference()) return
         ensureHydrated()
         map[descriptor.fileId] = descriptor
         val cur = uiStatesFlow.value.toMutableMap()
@@ -806,7 +810,14 @@ object RelayMediaTransferManager {
         context: Context,
         descriptor: EphemeralMediaDescriptor
     ): Boolean {
-        if (MediaVaultManager.getIndexedMetadata(descriptor.fileId) != null) {
+        if (!descriptor.hasValidReference()) return false
+        val accountScope = AnonGramEncryptedDb.activeAccountScope
+        if (descriptor.myPublicId.isNotBlank() && AnonGramEncryptedDb.normalizeScope(descriptor.myPublicId) != accountScope) {
+            return false
+        }
+        val existing = MediaVaultManager.getIndexedMetadata(descriptor.fileId)
+        if (existing != null) {
+            if (existing.chatId != descriptor.chatId) return false
             PendingMediaDownloadStore.remove(descriptor.fileId)
             return true
         }
@@ -859,7 +870,9 @@ object RelayMediaTransferManager {
                     kotlinx.coroutines.delay(800L * attempt)
                 }
             }
-            if (!downloadedOk || isDownloadCancelled(descriptor.fileId)) return false
+            if (!downloadedOk || isDownloadCancelled(descriptor.fileId) ||
+                accountScope != AnonGramEncryptedDb.activeAccountScope
+            ) return false
 
             val storedUri = java.io.BufferedInputStream(java.io.FileInputStream(tmpPlain), 64 * 1024).use { fis ->
                 MediaVaultManager.encryptAndStore(

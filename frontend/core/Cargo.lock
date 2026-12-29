@@ -573,6 +573,8 @@ dependencies = [
  "hkdf",
  "otp",
  "rand",
+ "serde",
+ "serde_json",
  "sha2",
  "thiserror",
  "zeroize",
