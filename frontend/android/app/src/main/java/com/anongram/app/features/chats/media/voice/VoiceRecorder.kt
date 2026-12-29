@@ -235,7 +235,7 @@ class VoiceRecorder {
                 synchronized(lock) {
                     if (active === session && !session.discarded) {
                         _liveWaveform.value = reduceVoiceWaveform(rawWave)
-                        _audioLevel.value = ((sqrt(peak / 32768f) - 0.10f) * 1.65f).coerceIn(0f, 1f)
+                        _audioLevel.value = ((sqrt(peak / 32768f) - 0.06f) * 2.0f).coerceIn(0f, 1f)
                     }
                 }
             }

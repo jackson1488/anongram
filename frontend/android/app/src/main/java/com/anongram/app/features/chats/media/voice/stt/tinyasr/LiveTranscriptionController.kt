@@ -59,6 +59,8 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
         val queuedSamples = AtomicInteger(0)
         val finishing = AtomicBoolean(false)
         lateinit var job: Job
+        var latestRaw: LiveTranscriptionState = initial
+        var manualEdit: LiveTranscriptManualEdit? = null
     }
 
     private val lock = Any()
@@ -158,6 +160,32 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
         }
     }
 
+    /** Stop a background finalization, keeping the latest available recognition.
+     * A subsequent resume starts a new session with that text as its prefix. */
+    fun freeze() {
+        synchronized(lock) {
+            val current=active
+            val saved=mutableState.value
+            active=null
+            current?.queue?.cancel()
+            current?.job?.cancel()
+            mutableState.value=saved.copy(phase=LiveTranscriptionPhase.COMPLETE,
+                confirmedText=saved.text,partialText="")
+        }
+    }
+
+    fun editLiveText(text:String,previous:String) {
+        synchronized(lock) {
+            val run=active
+            if(run==null) {
+                mutableState.value=mutableState.value.copy(confirmedText=text,partialText="")
+            } else {
+                run.manualEdit=LiveTranscriptManualEdit.capture(text,previous,mutableState.value.text,run.latestRaw)
+                mutableState.value=run.manualEdit!!.apply(run.latestRaw)
+            }
+        }
+    }
+
     /** Restore persisted draft text, or manually edit a paused/finalized transcript. */
     fun setText(text: String, language: String? = null) {
         synchronized(lock) {
@@ -172,7 +200,12 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
 
     /** Explicit improvement is a full local pass. Never changes an edited draft by itself. */
     private fun publish(run: Run, value: LiveTranscriptionState) {
-        synchronized(lock) { if (active === run) mutableState.value = value }
+        synchronized(lock) {
+            if(active===run) {
+                run.latestRaw=value
+                mutableState.value=run.manualEdit?.apply(value)?:value
+            }
+        }
     }
 
     private suspend fun executeRun(context: Context, settings: TinyAsrSettings, run: Run) {

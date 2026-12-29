@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -86,6 +88,7 @@ fun ActionButton(
     onLockRecording: () -> Unit,
     onCancelRecording: () -> Unit,
     onCancelSwipeProgress: (Float) -> Unit = {},
+    cancelTravelDp: Float = 96f,
     modifier: Modifier = Modifier
 ) {
     if (!canSend && !isRecording && !isLockedRecording && !allowVoice && !allowVideo) {
@@ -113,13 +116,19 @@ fun ActionButton(
     val currentOnLockRecording by rememberUpdatedState(onLockRecording)
     val currentOnCancelRecording by rememberUpdatedState(onCancelRecording)
     val reportCancelProgress by rememberUpdatedState(onCancelSwipeProgress)
+    val currentCancelTravel by rememberUpdatedState(cancelTravelDp)
 
     val density = LocalDensity.current
     val lockDistancePx = with(density) { 85.dp.toPx() }
 
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var isHolding by remember { mutableStateOf(false) }
 
+    val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+    val horizontalOffset by animateFloatAsState(dragOffsetX,
+        tween(if(isHolding || motion.reduceMotionEnabled)0 else (140*motion.speedMultiplier).toInt()),
+        label="cancelButtonOffset")
     val isElevated = isHolding || isRecording
     val buttonSize by animateDpAsState(
         targetValue = if (isElevated) 54.dp else 42.dp,
@@ -150,6 +159,8 @@ fun ActionButton(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val startPos = down.position
+                        val travel=currentCancelTravel.coerceAtLeast(48f)
+                        val velocity=VelocityTracker().apply { addPosition(down.uptimeMillis,down.position) }
                         if (currentCanSend) {
                             if (waitForUpOrCancellation()!=null) currentOnSend()
                             return@awaitEachGesture
@@ -161,6 +172,7 @@ fun ActionButton(
                         down.consume()
                         isHolding=true
                         dragOffsetY=0f
+                        dragOffsetX=0f
                         reportCancelProgress(0f)
                         var started=false
                         var terminal=false
@@ -178,13 +190,15 @@ fun ActionButton(
                                 val change=event.changes.firstOrNull { it.id==down.id } ?: break
                                 val dx=(change.position.x-startPos.x)/this@pointerInput.density
                                 val dy=(change.position.y-startPos.y)/this@pointerInput.density
+                                velocity.addPosition(change.uptimeMillis,change.position)
                                 released=!change.pressed
                                 if(!terminal) {
-                                    val progress=cancelSwipeProgress(dx,dy)
+                                    val progress=cancelSwipeProgress(dx,dy,travel)
+                                    dragOffsetX=boundedCancelOffset(dx,dy,travel)*this@pointerInput.density
                                     reportCancelProgress(progress)
                                     dragOffsetY=if(kotlin.math.abs(dy)>kotlin.math.abs(dx))
                                         (change.position.y-startPos.y).coerceIn(-lockDistancePx,0f) else 0f
-                                    if(started) when(voiceHoldDecision(dx,dy,released)) {
+                                    if(started) when(voiceHoldDecision(dx,dy,released,travel,if(released)velocity.calculateVelocity().x/this@pointerInput.density else 0f)) {
                                         VoiceHoldDecision.CANCEL -> {
                                             terminal=true
                                             currentOnCancelRecording()
@@ -210,6 +224,7 @@ fun ActionButton(
                             if(started && !terminal && !released) currentOnCancelRecording()
                             isHolding=false
                             dragOffsetY=0f
+                            dragOffsetX=0f
                             reportCancelProgress(0f)
                         }
                     }
@@ -251,13 +266,13 @@ fun ActionButton(
             }
         }
 
-        // Only vertical lock motion moves the button; horizontal cancel does not.
+        // The pointer stays in its stationary slot; only the inner visual moves.
         Box(
             modifier = Modifier
                 .requiredSize(78.dp)
                 .offset {
                     IntOffset(
-                        0,
+                        horizontalOffset.roundToInt(),
                         dragOffsetY.roundToInt()
                     )
                 },
@@ -273,7 +288,7 @@ fun ActionButton(
                 )
             }
 
-            RecordingAudioHalo(audioLevel, isRecording, Modifier.requiredSize(94.dp))
+            RecordingAudioHalo(audioLevel, isRecording, Modifier.requiredSize(118.dp))
             // Основная круглая кнопка
             Box(
                 modifier = Modifier

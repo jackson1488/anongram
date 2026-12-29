@@ -679,7 +679,7 @@ internal class CameraGlRecorder {
                 val sample=((pcmBuf[i].toInt() and 0xff) or (pcmBuf[i+1].toInt() shl 8)).toShort().toInt()
                 peak=maxOf(peak,kotlin.math.abs(sample))
             }
-            _audioLevel.value=((kotlin.math.sqrt(peak/32768f)-0.10f)*1.65f).coerceIn(0f,1f)
+            _audioLevel.value=((kotlin.math.sqrt(peak/32768f)-0.06f)*2.0f).coerceIn(0f,1f)
             // Не пишем аудио до первого кадра камеры, чтобы start_time видео и аудио был ровно 0.000s
             val epoch = muxerEpochNs
             if (epoch == 0L) continue

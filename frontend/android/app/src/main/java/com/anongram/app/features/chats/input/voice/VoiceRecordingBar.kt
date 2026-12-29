@@ -79,7 +79,7 @@ fun VoiceRecordingBar(
         }
         Spacer(Modifier.width(6.dp))
         Box(Modifier.size(42.dp),contentAlignment=Alignment.Center) {
-            RecordingAudioHalo(audioLevel,true,Modifier.requiredSize(82.dp))
+            RecordingAudioHalo(audioLevel,true,Modifier.requiredSize(110.dp))
             Box(Modifier.size(42.dp).clip(CircleShape).background(scheme.accent).clickable(onClick=onSend),
                 contentAlignment=Alignment.Center) {
                 Icon(Icons.AutoMirrored.Outlined.Send,strings.send,tint=scheme.onAccent,modifier=Modifier.size(21.dp))

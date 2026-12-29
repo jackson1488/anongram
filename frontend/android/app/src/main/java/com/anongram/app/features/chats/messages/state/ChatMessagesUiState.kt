@@ -92,6 +92,7 @@ data class ChatMessagesUiState(
     val voiceCaptureBusy: Boolean = false,
     val voiceTextSending: Boolean = false,
     val voiceAudioSending: Boolean = false,
+    val voicePausePreparing: Boolean = false,
     val voiceCaptureError: String? = null,
     val voiceReviewDraft: com.anongram.app.features.chats.messages.domain.MessageAttachment.Voice? = null,
     val videoReviewDraft: com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle? = null

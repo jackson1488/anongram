@@ -188,13 +188,15 @@ object VoiceCaptureDraftStore {
         chatId: String,
         text: String,
         language: String?,
-        expectedAccountScope: String = AnonGramEncryptedDb.activeAccountScope
+        expectedAccountScope: String = AnonGramEncryptedDb.activeAccountScope,
+        expectedFileId: String? = null
     ): Boolean =
         runCatching {
             AnonGramEncryptedDb.withUnlockedScope { scope, db ->
                 if (scope.scope != expectedAccountScope) return@withUnlockedScope false
                 val draft = decode(readRaw(db, chatId), scope.scope, chatId)
                     ?.takeIf(::hasAudio) ?: return@withUnlockedScope false
+                if(expectedFileId!=null && draft.fileId!=expectedFileId) return@withUnlockedScope false
                 write(db, draft.copy(transcript = text, language = language))
             } ?: false
         }.getOrDefault(false)

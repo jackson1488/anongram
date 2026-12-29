@@ -22,11 +22,11 @@ internal fun RecordingAudioHalo(level: Float, active: Boolean, modifier: Modifie
     )
     val color = LocalAnonGramScheme.current.accent
     Canvas(modifier) {
-        val radius = size.minDimension / 2f * (0.60f + 0.40f * strength)
+        val radius = size.minDimension / 2f * (0.52f + 0.48f * strength)
         if (strength > 0.01f && radius > 0f) {
             drawCircle(brush = Brush.radialGradient(
-                colors = listOf(color.copy(alpha = 0.66f * strength),
-                    color.copy(alpha = 0.42f * strength), color.copy(alpha = 0f)),
+                colors = listOf(color.copy(alpha = 0.92f * strength),
+                    color.copy(alpha = 0.64f * strength), color.copy(alpha = 0f)),
                 center = center, radius = radius
             ), radius = radius)
         }

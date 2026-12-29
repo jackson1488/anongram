@@ -3,6 +3,11 @@ package com.anongram.app.features.chats.input.voice.tinyasr
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.material.icons.filled.Check
 import com.anongram.app.features.chats.input.recording.RecordingAudioHalo
@@ -94,7 +99,7 @@ internal fun LiveTranscriptionPanel(
     allowText:Boolean,
     allowVoice:Boolean,
     onLanguage:(String?)->Unit,
-    onEdit:(String)->Unit,
+    onEdit:(String,String)->Unit,
     onSendText:()->Unit,
     onPause:()->Unit,
     onResume:()->Unit,
@@ -112,13 +117,33 @@ internal fun LiveTranscriptionPanel(
     var languageMenu by remember{mutableStateOf(false)}
     var quickMenu by remember{mutableStateOf(false)}
     var textFocused by remember{mutableStateOf(false)}
+    var editLive by remember { mutableStateOf(false) }
+    val focusRequester=remember { FocusRequester() }
+    val keyboard=LocalSoftwareKeyboardController.current
+    var fieldValue by remember { mutableStateOf(TextFieldValue(state.text,TextRange(state.text.length))) }
+    LaunchedEffect(state.text) {
+        if(fieldValue.text!=state.text) {
+            val old=fieldValue
+            val n=state.text.length
+            val selection=if(old.selection.collapsed && old.selection.end==old.text.length) TextRange(n)
+                else TextRange(old.selection.start.coerceIn(0,n),old.selection.end.coerceIn(0,n))
+            fieldValue=old.copy(text=state.text,selection=selection,
+                composition=old.composition?.takeIf { it.max<=n && state.text.startsWith(old.text.substring(0,it.max)) })
+        }
+    }
+    LaunchedEffect(editLive) {
+        if(editLive) {
+            focusRequester.requestFocus()
+            keyboard?.show()
+        }
+    }
     val reportEditorActive by rememberUpdatedState(onEditorActiveChange)
     SideEffect { reportEditorActive(textFocused || quickMenu || languageMenu) }
     DisposableEffect(Unit) { onDispose { reportEditorActive(false) } }
     BackHandler(quickMenu || languageMenu) { quickMenu=false;languageMenu=false }
     var hintVisible by rememberRecordingReviewHint(RecordingReviewHintMode.VOICE,active=recording)
     val scroll=rememberScrollState()
-    LaunchedEffect(scroll.maxValue,recording){if(recording)scroll.animateScrollTo(scroll.maxValue)}
+    LaunchedEffect(scroll.maxValue,recording,textFocused){if(recording&&!textFocused)scroll.animateScrollTo(scroll.maxValue)}
     val maxH=(LocalConfiguration.current.screenHeightDp*.30f).coerceIn(100f,224f).dp
     val sendEnabled=allowText&&!busy&&state.text.isNotBlank()
     Column(modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=3.dp).animateContentSize(),
@@ -174,7 +199,7 @@ internal fun LiveTranscriptionPanel(
             if(recording) {
                 if(state.text.isNotBlank() && allowText) {
                     Box(contentAlignment=Alignment.Center) {
-                        RecordingAudioHalo(audioLevel,true,Modifier.requiredSize(74.dp))
+                        RecordingAudioHalo(audioLevel,true,Modifier.requiredSize(100.dp))
                         Row(Modifier.height(36.dp).recordingMatte(CircleShape)
                             .clickable(enabled=sendEnabled,onClick=onSendText).padding(horizontal=9.dp),
                             verticalAlignment=Alignment.CenterVertically) {
@@ -204,14 +229,30 @@ internal fun LiveTranscriptionPanel(
                     "FINISHING"->t.finishing
                     else->t.listen
                 }
-                if(recording||busy) {
-                    if(state.text.isEmpty())Text(hint,color=s.textMuted,fontSize=14.sp)
-                    else StreamingTranscriptText(state.confirmedText,state.partialText)
-
+                if(recording&&!editLive || busy&&!editLive&&!textFocused) {
+                    Box(Modifier.fillMaxWidth().clickable(enabled=recording&&!busy) { editLive=true }) {
+                        if(state.text.isEmpty())Text(hint,color=s.textMuted,fontSize=14.sp)
+                        else StreamingTranscriptText(state.confirmedText,state.partialText)
+                    }
                 } else {
-                    BasicTextField(value=state.text,onValueChange=onEdit,
+                    BasicTextField(value=fieldValue,onValueChange={ next ->
+                        val previous=fieldValue.text
+                        fieldValue=next
+                        if(next.text!=previous) onEdit(next.text,previous)
+                    }, readOnly=busy,
                         textStyle=TextStyle(color=s.textPrimary,fontSize=15.sp,lineHeight=21.sp),
-                        cursorBrush=SolidColor(s.accent),modifier=Modifier.fillMaxWidth().onFocusChanged { textFocused=it.isFocused })
+                        cursorBrush=SolidColor(s.accent),modifier=Modifier.fillMaxWidth()
+                            .focusRequester(focusRequester).onFocusChanged {
+                                val wasFocused=textFocused
+                                textFocused=it.isFocused
+                                if(wasFocused && !it.isFocused && recording && !quickMenu && !languageMenu) editLive=false
+                            },
+                        decorationBox={ inner ->
+                            Box {
+                                if(fieldValue.text.isBlank()) Text(hint,color=s.textMuted,fontSize=14.sp)
+                                inner()
+                            }
+                        })
                 }
             }
             if(recording) VoiceReviewAction(false,{hintVisible=false;onPause()},enabled=!busy)

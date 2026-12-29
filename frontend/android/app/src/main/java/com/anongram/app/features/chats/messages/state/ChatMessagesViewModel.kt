@@ -84,6 +84,7 @@ class ChatMessagesViewModel(
     private var transientVoiceReview: VoiceRecordResult? = null
     private var selectedVoiceLanguage: String? = null
     private var voiceDraftTextJob: Job? = null
+    private var voiceAsrFinalizeJob: Job? = null
     private var lastSentTranscript: String? = null
     private var voiceTextDispatching = false
     private fun voiceContext(): Context? = AnonGramEncryptedDb.getAppContextOrNull()
@@ -2173,6 +2174,7 @@ class ChatMessagesViewModel(
         if(s.recording.mode!=RecordMode.NONE || s.voiceCaptureBusy || s.voiceReviewDraft==null || s.editing!=null) return
         if(localVoiceCaptureDraft==null && transientVoiceReview==null && pendingVoiceDraft==null) return
         if(!canSendGroupContent(sessionId,"",s.voiceReviewDraft)) return
+        stopVoiceAsrFinalization()
         val pending=pendingVoiceDraft
         if(pending==null){beginVoiceCapture(context,resume=true);return}
         _uiState.update{it.copy(voiceCaptureBusy=true)}
@@ -2275,7 +2277,7 @@ class ChatMessagesViewModel(
         recordingJob?.cancel();recordingJob=null
         val ctx=voiceContext() ?: run {voiceRecorder.cancel();liveTranscription.cancel();_uiState.update { it.copy(recording=RecordingState()) };return}
         val accountEpoch=AnonGramEncryptedDb.scopeStateFlow.value.epoch
-        _uiState.update { it.copy(recording=RecordingState(),voiceCaptureBusy=true,voiceAudioSending=sendNow,voiceCaptureError=null) }
+        _uiState.update { it.copy(recording=RecordingState(),voiceCaptureBusy=true,voiceAudioSending=sendNow,voicePausePreparing=!sendNow,voiceCaptureError=null) }
         viewModelScope.launch {
             var segment:VoiceRecordResult?=null
             var oldMaterialized:VoiceRecordResult?=null
@@ -2289,10 +2291,12 @@ class ChatMessagesViewModel(
                 // immediately and retain a snapshot only if audio dispatch fails.
                 if(sendNow) liveTranscription.cancel()
                 segment=withContext(Dispatchers.IO){voiceRecorder.stop()}
-                val recognized=if(sendNow) snapshot.text else liveTranscription.finish()
-                val language=if(sendNow) snapshot.language else liveTranscription.state.value.language
+                val available=if(sendNow) snapshot else liveTranscription.state.value
+                val recognized=available.text
+                val language=available.language
                 if(AnonGramEncryptedDb.scopeStateFlow.value.epoch!=accountEpoch || !AnonGramEncryptedDb.isUnlocked()) return@launch
                 if(segment==null) {
+                    if(!sendNow) liveTranscription.cancel()
                     old?.let {liveTranscription.setText(it.transcript,it.language)}
                     _uiState.update {it.copy(voiceReviewDraft=old?.toVoice()?:oldTransient?.toVoice(),voiceCaptureError="recording_failed")}
                     return@launch
@@ -2303,6 +2307,8 @@ class ChatMessagesViewModel(
                     pendingVoiceDraft=withContext(Dispatchers.IO){
                         VoiceCaptureDraftStore.save(ctx,pendingVoiceDraftKey,requireNotNull(segment),recognized,language,voiceAccountScope)
                     }
+                    if(!sendNow) liveTranscription.cancel()
+                    old.let {liveTranscription.setText(it.transcript,it.language)}
                     _uiState.update {it.copy(voiceReviewDraft=old.toVoice(),voiceCaptureError="draft_failed")}
                     return@launch
                 }
@@ -2313,12 +2319,14 @@ class ChatMessagesViewModel(
                     pendingVoiceDraft=withContext(Dispatchers.IO){
                         VoiceCaptureDraftStore.save(ctx,pendingVoiceDraftKey,requireNotNull(segment),recognized,language,voiceAccountScope)
                     }
+                    if(!sendNow) liveTranscription.cancel()
                     old?.let {liveTranscription.setText(it.transcript,it.language)}
                     _uiState.update {it.copy(voiceReviewDraft=old?.toVoice()?:oldTransient?.toVoice(),voiceCaptureError="merge_failed")}
                     return@launch
                 }
                 val result=requireNotNull(combined)
                 val attachment=result.toVoice()
+                if(!sendNow) _uiState.update { it.copy(voiceReviewDraft=attachment) }
                 val sendUri=if(sendNow&&canSendGroupContent(sessionId,"",attachment))withContext(Dispatchers.IO){
                     encryptVoiceForSend(ctx,result.file,result.durationMs)
                 } else null
@@ -2333,6 +2341,7 @@ class ChatMessagesViewModel(
                         _uiState.update{it.copy(voiceCaptureError="draft_failed")}
                 } else if(_uiState.value.editing!=null) {
                     // Editing a sent voice is not a persisted unsent voice draft.
+                    if(!sendNow) liveTranscription.cancel()
                     transientVoiceReview=result; preserveTransient=true
                     _uiState.update {it.copy(voiceReviewDraft=attachment)}
                 } else {
@@ -2346,9 +2355,21 @@ class ChatMessagesViewModel(
                         _uiState.update {it.copy(voiceReviewDraft=attachment,voiceCaptureError="draft_failed")}
                     }
                     if(sendNow) liveTranscription.setText(recognized,language)
+                    else {
+                        // Audio is already available and encrypted. Complete any queued
+                        // recognition and update only the transcript metadata afterwards.
+                        val expectedUri=_uiState.value.voiceReviewDraft?.uri
+                        voiceAsrFinalizeJob?.cancel()
+                        voiceAsrFinalizeJob=viewModelScope.launch {
+                            liveTranscription.finish()
+                            if(_uiState.value.recording.mode==RecordMode.NONE &&
+                                _uiState.value.voiceReviewDraft?.uri==expectedUri) persistVoiceTranscript()
+                        }
+                    }
                     persistDraft()
                 }
             } catch (_: Exception) {
+                if(!sendNow) liveTranscription.cancel()
                 if(sendNow && (old!=null || oldTransient!=null)) liveTranscription.setText(snapshot.text,snapshot.language)
                 _uiState.update {it.copy(voiceReviewDraft=old?.toVoice()?:oldTransient?.toVoice(),voiceCaptureError="draft_failed")}
             } finally {
@@ -2357,7 +2378,7 @@ class ChatMessagesViewModel(
                     listOfNotNull(segment?.file,oldMaterialized?.file,combined?.file).distinct().filter{it!=retain}.forEach(::wipeVoiceFile)
                     if(oldTransient!=null && oldTransient.file!=retain && transientVoiceReview!=oldTransient) wipeVoiceFile(oldTransient.file)
                 }
-                _uiState.update {it.copy(voiceCaptureBusy=voiceTextDispatching,voiceAudioSending=false)}
+                _uiState.update {it.copy(voiceCaptureBusy=voiceTextDispatching,voiceAudioSending=false,voicePausePreparing=false)}
             }
         }
     }
@@ -2371,8 +2392,24 @@ class ChatMessagesViewModel(
         }
     }
 
-    fun editVoiceTranscript(text:String) {
-        if(_uiState.value.recording.mode!=RecordMode.NONE) return
+    private fun stopVoiceAsrFinalization() {
+        val finishing=voiceAsrFinalizeJob
+        voiceAsrFinalizeJob=null
+        if(finishing?.isActive==true) {
+            finishing.cancel()
+            liveTranscription.freeze()
+        }
+    }
+
+    fun editVoiceTranscript(text:String,previous:String) {
+        val recording=_uiState.value.recording
+        if(recording.mode==RecordMode.VOICE && recording.isLocked) {
+            liveTranscription.editLiveText(text,previous)
+            lastSentTranscript=null
+            return
+        }
+        if(recording.mode!=RecordMode.NONE || _uiState.value.voiceCaptureBusy) return
+        stopVoiceAsrFinalization()
         liveTranscription.setText(text,liveTranscription.state.value.language)
         lastSentTranscript=null
         voiceDraftTextJob?.cancel()
@@ -2384,7 +2421,7 @@ class ChatMessagesViewModel(
         val draft=localVoiceCaptureDraft?:return
         val text=liveTranscription.state.value.text
         val language=liveTranscription.state.value.language
-        val ok=withContext(Dispatchers.IO){VoiceCaptureDraftStore.updateTranscript(ctx,sessionId,text,language,voiceAccountScope)}
+        val ok=withContext(Dispatchers.IO){VoiceCaptureDraftStore.updateTranscript(ctx,sessionId,text,language,voiceAccountScope,expectedFileId=draft.fileId)}
         if(ok && localVoiceCaptureDraft?.fileId==draft.fileId) localVoiceCaptureDraft=draft.copy(transcript=text,language=language)
     }
 
@@ -2403,6 +2440,7 @@ class ChatMessagesViewModel(
         val text=liveTranscription.state.value.text.trim()
         if(text.isEmpty() || text==lastSentTranscript || voiceTextDispatching || _uiState.value.voiceCaptureBusy || _uiState.value.editing!=null) return
         if (!canSendGroupContent(sessionId,text,null)) return
+        stopVoiceAsrFinalization()
         voiceTextDispatching=true
         lastSentTranscript=text
         _uiState.update {it.copy(voiceCaptureBusy=true,voiceTextSending=true)}
@@ -2449,6 +2487,7 @@ class ChatMessagesViewModel(
 
     private suspend fun clearCapturedVoice(keepTranscript:Boolean):Boolean {
         voiceDraftTextJob?.cancel()
+        stopVoiceAsrFinalization()
         val text=if(keepTranscript)liveTranscription.state.value.text else ""
         val ctx=voiceContext()
         val deleted=ctx!=null && withContext(Dispatchers.IO) {
@@ -2480,6 +2519,7 @@ class ChatMessagesViewModel(
         val stored=localVoiceCaptureDraft?.takeIf{it.uri.toString()==voice.uri}
         val editing=current.editing?.attachment is MessageAttachment.Voice
         val tempReview=transientVoiceReview
+        stopVoiceAsrFinalization()
         _uiState.update{it.copy(voiceCaptureBusy=true,voiceAudioSending=true,voiceCaptureError=null)}
         viewModelScope.launch {
             var scratch:VoiceRecordResult?=null

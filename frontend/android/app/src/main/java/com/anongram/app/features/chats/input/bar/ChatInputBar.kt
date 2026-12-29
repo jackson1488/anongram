@@ -60,6 +60,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -132,6 +135,9 @@ fun ChatInputBar(
     val isRecording = recording.mode != RecordMode.NONE
     val isLockedRecording = recording.isLocked && isRecording
     var cancelProgress by remember { mutableFloatStateOf(0f) }
+    var composerWidthPx by remember { mutableIntStateOf(0) }
+    val density=LocalDensity.current
+    val cancelTravelDp=with(density) { (composerWidthPx.toDp().value-42f).coerceAtLeast(96f) }
     val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
     val swipeAnimMs = if(motion.reduceMotionEnabled) 0 else (150*motion.speedMultiplier).toInt()
     val composerAlpha by animateFloatAsState(if(isRecording) 0f else 1f,tween(swipeAnimMs),label="voiceComposerAlpha")
@@ -237,6 +243,7 @@ fun ChatInputBar(
                             else Modifier.defaultMinSize(minHeight = 48.dp)
                         )
                         .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 4.dp)
+                        .onSizeChanged { composerWidthPx=it.width }
                 ) {
                     Box(
                         modifier = Modifier.weight(1f),
@@ -389,13 +396,15 @@ fun ChatInputBar(
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
-                                Text(
-                                    text = strings.slideLeftToCancel,
-                                    color = scheme.textMuted,
-                                    fontSize = 13.sp,
-                                    modifier=Modifier.graphicsLayer { alpha=1f-.65f*shownCancelProgress }
-                                )
+                                Box(Modifier.weight(1f),contentAlignment=Alignment.Center) {
+                                    Text(
+                                        text = strings.slideLeftToCancel,
+                                        color = scheme.textMuted,
+                                        fontSize = 13.sp,
+                                        maxLines=1,
+                                        modifier=Modifier.graphicsLayer { alpha=1f-.65f*shownCancelProgress }
+                                    )
+                                }
                             }
                         }
                     }
@@ -419,6 +428,7 @@ fun ChatInputBar(
                         onLockRecording = onLockRecording,
                         onCancelRecording = onCancelRecording,
                         onCancelSwipeProgress = { cancelProgress=it },
+                        cancelTravelDp=cancelTravelDp,
                         modifier = Modifier.padding(bottom = 2.dp)
                     )
                 }
