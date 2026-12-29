@@ -22,6 +22,7 @@ import com.anongram.app.features.drafts.ChatDraft
 import com.anongram.app.features.drafts.ChatDraftsRepository
 import android.content.Context
 import com.anongram.app.features.chats.media.common.MediaTrimmer
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.media.voice.VoiceRecorder
 import com.anongram.app.features.chats.media.voice.VoiceRecordResult
 import com.anongram.app.features.chats.media.voice.VoiceRecordingSegments
