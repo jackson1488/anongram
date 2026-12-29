@@ -129,8 +129,6 @@ fun TinyAsrModuleSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                 "Download missing models when needed. Otherwise only installed models are used."))
         TinyToggle(tr(ru, "Пунктуация", "Punctuation"), settings.punctuation,
             { TinyAsrSettingsStore.setPunctuation(context, it) })
-        TinyToggle(tr(ru, "Уточнять текст после паузы", "Refine text after stopping"), settings.improveOnStop,
-            { TinyAsrSettingsStore.setImproveOnStop(context, it) })
         HorizontalDivider(color = scheme.divider)
         Text(
             tr(ru, "Языковые модели • ", "Language models • ") + mb(size, ru),

@@ -230,7 +230,7 @@ internal fun BoxScope.ChatInputDock(
     val liveState by viewModel.liveTranscription.state.collectAsState()
     val voiceRecording=state.recording.mode==RecordMode.VOICE
     val voiceDraft=state.voiceReviewDraft!=null && state.editing==null
-    val showLivePanel=(voiceRecording||voiceDraft||state.voiceCaptureBusy) &&
+    val showLivePanel=((voiceRecording&&state.recording.isLocked)||voiceDraft||state.voiceCaptureBusy) &&
         (livePreferences.liveEnabled||liveState.text.isNotBlank()) && !state.isSearchOpen
 
     Box(
@@ -268,17 +268,28 @@ internal fun BoxScope.ChatInputDock(
                     state=liveState,recording=voiceRecording,busy=state.voiceCaptureBusy,error=state.voiceCaptureError,
                     allowText=allowText,allowVoice=allowVoice,
                     onLanguage=viewModel::setVoiceTranscriptionLanguage,onEdit=viewModel::editVoiceTranscript,
-                    onSendText=viewModel::sendVoiceTranscript,onImprove=viewModel::improveVoiceTranscript,
+                    onSendText=viewModel::sendVoiceTranscript,onPause=viewModel::pauseVoiceRecordingToDraft,
                     onResume={
                         if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
                         else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO))
                     }
                 )
             }
-            if (state.recording.isLocked && state.recording.mode == RecordMode.VOICE) {
+            if (!showLivePanel && state.recording.isLocked && state.recording.mode == RecordMode.VOICE) {
                 VoiceLockedTopControls(
                     onPauseReview = viewModel::pauseVoiceRecordingToDraft,
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if(!showLivePanel && voiceDraft && allowVoice && !state.isSearchOpen) {
+                VoiceLockedTopControls(
+                    onPauseReview = {
+                        if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
+                        else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO))
+                    },
+                    resume = true,
+                    enabled = !state.voiceCaptureBusy
                 )
             }
 
@@ -472,18 +483,13 @@ internal fun BoxScope.ChatInputDock(
                                     voice = state.voiceReviewDraft,
                                     isEditingMode = isEditingVoice,
                                     busy=state.voiceCaptureBusy,
-                                    onResume=if(!isEditingVoice&&!showLivePanel&&allowVoice) {
-                                        { if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
-                                            else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO)) }
-                                    } else null,
-                                    resumeLabel=com.anongram.app.features.chats.input.voice.tinyasr.liveResumeLabel(),
                                     onDiscard = viewModel::discardVoiceReview,
                                     onSend = { startFrac, endFrac ->
                                         viewModel.sendVoiceReview(startFrac, endFrac, context)
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
                                 )
                             }
                         } else if (state.videoReviewDraft != null) {

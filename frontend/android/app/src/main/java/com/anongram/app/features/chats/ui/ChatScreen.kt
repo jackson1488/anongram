@@ -712,6 +712,11 @@ fun ChatScreen(
     val savedArrowHaze=remember(renderScope,hasSavedSources,animSettings.glassBlurEnabled) {
         if(hasSavedSources && animSettings.glassBlurEnabled)HazeState() else null
     }
+    val recordingGlassActive = isActiveScope && (state.recording.mode == RecordMode.VOICE ||
+        state.voiceReviewDraft != null || state.voiceCaptureBusy)
+    val recordingHaze = remember(renderScope, recordingGlassActive, animSettings.glassBlurEnabled) {
+        if (recordingGlassActive && animSettings.glassBlurEnabled) HazeState() else null
+    }
     Box(Modifier.fillMaxSize().graphicsLayer { translationX = if(isActiveScope)-size.width*.62f*sidebarProgress else 0f }) {
         val groupWallpaperOverride = remember(groupAppearance) {
             groupAppearance?.let { com.anongram.app.features.chats.group.settings.resolveGroupWallpaper(it) }
@@ -727,6 +732,7 @@ fun ChatScreen(
                 .matchParentSize()
                 .then(if (isCircleOverlayActive || isReplyPreviewOpen) Modifier.blur(22.dp) else Modifier)
                 .then(if(savedArrowHaze!=null)Modifier.hazeSource(state=savedArrowHaze) else Modifier)
+                .then(if(recordingHaze!=null)Modifier.hazeSource(state=recordingHaze) else Modifier)
         )
 
         CompositionLocalProvider(LocalSavedArrowHaze provides savedArrowHaze) {
@@ -771,7 +777,7 @@ fun ChatScreen(
                 if (imeMetrics.isKeyboardVisible) keyboardController?.hide()
                 viewingGeoMessage = msg
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().then(if(recordingHaze!=null)Modifier.hazeSource(state=recordingHaze) else Modifier)
         )
         }
 
@@ -1046,6 +1052,7 @@ fun ChatScreen(
                     }
                 }
             } else {
+                CompositionLocalProvider(com.anongram.app.features.chats.input.recording.LocalRecordingHaze provides recordingHaze) {
                 ChatInputDock(
                     state = state,
                     peerName = session.title,
@@ -1127,6 +1134,7 @@ fun ChatScreen(
                         .zIndex(3f)
                         .align(Alignment.BottomCenter)
                 )
+                }
             }
 
             if (isPendingForwardPreviewOpen && activePending != null) {

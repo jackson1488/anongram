@@ -11,8 +11,7 @@ data class TinyAsrSettings(
     val autoLanguage: Boolean = true,
     val language: String = "ru",
     val autoDownload: Boolean = false,
-    val punctuation: Boolean = true,
-    val improveOnStop: Boolean = true
+    val punctuation: Boolean = true
 )
 
 /** Account-independent local inference preferences; no network requests are made here. */
@@ -32,8 +31,7 @@ object TinyAsrSettingsStore {
             autoLanguage = p.getBoolean("autoLanguage", true),
             language = TinyAsrAssets.normalizeLanguage(p.getString("language", fallback) ?: fallback) ?: fallback,
             autoDownload = p.getBoolean("autoDownload", false),
-            punctuation = p.getBoolean("punctuation", true),
-            improveOnStop = p.getBoolean("improveOnStop", true)
+            punctuation = p.getBoolean("punctuation", true)
         )
         initialized = true
     }
@@ -48,7 +46,6 @@ object TinyAsrSettingsStore {
             .putString("language", value.language)
             .putBoolean("autoDownload", value.autoDownload)
             .putBoolean("punctuation", value.punctuation)
-            .putBoolean("improveOnStop", value.improveOnStop)
             .apply()
         mutableState.value = value
     }
@@ -61,5 +58,4 @@ object TinyAsrSettingsStore {
     }
     fun setAutoDownload(context: Context, value: Boolean) = update(context) { it.copy(autoDownload = value) }
     fun setPunctuation(context: Context, value: Boolean) = update(context) { it.copy(punctuation = value) }
-    fun setImproveOnStop(context: Context, value: Boolean) = update(context) { it.copy(improveOnStop = value) }
 }

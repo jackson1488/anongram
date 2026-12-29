@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -37,6 +36,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.runtime.remember
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.messages.state.RecordingState
+import com.anongram.app.features.chats.input.recording.recordingMatte
 import com.anongram.app.features.chats.input.i18n.LocalInputStrings
 
 /**
@@ -60,84 +60,24 @@ fun VoiceRecordingBar(
         label = "pulseAlpha"
     )
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(48.dp)
-            .background(scheme.islandBg, RoundedCornerShape(24.dp))
-            .border(1.dp, scheme.islandBorder, RoundedCornerShape(24.dp))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {}
-            )
-            .padding(start = 16.dp, end = 4.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(10.dp)
-                    .clip(CircleShape)
-                    .background(Color.Red.copy(alpha = pulseAlpha))
-            )
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Text(
-                text = recording.timeLabel,
-                color = scheme.textPrimary,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Bold
-            )
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Text(
-                text = strings.cancelUpper,
-                color = scheme.accent,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.5.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onCancel)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Box(
-                modifier = Modifier.size(42.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .requiredSize(78.dp)
-                        .clip(CircleShape)
-                        .background(scheme.accent.copy(alpha = 0.34f))
-                )
-
-                Box(
-                    modifier = Modifier
-                        .requiredSize(54.dp)
-                        .clip(CircleShape)
-                        .background(scheme.accent)
-                        .clickable(onClick = onSend),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = strings.send,
-                        tint = scheme.onAccent,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
+    Row(modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp),
+        verticalAlignment=Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).height(42.dp).recordingMatte(RoundedCornerShape(22.dp))
+            .padding(horizontal=13.dp),verticalAlignment=Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red.copy(alpha=pulseAlpha)))
+            Spacer(Modifier.width(8.dp))
+            Text(recording.timeLabel,color=scheme.textPrimary,fontFamily=FontFamily.Monospace,
+                fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(strings.cancelUpper,color=scheme.accent,fontSize=13.sp,fontWeight=FontWeight.SemiBold,
+                modifier=Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick=onCancel)
+                    .padding(horizontal=10.dp,vertical=6.dp))
+            Spacer(Modifier.weight(1f))
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(Modifier.size(42.dp).clip(CircleShape).background(scheme.accent).clickable(onClick=onSend),
+            contentAlignment=Alignment.Center) {
+            Icon(Icons.AutoMirrored.Outlined.Send,strings.send,tint=scheme.onAccent,modifier=Modifier.size(21.dp))
         }
     }
 }

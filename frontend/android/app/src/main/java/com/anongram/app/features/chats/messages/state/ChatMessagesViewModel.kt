@@ -2316,7 +2316,6 @@ class ChatMessagesViewModel(
                     }
                     persistDraft()
                     if(sendTextAfter) sendCapturedText()
-                    if(TinyAsrSettingsStore.state.value.liveEnabled && TinyAsrSettingsStore.state.value.improveOnStop && !sendTextAfter && stored!=null) improveVoiceTranscript()
                 }
             } catch (_: Exception) {
                 _uiState.update {it.copy(voiceReviewDraft=old?.toVoice()?:oldTransient?.toVoice(),voiceCaptureError="draft_failed")}
@@ -2373,22 +2372,6 @@ class ChatMessagesViewModel(
         if(enqueueNewText(text,clearComposer=false)) lastSentTranscript=text
     }
 
-    fun improveVoiceTranscript() {
-        val ctx=voiceContext()?:return
-        val voice=_uiState.value.voiceReviewDraft?:return
-        val raw=voice.uri?:return
-        val previous=liveTranscription.state.value.text
-        val language=selectedVoiceLanguage?:liveTranscription.state.value.language
-        viewModelScope.launch {
-            val uri=if(raw.startsWith("/")) Uri.fromFile(java.io.File(raw)) else Uri.parse(raw)
-            val result=liveTranscription.improve(ctx,uri,language)
-            if(!result.isNullOrBlank() && _uiState.value.voiceReviewDraft?.uri==raw &&
-                liveTranscription.state.value.text==previous && _uiState.value.recording.mode==RecordMode.NONE) {
-                liveTranscription.setText(result,language)
-                persistVoiceTranscript()
-            }
-        }
-    }
 
     fun sendVoiceReview(
         startFraction:Float=0f,endFraction:Float=1f,context:Context?=null

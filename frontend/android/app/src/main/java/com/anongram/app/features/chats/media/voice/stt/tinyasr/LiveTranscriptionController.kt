@@ -171,19 +171,6 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
     }
 
     /** Explicit improvement is a full local pass. Never changes an edited draft by itself. */
-    suspend fun improve(context: Context, audioUri: Uri, languageOverride: String? = null): String? {
-        return try {
-            TinyAsrRecordedTranscription.transcribe(context, audioUri.toString(), languageOverride ?: state.value.language)
-                .takeIf { it.isNotBlank() }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
-        } catch (_: LinkageError) {
-            null
-        }
-    }
-
     private fun publish(run: Run, value: LiveTranscriptionState) {
         synchronized(lock) { if (active === run) mutableState.value = value }
     }
