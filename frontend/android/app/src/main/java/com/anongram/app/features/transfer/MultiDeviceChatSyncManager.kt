@@ -2,6 +2,9 @@ package com.anongram.app.features.transfer
 
 import android.content.Context
 import com.anongram.app.features.chats.group.crypto.GroupKeyReceipts
+import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+import com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
+import com.anongram.app.core.crypto.NativeCryptoBridge
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -2351,7 +2354,7 @@ object MultiDeviceChatSyncManager {
                 } else {
                     val snapshot = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
                     if (snapshot != null && snapshot.deliveryDevices != "LEGACY") {
-                        GroupKeyReceipts.relayAccepted(groupId, snapshot.epoch, creds.publicId, envelopeFrame.optString("clientMsgId"))
+                        GroupKeyReceipts.relayAccepted(groupId, snapshot.epoch, "${creds.publicId}/${creds.deviceId}", envelopeFrame.optString("clientMsgId"))
                     }
                 }
             }
@@ -2515,7 +2518,9 @@ object MultiDeviceChatSyncManager {
             val meta = ChatsDbDao.loadAllChatMeta()[chatId]
             val peerPublicId = resolvePeerPublicId(chatId, meta, creds.publicId)
             val activeGroup = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[chatId]
-            val siblingTargets = if (activeGroup?.deliveryDevices == "MASTER_ONLY") emptyList() else getSiblingTargets(ctx)
+            val roster = activeGroup?.let(GroupRosterTrust::current)
+            if (activeGroup != null && roster?.key(creds.publicId, creds.deviceId) == null) return@launch
+            val siblingTargets = if (activeGroup != null) emptyList() else getSiblingTargets(ctx)
             val peerTargets = if (peerPublicId != null) getPeerTargets(ctx, peerPublicId) else emptyList()
 
             val sanitizedMsg = if (message.forwardedFrom != null) {
@@ -2579,7 +2584,10 @@ object MultiDeviceChatSyncManager {
 
             val mediaBlobs = JSONArray()
             val mediaRelay = JSONArray()
-            val expectedAcks = (siblingTargets.size + peerTargets.size).coerceAtLeast(1)
+            val groupTargetCount = roster?.let { verified ->
+                verified.memberIds().sumOf { id -> verified.devices(id)?.length() ?: 0 } - 1
+            } ?: 0
+            val expectedAcks = (siblingTargets.size + peerTargets.size + groupTargetCount).coerceAtLeast(1)
             mediaUploadInProgress[sanitizedMsg.id] = true
             val allMediaAttached = try {
                 attachMediaArraysForAttachment(
@@ -2655,6 +2663,11 @@ object MultiDeviceChatSyncManager {
 
             if (regPending || !com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) {
                 if (needsOutbox) AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
+                return@launch
+            }
+
+            if (activeGroup != null && isOutgoing) {
+                sendGroupJsonBody(ctx, chatId, baseBody, sanitizedMsg.id.takeUnless { sanitizedMsg.isEdited }.orEmpty())
                 return@launch
             }
 
@@ -2861,7 +2874,13 @@ object MultiDeviceChatSyncManager {
         val peerPublicId = if (forEveryone) resolvePeerPublicId(chatId, meta, creds.publicId) else null
 
         if (isGroup && forEveryone) {
-            sendGroupJsonBody(ctx, chatId, body)
+            val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[chatId]
+            val canSend = when (body.optString("kind")) {
+                "chat_delete_everyone" -> false
+                "chat_clear_everyone" -> group?.let(GroupRosterTrust::current)?.body?.optString("ownerId") == creds.publicId
+                else -> true
+            }
+            if (canSend) sendGroupJsonBody(ctx, chatId, body)
         }
 
         val deliveries = buildList {
@@ -3074,7 +3093,7 @@ object MultiDeviceChatSyncManager {
             val snapshot = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[feedbackGroupId]
             if (msgType == "ack" && snapshot != null && snapshot.deliveryDevices != "LEGACY" &&
                 (envelope.optInt("queuedCount") > 0 || envelope.optBoolean("alreadyAccepted"))) {
-                GroupKeyReceipts.relayAccepted(feedbackGroupId, snapshot.epoch, credentials.publicId, envelope.optString("clientMsgId"))
+                GroupKeyReceipts.relayAccepted(feedbackGroupId, snapshot.epoch, "${credentials.publicId}/${credentials.deviceId}", envelope.optString("clientMsgId"))
             }
             if (envelope.optString("error") == "stale_group_epoch") {
                 com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(context)
@@ -3648,29 +3667,33 @@ object MultiDeviceChatSyncManager {
         val rawCiphertext = envelope.optString("ciphertextB64", "")
         val groupEpoch: Int
         val ciphertextB64: String
+        val historicalGroupDelivery: Boolean
+        val groupChainId = "$senderId/$senderDeviceId"
         if (envelopeGroupId.isNotEmpty()) {
+            if (shieldLevel !in setOf("pq_v2_pairwise", "pq_v2_sender_key", "pq_v2_group_control")) return@withLock null
             val repository = com.anongram.app.features.chats.group.data.DbGroupRepository
             val group = repository.groupsFlow.value[envelopeGroupId] ?: run {
                 repository.syncFromServer(context)
                 return@withLock null
             }
-            if (group.viewerBanned || group.deliveryDevices == "MASTER_ONLY" && !creds.isMaster) {
-                return@withLock serverSeq.takeIf { it > 0 }
-            }
-            if (!isSelfSync && group.members.none {
-                it.id.lowercase().removePrefix("dm_").removePrefix("p2p_") == senderId
-            }) return@withLock null
-            val raw = runCatching { Base64.getDecoder().decode(rawCiphertext) }.getOrNull() ?: return@withLock null
-            val verified = com.anongram.app.core.crypto.NativeCryptoBridge
-                .verifiedGroup(senderId, envelopeGroupId, shieldLevel, raw) ?: return@withLock null
-            if (verified.size <= 4) return@withLock null
-            groupEpoch = java.nio.ByteBuffer.wrap(verified).int
+            if (group.viewerBanned) return@withLock serverSeq.takeIf { it > 0 }
+            val signed = runCatching { JSONObject(String(Base64.getDecoder().decode(rawCiphertext), Charsets.UTF_8)) }
+                .getOrNull() ?: return@withLock null
+            groupEpoch = signed.optInt("epoch")
+            if (groupEpoch <= 0 || groupEpoch != envelope.optInt("epoch", groupEpoch)) return@withLock null
             if (groupEpoch > group.epoch) repository.syncFromServer(context)
-            if (groupEpoch != group.epoch || groupEpoch <= 0) return@withLock null
-            ciphertextB64 = Base64.getEncoder().encodeToString(verified.copyOfRange(4, verified.size))
+            val roster = GroupRosterTrust.forDelivery(group, groupEpoch, creds.publicId, creds.deviceId) ?: return@withLock null
+            val key = roster.key(senderId, senderDeviceId) ?: return@withLock null
+            ciphertextB64 = signed.optString("ct").takeIf(String::isNotBlank) ?: return@withLock null
+            val signature = runCatching { Base64.getDecoder().decode(signed.optString("signature")) }
+                .getOrNull() ?: return@withLock null
+            val transcript = GroupRosterTrust.deviceTranscript(envelopeGroupId, senderId, senderDeviceId, roster, shieldLevel, ciphertextB64)
+            if (!NativeCryptoBridge.verifyGroupDevice(KeyGenerator.hexToBytes(key), transcript, signature)) return@withLock null
+            historicalGroupDelivery = groupEpoch < group.epoch
         } else {
             groupEpoch = 0
             ciphertextB64 = rawCiphertext
+            historicalGroupDelivery = false
         }
         var delivery: DeviceRatchets.Received? = null
         var authenticatedSenderDeviceId = senderDeviceId
@@ -3686,7 +3709,7 @@ object MultiDeviceChatSyncManager {
             shieldLevel == "pq_v2_sender_key" && envelopeGroupId.isNotBlank() -> {
                 com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher.decryptFromSender(
                     groupId = envelopeGroupId,
-                    senderId = senderId,
+                    senderId = groupChainId,
                     epoch = groupEpoch,
                     ciphertextB64 = ciphertextB64
                 )
@@ -3736,7 +3759,12 @@ object MultiDeviceChatSyncManager {
 
         if ((!isSelfSync || envelopeGroupId.isNotEmpty()) &&
             body.optString("groupId", "").trim() != envelopeGroupId) return@withLock null
-        if (shieldLevel == "pq_v2_group_control" && body.optString("kind") !in setOf("sender_key_dist", "sender_key_ack")) {
+        val kind = body.optString("kind")
+        if (envelopeGroupId.isNotEmpty() && kind !in setOf("sender_key_dist", "chat_msg_upsert", "chat_msg_delete_everyone", "chat_pin_sync", "chat_clear_everyone")) {
+            return@withLock null
+        }
+        if (historicalGroupDelivery && kind !in setOf("sender_key_dist", "chat_msg_upsert")) return@withLock null
+        if (shieldLevel == "pq_v2_group_control" && kind != "sender_key_dist") {
             return@withLock null
         }
         var savedReceipt: SavedSyncEvent? = null
@@ -3764,28 +3792,8 @@ object MultiDeviceChatSyncManager {
             SavedSyncJournal(db).acknowledge(authenticatedSenderDeviceId, SavedSyncEvent(key,revision))
         } else when (body.optString("kind")) {
             "sender_key_dist" -> {
-                if (groupEpoch == 0 || shieldLevel !in setOf("pq_v2_pairwise", "pq_v2_group_control")) return@withLock null
-                val token = sha256Tag(ciphertextB64)
-                val accepted = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher.acceptDistributionJson(
-                    body.toString(), envelopeGroupId, senderId, groupEpoch
-                )
-                if (accepted && !isSelfSync) GroupKeyReceipts.remember(envelopeGroupId,groupEpoch,senderId,token,null)
-                if (creds.isMaster && !isSelfSync &&
-                    com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[envelopeGroupId]?.deliveryDevices == "LEGACY" &&
-                    GroupKeyReceipts.matches(envelopeGroupId,groupEpoch,senderId,token)) {
-                    sendGroupJsonBody(context,envelopeGroupId,JSONObject().apply {
-                        put("kind","sender_key_ack")
-                        put("groupId",envelopeGroupId)
-                        put("target",senderId)
-                        put("proof",token)
-                        put("epoch",groupEpoch)
-                    })
-                }
-            }
-            "sender_key_ack" -> {
-                if (groupEpoch == 0 || shieldLevel !in setOf("pq_v2_pairwise", "pq_v2_group_control") || isSelfSync ||
-                    body.optString("target") != creds.publicId || groupEpoch != body.optInt("epoch")) return@withLock null
-                GroupKeyReceipts.acknowledge(envelopeGroupId,groupEpoch,creds.publicId,body.optString("proof"),senderId)
+                if (groupEpoch == 0 || shieldLevel != "pq_v2_group_control") return@withLock null
+                GroupSenderKeyCipher.acceptDistributionJson(body.toString(), envelopeGroupId, groupChainId, groupEpoch)
             }
             "chat_msg_upsert" -> {
                 if (!isSelfSync && senderId.isNotBlank()) {
@@ -3795,7 +3803,9 @@ object MultiDeviceChatSyncManager {
                     context = context,
                     body = body,
                     isSelfSync = isSelfSync,
-                    peerSenderPublicId = senderId
+                    peerSenderPublicId = senderId,
+                    envelopeGroupId = envelopeGroupId,
+                    historicalGroupDelivery = historicalGroupDelivery
                 )
             }
             "history_page_v1", "history_complete_v1" -> if (isSelfSync && !creds.isMaster) {
@@ -3920,13 +3930,11 @@ object MultiDeviceChatSyncManager {
                         rawChatId = body.optString("chatId", ""),
                         isSelfSync = isSelfSync,
                         senderId = senderId,
-                        explicitGroupId = body.optString("groupId", "")
+                        envelopeGroupId = envelopeGroupId
                     )
                     val messageId = body.optString("messageId", "").trim()
                     if (targetChatId != null && messageId.isNotBlank()) {
-                        val isGroup = com.anongram.app.features.chats.group.data.DbGroupRepository
-                            .isGroup(targetChatId)
-                        if (isGroup && !isSelfSync &&
+                        if (envelopeGroupId.isNotBlank() && !isSelfSync &&
                             !senderId.equals(ChatsDbDao.groupMessageAuthor(targetChatId, messageId), ignoreCase = true)
                         ) return@withLock null
                         ChatsDbDao.markMessageDeletedTombstone(targetChatId, messageId)
@@ -3937,11 +3945,18 @@ object MultiDeviceChatSyncManager {
                     }
                 }
                 "chat_clear", "chat_clear_everyone" -> {
+                    if (envelopeGroupId.isNotBlank()) {
+                        val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[envelopeGroupId]
+                        val roster = group?.let(GroupRosterTrust::current) ?: return@withLock null
+                        if (roster.epoch != groupEpoch || roster.body.optString("ownerId") != senderId) return@withLock null
+                    } else if (!isSelfSync && kind == "chat_clear") {
+                        return@withLock null
+                    }
                     val targetChatId = resolveAuthorizedChatId(
                         rawChatId = body.optString("chatId", ""),
                         isSelfSync = isSelfSync,
                         senderId = senderId,
-                        explicitGroupId = body.optString("groupId", "")
+                        envelopeGroupId = envelopeGroupId
                     )
                 if (targetChatId != null) {
                     val hasBefore = body.has("beforeEpochMs")
@@ -3958,6 +3973,9 @@ object MultiDeviceChatSyncManager {
                 }
             }
             "chat_delete", "chat_delete_everyone" -> {
+                if (!isSelfSync && (envelopeGroupId.isNotBlank() || body.optString("kind") == "chat_delete")) {
+                    return@withLock null
+                }
                 val targetChatId = resolveAuthorizedChatId(
                     rawChatId = body.optString("chatId", ""),
                     isSelfSync = isSelfSync,
@@ -4086,7 +4104,8 @@ object MultiDeviceChatSyncManager {
                 val targetChatId = resolveAuthorizedChatId(
                     rawChatId = body.optString("chatId", ""),
                     isSelfSync = isSelfSync,
-                    senderId = senderId
+                    senderId = senderId,
+                    envelopeGroupId = envelopeGroupId
                 )
                 val pinGroup = targetChatId?.let {
                     com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[it]
@@ -4276,25 +4295,23 @@ object MultiDeviceChatSyncManager {
         rawChatId: String,
         isSelfSync: Boolean,
         senderId: String,
-        explicitGroupId: String = ""
+        envelopeGroupId: String = ""
     ): String? {
         val cleanRaw = rawChatId.trim()
-        if (cleanRaw == "0" && !isSelfSync) return null
-        val cleanGroup = explicitGroupId.trim().ifBlank { cleanRaw }
+        if (envelopeGroupId.isNotEmpty()) {
+            if (cleanRaw != envelopeGroupId || cleanRaw == "0" || cleanRaw.startsWith("otp_")) return null
+            val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[cleanRaw]
+                ?: return null
+            return cleanRaw.takeUnless { group.viewerBanned }
+        }
         if (isSelfSync) {
             return cleanRaw.takeIf { it.isNotBlank() && !it.startsWith("otp_") }
         }
+        if (cleanRaw == "0") return null
         val cleanSender = senderId.trim().lowercase()
         if (cleanSender.isBlank()) return null
         val existingChats = ChatsDbDao.loadAllChatMeta()
-        val groupObj = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[cleanGroup]
-        val isKnownGroup = groupObj != null || existingChats[cleanGroup]?.chatType?.startsWith("group", ignoreCase = true) == true
-        if (isKnownGroup && cleanGroup.isNotBlank()) {
-            val isMember = groupObj?.members?.any {
-                it.id.trim().lowercase().removePrefix("dm_") == cleanSender
-            } ?: true
-            return if (isMember && !cleanGroup.startsWith("otp_")) cleanGroup else null
-        }
+        val groups = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value
         val matched = existingChats.values.firstOrNull {
             !it.chatType.startsWith("group", ignoreCase = true) && (
                 it.chatId == "dm_$cleanSender" ||
@@ -4302,28 +4319,25 @@ object MultiDeviceChatSyncManager {
                 )
         }?.chatId
         val resolved = matched ?: "dm_$cleanSender"
-        return resolved.takeIf { !it.startsWith("otp_") }
+        return resolved.takeIf { !it.startsWith("otp_") && it !in groups &&
+            existingChats[it]?.chatType?.startsWith("group", ignoreCase = true) != true }
     }
 
     private fun applyIncomingMessageUpsert(
         context: Context,
         body: JSONObject,
         isSelfSync: Boolean,
-        peerSenderPublicId: String
+        peerSenderPublicId: String,
+        envelopeGroupId: String = "",
+        historicalGroupDelivery: Boolean = false
     ) {
         val rawChatId = body.optString("chatId", "").ifBlank { return }
         if (rawChatId.startsWith("otp_") || (rawChatId == "0" && !isSelfSync)) return
-        val groupId = body.optString("groupId", "").trim()
+        val groupId = if (isSelfSync && envelopeGroupId.isEmpty()) body.optString("groupId", "").trim() else envelopeGroupId
         if (groupId == "0" || (rawChatId == "0" && groupId.isNotBlank())) return
         val existingChats = ChatsDbDao.loadAllChatMeta()
-        val chatId = when {
-            groupId.isNotBlank() -> groupId
-            isSelfSync -> rawChatId
-            else -> existingChats.values.firstOrNull {
-                it.chatId == "dm_$peerSenderPublicId" ||
-                    it.fingerprint.removePrefix("0x").equals(peerSenderPublicId, ignoreCase = true)
-            }?.chatId ?: "dm_$peerSenderPublicId"
-        }
+        val chatId = resolveAuthorizedChatId(rawChatId, isSelfSync, peerSenderPublicId, envelopeGroupId) ?: return
+        if (groupId.isNotBlank() && chatId != groupId) return
 
         if (isSelfSync && groupId.isNotBlank()) {
             if (com.anongram.app.core.db.AnonGramGroupsDb.isGroupDeletedTombstone(groupId)) return
@@ -4331,20 +4345,41 @@ object MultiDeviceChatSyncManager {
             if (policy == "MASTER_ONLY" && loadCredentials(context)?.isMaster != true) return
         }
         val mObj = body.optJSONObject("msg") ?: return
+        val payload = runCatching { JSONObject(mObj.optString("payloadRaw", "{}")) }.getOrNull() ?: return
+        val groupPeer = peerSenderPublicId.takeIf { !isSelfSync && groupId.isNotBlank() }
         if (groupId.isNotBlank()) {
             val repository = com.anongram.app.features.chats.group.data.DbGroupRepository
             val group = repository.groupsFlow.value[groupId]
             if (group?.viewerBanned == true) return
-            if (group != null && !isSelfSync) {
-                val payload = runCatching { JSONObject(mObj.optString("payloadRaw", "{}")) }.getOrNull() ?: return
-                if (!payload.optBoolean("isSystemEvent")) {
+            if (groupPeer != null && !historicalGroupDelivery) {
+                if (group == null) return
+                val permissions = repository.effectivePermissionsFor(group, groupPeer)
+                val serviceAction = payload.optString("serviceAction")
+                if (payload.optBoolean("isSystemEvent") || serviceAction.isNotBlank()) {
+                    val authorized = when (serviceAction) {
+                        "GROUP_CREATED" -> group.members.any {
+                            it.id.equals(groupPeer, ignoreCase = true) &&
+                                it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+                        }
+                        "TITLE_CHANGED", "AVATAR_UPDATED", "AVATAR_REMOVED" -> permissions.changeGroupInfo
+                        "MEMBER_REMOVED" -> permissions.removeMembers
+                        "MSG_DELETED_ADMIN" -> permissions.moderateMessages
+                        "MEMBER_JOINED_LINK", "MEMBER_LEFT" -> true
+                        else -> false
+                    }
+                    if (!authorized || !payload.optBoolean("isSystemEvent") || mObj.optBoolean("isEdited") ||
+                        mObj.optString("text").isNotEmpty() || payload.has("attachment")
+                    ) return
+                } else {
                     val attachment = payload.optJSONObject("attachment")?.let(ChatsDbDao::decodeAttachmentJson)
-                    val permissions = repository.effectivePermissionsFor(group, peerSenderPublicId)
                     if (!permissions.allowsMessage(mObj.optString("text"), attachment)) return
                 }
             }
         }
         val msgId = mObj.optString("id", "").ifBlank { return }
+        val isEdited = mObj.optBoolean("isEdited", false)
+        if (groupPeer != null && (msgId.startsWith("group_join_") || msgId.startsWith("group_welcome_"))) return
+        if (!ChatsDbDao.canReceiveMessage(chatId, msgId, groupPeer, isEdited)) return
         val msgEpochMs = mObj.optLong("epochMs", System.currentTimeMillis())
         if (ChatsDbDao.isMessageDeletedTombstone(chatId, msgId)) return
         val clearedBefore = ChatsDbDao.getChatClearedBefore(chatId)
@@ -4358,79 +4393,30 @@ object MultiDeviceChatSyncManager {
             if (local.first > at || (local.first == at && local.second > revision)) return
         }
 
-        val blobs = body.optJSONArray("mediaBlobs")
-        if (blobs != null) {
-            for (i in 0 until blobs.length()) {
-                val item = blobs.optJSONObject(i) ?: continue
-                val fileId = item.optString("fileId", "")
-                if (fileId.isBlank()) continue
-                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
-                val catFolder = item.optString("category", "files")
-                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
-                    ?: MediaVaultCategory.FILES
-                val mime = item.optString("mimeType", "application/octet-stream")
-                val dur = item.optLong("durationMs", 0L)
-                val bytes = runCatching { Base64.getDecoder().decode(item.optString("b64", "")) }.getOrNull()
-                    ?: continue
-                MediaVaultManager.encryptAndStore(
-                    context = context,
-                    chatId = chatId,
-                    category = cat,
-                    source = ByteArrayInputStream(bytes),
-                    mimeType = mime,
-                    durationMs = dur,
-                    fileId = fileId
-                )
-            }
-        }
-
-        val myPidForAck = KeystoreVault(context).loadIdentity()?.publicId?.lowercase().orEmpty()
-        val relayMedia = body.optJSONArray("mediaRelay")
-        if (relayMedia != null) {
-            for (i in 0 until relayMedia.length()) {
-                val item = relayMedia.optJSONObject(i) ?: continue
-                val fileId = item.optString("fileId", "")
-                val blobId = item.optString("blobId", "")
-                val mediaKeyB64 = item.optString("mediaKeyB64", "")
-                if (fileId.isBlank() || blobId.isBlank() || mediaKeyB64.isBlank()) continue
-                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
-                val catFolder = item.optString("category", "files")
-                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
-                    ?: MediaVaultCategory.FILES
-                val mime = item.optString("mimeType", "application/octet-stream")
-                val dur = item.optLong("durationMs", 0L)
-                val sizeBytes = item.optLong("sizeBytes", 0L)
-                val thumbB64 = item.optString("thumbB64", "")
-                val desc = EphemeralMediaDescriptor(
-                    fileId = fileId,
-                    blobId = blobId,
-                    mediaKeyB64 = mediaKeyB64,
-                    categoryFolder = catFolder,
-                    mimeType = mime,
-                    durationMs = dur,
-                    sizeBytes = sizeBytes,
-                    thumbB64 = thumbB64,
-                    chatId = chatId,
-                    myPublicId = myPidForAck
-                )
-                PendingMediaDownloadStore.enqueue(desc)
-                if (AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
-                    syncScope.launch {
-                        RelayMediaTransferManager.downloadAndStoreBlob(context, desc)
+        val attachmentIds = mutableMapOf<String, String>()
+        payload.optJSONObject("attachment")?.let { attachment ->
+            ChatsDbDao.visitAttachmentUris(attachment) { item, field ->
+                val receivedId = MediaVaultManager.extractFileId(item.optString(field))
+                if (receivedId == null) {
+                    item.remove(field)
+                } else {
+                    val localId = attachmentIds.getOrPut(receivedId) {
+                        if (isSelfSync) receivedId else
+                            "received-" + sha256Tag(JSONArray(listOf(chatId, peerSenderPublicId, receivedId)).toString())
                     }
+                    item.put(field, MediaVaultManager.buildVaultUri(localId))
                 }
             }
         }
-
         val decoded = ChatsDbDao.decodeMessage(
             id = msgId,
             senderId = mObj.optString("direction", "OUTGOING"),
             body = mObj.optString("text", ""),
             replyToId = mObj.optString("replyToId", "").ifEmpty { null },
             statusOrd = mObj.optInt("statusOrd", 2),
-            payloadRaw = mObj.optString("payloadRaw", "{}"),
+            payloadRaw = payload.toString(),
             createdAt = msgEpochMs,
-            isEdited = mObj.optBoolean("isEdited", false)
+            isEdited = isEdited
         )
         val metaObj = body.optJSONObject("chatMeta")
         val senderMeta = body.optJSONObject("senderMeta")
@@ -4524,6 +4510,8 @@ object MultiDeviceChatSyncManager {
         }
 
         val dedupKey = "${chatId}|${cleanMsg.id}|${cleanMsg.isEdited}|${cleanMsg.text.hashCode()}|${cleanMsg.attachment?.hashCode() ?: 0}"
+        val alreadyStored = ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)
+        if (!ChatsDbDao.upsertMessage(chatId, cleanMsg, groupPeer)) return
         recentMessageCache.put(dedupKey, true)
 
         val existing = existingChats[chatId]
@@ -4539,7 +4527,7 @@ object MultiDeviceChatSyncManager {
                 fingerprint = existing?.fingerprint ?: groupId,
                 lastPreview = cleanMsg.text.ifBlank { if (isSvc) "" else "Медиа" },
                 lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
-                unreadCount = if (isTargetChatOpen || isSvc) (existing?.unreadCount ?: 0) else (existing?.unreadCount ?: 0) + 1,
+                unreadCount = (existing?.unreadCount ?: 0) + if (isTargetChatOpen || isSvc || alreadyStored) 0 else 1,
                 isPinned = existing?.isPinned ?: false,
                 isArchived = existing?.isArchived ?: false,
                 mutedUntilMs = existing?.mutedUntilMs,
@@ -4617,9 +4605,71 @@ object MultiDeviceChatSyncManager {
         // The encrypted receive path already serializes these upserts. Only
         // a new accepted message can play a local sound, never retry/history/edit.
         val shouldPlayIncoming = !isSelfSync && !cleanMsg.isEdited &&
-            !cleanMsg.isSystemEvent && cleanMsg.serviceAction == null &&
-            !ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)
-        ChatsDbDao.upsertMessage(chatId, cleanMsg)
+            !cleanMsg.isSystemEvent && cleanMsg.serviceAction == null && !alreadyStored
+
+        val blobs = body.optJSONArray("mediaBlobs")
+        if (blobs != null) {
+            for (i in 0 until blobs.length()) {
+                val item = blobs.optJSONObject(i) ?: continue
+                val fileId = attachmentIds[item.optString("fileId", "")] ?: continue
+                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
+                val catFolder = item.optString("category", "files")
+                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
+                    ?: MediaVaultCategory.FILES
+                val mime = item.optString("mimeType", "application/octet-stream")
+                val dur = item.optLong("durationMs", 0L)
+                val bytes = runCatching { Base64.getDecoder().decode(item.optString("b64", "")) }.getOrNull()
+                    ?: continue
+                MediaVaultManager.encryptAndStore(
+                    context = context,
+                    chatId = chatId,
+                    category = cat,
+                    source = ByteArrayInputStream(bytes),
+                    mimeType = mime,
+                    durationMs = dur,
+                    fileId = fileId
+                )
+            }
+        }
+
+        val myPidForAck = KeystoreVault(context).loadIdentity()?.publicId?.lowercase().orEmpty()
+        val relayMedia = body.optJSONArray("mediaRelay")
+        if (relayMedia != null) {
+            for (i in 0 until relayMedia.length()) {
+                val item = relayMedia.optJSONObject(i) ?: continue
+                val fileId = attachmentIds[item.optString("fileId", "")] ?: continue
+                val blobId = item.optString("blobId", "")
+                val mediaKeyB64 = item.optString("mediaKeyB64", "")
+                if (blobId.isBlank() || mediaKeyB64.isBlank()) continue
+                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
+                val catFolder = item.optString("category", "files")
+                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
+                    ?: MediaVaultCategory.FILES
+                val mime = item.optString("mimeType", "application/octet-stream")
+                val dur = item.optLong("durationMs", 0L)
+                val sizeBytes = item.optLong("sizeBytes", 0L)
+                val thumbB64 = item.optString("thumbB64", "")
+                val desc = EphemeralMediaDescriptor(
+                    fileId = fileId,
+                    blobId = blobId,
+                    mediaKeyB64 = mediaKeyB64,
+                    categoryFolder = catFolder,
+                    mimeType = mime,
+                    durationMs = dur,
+                    sizeBytes = sizeBytes,
+                    thumbB64 = thumbB64,
+                    chatId = chatId,
+                    myPublicId = myPidForAck
+                )
+                PendingMediaDownloadStore.enqueue(desc)
+                if (AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
+                    syncScope.launch {
+                        RelayMediaTransferManager.downloadAndStoreBlob(context, desc)
+                    }
+                }
+            }
+        }
+
         if (shouldPlayIncoming && ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)) {
             com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer
                 .playMessage(context,chatId,cleanMsg.id,outgoing=false)
@@ -5207,19 +5257,6 @@ object MultiDeviceChatSyncManager {
         }
     }
 
-    fun sendGroupMessage(context: Context, groupId: String, msgJson: JSONObject) {
-        val appCtx = context.applicationContext
-        val creds = loadCredentials(appCtx) ?: return
-        val body = JSONObject().apply {
-            put("kind", "chat_msg_upsert")
-            put("chatId", groupId)
-            put("groupId", groupId)
-            put("senderMeta", buildSenderMetaJson(appCtx, creds))
-            put("msg", msgJson)
-        }
-        sendGroupJsonBody(appCtx, groupId, body, clientMsgIdHint = msgJson.optString("id", ""))
-    }
-
     fun sendGroupServiceEvent(
         context: Context,
         groupId: String,
@@ -5278,26 +5315,22 @@ object MultiDeviceChatSyncManager {
     private val groupPrekeyRequests = kotlinx.coroutines.sync.Semaphore(4)
 
     private suspend fun loadGroupPrekeys(
-        context: Context, members: List<String>, policy: String, ownDevice: String
+        context: Context, roster: GroupRosterTrust.VerifiedRoster, ownAccount: String, ownDevice: String
     ): List<Pair<String, ByteArray>>? = kotlinx.coroutines.coroutineScope {
-        members.map { member ->
+        roster.memberIds().map { member ->
             async(Dispatchers.IO) {
                 groupPrekeyRequests.withPermit {
-                    if (policy == "LEGACY") {
-                        return@withPermit fetchHybridPrekeyBytes(context, member)?.let { listOf(member to it) }
-                    }
-                    val keys = verifiedDeviceKeys(context, member) ?: return@withPermit null
-                    val master = keys.optString("_master")
-                    val devices = keys.keys().asSequence()
-                        .filter { it.matches(Regex("[0-9a-f]{32}")) && !it.equals(ownDevice, true) }
-                        .filter { policy != "MASTER_ONLY" || keys.optString(it) == master }.toList()
-                    val targets = ArrayList<Pair<String, ByteArray>>(devices.size)
-                    for (id in devices) {
-                        val vk = keys.optString(id)
-                        val prekey = if (vk == master) fetchHybridPrekeyBytes(context, member)
-                        else fetchHybridPrekeyBytes(context, member, id, KeyGenerator.hexToBytes(vk))
+                    val devices = roster.devices(member) ?: return@withPermit emptyList()
+                    val targets = ArrayList<Pair<String, ByteArray>>(devices.length())
+                    for (index in 0 until devices.length()) {
+                        val record = devices.getJSONObject(index)
+                        val device = record.getString("deviceId")
+                        if (member == ownAccount && device == ownDevice) continue
+                        val key = record.getString("key")
+                        val prekey = if (record.getBoolean("master")) fetchHybridPrekeyBytes(context, member)
+                        else fetchHybridPrekeyBytes(context, member, device, KeyGenerator.hexToBytes(key))
                         if (prekey == null) return@withPermit null
-                        targets.add("$member/$id" to prekey)
+                        targets.add("$member/$device" to prekey)
                     }
                     targets
                 }
@@ -5341,25 +5374,13 @@ object MultiDeviceChatSyncManager {
                 if (!permissions.allowsMessage(envelope.optString("text"), attachment)) return
             }
         }
-        if (body.optString("kind") == "chat_msg_upsert" && creds.isMaster && group.deliveryDevices == "LEGACY") {
-            val copy = JSONObject(body.toString())
-            copy.optJSONObject("msg")?.put("direction",MessageDirection.OUTGOING.name)
-            syncScope.launch {
-                if (loadCredentials(appCtx) != creds) return@launch
-                val meta = ChatsDbDao.loadAllChatMeta()[groupId]
-                copy.put("chatMeta",JSONObject().apply {
-                    put("chatType",meta?.chatType ?: "group")
-                    put("title",group.title)
-                    put("fingerprint",meta?.fingerprint ?: groupId)
-                    put("lastTs",copy.getJSONObject("msg").optLong("epochMs"))
-                    put("lastPreview",copy.getJSONObject("msg").optString("text"))
-                })
-                sendSiblingEncryptedControl(appCtx,copy)
-            }
-        }
+        val roster = GroupRosterTrust.current(group) ?: return
+        if (roster.key(creds.publicId, creds.deviceId) == null) return
         syncScope.launch(Dispatchers.IO) {
             groupSendLock.withLock {
                 suspend fun send(frame: JSONObject): Boolean {
+                    val latest = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
+                    if (latest == null || GroupRosterTrust.current(latest)?.digest != roster.digest || loadCredentials(appCtx) != creds) return false
                     val client = clientRef.get()
                     if (client != null && isWsReady()) {
                         client.enqueueJson(frame)
@@ -5367,100 +5388,54 @@ object MultiDeviceChatSyncManager {
                     }
                     return sendEnvelopeHttpFallback(appCtx, creds, frame)
                 }
-                val vault = KeystoreVault(appCtx)
-                val identity = vault.loadIdentity() ?: return@launch
-                if (identity.publicId != creds.publicId || group.epoch <= 0 || '|' in groupId) return@launch
-                val masterMl = identity.mldsaVkBase64?.takeIf { it.isNotBlank() } ?: return@launch
-                val phrase = vault.loadSeedPhrase() ?: return@launch
-                fun signed(level: String, ct: String): String {
-                    val transcript = "ANONGRAM_GROUP_V1|$groupId|${creds.publicId}|${group.epoch}|$level|$ct"
-                    val proof = KeyGenerator.signHybridWithSeedPhrase(phrase, transcript.toByteArray())
-                    check(proof.mldsaBase64.isNotBlank())
-                    val encoded = JSONObject().apply {
-                        put("epoch", group.epoch)
-                        put("ed", identity.masterVkHex)
-                        put("ml", masterMl)
-                        put("sigEd", proof.ed25519Hex)
-                        put("sigMl", proof.mldsaBase64)
-                        put("ct", ct)
+                fun frame(level: String, ciphertext: String, id: String, wraps: JSONArray? = null): JSONObject? {
+                    val seed = loadMyEd25519Seed(appCtx) ?: return null
+                    val transcript = GroupRosterTrust.deviceTranscript(groupId, creds.publicId, creds.deviceId, roster, level, ciphertext)
+                    val signature = try { NativeCryptoBridge.signGroupDevice(seed, transcript) } finally { seed.fill(0) } ?: return null
+                    val signed = JSONObject().put("epoch", roster.epoch).put("ct", ciphertext)
+                        .put("signature", Base64.getEncoder().encodeToString(signature))
+                    return JSONObject().apply {
+                        put("type", "group_envelope")
+                        put("groupId", groupId)
+                        put("clientMsgId", id)
+                        put("shieldLevel", level)
+                        put("epoch", roster.epoch)
+                        put("rosterDigest", roster.digest)
+                        put("ciphertextB64", Base64.getEncoder().encodeToString(signed.toString().toByteArray(Charsets.UTF_8)))
+                        if (wraps != null) put("wraps", wraps)
                     }
-                    return Base64.getEncoder().encodeToString(encoded.toString().toByteArray())
                 }
-                val plain = body.toString().toByteArray(StandardCharsets.UTF_8)
-                val aad = "anongram/group-sync/v2|$groupId".toByteArray(StandardCharsets.UTF_8)
-                val memberIds = group.members
-                    .map { it.id.trim().lowercase().removePrefix("dm_").removePrefix("p2p_") }
-                    .filter { it.isNotBlank() && it != "self_owner" && it != creds.publicId }
-                    .distinct().let {
-                        if (group.deliveryDevices == "ALL") it + creds.publicId else it
-                    }
-                val receipt = body.optString("kind") == "sender_key_ack"
-                if (receipt && body.optInt("epoch") != group.epoch) return@launch
-                val controlLevel = if (group.slowModeSeconds > 0 || group.deliveryDevices != "LEGACY") "pq_v2_group_control" else "pq_v2_pairwise"
-                val useSenderKeys = !receipt && (group.encryptionMode == "SENDER_KEYS" ||
-                    (group.deliveryDevices == "LEGACY" && memberIds.size > 20))
-
-                if (!useSenderKeys) {
-                    val recipients = if (receipt) memberIds.filter { it == body.optString("target") } else memberIds
-                    val targets = loadGroupPrekeys(appCtx, recipients, group.deliveryDevices, creds.deviceId) ?: return@launch
+                val plain = body.toString().toByteArray(Charsets.UTF_8)
+                val aad = "anongram/group-sync/v2|$groupId".toByteArray(Charsets.UTF_8)
+                val messageId = clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() }
+                if (group.encryptionMode != "SENDER_KEYS") {
+                    val targets = loadGroupPrekeys(appCtx, roster, creds.publicId, creds.deviceId) ?: return@launch
                     if (targets.isEmpty()) return@launch
                     val sealed = MultiDeviceWsCipher.sealForHybridTargets(plain, aad, targets) ?: return@launch
-                    val msgId = clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() }
-                    val level = if (receipt) controlLevel else "pq_v2_pairwise"
-                    val frame = JSONObject().apply {
-                        put("type", "group_envelope")
-                        put("groupId", groupId)
-                        put("clientMsgId", msgId)
-                        put("shieldLevel", level)
-                        put("epoch", group.epoch)
-                        put("ciphertextB64", signed(level, sealed.ciphertextB64))
-                        put("wraps", groupWrapsJson(sealed.wraps))
-                    }
-                    send(frame)
+                    send(frame("pq_v2_pairwise", sealed.ciphertextB64, messageId, groupWrapsJson(sealed.wraps)) ?: return@launch)
                 } else {
-                    val ownChain = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
-                        .getOrCreateOwnChain(groupId, creds.publicId, group.epoch)
-                    if (ownChain.counter == 0) {
-                        val distPlain = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
-                            .buildDistributionJson(ownChain)
-                            .toByteArray(StandardCharsets.UTF_8)
-                        val targets = loadGroupPrekeys(appCtx, memberIds, group.deliveryDevices, creds.deviceId) ?: return@launch
-                        if (targets.isEmpty()) return@launch
-                        val distSealed = MultiDeviceWsCipher.sealForHybridTargets(distPlain, aad, targets) ?: return@launch
-                        val distribution = JSONObject().apply {
-                            put("type", "group_envelope")
-                            put("groupId", groupId)
-                            put("clientMsgId", java.util.UUID.randomUUID().toString())
-                            put("shieldLevel", controlLevel)
-                            put("epoch", group.epoch)
-                            put("ciphertextB64", signed(controlLevel, distSealed.ciphertextB64))
-                            put("wraps", groupWrapsJson(distSealed.wraps))
+                    val chainId = "${creds.publicId}/${creds.deviceId}"
+                    val chain = GroupSenderKeyCipher.getOrCreateOwnChain(groupId, chainId, roster.epoch)
+                    try {
+                        if (chain.counter == 0) {
+                            val targets = loadGroupPrekeys(appCtx, roster, creds.publicId, creds.deviceId) ?: return@launch
+                            if (targets.isEmpty()) return@launch
+                            val distribution = GroupSenderKeyCipher.buildDistributionJson(chain).toByteArray(Charsets.UTF_8)
+                            val sealed = MultiDeviceWsCipher.sealForHybridTargets(distribution, aad, targets) ?: return@launch
+                            val id = java.util.UUID.randomUUID().toString()
+                            val envelope = frame("pq_v2_group_control", sealed.ciphertextB64, id, groupWrapsJson(sealed.wraps)) ?: return@launch
+                            if (!GroupKeyReceipts.remember(groupId, roster.epoch, chainId, sha256Tag(sealed.ciphertextB64), envelope) ||
+                                !send(envelope)
+                            ) return@launch
+                        } else {
+                            val pending = GroupKeyReceipts.pending(groupId, roster.epoch, chainId, keepMessageId = true)
+                            if (pending != null && !send(pending)) return@launch
                         }
-                        if (!GroupKeyReceipts.remember(groupId,group.epoch,creds.publicId,
-                                sha256Tag(distSealed.ciphertextB64),distribution)) return@launch
-                        if (!send(distribution)) {
-                            ownChain.chainKey.fill(0)
-                            return@launch
-                        }
-                    } else {
-                        val pending = GroupKeyReceipts.pending(groupId, group.epoch, creds.publicId,
-                            keepMessageId = group.deliveryDevices != "LEGACY")
-                        if (pending != null && !send(pending)) {
-                            ownChain.chainKey.fill(0)
-                            return@launch
-                        }
+                    } finally {
+                        chain.chainKey.fill(0)
                     }
-                    ownChain.chainKey.fill(0)
-                    val sealedSk = com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
-                        .encryptWithOwnChain(groupId, creds.publicId, group.epoch, plain) ?: return@launch
-                    send(JSONObject().apply {
-                        put("type", "group_envelope")
-                        put("groupId", groupId)
-                        put("clientMsgId", clientMsgIdHint.ifBlank { java.util.UUID.randomUUID().toString() })
-                        put("shieldLevel", "pq_v2_sender_key")
-                        put("epoch", sealedSk.epoch)
-                        put("ciphertextB64", signed("pq_v2_sender_key", sealedSk.ciphertextB64))
-                    })
+                    val sealed = GroupSenderKeyCipher.encryptWithOwnChain(groupId, chainId, roster.epoch, plain) ?: return@launch
+                    send(frame("pq_v2_sender_key", sealed.ciphertextB64, messageId) ?: return@launch)
                 }
             }
         }

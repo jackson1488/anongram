@@ -66,8 +66,14 @@ object MediaVaultManager {
         }
     }
 
+    private val fileIdPattern = Regex("[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}")
+    private val folderNames = MediaVaultCategory.entries.map { it.folderName }.toSet()
+
+    fun isValidFileId(fileId: String): Boolean = fileIdPattern.matches(fileId)
+
     private fun sanitizeSegment(raw: String): String =
-        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64).ifEmpty { "default" }
+        raw.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(64)
+            .takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "default"
 
     private fun accountMediaRoot(context: Context): File {
         val base = File(context.applicationContext.filesDir, ROOT_DIR)
@@ -75,13 +81,28 @@ object MediaVaultManager {
         return if (scope == "default") base else File(base, "acct_$scope")
     }
 
-    fun targetDir(context: Context, category: MediaVaultCategory, chatId: String): File {
-        val dir = File(
-            File(accountMediaRoot(context), category.folderName),
-            sanitizeSegment(chatId)
-        )
-        if (!dir.exists()) dir.mkdirs()
-        return dir
+    private fun indexedFile(path: String, context: Context? = AnonGramEncryptedDb.getAppContextOrNull()): File? {
+        val appContext = context ?: return null
+        return runCatching {
+            val filesDir = appContext.applicationContext.filesDir.absoluteFile
+            val logicalRoot = accountMediaRoot(appContext).absoluteFile
+            val root = File(filesDir.canonicalFile, logicalRoot.relativeTo(filesDir).path)
+            val absolutePath = File(path).absolutePath
+            val relative = when {
+                absolutePath.startsWith(logicalRoot.path + File.separator) ->
+                    absolutePath.removePrefix(logicalRoot.path + File.separator)
+                absolutePath.startsWith(root.path + File.separator) ->
+                    absolutePath.removePrefix(root.path + File.separator)
+                else -> return@runCatching null
+            }
+            val parts = relative.split(File.separatorChar)
+            val file = File(root, relative)
+            file.takeIf {
+                root.canonicalFile == root && parts.size == 3 && parts[0] in folderNames &&
+                    parts[1] == sanitizeSegment(parts[1]) && parts[2].endsWith(".enc") &&
+                    file.canonicalFile == file
+            }
+        }.getOrNull()
     }
 
     fun encryptAndStore(
@@ -95,8 +116,11 @@ object MediaVaultManager {
         knownTotalBytes: Long = 0L,
         onProgress: ((writtenBytes: Long, totalBytes: Long) -> Unit)? = null
     ): IndexedMediaEntry? {
+        if (!isValidFileId(fileId)) return null
+        val scope = AnonGramEncryptedDb.activeAccountScope
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
-        val outFile = File(targetDir(context, category, chatId), "$fileId.enc")
+        val dir = File(File(accountMediaRoot(context), category.folderName), sanitizeSegment(chatId))
+        val outFile = indexedFile(File(dir, "${UUID.randomUUID()}.enc").absolutePath, context) ?: return null
         val keyNonce = ByteArray(KEY_BYTES + IV_BYTES).also { SecureRandom().nextBytes(it) }
         val keySpec = SecretKeySpec(keyNonce, 0, KEY_BYTES, "AES")
         val ivSpec = IvParameterSpec(keyNonce, KEY_BYTES, IV_BYTES)
@@ -104,6 +128,7 @@ object MediaVaultManager {
         var totalBytes = 0L
         var lastReported = -1L
         return runCatching {
+            if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return@runCatching null
             val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.ENCRYPT_MODE, keySpec, ivSpec)
             }
@@ -135,7 +160,12 @@ object MediaVaultManager {
                 put("key_nonce", keyNonce)
                 put("created_at", now)
             }
-            db.insert("media_index", SQLiteDatabase.CONFLICT_REPLACE, cv)
+            if (scope != AnonGramEncryptedDb.activeAccountScope ||
+                db.insert("media_index", SQLiteDatabase.CONFLICT_IGNORE, cv) == -1L
+            ) {
+                outFile.delete()
+                return@runCatching null
+            }
 
             IndexedMediaEntry(
                 fileId = fileId,
@@ -170,8 +200,8 @@ object MediaVaultManager {
         val path = encPath ?: return null
         val kn = keyNonce ?: return null
         if (kn.size < KEY_BYTES + IV_BYTES) return null
-        val file = File(path)
-        if (!file.exists()) return null
+        val file = indexedFile(path) ?: return null
+        if (!file.isFile) return null
 
         val cipher = Cipher.getInstance(TRANSFORMATION).apply {
             init(
@@ -199,8 +229,8 @@ object MediaVaultManager {
         val path = encPath ?: return null
         val kn = keyNonce ?: return null
         if (kn.size < KEY_BYTES + IV_BYTES) return null
-        val file = File(path)
-        if (!file.exists() || !file.isFile) return null
+        val file = indexedFile(path) ?: return null
+        if (!file.isFile) return null
         return SeekableAesCtrSource(
             file = file,
             key = kn.copyOfRange(0, KEY_BYTES),
@@ -279,10 +309,14 @@ object MediaVaultManager {
     }
 
     fun clearCategory(context: Context, category: MediaVaultCategory) {
-        val dir = File(accountMediaRoot(context), category.folderName)
-        if (dir.exists()) dir.deleteRecursively()
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
+            db.query("SELECT file_id, enc_path FROM media_index WHERE media_type = ?", arrayOf(category.folderName)).use { rows ->
+                while (rows.moveToNext()) {
+                    thumbCache.remove(rows.getString(0))
+                    indexedFile(rows.getString(1), context)?.let { com.anongram.app.core.db.SecureWipeEngine.shredFile(it) }
+                }
+            }
             db.delete("media_index", "media_type = ?", arrayOf(category.folderName))
         }
     }
@@ -292,8 +326,13 @@ object MediaVaultManager {
     fun buildVaultUri(fileId: String): String = "$VAULT_URI_PREFIX$fileId"
 
     fun extractFileId(uri: String?): String? {
-        if (uri.isNullOrBlank() || !uri.startsWith(VAULT_URI_PREFIX)) return null
-        return uri.removePrefix(VAULT_URI_PREFIX).substringBefore("?").ifBlank { null }
+        if (uri.isNullOrBlank()) return null
+        val prefix = when {
+            uri.startsWith(VAULT_URI_PREFIX) -> VAULT_URI_PREFIX
+            uri.startsWith("vault://") -> "vault://"
+            else -> return null
+        }
+        return uri.removePrefix(prefix).substringBefore("?").takeIf(::isValidFileId)
     }
 
     fun getMimeType(fileId: String): String? {
@@ -338,9 +377,7 @@ object MediaVaultManager {
             db.query("SELECT enc_path FROM media_index WHERE file_id = ? LIMIT 1", arrayOf(fileId)).use { c ->
                 if (c.moveToFirst()) encPath = c.getString(0)
             }
-            if (!encPath.isNullOrBlank()) {
-                com.anongram.app.core.db.SecureWipeEngine.shredFile(File(encPath!!))
-            }
+            encPath?.let { indexedFile(it) }?.let { com.anongram.app.core.db.SecureWipeEngine.shredFile(it) }
             db.delete("media_index", "file_id = ?", arrayOf(fileId))
         }
     }
@@ -352,16 +389,11 @@ object MediaVaultManager {
                 db.query("SELECT file_id, enc_path FROM media_index WHERE chat_id = ?", arrayOf(chatId)).use { c ->
                     while (c.moveToNext()) {
                         thumbCache.remove(c.getString(0))
-                        com.anongram.app.core.db.SecureWipeEngine.shredFile(File(c.getString(1)))
+                        indexedFile(c.getString(1), context)?.let { com.anongram.app.core.db.SecureWipeEngine.shredFile(it) }
                     }
                 }
                 db.delete("media_index", "chat_id = ?", arrayOf(chatId))
             }
-        }
-        val safeChat = sanitizeSegment(chatId)
-        MediaVaultCategory.entries.forEach { cat ->
-            val chatDir = File(File(accountMediaRoot(context), cat.folderName), safeChat)
-            if (chatDir.exists()) com.anongram.app.core.db.SecureWipeEngine.shredDirectory(chatDir)
         }
     }
 

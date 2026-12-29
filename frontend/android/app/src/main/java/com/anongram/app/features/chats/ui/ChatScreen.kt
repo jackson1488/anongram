@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -976,6 +977,8 @@ fun ChatScreen(
                 }
             }
             val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
+            val groupAwaitingRoster = session is com.anongram.app.features.chats.group.GroupChatSession &&
+                groupDetailForInput?.let { com.anongram.app.features.chats.group.crypto.GroupRosterTrust.current(it) } == null
             val allowGroupText = effectiveGroupPerms?.sendText ?: true
             val allowGroupStickers = effectiveGroupPerms?.sendStickersAndGifs ?: true
             val allowGroupAttach = if (effectiveGroupPerms != null) {
@@ -1000,7 +1003,7 @@ fun ChatScreen(
 
             if (isSavedChat && renderScope != SAVED_ALL && renderScope != SAVED_NOTES && state.editing == null) {
                 // A source collection is a private history view, never a conversation with its author.
-            } else if (groupDetailForInput?.viewerBanned == true || groupDeviceRestricted || !canSendAnythingInGroup || slowModeSecondsLeft > 0) {
+            } else if (groupDetailForInput?.viewerBanned == true || groupDeviceRestricted || groupAwaitingRoster || !canSendAnythingInGroup || slowModeSecondsLeft > 0) {
                 Box(
                     modifier = Modifier
                         .zIndex(3f)
@@ -1012,7 +1015,7 @@ fun ChatScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .heightIn(min = 52.dp)
                             .clip(RoundedCornerShape(26.dp))
                             .background(scheme.card.copy(alpha = 0.88f))
                             .border(0.7.dp, scheme.islandBorder, RoundedCornerShape(26.dp))
@@ -1023,6 +1026,7 @@ fun ChatScreen(
                             text = when {
                                 groupDetailForInput?.viewerBanned == true -> groupStrings.groupYouAreBanned
                                 groupDeviceRestricted -> groupStrings.groupMasterOnlyHere
+                                groupAwaitingRoster -> groupStrings.rosterReadOnly
                                 slowModeSecondsLeft > 0 -> String.format(groupStrings.slowModeWaitToast, slowModeSecondsLeft)
                                 else -> groupStrings.groupMessagingRestrictedBanner
                             },

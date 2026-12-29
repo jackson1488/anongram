@@ -258,7 +258,8 @@ object KeyGenerator {
      */
     fun signHybridWithSeedPhrase(seedPhrase: SeedPhrase, message: ByteArray): HybridSignatureData {
         require(message.startsWithDomain("ANONGRAM_AUTH_V1|") ||
-            message.startsWithDomain("ANONGRAM_PREKEY_V1|") || message.startsWithDomain("ANONGRAM_GROUP_V1|"))
+            message.startsWithDomain("ANONGRAM_PREKEY_V1|") || message.startsWithDomain("ANONGRAM_GROUP_V1|") ||
+            message.startsWithDomain("ANONGRAM_GROUP_ROSTER_V1|"))
         val nativeSig = NativeAuthBridgeAdapter.signChallengeJson(
             phraseText = seedPhrase.text,
             message = message

@@ -348,6 +348,7 @@ fn sign_challenge_json(phrase: &str, passphrase: &str, message: &[u8]) -> Result
     if !message.starts_with(b"ANONGRAM_AUTH_V1|")
         && !message.starts_with(b"ANONGRAM_PREKEY_V1|")
         && !message.starts_with(b"ANONGRAM_GROUP_V1|")
+        && !message.starts_with(identity::group_roster::SIGNING_PREFIX)
     {
         return Err(());
     }
@@ -609,7 +610,7 @@ fn verified_group(sender: &str, group: &str, level: &str, raw: &[u8]) -> Option<
     };
     if public_id_of(&master) != sender
         || group.contains('|')
-        || !matches!(level, "pq_v2_pairwise" | "pq_v2_sender_key" | "pq_v2_group_control")
+        || !matches!(level, "pq_v2_pairwise" | "pq_v2_sender_key" | "pq_v2_group_control" | "group_roster_v1")
     {
         return None;
     }
@@ -619,10 +620,15 @@ fn verified_group(sender: &str, group: &str, level: &str, raw: &[u8]) -> Option<
     };
     let epoch = i32::try_from(data["epoch"].as_i64()?).ok()?;
     let ct = data["ct"].as_str()?;
-    let message = format!("ANONGRAM_GROUP_V1|{group}|{sender}|{epoch}|{level}|{ct}");
-    master.verify(message.as_bytes(), &sig).ok()?;
+    let payload = if level == "group_roster_v1" {
+        identity::group_roster::verify_checkpoint(group, sender, epoch, ct, &master, &sig).ok()?
+    } else {
+        let message = format!("ANONGRAM_GROUP_V1|{group}|{sender}|{epoch}|{level}|{ct}");
+        master.verify(message.as_bytes(), &sig).ok()?;
+        B64.decode(ct).ok()?
+    };
     let mut bytes = epoch.to_be_bytes().to_vec();
-    bytes.extend(B64.decode(ct).ok()?);
+    bytes.extend(payload);
     Some(bytes)
 }
 
@@ -643,6 +649,42 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
         Some(env.byte_array_from_slice(&bytes).ok()?.into_raw())
     })();
     result.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeSignGroupDevice(
+    env: JNIEnv,
+    _class: JClass,
+    seed: JByteArray,
+    transcript: JByteArray,
+) -> jbyteArray {
+    let result = (|| {
+        let bytes = Zeroizing::new(env.convert_byte_array(seed).ok()?);
+        let seed: &[u8; 32] = bytes.as_slice().try_into().ok()?;
+        let message = env.convert_byte_array(transcript).ok()?;
+        if !message.starts_with(b"ANONGRAM_GROUP_DEVICE_V1|") { return None; }
+        let signature = sign_ed25519_raw(seed, &message);
+        Some(env.byte_array_from_slice(&signature).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifyGroupDevice(
+    env: JNIEnv,
+    _class: JClass,
+    key: JByteArray,
+    transcript: JByteArray,
+    signature: JByteArray,
+) -> jboolean {
+    let result = (|| {
+        let key: [u8; 32] = env.convert_byte_array(key).ok()?.try_into().ok()?;
+        let message = env.convert_byte_array(transcript).ok()?;
+        let signature: [u8; 64] = env.convert_byte_array(signature).ok()?.try_into().ok()?;
+        if !message.starts_with(b"ANONGRAM_GROUP_DEVICE_V1|") { return None; }
+        crypto::sign::verify_ed25519_raw(&key, &message, &signature).ok()
+    })();
+    if result.is_some() { JNI_TRUE } else { JNI_FALSE }
 }
 
 fn verified_prekey(expected_id: &str, json: &[u8], now: i64) -> Option<Vec<u8>> {

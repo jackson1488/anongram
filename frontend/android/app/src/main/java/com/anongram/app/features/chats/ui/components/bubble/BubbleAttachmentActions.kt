@@ -49,13 +49,17 @@ internal fun openFileInSystemViewer(context: Context, file: MessageAttachment.Fi
         val appCtx = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             val sharedUri = runCatching {
-                val safeName = file.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "$vaultFileId.bin" }
+                val extension = file.name.substringAfterLast('.', "").lowercase()
+                    .takeIf { it.matches(Regex("[a-z0-9]{1,12}")) } ?: "bin"
                 val outDir = File(appCtx.cacheDir, "shared_files").apply { mkdirs() }
-                val outFile = File(outDir, safeName)
+                val outFile = File.createTempFile("attachment-", ".$extension", outDir)
                 MediaVaultManager.openDecryptedStream(vaultFileId)?.use { input ->
                     outFile.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
-                } ?: return@runCatching null
-                FileProvider.getUriForFile(appCtx, "com.anongram.app.provider", outFile)
+                } ?: run {
+                    outFile.delete()
+                    return@runCatching null
+                }
+                FileProvider.getUriForFile(appCtx, "com.anongram.app.provider", outFile, file.name)
             }.getOrNull()
             withContext(Dispatchers.Main) {
                 if (sharedUri != null) {

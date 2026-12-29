@@ -409,6 +409,7 @@ object DbGroupRepository : IGroupRepository {
     @Synchronized
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
+        com.anongram.app.features.chats.group.crypto.GroupRosterTrust.accept(group)
         val current = _groupsFlow.value[group.groupId]
         if (current != null && (current.epoch > group.epoch ||
             current.recentActionsRevision > group.recentActionsRevision && group.recentActionsRevision > 0L)) return

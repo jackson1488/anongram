@@ -372,6 +372,7 @@ impl Db {
             "ALTER TABLE offline_envelopes ADD COLUMN chat_tag TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE offline_envelopes ADD COLUMN client_msg_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE offline_envelopes ADD COLUMN group_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE offline_envelopes ADD COLUMN group_epoch INTEGER",
             "ALTER TABLE devices ADD COLUMN can_send INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN can_delete_everyone INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN can_manage_devices INTEGER NOT NULL DEFAULT 0",
@@ -393,6 +394,61 @@ impl Db {
         }
         // In explicit modes, a changed device set invalidates previously distributed group sender keys.
         conn.execute_batch("
+            CREATE INDEX IF NOT EXISTS idx_offline_group_recipient_device
+                ON offline_envelopes(group_id, recipient_id, target_device_id) WHERE group_id != '';
+            CREATE INDEX IF NOT EXISTS idx_offline_group_recipient
+                ON offline_envelopes(recipient_id, target_device_id) WHERE group_id != '';
+            CREATE TRIGGER IF NOT EXISTS drop_group_queue_on_member_leave AFTER DELETE ON group_members
+            BEGIN
+                DELETE FROM offline_envelopes WHERE group_id = OLD.group_id AND recipient_id = OLD.public_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS rotate_on_group_role_change AFTER UPDATE OF role ON group_members
+            WHEN OLD.role != NEW.role
+            BEGIN
+                UPDATE groups SET epoch = epoch + 1 WHERE group_id = NEW.group_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS drop_group_queue_on_device_change
+            AFTER UPDATE OF revoked, device_pk_hex, role ON devices
+            WHEN NEW.revoked != OLD.revoked OR NEW.device_pk_hex != OLD.device_pk_hex OR NEW.role != OLD.role
+            BEGIN
+                DELETE FROM offline_envelopes
+                WHERE group_id != '' AND recipient_id = OLD.public_id AND target_device_id = OLD.device_id
+                AND (NEW.revoked != OLD.revoked OR NEW.device_pk_hex != OLD.device_pk_hex
+                    OR (NEW.role != 'master' AND group_id IN (SELECT group_id FROM groups WHERE delivery_devices = 'MASTER_ONLY')));
+            END;
+            CREATE TRIGGER IF NOT EXISTS drop_group_queue_on_device_removal AFTER DELETE ON devices
+            BEGIN
+                DELETE FROM offline_envelopes
+                WHERE group_id != '' AND recipient_id = OLD.public_id AND target_device_id = OLD.device_id;
+            END;
+            CREATE TRIGGER IF NOT EXISTS drop_group_queue_on_delivery_narrowing AFTER UPDATE OF delivery_devices ON groups
+            WHEN NEW.delivery_devices = 'MASTER_ONLY' AND OLD.delivery_devices != 'MASTER_ONLY'
+            BEGIN
+                DELETE FROM offline_envelopes WHERE group_id = NEW.group_id AND NOT EXISTS (
+                    SELECT 1 FROM devices d WHERE d.public_id = offline_envelopes.recipient_id
+                    AND d.device_id = offline_envelopes.target_device_id AND d.revoked = 0 AND d.role = 'master'
+                );
+            END;
+            CREATE TRIGGER IF NOT EXISTS drop_group_queue_on_group_removal AFTER DELETE ON groups
+            BEGIN
+                DELETE FROM offline_envelopes WHERE group_id = OLD.group_id;
+            END;
+            CREATE TABLE IF NOT EXISTS group_roster_checkpoints (
+                group_id TEXT NOT NULL,
+                epoch INTEGER NOT NULL,
+                owner_id TEXT NOT NULL,
+                digest TEXT NOT NULL,
+                proof_json TEXT NOT NULL,
+                PRIMARY KEY(group_id, epoch)
+            );
+            CREATE TABLE IF NOT EXISTS group_roster_devices (
+                group_id TEXT NOT NULL,
+                epoch INTEGER NOT NULL,
+                public_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                device_key TEXT NOT NULL,
+                PRIMARY KEY(group_id, epoch, public_id, device_id)
+            );
             CREATE TRIGGER IF NOT EXISTS explicit_group_rotate_device_insert AFTER INSERT ON devices
             WHEN NEW.revoked = 0
             BEGIN
@@ -669,4 +725,47 @@ pub fn now_unix() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_group_queue_is_kept_only_for_continuously_authorized_devices() {
+        let db = Db::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch("\
+                INSERT INTO groups (group_id, title, owner_id, created_at, updated_at, delivery_devices)
+                    VALUES ('group', 'Example', 'owner', 1, 1, 'ALL');
+                INSERT INTO group_members (group_id, public_id, role, joined_at) VALUES
+                    ('group', 'owner', 'OWNER', 1), ('group', 'retained', 'MEMBER', 1),
+                    ('group', 'returning', 'MEMBER', 1);
+                INSERT INTO devices (public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at) VALUES
+                    ('retained', 'primary', 'primary-key', 'Primary', 'master', 1, 1),
+                    ('retained', 'linked', 'linked-key', 'Linked', 'linked', 1, 1),
+                    ('retained', 'revoked', 'revoked-key', 'Revoked device', 'linked', 1, 1),
+                    ('returning', 'primary', 'returning-key', 'Returning', 'master', 1, 1);
+                INSERT INTO offline_envelopes (recipient_id, target_device_id, sender_id, sender_device_id,
+                    shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, group_id, group_epoch)
+                    SELECT d.public_id, d.device_id, 'owner', 'primary', 'pq_v2_pairwise', 'wrap', 'cipher', 1, 50,
+                        g.group_id, g.epoch FROM devices d CROSS JOIN groups g;")?;
+
+            let original_epoch: i64 = conn.query_row("SELECT epoch FROM groups", [], |r| r.get(0))?;
+            conn.execute_batch("\
+                DELETE FROM group_members WHERE group_id = 'group' AND public_id = 'returning';
+                INSERT INTO group_members (group_id, public_id, role, joined_at) VALUES
+                    ('group', 'returning', 'MEMBER', 2), ('group', 'newcomer', 'MEMBER', 2);
+                UPDATE devices SET revoked = 1 WHERE public_id = 'retained' AND device_id = 'revoked';
+                UPDATE devices SET revoked = 0 WHERE public_id = 'retained' AND device_id = 'revoked';
+                UPDATE groups SET delivery_devices = 'MASTER_ONLY' WHERE group_id = 'group';
+                UPDATE groups SET delivery_devices = 'ALL' WHERE group_id = 'group';")?;
+
+            let entries = conn.prepare("SELECT recipient_id, target_device_id, group_epoch FROM offline_envelopes")?
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            assert_eq!(entries, vec![("retained".into(), "primary".into(), original_epoch)]);
+            Ok(())
+        }).unwrap();
+    }
 }

@@ -1139,17 +1139,27 @@ pub(crate) fn fetch_offline_envelopes_paged(
     let query_limit = safe_limit + 1;
     let rows = state.db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_id, group_id
+            "SELECT id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, client_msg_id, group_id, group_epoch
              FROM offline_envelopes
-             WHERE recipient_id = ?1 AND target_device_id = ?2 AND id > ?3
+             WHERE recipient_id = ?1 AND target_device_id = ?2 AND id > ?3 AND expires_at > ?5
                AND (group_id = '' OR EXISTS (
                    SELECT 1 FROM group_members gm
+                   JOIN groups g ON g.group_id = gm.group_id
+                   JOIN devices d ON d.public_id = gm.public_id AND d.device_id = ?2
                    WHERE gm.group_id = offline_envelopes.group_id AND gm.public_id = ?1
+                   AND d.revoked = 0 AND (g.delivery_devices != 'MASTER_ONLY' OR d.role = 'master')
+                   AND (d.session_expires_at = 0 OR d.session_expires_at > ?5)
+                   AND (NOT EXISTS (SELECT 1 FROM group_roster_checkpoints c WHERE c.group_id = g.group_id)
+                   OR EXISTS (SELECT 1 FROM group_roster_devices old
+                       JOIN group_roster_devices active ON active.group_id = old.group_id AND active.public_id = old.public_id
+                           AND active.device_id = old.device_id AND active.device_key = old.device_key
+                       WHERE old.group_id = g.group_id AND old.epoch = offline_envelopes.group_epoch AND active.epoch = g.epoch
+                       AND old.public_id = ?1 AND old.device_id = ?2 AND active.device_key = lower(d.device_pk_hex)))
                ))
              ORDER BY id ASC
              LIMIT ?4",
         )?;
-        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, String, String, String, i64, i64, String, String)> {
+        let mapper = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(i64, String, String, String, String, String, i64, String, String, Option<i64>)> {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -1158,13 +1168,13 @@ pub(crate) fn fetch_offline_envelopes_paged(
                 r.get(4)?,
                 r.get(5)?,
                 r.get(6)?,
-                r.get(7)?,
+                r.get::<_, Option<String>>(7)?.unwrap_or_default(),
                 r.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                r.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                r.get(9)?,
             ))
         };
         let items: Vec<_> = stmt
-            .query_map(params![public_id, device_id, since, query_limit], mapper)?
+            .query_map(params![public_id, device_id, since, query_limit, now_unix()], mapper)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(items)
     });
@@ -1176,7 +1186,7 @@ pub(crate) fn fetch_offline_envelopes_paged(
             has_more = true;
             items.truncate(safe_limit as usize);
         }
-        for (id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, _expires_at, client_msg_id, group_id) in items {
+        for (id, sender_id, sender_device_id, shield_level, wrapped_cek_b64, ciphertext_b64, created_at, client_msg_id, group_id, group_epoch) in items {
             let mut obj = json!({
                 "type": "envelope",
                 "serverSeq": id,
@@ -1197,6 +1207,9 @@ pub(crate) fn fetch_offline_envelopes_paged(
             if !group_id.is_empty() {
                 if let Some(m) = obj.as_object_mut() {
                     m.insert("groupId".to_string(), json!(group_id));
+                    if let Some(epoch) = group_epoch {
+                        m.insert("epoch".to_string(), json!(epoch));
+                    }
                 }
             }
             out.push(obj);
@@ -1535,6 +1548,7 @@ async fn handle_group_command(state: &AppState, session: &AuthSession, frame: &V
         "/api/v1/groups/update" => run_group!(update_group),
         "/api/v1/groups/delete" => run_group!(delete_group),
         "/api/v1/groups/snapshot" => run_group!(get_group_snapshot),
+        "/api/v1/groups/roster/confirm" => run_group!(confirm_roster),
         "/api/v1/groups/my" => run_group!(list_my_groups),
         "/api/v1/groups/member" => run_group!(manage_group_member),
         "/api/v1/groups/transfer-ownership" => run_group!(transfer_ownership),
@@ -1680,6 +1694,22 @@ pub(crate) fn deliver_group_envelope(
         if val.get("epoch").and_then(Value::as_i64) != Some(epoch) {
             return Err(AppError::Conflict("stale_group_epoch".into()));
         }
+        let checkpoint: Option<(i64, String)> = tx.query_row(
+            "SELECT epoch, digest FROM group_roster_checkpoints WHERE group_id = ?1 ORDER BY epoch DESC LIMIT 1",
+            [&group_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        if let Some((checkpoint_epoch, digest)) = &checkpoint {
+            if *checkpoint_epoch != epoch || val.get("rosterDigest").and_then(Value::as_str) != Some(digest.as_str()) {
+                return Err(AppError::Conflict("group_roster_not_confirmed".into()));
+            }
+            let approved: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_roster_devices WHERE group_id = ?1 AND epoch = ?2 AND public_id = ?3 AND device_id = ?4)",
+                params![group_id, epoch, sender_id, sender_device_id], |row| row.get(0),
+            )?;
+            if !approved {
+                return Err(AppError::Forbidden("group_device_not_allowed".into()));
+            }
+        }
         if delivery_devices != "LEGACY" {
             if (mode == "PAIRWISE" && shield_level == "pq_v2_sender_key")
                 || (mode == "SENDER_KEYS" && shield_level == "pq_v2_pairwise") {
@@ -1719,9 +1749,13 @@ pub(crate) fn deliver_group_envelope(
             let mut stmt = tx.prepare(
                 "SELECT gm.public_id, d.device_id FROM group_members gm
                  JOIN devices d ON d.public_id = gm.public_id
-                 WHERE gm.group_id = ?1 AND d.revoked = 0 AND (?2 != 'MASTER_ONLY' OR d.role = 'master')",
+                 WHERE gm.group_id = ?1 AND d.revoked = 0 AND (?2 != 'MASTER_ONLY' OR d.role = 'master')
+                 AND (d.session_expires_at = 0 OR d.session_expires_at > ?5)
+                 AND (NOT ?3 OR EXISTS (SELECT 1 FROM group_roster_devices rd WHERE rd.group_id = gm.group_id
+                     AND rd.public_id = gm.public_id AND rd.device_id = d.device_id AND rd.epoch = ?4
+                     AND rd.device_key = lower(d.device_pk_hex)))",
             )?;
-            let rows = stmt.query_map(params![group_id, delivery_devices], |row| Ok((row.get(0)?, row.get(1)?)))?
+            let rows = stmt.query_map(params![group_id, delivery_devices, checkpoint.is_some(), epoch, now], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
@@ -1744,10 +1778,10 @@ pub(crate) fn deliver_group_envelope(
                 "INSERT INTO offline_envelopes(
                     recipient_id, target_device_id, sender_id, sender_device_id, shield_level,
                     wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_tag,
-                    chat_tag, client_msg_id, group_id
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?12)",
+                    chat_tag, client_msg_id, group_id, group_epoch
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, '', ?10, ?11, ?12, ?13)",
                 params![recipient, device, sender_id, sender_device_id, shield_level, wrap,
-                    ciphertext_b64, now, expires_at, chat_tag, client_msg_id, group_id],
+                    ciphertext_b64, now, expires_at, chat_tag, client_msg_id, group_id, epoch],
             )?;
             queued.push((tx.last_insert_rowid(), recipient, device, wrap.to_string()));
         }
@@ -1782,6 +1816,7 @@ pub(crate) fn deliver_group_envelope(
             "wrappedCekB64": wrapped_cek,
             "ciphertextB64": ciphertext_b64,
             "groupId": group_id,
+            "epoch": val.get("epoch"),
             "timestamp": now
         });
         if !client_msg_id.is_empty() {
@@ -1789,10 +1824,15 @@ pub(crate) fn deliver_group_envelope(
                 m.insert("clientMsgId".to_string(), json!(client_msg_id));
             }
         }
-        if state
-            .ws_hub
-            .send_to_device(&recipient_id, &target_device_id, &outbound.to_string())
-        {
+        let delivered = state.db.with_conn(|conn| {
+            // A membership or device revocation may have deleted the queued copy after commit.
+            let eligible: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM offline_envelopes WHERE id = ?1)",
+                params![seq], |row| row.get(0),
+            )?;
+            Ok(eligible && state.ws_hub.send_to_device(&recipient_id, &target_device_id, &outbound.to_string()))
+        })?;
+        if delivered {
             delivered_count += 1;
         }
     }

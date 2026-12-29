@@ -242,6 +242,9 @@ fun GroupProfileHost(
                         { navigateTo(GroupSubScreen.GREETING) }
                     } else null,
                     onOpenRecentActions = { navigateTo(GroupSubScreen.RECENT_ACTIONS) },
+                    onOpenRosterVerification = if (group.viewerBanned) null else {
+                        { navigateTo(GroupSubScreen.ENCRYPTION) }
+                    },
                     onOpenMemberProfile = ::openMemberProfile,
                     onOpenMemberPermissions = { openMemberPermissions(it, false) },
                     canEditMember = ::canEditMember,
@@ -404,11 +407,7 @@ fun GroupProfileHost(
             }
 
             GroupSubScreen.ENCRYPTION -> {
-                if (viewerIsOwner) {
-                    com.anongram.app.features.chats.group.settings.GroupEncryptionScreen(group, ::popBack)
-                } else {
-                    LaunchedEffect(Unit) { popBack() }
-                }
+                com.anongram.app.features.chats.group.settings.GroupEncryptionScreen(group, viewerIsOwner, ::popBack)
             }
 
             GroupSubScreen.TYPE -> {

@@ -262,7 +262,8 @@ data class GroupDetailsUi(
     val viewerBanned: Boolean = false,
     val bannedMembers: List<GroupMemberUi> = emptyList(),
     val hideMembers: Boolean = false,
-    val avatarSpecFromServer: String? = null
+    val avatarSpecFromServer: String? = null,
+    val rosterCheckpoint: String? = null
 ) {
     val visibleMembers: List<GroupMemberUi>
         get() = members.filterNot { it.hiddenFromRoster }

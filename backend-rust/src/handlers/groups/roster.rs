@@ -1,0 +1,222 @@
+use axum::{extract::State, Json};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use crypto::sign::HybridSignature;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use super::{
+    broadcast_group_update, fetch_group_snapshot_conn, group_snapshot_response, verify_group_actor,
+    GroupAuthFields,
+};
+use crate::{
+    crypto_auth::{decode_master_vk, normalize_hex_id},
+    db::now_unix,
+    error::AppError,
+    state::AppState,
+};
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Proof {
+    epoch: i32,
+    ed: String,
+    ml: String,
+    sig_ed: String,
+    sig_ml: String,
+    ct: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmRosterRequest {
+    #[serde(flatten)]
+    auth: GroupAuthFields,
+    group_id: String,
+    proof: Proof,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Roster {
+    group_id: String,
+    owner_id: String,
+    epoch: i64,
+    previous_digest: String,
+    encryption_mode: String,
+    delivery_devices: String,
+    members: Vec<Member>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Member {
+    public_id: String,
+    role: String,
+    devices: Vec<Device>,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct Device {
+    device_id: String,
+    key: String,
+    master: bool,
+}
+
+fn live_members(
+    conn: &Connection,
+    group: &str,
+    policy: &str,
+    now: i64,
+) -> Result<Vec<Member>, AppError> {
+    let mut members = conn.prepare(
+        "SELECT public_id, role FROM group_members WHERE group_id = ?1 ORDER BY public_id",
+    )?;
+    let mut devices = conn.prepare(
+        "SELECT device_id, lower(device_pk_hex), role = 'master' FROM devices
+         WHERE public_id = ?1 AND revoked = 0 AND (session_expires_at = 0 OR session_expires_at > ?2)
+         AND (?3 = 'ALL' OR role = 'master') ORDER BY device_id",
+    )?;
+    let rows = members.query_map([group], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut result = Vec::new();
+    for row in rows {
+        let (public_id, role) = row?;
+        let keys = devices
+            .query_map(params![public_id, now, policy], |r| {
+                Ok(Device {
+                    device_id: r.get(0)?,
+                    key: r.get(1)?,
+                    master: r.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        result.push(Member {
+            public_id,
+            role,
+            devices: keys,
+        });
+    }
+    Ok(result)
+}
+
+pub(super) fn current_checkpoint(
+    conn: &Connection,
+    group: &str,
+    epoch: i64,
+) -> Result<Option<Value>, AppError> {
+    let value: Option<String> = conn
+        .query_row(
+            "SELECT proof_json FROM group_roster_checkpoints WHERE group_id = ?1 AND epoch = ?2",
+            params![group, epoch],
+            |r| r.get(0),
+        )
+        .optional()?;
+    value
+        .map(|proof| {
+            serde_json::from_str(&proof)
+                .map_err(|_| AppError::Internal("invalid_stored_roster_checkpoint".into()))
+        })
+        .transpose()
+}
+
+pub async fn confirm_roster(
+    State(state): State<AppState>,
+    Json(req): Json<ConfirmRosterRequest>,
+) -> Result<Json<Value>, AppError> {
+    let group = normalize_hex_id(&req.group_id);
+    let owner = verify_group_actor(&state, &req.auth, "group_roster_confirm", &group)?;
+    let device = normalize_hex_id(&req.auth.device_id);
+    let proof = req.proof;
+    let bad_proof = || AppError::BadRequest("invalid_roster_checkpoint".into());
+    let master = decode_master_vk(&proof.ed, &proof.ml)?;
+    let sig = HybridSignature {
+        ed25519: hex::decode(&proof.sig_ed)
+            .map_err(|_| bad_proof())?
+            .try_into()
+            .map_err(|_| bad_proof())?,
+        mldsa: STANDARD.decode(&proof.sig_ml).map_err(|_| bad_proof())?,
+    };
+    let body = identity::group_roster::verify_checkpoint(
+        &group,
+        &owner,
+        proof.epoch,
+        &proof.ct,
+        &master,
+        &sig,
+    )
+    .map_err(|_| bad_proof())?;
+    let roster: Roster = serde_json::from_slice(&body).map_err(|_| bad_proof())?;
+    if roster.group_id != group
+        || roster.owner_id != owner
+        || roster.epoch != i64::from(proof.epoch)
+    {
+        return Err(bad_proof());
+    }
+    let digest = hex::encode(Sha256::digest(&body));
+    let now = now_unix();
+    let proof_json = json!({ "ownerId": owner, "proof": proof }).to_string();
+    let snapshot = state.db.with_conn(|conn| {
+        let tx = conn.transaction()?;
+        let valid_device: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE public_id = ?1 AND device_id = ?2 AND role = 'master'
+             AND revoked = 0 AND (session_expires_at = 0 OR session_expires_at > ?3))",
+            params![owner, device, now], |r| r.get(0),
+        )?;
+        let current: Option<(i64, String, String)> = tx.query_row(
+            "SELECT epoch, encryption_mode, delivery_devices FROM groups WHERE group_id = ?1 AND owner_id = ?2",
+            params![group, owner], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let Some((epoch, mode, policy)) = current.filter(|_| valid_device) else {
+            return Err(AppError::Forbidden("group_owner_master_required".into()));
+        };
+        let head: Option<(i64, String, String)> = tx.query_row(
+            "SELECT epoch, digest, owner_id FROM group_roster_checkpoints WHERE group_id = ?1 ORDER BY epoch DESC LIMIT 1",
+            [&group], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        if head.as_ref().is_some_and(|(head_epoch, hash, _)| *head_epoch == epoch && *hash == digest) {
+            return fetch_group_snapshot_conn(&tx, &group)?.ok_or_else(|| AppError::NotFound("group_not_found".into()));
+        }
+        let next_epoch = if head.as_ref().is_some_and(|(head_epoch, _, _)| *head_epoch < epoch) {
+            Some(epoch)
+        } else {
+            epoch.checked_add(1)
+        };
+        if head.as_ref().is_some_and(|(_, _, pinned)| pinned != &owner)
+            || head.as_ref().map_or("", |(_, digest, _)| digest.as_str()) != roster.previous_digest
+            || next_epoch != Some(roster.epoch)
+            || mode != roster.encryption_mode
+            || !matches!(roster.delivery_devices.as_str(), "MASTER_ONLY" | "ALL")
+            || (policy != "LEGACY" && policy != roster.delivery_devices)
+            || live_members(&tx, &group, &roster.delivery_devices, now)? != roster.members
+        {
+            return Err(AppError::Conflict("group_roster_changed".into()));
+        }
+        tx.execute(
+            "UPDATE groups SET epoch = ?2, delivery_devices = ?3, updated_at = ?4 WHERE group_id = ?1",
+            params![group, roster.epoch, roster.delivery_devices, now],
+        )?;
+        tx.execute(
+            "INSERT INTO group_roster_checkpoints(group_id, epoch, owner_id, digest, proof_json) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![group, roster.epoch, owner, digest, proof_json],
+        )?;
+        for member in &roster.members {
+            for device in &member.devices {
+                tx.execute(
+                    "INSERT INTO group_roster_devices(group_id, epoch, public_id, device_id, device_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![group, roster.epoch, member.public_id, device.device_id, device.key],
+                )?;
+            }
+        }
+        let snapshot = fetch_group_snapshot_conn(&tx, &group)?.ok_or_else(|| AppError::NotFound("group_not_found".into()))?;
+        tx.commit()?;
+        Ok(snapshot)
+    })?;
+    broadcast_group_update(&state, &group, &snapshot);
+    Ok(Json(
+        json!({ "group": group_snapshot_response(&state, &snapshot, &owner)? }),
+    ))
+}

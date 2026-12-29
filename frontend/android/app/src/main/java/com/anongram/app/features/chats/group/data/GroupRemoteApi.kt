@@ -104,6 +104,12 @@ object GroupRemoteApi {
         }
     }
 
+    internal suspend fun confirmRoster(context: Context, groupId: String, proof: JSONObject): Result<GroupDetailsUi> =
+        signedPost(context, "/api/v1/groups/roster/confirm", "group_roster_confirm", groupId) {
+            put("groupId", groupId)
+            put("proof", proof)
+        }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
+
     suspend fun createGroup(
         context: Context,
         groupId: String,
@@ -598,6 +604,7 @@ object GroupRemoteApi {
             bannedMembers = bannedMembers,
             hideMembers = obj.optBoolean("hideMembers"),
             avatarSpecFromServer = avatarSpec,
+            rosterCheckpoint = obj.optJSONObject("rosterCheckpoint")?.toString(),
             greetingEnabled = obj.optBoolean("greetingEnabled"),
             canEditGreeting = obj.optBoolean("canEditGreeting"),
             greetings = parseGreetings(obj, "greetings", "greeting"),

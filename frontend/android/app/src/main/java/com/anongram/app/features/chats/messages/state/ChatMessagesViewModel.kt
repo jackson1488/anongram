@@ -501,6 +501,9 @@ class ChatMessagesViewModel(
         val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx)
         if (group.deliveryDevices == "MASTER_ONLY" && !vault.isMasterDevice()) return false
         val publicId = vault.loadIdentity()?.publicId ?: return false
+        val deviceId = vault.loadDeviceIdHex() ?: return false
+        val roster = com.anongram.app.features.chats.group.crypto.GroupRosterTrust.current(group) ?: return false
+        if (roster.key(publicId, deviceId) == null) return false
         if (group.members.none { it.id.equals(publicId, ignoreCase = true) }) return false
         return groups.effectivePermissionsFor(group, publicId).allowsMessage(text, attachment)
     }
@@ -540,17 +543,6 @@ class ChatMessagesViewModel(
             repository.addMessage(sessionId, message)
             _uiState.update { s ->
                 s.copy(messages = s.messages + message, input = "", replyTo = null, replyToSubIndex = null)
-            }
-            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
-                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
-                    val msgJson = org.json.JSONObject().apply {
-                        put("id", message.id)
-                        put("text", message.text)
-                        put("epochMs", message.epochMs)
-                        message.replyToId?.let { put("replyToId", it) }
-                    }
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupMessage(appCtx, sessionId, msgJson)
-                }
             }
             runDeliveryLifecycle(message.id)
         }
@@ -607,19 +599,6 @@ class ChatMessagesViewModel(
             chatsRepository.updateLastMessage(sessionId, caption, message.epochMs, attachment)
             repository.addMessage(sessionId, message)
             _uiState.update { s -> s.copy(messages = s.messages + message, replyTo = null, replyToSubIndex = null) }
-            if (com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[sessionId] != null) {
-                com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let { appCtx ->
-                    val payloadRaw = com.anongram.app.core.db.schema.chats.ChatsDbDao.encodeMessagePayload(message)
-                    val msgJson = org.json.JSONObject().apply {
-                        put("id", message.id)
-                        put("text", message.text)
-                        put("epochMs", message.epochMs)
-                        put("payloadRaw", payloadRaw)
-                        message.replyToId?.let { put("replyToId", it) }
-                    }
-                    com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupMessage(appCtx, sessionId, msgJson)
-                }
-            }
             runDeliveryLifecycle(message.id)
         }
     }
@@ -1021,6 +1000,7 @@ class ChatMessagesViewModel(
     private fun editMessage(messageId: String, newText: String) {
         viewModelScope.launch {
             val orig = _uiState.value.messages.firstOrNull { it.id == messageId } ?: return@launch
+            if (!canSendGroupContent(sessionId, newText, orig.attachment)) return@launch
             val isChanged = newText != orig.text
             val isEditedNow = orig.isEdited || isChanged
             val edited = orig.copy(text = newText, isEdited = isEditedNow)

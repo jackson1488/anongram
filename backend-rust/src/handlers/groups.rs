@@ -15,6 +15,8 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 mod audit;
+mod roster;
+pub use roster::confirm_roster;
 use audit::{permission_changes as changed_group_permissions, record as record_group_event};
 
 const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
@@ -555,6 +557,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
     let delivery_devices: String = conn.query_row(
         "SELECT delivery_devices FROM groups WHERE group_id = ?1", params![group_id], |row| row.get(0)
     )?;
+    let roster_checkpoint = roster::current_checkpoint(conn, group_id, epoch)?;
     let recent_actions_revision: i64 = conn.query_row(
         "SELECT COALESCE(MAX(id), 0) FROM group_events WHERE group_id = ?1",
         params![group_id],
@@ -653,6 +656,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "encryptionMode": encryption_mode,
         "deliveryDevices": delivery_devices,
         "epoch": epoch,
+        "rosterCheckpoint": roster_checkpoint,
         "ownerId": owner_id,
         "joinApprovalRequired": join_approval_required != 0,
         "recentActionsPublic": recent_actions_public != 0,
