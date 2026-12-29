@@ -219,6 +219,8 @@ class VoiceRecorder {
 
             val microphone = createAudioRecord()
             audio = microphone
+            var lastMeterMs=0L
+            var meterPeak=0
             while (!session.stopping) {
                 val count = microphone.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
                 if (count < 0) error("AudioRecord read failed: $count")
@@ -232,11 +234,20 @@ class VoiceRecorder {
                 }
                 val peak = (0 until count).maxOf { abs(pcm[it].toInt()) }
                 rawWave.add(((sqrt((peak / 32768f).coerceIn(0f, 1f)) * 14f).toInt() + 2).coerceIn(2, 16))
-                synchronized(lock) {
-                    if (active === session && !session.discarded) {
-                        _liveWaveform.value = reduceVoiceWaveform(rawWave)
-                        _audioLevel.value = ((sqrt(peak / 32768f) - 0.06f) * 2.0f).coerceIn(0f, 1f)
+                // Final waveform is reduced only once after recording.
+                // The live meter publishes a bounded rolling sample at 12.5 Hz.
+                meterPeak=maxOf(meterPeak,peak)
+                val now=android.os.SystemClock.elapsedRealtime()
+                if(now-lastMeterMs>=80L) {
+                    synchronized(lock) {
+                        if(active===session && !session.discarded) {
+                            _liveWaveform.value=rawWave.takeLast(36)
+                            val level=((sqrt(meterPeak/32768f)-0.06f)*2.0f).coerceIn(0f,1f)
+                            _audioLevel.value=(level*32f).toInt()/32f
+                        }
                     }
+                    lastMeterMs=now
+                    meterPeak=0
                 }
             }
 

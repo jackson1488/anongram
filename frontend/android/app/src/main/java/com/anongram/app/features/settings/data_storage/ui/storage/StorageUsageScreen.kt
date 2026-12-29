@@ -125,6 +125,7 @@ fun StorageUsageScreen(
     var checkedBuckets by remember { mutableStateOf(StorageBucket.entries.toSet()) }
     var isOtherExpanded by remember { mutableStateOf(false) }
     var isModulesExpanded by remember { mutableStateOf(false) }
+    var isTinyAsrExpanded by remember { mutableStateOf(false) }
     var selectedFileIds by remember { mutableStateOf(emptySet<String>()) }
     var selectedModuleIds by remember { mutableStateOf(emptySet<String>()) }
     var selectedTabKey by remember { mutableIntStateOf(STORAGE_TAB_CHATS) }
@@ -291,11 +292,11 @@ fun StorageUsageScreen(
                                 .background(if (allModulesChecked) StorageBucket.MODULES.color else Color.Transparent)
                                 .border(1.5.dp, if (allModulesChecked) StorageBucket.MODULES.color else scheme.textMuted, CircleShape)
                                 .clickable {
-                                    checkedBuckets = if (StorageBucket.MODULES in checkedBuckets) {
-                                        checkedBuckets - StorageBucket.MODULES
-                                    } else {
-                                        checkedBuckets + StorageBucket.MODULES
-                                    }
+                                    val ids=report.installedModules.map{it.id}.toSet()
+                                    if(allModulesChecked) {
+                                        checkedBuckets=checkedBuckets-StorageBucket.MODULES
+                                        selectedModuleIds=selectedModuleIds-ids
+                                    } else checkedBuckets=checkedBuckets+StorageBucket.MODULES
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -335,7 +336,40 @@ fun StorageUsageScreen(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                                 )
                             } else {
-                                report.installedModules.forEach { mod ->
+                                val tinyModules=report.installedModules.filter { it.groupId=="tinyasr" }
+                                fun toggleModules(ids:Set<String>) {
+                                    val current=if(StorageBucket.MODULES in checkedBuckets)
+                                        report.installedModules.map{it.id}.toSet() else selectedModuleIds
+                                    checkedBuckets=checkedBuckets-StorageBucket.MODULES
+                                    selectedModuleIds=if(current.containsAll(ids))current-ids else current+ids
+                                }
+                                if(tinyModules.isNotEmpty()) {
+                                    val ids=tinyModules.map{it.id}.toSet()
+                                    val bytes=tinyModules.sumOf{it.sizeBytes}
+                                    val pct=if(totalBytes>0L)((bytes*100L)/totalBytes).toInt() else 0
+                                    BucketCheckRow(label="TinyASR",
+                                        pctText=if(bytes>0L && pct==0)"<1%" else "$pct%",
+                                        sizeText=StorageUsageManager.formatSize(bytes,isRu),
+                                        color=StorageBucket.MODULES.color,
+                                        checked=StorageBucket.MODULES in checkedBuckets || selectedModuleIds.containsAll(ids),
+                                        onToggle={toggleModules(ids)},
+                                        onRowClick={isTinyAsrExpanded=!isTinyAsrExpanded},expanded=isTinyAsrExpanded
+                                    )
+                                    AnimatedVisibility(visible=isTinyAsrExpanded) {
+                                        Column(Modifier.padding(start=18.dp)) {
+                                            tinyModules.forEach { mod ->
+                                                val modPct=if(totalBytes>0L)((mod.sizeBytes*100L)/totalBytes).toInt() else 0
+                                                BucketCheckRow(label=mod.title,
+                                                    pctText=if(mod.sizeBytes>0L && modPct==0)"<1%" else "$modPct%",
+                                                    sizeText=StorageUsageManager.formatSize(mod.sizeBytes,isRu),
+                                                    color=StorageBucket.MODULES.color,
+                                                    checked=mod.id in selectedModuleIds || StorageBucket.MODULES in checkedBuckets,
+                                                    onToggle={toggleModules(setOf(mod.id))})
+                                            }
+                                        }
+                                    }
+                                }
+                                report.installedModules.filter { it.groupId!="tinyasr" }.forEach { mod ->
                                     val modChecked = mod.id in selectedModuleIds || StorageBucket.MODULES in checkedBuckets
                                     val modPct = if (totalBytes > 0L) ((mod.sizeBytes * 100L) / totalBytes).toInt() else 0
                                     BucketCheckRow(
@@ -344,13 +378,7 @@ fun StorageUsageScreen(
                                         sizeText = StorageUsageManager.formatSize(mod.sizeBytes, isRu),
                                         color = StorageBucket.MODULES.color,
                                         checked = modChecked,
-                                        onToggle = {
-                                            selectedModuleIds = if (mod.id in selectedModuleIds) {
-                                                selectedModuleIds - mod.id
-                                            } else {
-                                                selectedModuleIds + mod.id
-                                            }
-                                        }
+                                        onToggle = {toggleModules(setOf(mod.id))}
                                     )
                                 }
                             }
@@ -893,7 +921,8 @@ private fun BucketCheckRow(
     color: Color,
     checked: Boolean,
     onToggle: () -> Unit,
-    onRowClick: (() -> Unit)? = null
+    onRowClick: (() -> Unit)? = null,
+    expanded:Boolean?=null
 ) {
     val scheme = LocalAnonGramScheme.current
     Row(
@@ -920,6 +949,8 @@ private fun BucketCheckRow(
         Text(label, color = scheme.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
         Spacer(modifier = Modifier.width(6.dp))
         Text(pctText, color = scheme.textMuted, fontSize = 12.5.sp)
+        if(expanded!=null) Icon(if(expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+            null,tint=scheme.textMuted,modifier=Modifier.size(16.dp))
         Spacer(modifier = Modifier.weight(1f))
         Text(sizeText, color = scheme.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     }

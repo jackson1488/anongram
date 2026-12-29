@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,7 +51,7 @@ fun VoiceRecordingBar(
     onCancel: () -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
-    audioLevel: Float = 0f
+    audioLevel: () -> Float = { 0f }
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = LocalInputStrings.current
@@ -67,7 +68,7 @@ fun VoiceRecordingBar(
         verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).height(42.dp).recordingMatte(RoundedCornerShape(22.dp))
             .padding(horizontal=13.dp),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red.copy(alpha=pulseAlpha)))
+            Box(Modifier.size(10.dp).clip(CircleShape).background(Color.Red).graphicsLayer { alpha=pulseAlpha })
             Spacer(Modifier.width(8.dp))
             Text(recording.timeLabel,color=scheme.textPrimary,fontFamily=FontFamily.Monospace,
                 fontSize=14.sp,fontWeight=FontWeight.SemiBold)

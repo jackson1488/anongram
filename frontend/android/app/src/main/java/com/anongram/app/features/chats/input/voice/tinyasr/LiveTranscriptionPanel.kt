@@ -93,10 +93,10 @@ private fun QuickSwitchRow(label:String,checked:Boolean,onSet:(Boolean)->Unit) {
 /** Compact two-state overlay: locked recording and an editable paused draft. */
 @Composable
 internal fun LiveTranscriptionPanel(
-    state:LiveTranscriptionState,
+    transcriptState:kotlinx.coroutines.flow.StateFlow<LiveTranscriptionState>,
     recording:Boolean,
     busy:Boolean,
-    audioLevel:Float=0f,
+    audioLevel:()->Float={0f},
     error:String?,
     allowText:Boolean,
     allowVoice:Boolean,
@@ -108,6 +108,7 @@ internal fun LiveTranscriptionPanel(
     onEditorActiveChange:(Boolean)->Unit,
     modifier:Modifier=Modifier
 ) {
+    val state by transcriptState.collectAsState()
     val s=LocalAnonGramScheme.current
     val t=strings()
     val context=LocalContext.current
@@ -156,7 +157,6 @@ internal fun LiveTranscriptionPanel(
                     QuickSwitchRow(t.autoLanguage,prefs.autoLanguage){
                         TinyAsrSettingsStore.setAutoLanguage(context,it);onLanguage(if(it)null else prefs.language);quickMenu=false
                     }
-                    QuickSwitchRow(t.autoDownload,prefs.autoDownload){TinyAsrSettingsStore.setAutoDownload(context,it)}
                     QuickSwitchRow(t.punctuation,prefs.punctuation){TinyAsrSettingsStore.setPunctuation(context,it)}
                 }
             }

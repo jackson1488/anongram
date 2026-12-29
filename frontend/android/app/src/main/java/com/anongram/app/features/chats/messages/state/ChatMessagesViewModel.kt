@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.random.Random
@@ -127,6 +129,11 @@ class ChatMessagesViewModel(
 
 
     init {
+        viewModelScope.launch {
+            TinyAsrSettingsStore.state.map{it.liveEnabled}.distinctUntilChanged().collect { enabled ->
+                if(!enabled && _uiState.value.recording.mode==RecordMode.VOICE) liveTranscription.freeze()
+            }
+        }
         viewModelScope.launch {
             val drafts = chatsRepository.loadDrafts()
             val richDraft = ChatDraftsRepository.instance.getDraft(sessionId)

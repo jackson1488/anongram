@@ -95,10 +95,11 @@ fun TrafficUsageScreen(
         SimpleDateFormat("dd MMM yyyy, HH:mm", locale).format(Date(snapshot.sinceEpochMs))
     }
 
-    val catColors = remember {
+    val catColors = remember(scheme.accent) {
         mapOf(
             TrafficCategory.VIDEO to Color(0xFF4BA3FA),
             TrafficCategory.MODULES to Color(0xFF00ACC1),
+            TrafficCategory.TINY_ASR to scheme.accent,
             TrafficCategory.FILES to Color(0xFF42C767),
             TrafficCategory.MUSIC to Color(0xFFE95866),
             TrafficCategory.MESSAGES to Color(0xFFF5A623),
@@ -191,6 +192,7 @@ fun TrafficUsageScreen(
                 val icon = when (cat) {
                     TrafficCategory.VIDEO -> Icons.Outlined.Videocam
                     TrafficCategory.MODULES -> Icons.Outlined.Extension
+                    TrafficCategory.TINY_ASR -> Icons.Outlined.Mic
                     TrafficCategory.FILES -> Icons.Outlined.Description
                     TrafficCategory.MUSIC -> Icons.Outlined.MusicNote
                     TrafficCategory.MESSAGES -> Icons.Outlined.ChatBubbleOutline

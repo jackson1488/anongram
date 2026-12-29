@@ -30,6 +30,10 @@ import com.anongram.app.features.settings.common.ui.SettingsGlassScaffold
 import com.anongram.app.features.settings.modules.data.TinyAsrSettingsStore
 import com.anongram.app.features.settings.modules.i18n.ModulesI18n
 import java.util.Locale
+import com.anongram.app.features.chats.media.voice.stt.tinyasr.TinyAsrStorage
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun TinyAsrModuleRow(onClick: () -> Unit) {
@@ -41,7 +45,7 @@ fun TinyAsrModuleRow(onClick: () -> Unit) {
     val nativeState by TinyAsrModuleManager.state.collectAsState()
     LaunchedEffect(Unit) {
         TinyAsrSettingsStore.ensureInitialized(context)
-        TinyAsrAssets.refresh(context)
+        withContext(Dispatchers.IO) { TinyAsrAssets.refresh(context) }
         TinyAsrModuleManager.refresh(context)
     }
     val size = states.values.filterIsInstance<AssetDownloadState.Installed>().sumOf { it.sizeBytes } + ((nativeState as? AssetDownloadState.Installed)?.sizeBytes ?: 0L)
@@ -54,7 +58,7 @@ fun TinyAsrModuleRow(onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text("TinyASR", color = scheme.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.Medium)
             Text(
-                (if (settings.liveEnabled) tr(ru, "В реальном времени", "Live transcription") else tr(ru, "Локальное распознавание", "Local speech recognition")) + " • " + mb(size, ru),
+                (if (settings.liveEnabled) tr(ru, "В реальном времени", "Live transcription") else tr(ru, "Панель записи отключена", "Recording panel off")) + " • " + mb(size, ru),
                 color = scheme.textSecondary, fontSize = 13.sp
             )
         }
@@ -72,12 +76,29 @@ fun TinyAsrModuleSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifie
     val states by TinyAsrAssets.states.collectAsState()
     val nativeState by TinyAsrModuleManager.state.collectAsState()
     var chooseLanguage by remember { mutableStateOf(false) }
+    var confirmDeleteAll by remember { mutableStateOf(false) }
+    var deletingAll by remember { mutableStateOf(false) }
+    val screenScope=rememberCoroutineScope()
     LaunchedEffect(Unit) {
         TinyAsrSettingsStore.ensureInitialized(context)
-        TinyAsrAssets.refresh(context)
+        withContext(Dispatchers.IO) { TinyAsrAssets.refresh(context) }
         TinyAsrModuleManager.refresh(context)
     }
 
+    if(confirmDeleteAll) {
+        AlertDialog(onDismissRequest={confirmDeleteAll=false},
+            title={Text(tr(ru,"Удалить все файлы TinyASR?","Delete all TinyASR files?"))},
+            text={Text(tr(ru,"Будут удалены движок, детекторы и языковые модели. Сообщения не затрагиваются. При следующем распознавании нужные файлы скачаются заново.",
+                "Engine, detectors and language models will be deleted. Messages are not affected. Required files will be downloaded again on the next recognition."))},
+            confirmButton={TextButton(onClick={
+                confirmDeleteAll=false;deletingAll=true
+                screenScope.launch {
+                    try{withContext(Dispatchers.IO){TinyAsrStorage.deleteAll(context)}}finally{deletingAll=false}
+                }
+            }){Text(strings.deleteBtn)}},
+            dismissButton={TextButton(onClick={confirmDeleteAll=false}){Text(strings.cancelBtn)}},
+            containerColor=scheme.surface)
+    }
     if (chooseLanguage) {
         TinyLanguageDialog(
             selected = settings.language,
@@ -123,10 +144,9 @@ fun TinyAsrModuleSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifie
             }
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = scheme.textSecondary)
         }
-        TinyToggle(tr(ru, "Автоматически скачивать модели", "Download language models automatically"),
-            settings.autoDownload, { TinyAsrSettingsStore.setAutoDownload(context, it) },
-            tr(ru, "Скачивание недостающей модели при распознавании. Без разрешения доступны только установленные модели.",
-                "Download missing models when needed. Otherwise only installed models are used."))
+        Text(tr(ru, "Нужные языковые модели скачиваются только при распознавании. Движок, детекторы и вспомогательные файлы загружаются заранее.",
+            "Language models download only when needed for recognition. The engine, detectors and supporting files are prepared in advance."),
+            color=scheme.textSecondary,fontSize=12.sp,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp))
         TinyToggle(tr(ru, "Пунктуация", "Punctuation"), settings.punctuation,
             { TinyAsrSettingsStore.setPunctuation(context, it) })
         HorizontalDivider(color = scheme.divider)
@@ -167,6 +187,11 @@ fun TinyAsrModuleSettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifie
                 onCancel = { TinyAsrAssets.cancelDownload(pack) }
             )
             HorizontalDivider(color = scheme.divider, thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        TextButton(enabled=!deletingAll,onClick={confirmDeleteAll=true},modifier=Modifier.padding(horizontal=12.dp)) {
+            Icon(Icons.Outlined.DeleteOutline,null,tint=scheme.accent)
+            Spacer(Modifier.width(8.dp))
+            Text(tr(ru,"Удалить все файлы TinyASR","Delete all TinyASR files"),color=scheme.accent)
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -266,12 +291,7 @@ private fun TinyPackRow(pack: TinyAsrPack, state: AssetDownloadState, selected: 
     onDownload: () -> Unit, onDelete: () -> Unit, onCancel: () -> Unit) {
     val scheme = LocalAnonGramScheme.current
     val strings = ModulesI18n.current
-    val title = when (pack) {
-        TinyAsrCatalog.vad -> tr(ru, "Детектор речи", "Voice activity detector")
-        TinyAsrCatalog.lid -> tr(ru, "Автоопределение языка", "Language identification")
-        TinyAsrCatalog.para -> tr(ru, "Разделение абзацев", "Paragraph splitting")
-        else -> pack.languageCodes.map { TinyAsrAssets.languageLabel(TinyAsrAssets.normalizeLanguage(it.substringBefore('-')) ?: it, ru) }.distinct().joinToString(", ")
-    }
+    val title = TinyAsrStorage.title(pack,ru)
     var confirmDelete by remember { mutableStateOf(false) }
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false },

@@ -671,6 +671,8 @@ internal class CameraGlRecorder {
         val pcmBuf = ByteArray(minBuf.coerceAtLeast(2048))
         runCatching { ar.startRecording() }
         var lastAudioPtsUs = -1L
+        var peakWindow=0
+        var lastMeterMs=0L
         while (isRecordingActive) {
             val read = runCatching { ar.read(pcmBuf, 0, pcmBuf.size) }.getOrDefault(-1)
             if (read <= 0) continue
@@ -679,7 +681,13 @@ internal class CameraGlRecorder {
                 val sample=((pcmBuf[i].toInt() and 0xff) or (pcmBuf[i+1].toInt() shl 8)).toShort().toInt()
                 peak=maxOf(peak,kotlin.math.abs(sample))
             }
-            _audioLevel.value=((kotlin.math.sqrt(peak/32768f)-0.06f)*2.0f).coerceIn(0f,1f)
+            peakWindow=maxOf(peakWindow,peak)
+            val now=android.os.SystemClock.elapsedRealtime()
+            if(now-lastMeterMs>=80L){
+                val level=((kotlin.math.sqrt(peakWindow/32768f)-0.06f)*2.0f).coerceIn(0f,1f)
+                _audioLevel.value=(level*32f).toInt()/32f
+                peakWindow=0;lastMeterMs=now
+            }
             // Не пишем аудио до первого кадра камеры, чтобы start_time видео и аудио был ровно 0.000s
             val epoch = muxerEpochNs
             if (epoch == 0L) continue

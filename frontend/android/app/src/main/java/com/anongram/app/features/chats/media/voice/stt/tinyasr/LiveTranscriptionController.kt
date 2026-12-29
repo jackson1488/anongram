@@ -39,14 +39,16 @@ data class LiveTranscriptionState(
 
 internal class TinyAsrUnavailable(val code: String) : Exception(code)
 
+private val tinyInferenceDispatcher = Dispatchers.IO.limitedParallelism(1)
+
 private const val MODEL_MISSING = "model_missing"
 private const val NATIVE_MISSING = "native_missing"
 private const val NATIVE_ERROR = "native_error"
 private const val AUDIO_OVERFLOW = "audio_queue_overflow"
 private const val SAMPLE_RATE = 16_000
 private const val PCM_CHUNK = 3_200
-private const val MAX_QUEUED_CHUNKS = 240 // Recorder emits 50 ms frames.
-private const val MAX_QUEUED_SAMPLES = SAMPLE_RATE * 12 // Bound to 12 seconds even for bigger callers.
+private const val MAX_QUEUED_CHUNKS = 1800 // Up to 90 s of 50 ms PCM frames while a model downloads.
+private const val MAX_QUEUED_SAMPLES = SAMPLE_RATE * 90 // Bounded ~5.8 MB of float PCM during on-demand downloads.
 private const val DETECT_FIRST_SAMPLES = SAMPLE_RATE * 2
 private const val DETECT_MAX_SAMPLES = SAMPLE_RATE * 6
 private const val DETECT_STEP_SAMPLES = SAMPLE_RATE
@@ -83,7 +85,7 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
                 language = selected,
             )
             val run = Run(initial, selected)
-            run.job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            run.job = scope.launch(tinyInferenceDispatcher, start = CoroutineStart.LAZY) {
                 executeRun(app, settings, run)
             }
             active = run
@@ -221,10 +223,10 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
             update(if (run.finishing.get()) LiveTranscriptionPhase.FINISHING else LiveTranscriptionPhase.LISTENING)
         }
         try {
-            ensureNative(context, settings.autoDownload)
+            ensureNative(context, true)
             val buffered = mutableListOf<FloatArray>()
             if (language == null) {
-                val files = TinyAsrAssets.ensureLid(context, settings.autoDownload) ?: throw TinyAsrUnavailable(MODEL_MISSING)
+                val files = TinyAsrAssets.ensureLid(context, true) ?: throw TinyAsrUnavailable(MODEL_MISSING)
                 lid = TinyAsrNative.loadLid(files.lid, files.vad)
                 check(lid != 0L)
                 var bufferedCount = 0
@@ -251,7 +253,7 @@ class LiveTranscriptionController(private val scope: CoroutineScope) {
             }
             val selected = checkNotNull(language)
             update(LiveTranscriptionPhase.PREPARING)
-            val files = TinyAsrAssets.ensureReady(context, selected, settings.autoDownload)
+            val files = TinyAsrAssets.ensureReady(context, selected, true)
                 ?: throw TinyAsrUnavailable(MODEL_MISSING)
             coroutineContext.ensureActive()
             model = TinyAsrNative.loadModel(files.model, files.vad, files.para.takeIf { settings.punctuation })
@@ -331,11 +333,11 @@ internal object TinyAsrRecordedTranscription {
         audioUri: String,
         languageOverride: String? = null,
         onPartial: suspend (String) -> Unit = {},
-    ): String = withContext(Dispatchers.IO) {
+    ): String = withContext(tinyInferenceDispatcher) {
         val app = context.applicationContext
         TinyAsrSettingsStore.ensureInitialized(app)
         val settings = TinyAsrSettingsStore.state.value
-        ensureNative(app, settings.autoDownload)
+        ensureNative(app, true)
         var language = resolveLanguageOverride(languageOverride, settings)
         var lid = 0L
         var model = 0L
@@ -368,7 +370,7 @@ internal object TinyAsrRecordedTranscription {
                 TinyAsrNative.freeLid(lid)
                 lid = 0L
             }
-            val files = TinyAsrAssets.ensureReady(app, selected, settings.autoDownload)
+            val files = TinyAsrAssets.ensureReady(app, selected, true)
                 ?: throw TinyAsrUnavailable(MODEL_MISSING)
             coroutineContext.ensureActive()
             model = TinyAsrNative.loadModel(files.model, files.vad, files.para.takeIf { settings.punctuation })
@@ -381,7 +383,7 @@ internal object TinyAsrRecordedTranscription {
 
         try {
             if (language == null) {
-                val files = TinyAsrAssets.ensureLid(app, settings.autoDownload)
+                val files = TinyAsrAssets.ensureLid(app, true)
                     ?: throw TinyAsrUnavailable(MODEL_MISSING)
                 lid = TinyAsrNative.loadLid(files.lid, files.vad)
                 check(lid != 0L)

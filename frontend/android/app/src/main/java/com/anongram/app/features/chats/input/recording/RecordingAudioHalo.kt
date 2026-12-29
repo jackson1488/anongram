@@ -15,11 +15,11 @@ import com.anongram.app.features.settings.animations.data.AnimationsSettingsStor
 
 /** Actual microphone peak, independent of speech recognition. */
 @Composable
-internal fun RecordingAudioHalo(level: Float, active: Boolean, modifier: Modifier = Modifier,
+internal fun RecordingAudioHalo(level: () -> Float, active: Boolean, modifier: Modifier = Modifier,
     visualDiameter: Dp? = null) {
     val motion by AnimationsSettingsStore.state.collectAsState()
     val strength by animateFloatAsState(
-        targetValue = if (active) level.coerceIn(0f, 1f) else 0f,
+        targetValue = if (active) level().coerceIn(0f, 1f) else 0f,
         animationSpec = tween(if (motion.reduceMotionEnabled) 0 else 100),
         label = "recordingAudioHalo"
     )

@@ -93,7 +93,7 @@ fun ChatInputBar(
     peerName: String = "",
     editing: ChatMessage?,
     recording: RecordingState,
-    audioLevel: Float = 0f,
+    audioLevel: () -> Float = { 0f },
     isCameraMode: Boolean,
     allowText: Boolean = true,
     allowEmoji: Boolean = true,
@@ -386,7 +386,7 @@ fun ChatInputBar(
                                     modifier = Modifier
                                         .size(10.dp)
                                         .clip(CircleShape)
-                                        .background(Color.Red.copy(alpha = pulseAlpha))
+                                        .background(Color.Red).graphicsLayer { alpha=pulseAlpha }
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(

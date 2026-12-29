@@ -17,12 +17,12 @@ enum class VoiceSttEngine(val id: String) {
 
     companion object {
         fun fromId(id: String?): VoiceSttEngine =
-            entries.firstOrNull { it.id == id } ?: WHISPER
+            entries.firstOrNull { it.id == id } ?: TINY_ASR
     }
 }
 
 data class ModulesSettingsState(
-    val voiceEngine: VoiceSttEngine = VoiceSttEngine.WHISPER,
+    val voiceEngine: VoiceSttEngine = VoiceSttEngine.TINY_ASR,
     val whisperModelId: String = ModuleAssetManifest.WHISPER_TINY_Q5.id,
     val whisperLanguage: String = "auto",
     val voskAssetId: String = ModuleAssetManifest.VOSK_RU.id,
@@ -59,7 +59,7 @@ object ModulesSettingsStore {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             _state.value = ModulesSettingsState(
-                voiceEngine = VoiceSttEngine.fromId(prefs.getString(KEY_VOICE_ENGINE, VoiceSttEngine.WHISPER.id)),
+                voiceEngine = VoiceSttEngine.fromId(prefs.getString(KEY_VOICE_ENGINE, VoiceSttEngine.TINY_ASR.id)),
                 whisperModelId = prefs.getString(KEY_WHISPER_MODEL_ID, ModuleAssetManifest.WHISPER_TINY_Q5.id)
                     ?: ModuleAssetManifest.WHISPER_TINY_Q5.id,
                 whisperLanguage = prefs.getString(KEY_WHISPER_LANG, "auto") ?: "auto",

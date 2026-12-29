@@ -12,11 +12,11 @@ class VoiceCaptureDraftTextTest {
     }
 
     @Test fun emptyPausedCaptureIsAnOrdinaryVoiceDraft() {
-        assertFalse(shouldShowVoiceTranscriptPanel(false,false,true,true,"",false))
-        assertTrue(shouldShowVoiceTranscriptPanel(false,true,true,false,"",false))
-        assertTrue(shouldShowVoiceTranscriptPanel(false,false,true,true,"hello",false))
-        assertTrue(shouldShowVoiceTranscriptPanel(false,false,true,true,"",true))
-        assertFalse(shouldShowVoiceTranscriptPanel(false,true,false,false,"",false))
-        assertFalse(shouldShowVoiceTranscriptPanel(true,true,true,false,"hello",false))
+        assertFalse(shouldShowVoiceTranscriptPanel(false,false,true,true,false,false))
+        assertTrue(shouldShowVoiceTranscriptPanel(false,true,true,false,false,false))
+        assertTrue(shouldShowVoiceTranscriptPanel(false,false,true,true,true,false))
+        assertTrue(shouldShowVoiceTranscriptPanel(false,false,true,true,false,true))
+        assertFalse(shouldShowVoiceTranscriptPanel(false,true,false,false,false,false))
+        assertFalse(shouldShowVoiceTranscriptPanel(true,true,true,false,true,false))
     }
 }

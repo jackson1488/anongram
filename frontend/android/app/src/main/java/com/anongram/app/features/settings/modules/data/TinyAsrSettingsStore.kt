@@ -7,10 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 data class TinyAsrSettings(
-    val liveEnabled: Boolean = false,
+    val liveEnabled: Boolean = true,
     val autoLanguage: Boolean = true,
     val language: String = "ru",
-    val autoDownload: Boolean = false,
     val punctuation: Boolean = true
 )
 
@@ -25,12 +24,12 @@ object TinyAsrSettingsStore {
     fun ensureInitialized(context: Context) {
         if (initialized) return
         val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val fallback = TinyAsrAssets.normalizeLanguage(java.util.Locale.getDefault().language) ?: "en"
+        val fallback = if(com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+            com.anongram.app.core.i18n.AppLanguage.RU) "ru" else "en"
         mutableState.value = TinyAsrSettings(
-            liveEnabled = p.getBoolean("liveEnabled", false),
+            liveEnabled = p.getBoolean("liveEnabled", true),
             autoLanguage = p.getBoolean("autoLanguage", true),
             language = TinyAsrAssets.normalizeLanguage(p.getString("language", fallback) ?: fallback) ?: fallback,
-            autoDownload = p.getBoolean("autoDownload", false),
             punctuation = p.getBoolean("punctuation", true)
         )
         initialized = true
@@ -44,7 +43,6 @@ object TinyAsrSettingsStore {
             .putBoolean("liveEnabled", value.liveEnabled)
             .putBoolean("autoLanguage", value.autoLanguage)
             .putString("language", value.language)
-            .putBoolean("autoDownload", value.autoDownload)
             .putBoolean("punctuation", value.punctuation)
             .apply()
         mutableState.value = value
@@ -56,6 +54,5 @@ object TinyAsrSettingsStore {
         val code = TinyAsrAssets.normalizeLanguage(value) ?: return
         update(context) { it.copy(language = code) }
     }
-    fun setAutoDownload(context: Context, value: Boolean) = update(context) { it.copy(autoDownload = value) }
     fun setPunctuation(context: Context, value: Boolean) = update(context) { it.copy(punctuation = value) }
 }

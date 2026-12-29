@@ -102,8 +102,8 @@ object VoiceTranscriber {
             throw e
         } catch (_: TinyAsrUnavailable) {
             send(TranscriptionEvent.Error(if (isRussian)
-                "Загрузите модели TinyASR в настройках модулей."
-            else "Download the TinyASR models in module settings."))
+                "Не удалось загрузить компоненты TinyASR автоматически. Проверьте интернет и свободное место."
+            else "Could not download TinyASR components automatically. Check your connection and free storage."))
         } catch (_: Exception) {
             send(TranscriptionEvent.Error(if (isRussian)
                 "Не удалось расшифровать голосовое сообщение локально."

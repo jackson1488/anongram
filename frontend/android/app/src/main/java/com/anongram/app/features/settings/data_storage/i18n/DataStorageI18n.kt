@@ -214,6 +214,7 @@ object DataStorageI18n {
             when (c) {
                 TrafficCategory.VIDEO -> "Видео"
                 TrafficCategory.MODULES -> "Модули"
+                TrafficCategory.TINY_ASR -> "TinyASR"
                 TrafficCategory.FILES -> "Файлы"
                 TrafficCategory.MUSIC -> "Музыка"
                 TrafficCategory.MESSAGES -> "Сообщения"
@@ -325,6 +326,7 @@ object DataStorageI18n {
             when (c) {
                 TrafficCategory.VIDEO -> "Videos"
                 TrafficCategory.MODULES -> "Modules"
+                TrafficCategory.TINY_ASR -> "TinyASR"
                 TrafficCategory.FILES -> "Files"
                 TrafficCategory.MUSIC -> "Music"
                 TrafficCategory.MESSAGES -> "Messages"

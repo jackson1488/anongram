@@ -181,6 +181,9 @@ class MainActivity : FragmentActivity() {
                         }
 
                         is AuthState.Authenticated -> {
+                            LaunchedEffect(Unit) {
+                                com.anongram.app.features.chats.media.voice.stt.tinyasr.TinyAsrBootstrap.start(applicationContext)
+                            }
                             val lang by LanguageSettingsStore.language.collectAsState()
                             val isRu = lang == AppLanguage.RU
                             val activeAccountScopeId by com.anongram.app.features.auth.data.MultiAccountStore

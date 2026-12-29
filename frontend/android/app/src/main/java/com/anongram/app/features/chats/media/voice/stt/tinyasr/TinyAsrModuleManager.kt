@@ -14,6 +14,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.anongram.app.features.settings.data_storage.data.NetworkTrafficTracker
+import com.anongram.app.features.settings.data_storage.data.TrafficCategory
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -37,6 +39,7 @@ object TinyAsrModuleManager {
     private val mutableState = MutableStateFlow<AssetDownloadState>(AssetDownloadState.NotInstalled)
     val state = mutableState.asStateFlow()
     private var active: Deferred<String?>? = null
+    private var deletingAll=false
 
     val available: Boolean get() = release() != null
     private fun release(): NativeRelease? =
@@ -75,11 +78,20 @@ object TinyAsrModuleManager {
 
     fun startDownload(context: Context) { job(context.applicationContext, true) }
     @Synchronized fun cancelDownload() { active?.cancel() }
+    fun storageFile(context:Context):File?=release()?.let{target(context,it)}
+    suspend fun cancelAndDelete(context:Context) {
+        val running=synchronized(this) { deletingAll=true;active?.also{it.cancel()} }
+        try { running?.join();deleteNative(context) }
+        finally { synchronized(this) { deletingAll=false } }
+    }
     @Synchronized fun deleteNative(context: Context) {
+        TinyAsrBootstrap.markManuallyManaged(context)
         // A running recognizer may hold a loaded .so; removing the directory entry does not unload it.
         if (active?.isActive == true) return
         val spec = release() ?: return
-        target(context, spec).delete()
+        val file=target(context,spec)
+        file.delete()
+        file.parentFile?.listFiles()?.filter { it.name.startsWith("tinyasr-engine-") && it.name.endsWith(".part") }?.forEach { it.delete() }
         mutableState.value = AssetDownloadState.NotInstalled
     }
 
@@ -93,6 +105,7 @@ object TinyAsrModuleManager {
 
     @Synchronized
     private fun job(context: Context, allowDownload: Boolean): Deferred<String?>? {
+        if(deletingAll)return null
         val spec = release() ?: return null
         active?.let { if (!it.isCompleted) return it }
         val task = scope.async(start = CoroutineStart.LAZY) {
@@ -103,7 +116,7 @@ object TinyAsrModuleManager {
             }
             if (!allowDownload) return@async null
             try {
-                download(dest, spec)
+                download(context,dest, spec)
                 mutableState.value = AssetDownloadState.Installed(dest.length())
                 dest.absolutePath
             } catch (e: CancellationException) {
@@ -122,12 +135,13 @@ object TinyAsrModuleManager {
         return task
     }
 
-    private suspend fun download(dest: File, spec: NativeRelease) {
+    private suspend fun download(context: Context,dest: File, spec: NativeRelease) {
         require(spec.bytes in 1L..64L * 1024L * 1024L)
         val parent = checkNotNull(dest.parentFile).apply { mkdirs() }
         val part = File.createTempFile("tinyasr-engine-", ".part", parent)
         try {
             val connection = open(URL(spec.url))
+            var pendingTraffic=0L
             try {
                 require(connection.contentLengthLong < 0 || connection.contentLengthLong == spec.bytes)
                 connection.inputStream.buffered().use { input ->
@@ -140,6 +154,11 @@ object TinyAsrModuleManager {
                             val n = input.read(buffer)
                             if (n < 0) break
                             received += n
+                            pendingTraffic+=n
+                            if(pendingTraffic>=1024*1024) {
+                                NetworkTrafficTracker.recordReceived(context,TrafficCategory.TINY_ASR,pendingTraffic)
+                                pendingTraffic=0
+                            }
                             require(received <= spec.bytes)
                             output.write(buffer, 0, n)
                             if (received - last >= 256 * 1024L) {
@@ -151,7 +170,10 @@ object TinyAsrModuleManager {
                         require(received == spec.bytes)
                     }
                 }
-            } finally { connection.disconnect() }
+            } finally {
+                if(pendingTraffic>0) NetworkTrafficTracker.recordReceived(context,TrafficCategory.TINY_ASR,pendingTraffic)
+                connection.disconnect()
+            }
             require(verified(part, spec))
             // Make executable payload immutable before installing; no world-writable dynamic code.
             require(part.setReadOnly())

@@ -8,6 +8,6 @@ internal fun mergeVoiceTranscriptIntoComposer(existing:String, transcript:String
 
 internal fun shouldShowVoiceTranscriptPanel(
     searching:Boolean, lockedVoice:Boolean, liveEnabled:Boolean,
-    pausedDraft:Boolean, transcript:String, editorActive:Boolean
+    pausedDraft:Boolean, hasTranscript:Boolean, editorActive:Boolean
 ):Boolean = !searching && ((lockedVoice && liveEnabled) ||
-    (pausedDraft && (transcript.isNotBlank() || editorActive)))
+    (pausedDraft && (hasTranscript || editorActive)))

@@ -66,6 +66,8 @@ import com.anongram.app.features.chats.input.video.VideoCircleTrimBar
 import com.anongram.app.features.chats.input.voice.VoiceLockedTopControls
 import com.anongram.app.features.chats.input.voice.VoiceTrimBar
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Stable
 internal class ChatImeLayoutState {
@@ -237,14 +239,20 @@ internal fun BoxScope.ChatInputDock(
     val focusManager = LocalFocusManager.current
     LaunchedEffect(context) { TinyAsrSettingsStore.ensureInitialized(context) }
     val livePreferences by TinyAsrSettingsStore.state.collectAsState()
-    val liveState by viewModel.liveTranscription.state.collectAsState()
-    val voiceAudioLevel by viewModel.voiceAudioLevel.collectAsState()
+    // Only the empty/non-empty transition affects the dock route. Tokens
+    // are collected by the transcription panel; mic peaks by the halo.
+    val transcriptState=viewModel.liveTranscription.state
+    val hasTranscript by remember(transcriptState) {
+        transcriptState.map{it.text.isNotBlank()}.distinctUntilChanged()
+    }.collectAsState(initial=transcriptState.value.text.isNotBlank())
+    val voiceAudioLevelState=viewModel.voiceAudioLevel.collectAsState()
+    val voiceAudioLevel=remember(voiceAudioLevelState) { { voiceAudioLevelState.value } }
     val voiceRecording=state.recording.mode==RecordMode.VOICE
     val voiceDraft=(state.voiceReviewDraft!=null || state.voicePausePreparing) && state.editing==null && !state.voiceAudioSending
     val showLivePanel=com.anongram.app.features.chats.messages.state.shouldShowVoiceTranscriptPanel(
         searching=state.isSearchOpen,lockedVoice=voiceRecording&&state.recording.isLocked,
         liveEnabled=livePreferences.liveEnabled,pausedDraft=voiceDraft,
-        transcript=liveState.text,editorActive=voiceEditorActive)
+        hasTranscript=hasTranscript,editorActive=voiceEditorActive)
     // Transfer focus while both fields are still mounted. Android keeps the
     // same keyboard window instead of closing and reopening it after deletion/send.
     fun keepKeyboardInComposer() {
@@ -292,7 +300,7 @@ internal fun BoxScope.ChatInputDock(
                 enter=expandVertically(expandFrom=Alignment.Bottom,animationSpec=tween(panelTime))+fadeIn(tween(panelTime)),
                 exit=shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))+fadeOut(tween(panelTime))) {
                 LiveTranscriptionPanel(
-                    state=liveState,recording=voiceRecording,busy=state.voiceCaptureBusy,error=state.voiceCaptureError,
+                    transcriptState=transcriptState,recording=voiceRecording,busy=state.voiceCaptureBusy,error=state.voiceCaptureError,
                     audioLevel=voiceAudioLevel,
                     allowText=allowText,allowVoice=allowVoice,
                     onLanguage=viewModel::setVoiceTranscriptionLanguage,onEdit=viewModel::editVoiceTranscript,
@@ -360,7 +368,7 @@ internal fun BoxScope.ChatInputDock(
                             peerName = peerName,
                             editing = state.editing,
                             recording = state.recording,
-                            audioLevel = if(voiceRecording)voiceAudioLevel else videoAudioLevel,
+                            audioLevel = if(voiceRecording)voiceAudioLevel else ({ videoAudioLevel }),
                             isCameraMode = when {
                                 isEditingVoice -> false
                                 isEditingVideo -> true

@@ -22,7 +22,8 @@ data class InstalledModuleStorageItem(
     val title: String,
     val subtitle: String,
     val path: String,
-    val sizeBytes: Long
+    val sizeBytes: Long,
+    val groupId: String? = null
 )
 
 data class ChatStorageSummary(

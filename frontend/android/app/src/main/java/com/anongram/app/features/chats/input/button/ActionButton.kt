@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
 fun ActionButton(
     canSend: Boolean,
     isEditing: Boolean,
-    audioLevel: Float = 0f,
+    audioLevel: () -> Float = { 0f },
     isRecording: Boolean,
     isLockedRecording: Boolean,
     isCameraMode: Boolean,

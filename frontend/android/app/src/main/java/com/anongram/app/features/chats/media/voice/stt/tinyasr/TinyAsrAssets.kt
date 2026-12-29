@@ -16,6 +16,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.joinAll
+import com.anongram.app.features.settings.data_storage.data.NetworkTrafficTracker
+import com.anongram.app.features.settings.data_storage.data.TrafficCategory
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,6 +35,7 @@ object TinyAsrAssets {
     val packs = TinyAsrCatalog.packs
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<String, Deferred<File?>>()
+    private var deletingAll=false
     private val mutableStates = MutableStateFlow<Map<String, AssetDownloadState>>(emptyMap())
     val states: StateFlow<Map<String, AssetDownloadState>> = mutableStates.asStateFlow()
     private const val MAX_UNPACKED = 256L * 1024L * 1024L
@@ -126,6 +130,7 @@ object TinyAsrAssets {
     }
 
     fun deletePack(context: Context, pack: TinyAsrPack) {
+        TinyAsrBootstrap.markManuallyManaged(context)
         synchronized(jobs) {
             if (jobs[pack.filename]?.isActive == true) return
             dir(context, pack).deleteRecursively()
@@ -148,6 +153,30 @@ object TinyAsrAssets {
         return TinyAsrLidFiles(lid.absolutePath, vad.absolutePath)
     }
 
+    /** The first-run payload deliberately excludes all language models. */
+    suspend fun ensureBase(context:Context):Boolean =
+        ensureLid(context,true)!=null && ensure(context,TinyAsrCatalog.para,true)!=null
+
+    fun storageDirectory(context:Context,pack:TinyAsrPack):File=dir(context,pack)
+
+    suspend fun deleteAll(context:Context) {
+        TinyAsrBootstrap.markManuallyManaged(context)
+        val running=synchronized(jobs) {
+            deletingAll=true
+            jobs.values.toList().also { list -> list.forEach { it.cancel() } }
+        }
+        try {
+            running.joinAll()
+            synchronized(jobs) {
+                packs.forEach { pack ->
+                    dir(context,pack).deleteRecursively()
+                    set(pack,AssetDownloadState.NotInstalled)
+                }
+                root(context).listFiles()?.filter{it.name.startsWith("stage-")}?.forEach{it.deleteRecursively()}
+            }
+        } finally { synchronized(jobs) { deletingAll=false } }
+    }
+
     private suspend fun ensure(context: Context, pack: TinyAsrPack, download: Boolean): File? {
         installed(context, pack)?.let { return it }
         val deferred = job(context.applicationContext, pack, download) ?: return null
@@ -162,6 +191,7 @@ object TinyAsrAssets {
     }
 
     private fun job(context: Context, pack: TinyAsrPack, download: Boolean): Deferred<File?>? = synchronized(jobs) {
+        if(deletingAll)return@synchronized null
         val existing = jobs[pack.filename]
         if (existing != null && !existing.isCompleted) return@synchronized existing
         if (!download) return@synchronized null
@@ -195,6 +225,7 @@ object TinyAsrAssets {
             set(pack, AssetDownloadState.Downloading(0f, 0L, pack.bytes))
             val digest = MessageDigest.getInstance("SHA-256")
             val connection = openHttps(pack.url)
+            var pendingTraffic=0L
             try {
                 require(connection.contentLengthLong < 0 || connection.contentLengthLong == pack.bytes)
                 connection.inputStream.buffered().use { input ->
@@ -207,6 +238,11 @@ object TinyAsrAssets {
                             val count = input.read(buffer)
                             if (count < 0) break
                             bytes += count
+                            pendingTraffic+=count
+                            if(pendingTraffic>=1024*1024) {
+                                NetworkTrafficTracker.recordReceived(context,TrafficCategory.TINY_ASR,pendingTraffic)
+                                pendingTraffic=0
+                            }
                             require(bytes <= pack.bytes)
                             digest.update(buffer, 0, count)
                             output.write(buffer, 0, count)
@@ -219,6 +255,7 @@ object TinyAsrAssets {
                     }
                 }
             } finally {
+                if(pendingTraffic>0) NetworkTrafficTracker.recordReceived(context,TrafficCategory.TINY_ASR,pendingTraffic)
                 connection.disconnect()
             }
             require(digest.digest().joinToString("") { "%02x".format(it) } == pack.sha256)

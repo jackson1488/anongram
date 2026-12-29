@@ -14,6 +14,8 @@ import com.anongram.app.features.settings.data_storage.domain.ChatStorageSummary
 import com.anongram.app.features.settings.data_storage.domain.DetailedStorageReport
 import com.anongram.app.features.settings.data_storage.domain.StorageBucket
 import java.io.File
+import com.anongram.app.features.chats.media.voice.stt.tinyasr.TinyAsrStorage
+import kotlinx.coroutines.runBlocking
 
 data class StorageStats(
     val cacheBytes: Long,
@@ -113,6 +115,8 @@ object StorageUsageManager {
         val modulesDir = File(appCtx.filesDir, "anongram_modules")
         if (modulesDir.exists() && modulesDir.isDirectory) {
             modulesDir.listFiles()?.forEach { child ->
+                // TinyASR is managed as a tree of its real component files below.
+                if(child.name=="tinyasr-v1")return@forEach
                 val sz = dirSize(child)
                 if (sz > 1024L) {
                     val spec = com.anongram.app.core.assets.ModuleAssetManifest.findById(child.name)
@@ -182,13 +186,22 @@ object StorageUsageManager {
             }
         }
 
+        val ru=com.anongram.app.core.i18n.LanguageSettingsStore.language.value ==
+            com.anongram.app.core.i18n.AppLanguage.RU
+        results += TinyAsrStorage.items(appCtx,ru)
         return results.sortedByDescending { it.sizeBytes }
     }
 
     fun deleteInstalledModules(context: Context, moduleIds: Set<String>) {
         if (moduleIds.isEmpty()) return
         val installed = scanInstalledModules(context)
-        installed.filter { it.id in moduleIds }.forEach { item ->
+        val tiny=installed.filter{it.groupId==TinyAsrStorage.GROUP}
+        val selectedTiny=tiny.filter{it.id in moduleIds}
+        if(selectedTiny.isNotEmpty()) {
+            if(selectedTiny.size==tiny.size)runBlocking { TinyAsrStorage.deleteAll(context) }
+            else selectedTiny.forEach{TinyAsrStorage.deleteItem(context,it.id)}
+        }
+        installed.filter { it.id in moduleIds && it.groupId!=TinyAsrStorage.GROUP }.forEach { item ->
             val f = File(item.path)
             if (f.isDirectory) deleteChildren(f)
             runCatching { f.delete() }
