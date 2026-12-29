@@ -198,6 +198,13 @@ fun VoiceTrimBar(
         }
     }
 
+    LaunchedEffect(busy) {
+        if (busy) {
+            runCatching { mediaPlayer?.pause() }
+            isPlaying=false
+        }
+    }
+
     LaunchedEffect(isPlaying, trimEndFraction, trimStartFraction) {
         while (isActive && isPlaying) {
             delay(50)
@@ -272,7 +279,7 @@ fun VoiceTrimBar(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
                     .background(scheme.accent.copy(alpha = 0.24f))
-                    .clickable { togglePlayPause() }
+                    .clickable(enabled=!busy) { togglePlayPause() }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
