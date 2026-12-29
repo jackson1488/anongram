@@ -493,7 +493,7 @@ internal fun BoxScope.ChatInputDock(
                             focusRequester = inputFocusRequester
                         )
 
-                        AnimatedVisibility(visible=state.voiceReviewDraft!=null,
+                        androidx.compose.animation.AnimatedVisibility(visible=state.voiceReviewDraft!=null,
                             enter=fadeIn(tween(panelTime))+expandVertically(expandFrom=Alignment.Bottom,animationSpec=tween(panelTime)),
                             exit=fadeOut(tween(panelTime))+shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))) {
                             VoiceTrimBar(
