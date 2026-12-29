@@ -1,6 +1,12 @@
 package com.anongram.app.features.chats.input
 
 import android.Manifest
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
@@ -13,9 +19,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
+import com.anongram.app.features.settings.modules.data.TinyAsrSettingsStore
+import com.anongram.app.features.chats.input.voice.tinyasr.LiveTranscriptionPanel
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -213,6 +224,9 @@ internal fun BoxScope.ChatInputDock(
     allowVoice: Boolean = true,
     allowVideo: Boolean = true,
     textRestrictedPlaceholder: String = "",
+    voiceEditorActive: Boolean = false,
+    videoAudioLevel: Float = 0f,
+    onVoiceEditorActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -221,6 +235,28 @@ internal fun BoxScope.ChatInputDock(
     val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    LaunchedEffect(context) { TinyAsrSettingsStore.ensureInitialized(context) }
+    val livePreferences by TinyAsrSettingsStore.state.collectAsState()
+    val liveState by viewModel.liveTranscription.state.collectAsState()
+    val voiceAudioLevel by viewModel.voiceAudioLevel.collectAsState()
+    val voiceRecording=state.recording.mode==RecordMode.VOICE
+    val voiceDraft=(state.voiceReviewDraft!=null || state.voicePausePreparing) && state.editing==null && !state.voiceAudioSending
+    val showLivePanel=com.anongram.app.features.chats.messages.state.shouldShowVoiceTranscriptPanel(
+        searching=state.isSearchOpen,lockedVoice=voiceRecording&&state.recording.isLocked,
+        liveEnabled=livePreferences.liveEnabled,pausedDraft=voiceDraft,
+        transcript=liveState.text,editorActive=voiceEditorActive)
+    var focusComposerAfterDiscard by remember { mutableStateOf(false) }
+    LaunchedEffect(state.voiceReviewDraft,state.voiceCaptureBusy) {
+        if(focusComposerAfterDiscard && state.voiceReviewDraft==null && !state.voiceCaptureBusy) {
+            focusComposerAfterDiscard=false
+            runCatching { inputFocusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+    val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+    val panelTime = if(motion.reduceMotionEnabled) 0 else (180*motion.speedMultiplier).toInt().coerceAtLeast(70)
+    var retainedReview by remember { mutableStateOf<MessageAttachment.Voice?>(null) }
+    SideEffect { state.voiceReviewDraft?.let { retainedReview=it } }
 
     Box(
         modifier = modifier
@@ -248,21 +284,48 @@ internal fun BoxScope.ChatInputDock(
             }
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().onGloballyPositioned { coordinates ->
+                imeMetrics.imeState.inputBarHeightPx=coordinates.size.height
+            }
         ) {
-            if (state.recording.isLocked && state.recording.mode == RecordMode.VOICE) {
+            AnimatedVisibility(visible=showLivePanel,
+                enter=expandVertically(expandFrom=Alignment.Bottom,animationSpec=tween(panelTime))+fadeIn(tween(panelTime)),
+                exit=shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))+fadeOut(tween(panelTime))) {
+                LiveTranscriptionPanel(
+                    state=liveState,recording=voiceRecording,busy=state.voiceCaptureBusy,error=state.voiceCaptureError,
+                    audioLevel=voiceAudioLevel,
+                    allowText=allowText,allowVoice=allowVoice,
+                    onLanguage=viewModel::setVoiceTranscriptionLanguage,onEdit=viewModel::editVoiceTranscript,
+                    onSendText=viewModel::sendVoiceTranscript,onPause=viewModel::pauseVoiceRecordingToDraft,
+                    onResume={
+                        if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
+                        else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO))
+                    },
+                    onEditorActiveChange=onVoiceEditorActiveChange
+                )
+            }
+            if (!showLivePanel && state.recording.isLocked && state.recording.mode == RecordMode.VOICE) {
                 VoiceLockedTopControls(
                     onPauseReview = viewModel::pauseVoiceRecordingToDraft,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
 
+            AnimatedVisibility(visible=!showLivePanel && voiceDraft && allowVoice && !state.isSearchOpen,
+                enter=expandVertically(expandFrom=Alignment.Bottom,animationSpec=tween(panelTime))+fadeIn(tween(panelTime)),
+                exit=shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))+fadeOut(tween(panelTime))) {
+                VoiceLockedTopControls(
+                    onPauseReview = {
+                        if(PermissionUtils.hasRecordAudioPermission(context)) viewModel.resumeVoiceRecording(context)
+                        else onRequestRecordPermissions(RecordMode.VOICE,arrayOf(Manifest.permission.RECORD_AUDIO))
+                    },
+                    resume = true,
+                    enabled = !state.voiceCaptureBusy
+                )
+            }
+
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onGloballyPositioned { coordinates ->
-                        imeMetrics.imeState.inputBarHeightPx = coordinates.size.height
-                    }
+                modifier = Modifier.fillMaxWidth()
             ) {
                 if (state.isSearchOpen) {
                     val strings = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current
@@ -285,7 +348,7 @@ internal fun BoxScope.ChatInputDock(
                         }
                     )
                 } else {
-                    val hasTrimOverlay = state.voiceReviewDraft != null || state.videoReviewDraft != null
+                    val hasTrimOverlay = (state.voiceReviewDraft != null && !state.voiceAudioSending) || state.videoReviewDraft != null
                     val isEditingVoice = state.editing?.attachment is MessageAttachment.Voice
                     val isEditingVideo = state.editing?.attachment is MessageAttachment.VideoCircle
 
@@ -297,6 +360,7 @@ internal fun BoxScope.ChatInputDock(
                             peerName = peerName,
                             editing = state.editing,
                             recording = state.recording,
+                            audioLevel = if(voiceRecording)voiceAudioLevel else videoAudioLevel,
                             isCameraMode = when {
                                 isEditingVoice -> false
                                 isEditingVideo -> true
@@ -433,29 +497,22 @@ internal fun BoxScope.ChatInputDock(
                             focusRequester = inputFocusRequester
                         )
 
-                        if (state.voiceReviewDraft != null) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {}
-                                    )
-                            ) {
-                                VoiceTrimBar(
-                                    voice = state.voiceReviewDraft,
-                                    isEditingMode = isEditingVoice,
-                                    onDiscard = viewModel::discardVoiceReview,
-                                    onSend = { startFrac, endFrac ->
-                                        viewModel.sendVoiceReview(startFrac, endFrac, context)
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        } else if (state.videoReviewDraft != null) {
+                        androidx.compose.animation.AnimatedVisibility(visible=state.voiceReviewDraft!=null && !state.voiceAudioSending,
+                            enter=fadeIn(tween(panelTime))+expandVertically(expandFrom=Alignment.Bottom,animationSpec=tween(panelTime)),
+                            exit=fadeOut(tween(panelTime))+shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))) {
+                            VoiceTrimBar(
+                                voice=state.voiceReviewDraft?:retainedReview,
+                                isEditingMode=isEditingVoice,
+                                busy=state.voiceCaptureBusy||state.voiceReviewDraft==null,
+                                onDiscard={
+                                    focusComposerAfterDiscard=voiceEditorActive||imeMetrics.isKeyboardVisible
+                                    viewModel.discardVoiceReview()
+                                },
+                                onSend={ startFrac,endFrac -> viewModel.sendVoiceReview(startFrac,endFrac,context) },
+                                modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp)
+                            )
+                        }
+                        if (state.videoReviewDraft != null) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()

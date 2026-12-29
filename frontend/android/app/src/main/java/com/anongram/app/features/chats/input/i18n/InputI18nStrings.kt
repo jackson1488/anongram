@@ -198,6 +198,7 @@ interface InputI18nStrings {
     val pauseAndTrim: String
     val deleteVideo: String
     val tapToTrimOrListen: String
+    val tapToTrimOrWatch: String
     val pauseOrTrim: String
     val cancelUpper: String
     val deleteRecording: String

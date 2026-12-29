@@ -195,6 +195,16 @@ object AnonGramEncryptedDb {
         }
     }
 
+    /** Run a local encrypted-storage operation against one unlocked account.
+     * Account switching/locking cannot interleave with the vault and metadata writes. */
+    internal fun <T> withUnlockedScope(operation: (DbScopeEvent, SupportSQLiteDatabase) -> T): T? =
+        synchronized(dbOpenLock) {
+            val scope = scopeStateFlow.value
+            val db = getDbOrNull()
+            if (!scope.unlocked || db == null || scope.scope != activeAccountScope) null
+            else operation(scope, db)
+        }
+
     fun getDbOrNull(): SupportSQLiteDatabase? =
         activeDb?.takeIf { runCatching { it.isOpen }.getOrDefault(false) }
 

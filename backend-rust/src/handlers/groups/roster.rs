@@ -1,7 +1,9 @@
 use axum::{extract::State, Json};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto::sign::HybridSignature;
-use identity::group_roster::{self, Device, Member, Roster, Transition, APPOINT, BAN, INVITE, REMOVE};
+use identity::group_roster::{
+    self, Device, Member, PassportTransition, Roster, Transition, APPOINT, BAN, INVITE, REMOVE,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -55,7 +57,12 @@ pub async fn roster_history(
     if !(0..i64::from(i32::MAX)).contains(&req.after_epoch) {
         return Err(AppError::BadRequest("invalid_roster_epoch".into()));
     }
-    let actor = verify_group_actor(&state, &req.auth, "group_roster_history", &format!("{group}:{}", req.after_epoch))?;
+    let actor = verify_group_actor(
+        &state,
+        &req.auth,
+        "group_roster_history",
+        &format!("{group}:{}", req.after_epoch),
+    )?;
     let (records, has_more) = state.db.with_conn(|conn| {
         let member: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM group_members WHERE group_id = ?1 AND public_id = ?2)",
@@ -89,7 +96,8 @@ fn live_members(
     now: i64,
 ) -> Result<Vec<Member>, AppError> {
     let mut members = conn.prepare(
-        "SELECT public_id, role FROM group_members WHERE group_id = ?1 ORDER BY public_id",
+        "SELECT m.public_id, m.role, COALESCE(a.passport_version, 0) FROM group_members m
+         LEFT JOIN accounts a ON a.public_id = m.public_id WHERE m.group_id = ?1 ORDER BY m.public_id",
     )?;
     let mut devices = conn.prepare(
         "SELECT device_id, lower(device_pk_hex), role = 'master' FROM devices
@@ -97,16 +105,28 @@ fn live_members(
          AND (?3 = 'ALL' OR role = 'master') ORDER BY device_id",
     )?;
     let rows = members.query_map([group], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, u64>(2)?,
+        ))
     })?;
     let mut result = Vec::new();
     for row in rows {
-        let (public_id, role) = row?;
+        let (public_id, role, passport_version) = row?;
         let mut grants = 0;
-        if role != "OWNER" && group_member_right(conn, group, &public_id, &role, "addMembers")? { grants |= INVITE; }
+        if role != "OWNER" && group_member_right(conn, group, &public_id, &role, "addMembers")? {
+            grants |= INVITE;
+        }
         if role == "ADMIN" {
-            for (grant, right) in [(REMOVE, "removeMembers"), (BAN, "manageGroupBans"), (APPOINT, "appointGroupAdmins")] {
-                if administrator_has_right(conn, group, &public_id, right)? { grants |= grant; }
+            for (grant, right) in [
+                (REMOVE, "removeMembers"),
+                (BAN, "manageGroupBans"),
+                (APPOINT, "appointGroupAdmins"),
+            ] {
+                if administrator_has_right(conn, group, &public_id, right)? {
+                    grants |= grant;
+                }
             }
         }
         let keys = devices
@@ -122,10 +142,22 @@ fn live_members(
             public_id,
             role,
             grants,
+            passport_version,
             devices: keys,
         });
     }
     Ok(result)
+}
+
+fn same_live_members(verified: &[Member], live: &[Member]) -> bool {
+    verified.len() == live.len()
+        && verified.iter().zip(live).all(|(approved, current)| {
+            approved.public_id == current.public_id
+                && approved.role == current.role
+                && approved.grants == current.grants
+                && approved.devices == current.devices
+                && approved.passport_version <= current.passport_version
+        })
 }
 
 pub(super) fn current_checkpoint(
@@ -148,9 +180,23 @@ pub(super) fn current_checkpoint(
         .transpose()
 }
 
-fn store_checkpoint(conn: &Connection, roster: &Roster, proof: &Value, body: &[u8]) -> Result<(), AppError> {
+pub(super) fn requires_approved_join(conn: &Connection, group: &str) -> Result<bool, AppError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM group_roster_checkpoints WHERE group_id = ?1)",
+        [group],
+        |row| row.get(0),
+    )?)
+}
+
+fn store_checkpoint(
+    conn: &Connection,
+    roster: &Roster,
+    proof: &Value,
+    body: &[u8],
+) -> Result<(), AppError> {
     let digest = hex::encode(Sha256::digest(body));
-    let body_json = std::str::from_utf8(body).map_err(|_| AppError::BadRequest("invalid_roster_checkpoint".into()))?;
+    let body_json = std::str::from_utf8(body)
+        .map_err(|_| AppError::BadRequest("invalid_roster_checkpoint".into()))?;
     conn.execute(
         "INSERT INTO group_roster_checkpoints(group_id, epoch, owner_id, digest, proof_json, body_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![roster.group_id, roster.epoch, roster.owner_id, digest, proof.to_string(), body_json],
@@ -167,33 +213,118 @@ fn store_checkpoint(conn: &Connection, roster: &Roster, proof: &Value, body: &[u
 }
 
 pub(super) fn finish_transition(
-    conn: &Connection, group: &str, actor: &str, device_id: &str, proof: Option<&Transition>, now: i64,
+    conn: &Connection,
+    group: &str,
+    actor: &str,
+    device_id: &str,
+    proof: Option<&Transition>,
+    now: i64,
 ) -> Result<(), AppError> {
     let head: Option<String> = conn.query_row(
         "SELECT body_json FROM group_roster_checkpoints WHERE group_id = ?1 ORDER BY epoch DESC LIMIT 1",
         [group], |row| row.get(0),
     ).optional()?;
-    let Some(previous) = head else { return Ok(()); };
-    let old: Roster = serde_json::from_str(&previous).map_err(|_| AppError::Conflict("group_roster_not_confirmed".into()))?;
+    let Some(previous) = head else {
+        return Ok(());
+    };
+    let old: Roster = serde_json::from_str(&previous)
+        .map_err(|_| AppError::Conflict("group_roster_not_confirmed".into()))?;
     let (epoch, owner, mode, policy): (i32, String, String, String) = conn.query_row(
         "SELECT epoch, owner_id, encryption_mode, delivery_devices FROM groups WHERE group_id = ?1",
-        [group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        [group],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
     )?;
     let members = live_members(conn, group, &policy, now)?;
-    if epoch == old.epoch && owner == old.owner_id && mode == old.encryption_mode && policy == old.delivery_devices && members == old.members {
+    if epoch == old.epoch
+        && owner == old.owner_id
+        && mode == old.encryption_mode
+        && policy == old.delivery_devices
+        && same_live_members(&old.members, &members)
+    {
         return Ok(());
     }
-    let proof = proof.ok_or_else(|| AppError::Conflict("group_roster_transition_required".into()))?;
+    let proof =
+        proof.ok_or_else(|| AppError::Conflict("group_roster_transition_required".into()))?;
     if proof.actor_id != actor || proof.device_id != device_id {
         return Err(AppError::Forbidden("wrong_group_roster_signer".into()));
     }
     let (next, bytes) = group_roster::verify_transition(previous.as_bytes(), proof)
         .map_err(|_| AppError::Conflict("invalid_group_roster_transition".into()))?;
-    if next.owner_id != owner || next.encryption_mode != mode || next.delivery_devices != policy || next.members != members {
+    if next.owner_id != owner
+        || next.encryption_mode != mode
+        || next.delivery_devices != policy
+        || !same_live_members(&next.members, &members)
+    {
         return Err(AppError::Conflict("group_roster_changed".into()));
     }
-    conn.execute("UPDATE groups SET epoch = ?2 WHERE group_id = ?1", params![group, next.epoch])?;
+    conn.execute(
+        "UPDATE groups SET epoch = ?2 WHERE group_id = ?1",
+        params![group, next.epoch],
+    )?;
     store_checkpoint(conn, &next, &json!({"transition": proof}), &bytes)
+}
+
+pub(crate) fn apply_passport_to_rosters(
+    conn: &Connection,
+    account: &str,
+    passport: &identity::passport::Passport,
+    now: i64,
+) -> Result<Vec<String>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT g.group_id, g.owner_id, g.encryption_mode, g.delivery_devices, g.epoch, c.digest, c.body_json
+         FROM group_members m JOIN groups g ON g.group_id = m.group_id
+         JOIN group_roster_checkpoints c ON c.group_id = g.group_id
+         WHERE m.public_id = ?1 AND c.epoch = (SELECT max(h.epoch) FROM group_roster_checkpoints h WHERE h.group_id = g.group_id)",
+    )?;
+    let groups = stmt
+        .query_map([account], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i32>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, String>(6)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut updated = Vec::new();
+    if groups.is_empty() {
+        return Ok(updated);
+    }
+    let encoded = STANDARD.encode(passport.to_bytes());
+    for (group, owner, mode, policy, epoch, digest, previous) in groups {
+        let proof = PassportTransition {
+            previous_digest: digest,
+            passport: encoded.clone(),
+        };
+        let Ok((next, bytes)) =
+            group_roster::verify_passport_transition(previous.as_bytes(), &proof)
+        else {
+            continue;
+        };
+        if epoch < next.epoch
+            || next.owner_id != owner
+            || next.encryption_mode != mode
+            || next.delivery_devices != policy
+            || !same_live_members(&next.members, &live_members(conn, &group, &policy, now)?)
+        {
+            continue;
+        }
+        conn.execute(
+            "UPDATE groups SET epoch = ?2 WHERE group_id = ?1",
+            params![group, next.epoch],
+        )?;
+        store_checkpoint(
+            conn,
+            &next,
+            &json!({"passportTransition": proof, "body": STANDARD.encode(&bytes)}),
+            &bytes,
+        )?;
+        updated.push(group);
+    }
+    Ok(updated)
 }
 
 pub async fn confirm_roster(
@@ -225,7 +356,8 @@ pub async fn confirm_roster(
     let roster: Roster = serde_json::from_slice(&body).map_err(|_| bad_proof())?;
     if roster.group_id != group
         || roster.owner_id != owner
-        || roster.epoch != proof.epoch || !group_roster::valid_roster(&roster)
+        || roster.epoch != proof.epoch
+        || !group_roster::valid_roster(&roster)
     {
         return Err(bad_proof());
     }

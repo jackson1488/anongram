@@ -179,6 +179,7 @@ object InputStringsEn : InputI18nStrings {
     override val pauseAndTrim: String = "Pause & trim"
     override val deleteVideo: String = "Delete video"
     override val tapToTrimOrListen: String = "Tap to trim or listen"
+    override val tapToTrimOrWatch: String = "Tap to trim or watch"
     override val pauseOrTrim: String = "Pause / trim"
     override val cancelUpper: String = "CANCEL"
     override val deleteRecording: String = "Delete recording"

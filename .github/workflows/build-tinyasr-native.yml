@@ -1,0 +1,74 @@
+name: Build downloadable TinyASR native module (ARM64)
+
+on:
+  push:
+    branches: [main, tinyasr-integration]
+    paths:
+      - "frontend/tinyasr-native/**"
+      - ".github/workflows/build-tinyasr-native.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: tinyasr-native-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Build vendored TinyASR, link Android JNI (API 28)
+        working-directory: frontend/tinyasr-native
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # Use only the pinned local source. There are no Rust dependencies in this snapshot.
+          NDK_DIR="${ANDROID_NDK_HOME:-}"
+          if [[ ! -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" ]]; then
+            NDK_DIR="$(find "$ANDROID_HOME/ndk" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          fi
+          BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$BIN/aarch64-linux-android28-clang"
+          test -x "$CC"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC"
+          export CARGO_TARGET_DIR="$PWD/target"
+          (cd vendor/tinyasr && cargo generate-lockfile --offline && cargo build --locked --offline --release --target aarch64-linux-android --features c-api)
+          mkdir -p out
+          "$CC" -O2 -fPIC -fvisibility=hidden -shared -Ivendor/tinyasr/include tinyasr_jni.c \
+            target/aarch64-linux-android/release/libtinyasr.a \
+            -Wl,--no-undefined,--exclude-libs,ALL,-z,relro,-z,now,-z,max-page-size=16384 \
+            -Wl,-soname,libanongram_tinyasr.so \
+            -ldl -llog -lm -landroid -latomic \
+            -o out/libanongram_tinyasr.so
+          "$BIN/llvm-strip" --strip-unneeded out/libanongram_tinyasr.so
+          # Never pipe LLVM's output into grep -q with pipefail enabled: early
+          # grep exit can cause LLVM to return EX_IOERR (74) for a broken pipe.
+          "$BIN/llvm-readelf" -h out/libanongram_tinyasr.so > out/elf-header.txt
+          grep -q 'AArch64' out/elf-header.txt
+          "$BIN/llvm-readelf" -lW out/libanongram_tinyasr.so > out/elf-segments.txt
+          cat out/elf-segments.txt
+          awk '$1 == "LOAD" { if (tolower($NF) != "0x4000") bad=1; count++ } END { if (bad || !count) exit 1 }' out/elf-segments.txt
+          "$BIN/llvm-nm" -D --defined-only out/libanongram_tinyasr.so > out/exports.txt
+          for symbol in nativeVersion loadModel freeModel startSession push finish freeSession startFile pushFile finishFile nextFile freeFile loadLid identifyLid freeLid; do
+            grep -q " Java_com_anongram_app_features_chats_media_voice_stt_tinyasr_TinyAsrNative_${symbol}$" out/exports.txt
+          done
+          cp vendor/tinyasr/LICENSE out/TinyASR-LICENSE.txt
+          cp vendor/tinyasr/UPSTREAM out/TinyASR-UPSTREAM.txt
+          (cd out && sha256sum libanongram_tinyasr.so > SHA256SUMS)
+          cat out/SHA256SUMS
+          stat -c '%n: %s bytes' out/libanongram_tinyasr.so
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tinyasr-native-arm64-api28
+          path: frontend/tinyasr-native/out/
+          if-no-files-found: error
+          retention-days: 30

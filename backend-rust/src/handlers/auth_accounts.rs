@@ -954,7 +954,7 @@ pub async fn update_passport(
         ml_b64,
     )?;
 
-    let newly_revoked = state.db.with_conn(|conn| {
+    let (newly_revoked, roster_changes) = state.db.with_conn(|conn| {
         let tx = conn.transaction()?;
         tx.execute(
             "UPDATE accounts
@@ -964,8 +964,9 @@ pub async fn update_passport(
         )?;
 
         let revoked_ids = sync_passport_devices_tx(&tx, &public_id, &passport, now)?;
+        let groups = crate::handlers::groups::apply_passport_to_rosters(&tx, &public_id, &passport, now)?;
         tx.commit()?;
-        Ok(revoked_ids)
+        Ok((revoked_ids, groups))
     })?;
 
     for revoked_did in newly_revoked {
@@ -978,6 +979,7 @@ pub async fn update_passport(
             .ws_hub
             .disconnect_device(&public_id, &revoked_did, Some(&notice));
     }
+    crate::handlers::groups::broadcast_roster_changes(&state, &roster_changes);
 
     Ok(Json(json!({
         "status": "saved",

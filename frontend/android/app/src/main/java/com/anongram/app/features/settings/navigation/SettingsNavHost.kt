@@ -533,6 +533,7 @@ fun SettingsNavHost(
             SettingsRoute.Modules -> {
                 ModulesSettingsScreen(
                     onOpenVoiceModule = { navigateTo(SettingsRoute.ModulesVoice) },
+                    onOpenTinyAsrModule = { navigateTo(SettingsRoute.ModulesTinyAsr) },
                     onOpenTranslationModule = { navigateTo(SettingsRoute.ModulesTranslation) },
                     onOpenLocalAiModule = { navigateTo(SettingsRoute.ModulesLocalAi) },
                     onOpenFontsModule = { navigateTo(SettingsRoute.ModulesFonts) },
@@ -542,8 +543,13 @@ fun SettingsNavHost(
 
             SettingsRoute.ModulesVoice -> {
                 VoiceModuleSettingsScreen(
+                    onOpenTinyAsrModule = { navigateTo(SettingsRoute.ModulesTinyAsr) },
                     onBack = popBack
                 )
+            }
+
+            SettingsRoute.ModulesTinyAsr -> {
+                com.anongram.app.features.settings.modules.ui.tinyasr.TinyAsrModuleSettingsScreen(onBack = popBack)
             }
 
             SettingsRoute.ModulesTranslation -> {

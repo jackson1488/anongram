@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
+import kotlinx.coroutines.flow.collect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -66,8 +69,13 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.anongram.app.core.theme.FlameOrange
+import com.anongram.app.core.theme.LocalAnonGramScheme
+import com.anongram.app.features.chats.input.i18n.LocalInputStrings
+import com.anongram.app.features.chats.input.recording.RecordingReviewHintMode
+import com.anongram.app.features.chats.input.recording.rememberRecordingReviewHint
 import com.anongram.app.features.chats.media.circle.VideoCircleCameraManager
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.state.RecordingState
@@ -96,6 +104,7 @@ fun VideoCircleRecordOverlay(
     reviewTrimEnd: Float = 1f,
     reviewSeekTrigger: Pair<Int, Float>? = null,
     onToggleReviewPlay: () -> Unit = {},
+    onAudioLevel: (Float) -> Unit = {},
     onReviewDurationReady: (Long) -> Unit = {},
     onReviewProgressChange: (Float) -> Unit = {},
     onReviewPlayingChange: (Boolean) -> Unit = {},
@@ -113,6 +122,9 @@ fun VideoCircleRecordOverlay(
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
     val isReviewMode = reviewVideo != null
+    var showReviewHint by rememberRecordingReviewHint(
+        RecordingReviewHintMode.VIDEO, active = isLocked && !isReviewMode
+    )
 
     // При открытой клавиатуре круг чуть меньше (~62% ширины экрана), при закрытой — почти во всю ширину
     val targetCircleSize = if (isKeyboardVisible) {
@@ -124,6 +136,12 @@ fun VideoCircleRecordOverlay(
     val innerCircleSize = outerCircleSize - 10.dp
 
     val cameraManager = remember { VideoCircleCameraManager(context) }
+    val reportAudioLevel by androidx.compose.runtime.rememberUpdatedState(onAudioLevel)
+    LaunchedEffect(cameraManager,isReviewMode) {
+        if(isReviewMode) reportAudioLevel(0f)
+        else cameraManager.audioLevel.collect { reportAudioLevel(it) }
+    }
+    DisposableEffect(Unit) { onDispose { reportAudioLevel(0f) } }
 
     var secondsElapsed by remember { mutableIntStateOf(recordingState?.seconds ?: 0) }
     var isFrontCamera by remember { mutableStateOf(true) }
@@ -660,6 +678,29 @@ fun VideoCircleRecordOverlay(
                     }
                 }
 
+                val hintScheme = LocalAnonGramScheme.current
+                AnimatedVisibility(
+                    visible = showReviewHint && isLocked,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomEnd).offset(y = (-58).dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(hintScheme.bannerBg)
+                            .border(1.dp, hintScheme.islandBorder, RoundedCornerShape(12.dp))
+                            .clickable { showReviewHint = false }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = LocalInputStrings.current.tapToTrimOrWatch,
+                            color = hintScheme.textPrimary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
                 // Справа при закрепе: кнопка отмены [ ✕ ] и кнопка стоп/пауза [ ⏸ ] (переход к обрезке и просмотру)
                 AnimatedVisibility(
                     visible = isLocked,
@@ -700,6 +741,7 @@ fun VideoCircleRecordOverlay(
                                 .background(Color.Black.copy(alpha = 0.72f))
                                 .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
                                 .clickable {
+                                    showReviewHint = false
                                     stopToReview()
                                 },
                             contentAlignment = Alignment.Center

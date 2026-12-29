@@ -156,6 +156,8 @@ internal class CameraGlRecorder {
     private var encoderInputSurface: Surface? = null
     private var audioEncoder: MediaCodec? = null
     private var audioRecord: AudioRecord? = null
+    private val _audioLevel = kotlinx.coroutines.flow.MutableStateFlow(0f)
+    val audioLevel: kotlinx.coroutines.flow.StateFlow<Float> = _audioLevel
     private var mediaMuxer: MediaMuxer? = null
 
     private var videoDrainThread: Thread? = null
@@ -672,6 +674,12 @@ internal class CameraGlRecorder {
         while (isRecordingActive) {
             val read = runCatching { ar.read(pcmBuf, 0, pcmBuf.size) }.getOrDefault(-1)
             if (read <= 0) continue
+            var peak=0
+            for(i in 0 until read-1 step 2) {
+                val sample=((pcmBuf[i].toInt() and 0xff) or (pcmBuf[i+1].toInt() shl 8)).toShort().toInt()
+                peak=maxOf(peak,kotlin.math.abs(sample))
+            }
+            _audioLevel.value=((kotlin.math.sqrt(peak/32768f)-0.06f)*2.0f).coerceIn(0f,1f)
             // Не пишем аудио до первого кадра камеры, чтобы start_time видео и аудио был ровно 0.000s
             val epoch = muxerEpochNs
             if (epoch == 0L) continue
@@ -690,6 +698,7 @@ internal class CameraGlRecorder {
                 runCatching { codec.queueInputBuffer(inIdx, 0, copyLen, ptsUs, 0) }
             }
         }
+        _audioLevel.value=0f
         val eosIdx = runCatching { codec.dequeueInputBuffer(100_000L) }.getOrDefault(-1)
         if (eosIdx >= 0) {
             val epoch = muxerEpochNs

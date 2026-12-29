@@ -388,6 +388,16 @@ fun ChatScreen(
         }
     }
 
+    val voiceLifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(voiceLifecycleOwner, viewModel, isProfileOnlyEntry) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if(!isProfileOnlyEntry && event==androidx.lifecycle.Lifecycle.Event.ON_PAUSE)
+                viewModel.preserveVoiceCapture()
+        }
+        voiceLifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { voiceLifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(session.id, session.fingerprint) {
         if (isSavedChat) return@LaunchedEffect
         val rawPid = when {
@@ -458,10 +468,12 @@ fun ChatScreen(
             }
     }
 
-    val hasMessageLocalBackTarget = fullTextMessageModal != null ||
+    var voiceEditorActive by remember(session.id) { mutableStateOf(false) }
+    val hasMessageLocalBackTarget = voiceEditorActive || fullTextMessageModal != null ||
         isFullEditorOpen ||
         state.videoReviewDraft != null ||
-        state.voiceReviewDraft != null ||
+        (state.voiceReviewDraft != null && state.editing != null) ||
+        state.voiceCaptureBusy ||
         state.expandedVideoCircle != null ||
         isMusicSheetOpen ||
         isReplaceAttachSheetOpen ||
@@ -496,6 +508,7 @@ fun ChatScreen(
 
     BackHandler(enabled = hasInnerBackTarget) {
         when {
+            voiceEditorActive -> { focusManager.clearFocus(); keyboardController?.hide(); voiceEditorActive=false }
             isShortcutPreviewOpen -> isShortcutPreviewOpen=false
             isSavedChat && !savedUi.isMessageRoute -> {
                 if(savedUi.catalogSearching)keyboardController?.hide()
@@ -504,7 +517,8 @@ fun ChatScreen(
             fullTextMessageModal != null -> fullTextMessageModal = null
             isFullEditorOpen -> isFullEditorOpen = false
             state.videoReviewDraft != null -> viewModel.discardVideoReview()
-            state.voiceReviewDraft != null -> viewModel.discardVoiceReview()
+            state.voiceReviewDraft != null && state.editing != null -> viewModel.discardVoiceReview()
+            state.voiceCaptureBusy -> Unit
             state.expandedVideoCircle != null -> viewModel.closeExpandedVideoCircle()
             isMusicSheetOpen -> isMusicSheetOpen = false
             isReplaceAttachSheetOpen -> isReplaceAttachSheetOpen = false
@@ -536,6 +550,7 @@ fun ChatScreen(
     }
 
     val imeMetrics = rememberChatImeMetrics(state, isReplaceAttachOpen = isReplaceAttachSheetOpen)
+    var videoAudioLevel by remember(session.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val isCircleOverlayActive = state.recording.mode == RecordMode.CIRCLE || state.videoReviewDraft != null
     val globalScheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
     val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
@@ -701,6 +716,11 @@ fun ChatScreen(
     val savedArrowHaze=remember(renderScope,hasSavedSources,animSettings.glassBlurEnabled) {
         if(hasSavedSources && animSettings.glassBlurEnabled)HazeState() else null
     }
+    val recordingGlassActive = isActiveScope && (state.recording.mode == RecordMode.VOICE ||
+        state.voiceReviewDraft != null || state.voiceCaptureBusy)
+    val recordingHaze = remember(renderScope, recordingGlassActive, animSettings.glassBlurEnabled) {
+        if (recordingGlassActive && animSettings.glassBlurEnabled) HazeState() else null
+    }
     Box(Modifier.fillMaxSize().graphicsLayer { translationX = if(isActiveScope)-size.width*.62f*sidebarProgress else 0f }) {
         val groupWallpaperOverride = remember(groupAppearance) {
             groupAppearance?.let { com.anongram.app.features.chats.group.settings.resolveGroupWallpaper(it) }
@@ -716,6 +736,7 @@ fun ChatScreen(
                 .matchParentSize()
                 .then(if (isCircleOverlayActive || isReplyPreviewOpen) Modifier.blur(22.dp) else Modifier)
                 .then(if(savedArrowHaze!=null)Modifier.hazeSource(state=savedArrowHaze) else Modifier)
+                .then(if(recordingHaze!=null)Modifier.hazeSource(state=recordingHaze) else Modifier)
         )
 
         CompositionLocalProvider(LocalSavedArrowHaze provides savedArrowHaze) {
@@ -760,7 +781,7 @@ fun ChatScreen(
                 if (imeMetrics.isKeyboardVisible) keyboardController?.hide()
                 viewingGeoMessage = msg
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().then(if(recordingHaze!=null)Modifier.hazeSource(state=recordingHaze) else Modifier)
         )
         }
 
@@ -784,6 +805,7 @@ fun ChatScreen(
         if (isCircleOverlayActive) {
             VideoCircleRecordOverlay(
                 recordingState = state.recording,
+                onAudioLevel = { videoAudioLevel=it },
                 isKeyboardVisible = imeMetrics.effectiveKeyboardVisible,
                 bottomInputTopDp = with(density) { imeMetrics.bottomInputTopPx(density).toDp() },
                 reviewVideo = state.videoReviewDraft,
@@ -977,8 +999,17 @@ fun ChatScreen(
                 }
             }
             val groupStrings = com.anongram.app.features.chats.group.i18n.GroupI18n.current
-            val groupAwaitingRoster = session is com.anongram.app.features.chats.group.GroupChatSession &&
-                groupDetailForInput?.let { com.anongram.app.features.chats.group.crypto.GroupRosterTrust.current(it) } == null
+            val rosterTrust = com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+            val rosterRevision by rosterTrust.revision.collectAsState()
+            val groupAwaitingRoster = remember(session.id, groupDetailForInput, myPidForInput, rosterRevision) {
+                session is com.anongram.app.features.chats.group.GroupChatSession &&
+                    groupDetailForInput?.let(rosterTrust::current)?.let { roster ->
+                        val device = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull()?.let {
+                            com.anongram.app.features.auth.data.crypto.KeystoreVault(it).loadDeviceIdHex()
+                        }
+                        device != null && roster.key(myPidForInput, device) != null
+                    } != true
+            }
             val allowGroupText = effectiveGroupPerms?.sendText ?: true
             val allowGroupStickers = effectiveGroupPerms?.sendStickersAndGifs ?: true
             val allowGroupAttach = if (effectiveGroupPerms != null) {
@@ -1038,6 +1069,7 @@ fun ChatScreen(
                     }
                 }
             } else {
+                CompositionLocalProvider(com.anongram.app.features.chats.input.recording.LocalRecordingHaze provides recordingHaze) {
                 ChatInputDock(
                     state = state,
                     peerName = session.title,
@@ -1115,10 +1147,14 @@ fun ChatScreen(
                     allowVoice = allowGroupVoice,
                     allowVideo = allowGroupVideo,
                     textRestrictedPlaceholder = groupStrings.groupTextRestrictedPlaceholder,
+                    voiceEditorActive = voiceEditorActive,
+                    videoAudioLevel = videoAudioLevel,
+                    onVoiceEditorActiveChange = { voiceEditorActive=it },
                     modifier = Modifier
                         .zIndex(3f)
                         .align(Alignment.BottomCenter)
                 )
+                }
             }
 
             if (isPendingForwardPreviewOpen && activePending != null) {

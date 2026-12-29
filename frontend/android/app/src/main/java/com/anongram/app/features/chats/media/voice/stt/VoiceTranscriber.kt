@@ -18,10 +18,14 @@ import com.anongram.app.core.i18n.LanguageSettingsStore
 import com.anongram.app.features.settings.modules.data.ModulesSettingsStore
 import com.anongram.app.features.settings.modules.data.VoiceSttEngine
 import com.anongram.app.features.settings.modules.i18n.ModulesI18n
+import com.anongram.app.features.chats.media.voice.stt.tinyasr.TinyAsrRecordedTranscription
+import com.anongram.app.features.chats.media.voice.stt.tinyasr.TinyAsrUnavailable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -79,11 +83,37 @@ object VoiceTranscriber {
                 }
             }
 
+            VoiceSttEngine.TINY_ASR -> transcribeWithTinyAsr(context, audioUri)
+
             VoiceSttEngine.SYSTEM_GOOGLE -> {
                 transcribeWithSystemGoogle(context, audioUri, settings.systemLanguage)
             }
         }
     }
+
+    private fun transcribeWithTinyAsr(context: Context, audioUri: String): Flow<TranscriptionEvent> = channelFlow {
+        val isRussian = LanguageSettingsStore.language.value == AppLanguage.RU
+        try {
+            val fullText = TinyAsrRecordedTranscription.transcribe(context, audioUri, onPartial = {
+                send(TranscriptionEvent.Streaming(it))
+            })
+            send(TranscriptionEvent.Completed(fullText))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: TinyAsrUnavailable) {
+            send(TranscriptionEvent.Error(if (isRussian)
+                "Загрузите модели TinyASR в настройках модулей."
+            else "Download the TinyASR models in module settings."))
+        } catch (_: Exception) {
+            send(TranscriptionEvent.Error(if (isRussian)
+                "Не удалось расшифровать голосовое сообщение локально."
+            else "Could not transcribe the voice message locally."))
+        } catch (_: LinkageError) {
+            send(TranscriptionEvent.Error(if (isRussian)
+                "Модуль TinyASR недоступен."
+            else "The TinyASR module is unavailable."))
+        }
+    }.flowOn(Dispatchers.IO)
 
     private fun transcribeWithWhisper(
         context: Context,

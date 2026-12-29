@@ -627,14 +627,19 @@ pub async fn approve_device_link(
             ],
         )?;
 
+        let groups = crate::handlers::groups::apply_passport_to_rosters(&tx, &public_id, &passport, now)?;
         tx.commit()?;
-        Ok(())
+        Ok(groups)
     });
 
-    if let Err(err) = db_res {
-        let _ = tokio::fs::remove_file(&transfer_path).await;
-        return Err(err);
-    }
+    let roster_changes = match db_res {
+        Ok(groups) => groups,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&transfer_path).await;
+            return Err(err);
+        }
+    };
+    crate::handlers::groups::broadcast_roster_changes(&state, &roster_changes);
 
     let ws_notice = json!({
         "type": "device_link_approved",
@@ -859,7 +864,7 @@ pub async fn revoke_device(
         ml_b64,
     )?;
 
-    let extra_revoked = state.db.with_conn(|conn| {
+    let (extra_revoked, roster_changes) = state.db.with_conn(|conn| {
         let tx = conn.transaction()?;
 
         let target_role: Option<String> = tx
@@ -899,8 +904,9 @@ pub async fn revoke_device(
         )?;
 
         let passport_revoked = sync_passport_devices_tx(&tx, &public_id, &passport, now)?;
+        let groups = crate::handlers::groups::apply_passport_to_rosters(&tx, &public_id, &passport, now)?;
         tx.commit()?;
-        Ok(passport_revoked)
+        Ok((passport_revoked, groups))
     })?;
 
     let notice = json!({
@@ -924,6 +930,7 @@ pub async fn revoke_device(
                 .disconnect_device(&public_id, &other_revoked, Some(&msg));
         }
     }
+    crate::handlers::groups::broadcast_roster_changes(&state, &roster_changes);
 
     Ok(Json(json!({
         "status": "revoked",
@@ -1375,7 +1382,7 @@ pub async fn revoke_other_devices(
         ml_b64,
     )?;
 
-    let revoked_ids = state.db.with_conn(|conn| {
+    let (revoked_ids, roster_changes) = state.db.with_conn(|conn| {
         let tx = conn.transaction()?;
 
         let mut stmt = tx.prepare(
@@ -1408,8 +1415,9 @@ pub async fn revoke_other_devices(
         )?;
 
         sync_passport_devices_tx(&tx, &public_id, &passport, now)?;
+        let groups = crate::handlers::groups::apply_passport_to_rosters(&tx, &public_id, &passport, now)?;
         tx.commit()?;
-        Ok(targets)
+        Ok((targets, groups))
     })?;
 
     for dev_id in &revoked_ids {
@@ -1420,6 +1428,7 @@ pub async fn revoke_other_devices(
         .to_string();
         state.ws_hub.disconnect_device(&public_id, dev_id, Some(&msg));
     }
+    crate::handlers::groups::broadcast_roster_changes(&state, &roster_changes);
 
     Ok(Json(json!({
         "status": "revoked_others",

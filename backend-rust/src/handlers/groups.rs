@@ -17,6 +17,7 @@ use crate::state::AppState;
 mod audit;
 mod roster;
 pub use roster::{confirm_roster, roster_history};
+pub(crate) use roster::apply_passport_to_rosters;
 use audit::{permission_changes as changed_group_permissions, record as record_group_event};
 
 const ADAPTIVE_PAIRWISE_LIMIT: i64 = 20;
@@ -504,6 +505,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         })?
         .collect::<Result<Vec<_>, _>>()?;
     let mut invites: Vec<Value> = Vec::with_capacity(invite_rows.len());
+    let roster_requires_approval = roster::requires_approved_join(conn, group_id)?;
     for (code, label, created_by, is_primary, requires_approval, max_uses, uses, expires_at, revoked, created_at) in invite_rows {
         let mut u_stmt = conn.prepare(
             "SELECT u.public_id, COALESCE(NULLIF(a.display_name, ''), ''),
@@ -531,7 +533,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
             "label": label,
             "createdBy": created_by,
             "isPrimary": is_primary,
-            "requiresApproval": requires_approval,
+            "requiresApproval": requires_approval || roster_requires_approval,
             "maxUses": max_uses,
             "uses": effective_uses,
             "expiresAt": expires_at,
@@ -664,7 +666,7 @@ fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option
         "epoch": epoch,
         "rosterCheckpoint": roster_checkpoint,
         "ownerId": owner_id,
-        "joinApprovalRequired": join_approval_required != 0,
+        "joinApprovalRequired": join_approval_required != 0 || roster_requires_approval,
         "recentActionsPublic": recent_actions_public != 0,
         "recentActionsRevision": recent_actions_revision,
         "memberJoinEvents": member_join_events,
@@ -877,6 +879,14 @@ fn broadcast_group_update(state: &AppState, group_id: &str, snapshot: &Value) {
             "group": view
         }).to_string();
         state.ws_hub.send_to_account_devices(member_id, &frame);
+    }
+}
+
+pub(crate) fn broadcast_roster_changes(state: &AppState, groups: &[String]) {
+    for group in groups {
+        if let Ok(Some(snapshot)) = state.db.with_conn(|conn| fetch_group_snapshot_conn(conn, group)) {
+            broadcast_group_update(state, group, &snapshot);
+        }
     }
 }
 
@@ -2016,7 +2026,7 @@ pub async fn preview_invite(
                 "avatarSpec": avatar_spec,
                 "groupType": group_type,
                 "memberCount": member_count,
-                "requiresApproval": requires_approval != 0
+                "requiresApproval": requires_approval != 0 || roster::requires_approved_join(conn, &group_id)?
             }));
         }
 
@@ -2040,7 +2050,7 @@ pub async fn preview_invite(
             "avatarSpec": avatar_spec,
             "groupType": group_type,
             "memberCount": member_count,
-            "requiresApproval": join_approval_required != 0
+            "requiresApproval": join_approval_required != 0 || roster::requires_approved_join(conn, &group_id)?
         }))
     })?;
     Ok(Json(preview))
@@ -2121,7 +2131,7 @@ pub async fn join_by_invite(
             )
             .unwrap_or(0);
 
-        let needs_approval = if !matched_invite_code.is_empty() {
+        let needs_approval = roster::requires_approved_join(&conn, &group_id)? || if !matched_invite_code.is_empty() {
             inv_req_app != 0
         } else {
             group_req_app != 0

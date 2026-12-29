@@ -676,11 +676,16 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
     _class: JClass,
     previous: JByteArray,
     proof: JByteArray,
+    passport: jboolean,
 ) -> jbyteArray {
     let result = (|| {
         let previous = env.convert_byte_array(previous).ok()?;
-        let proof = serde_json::from_slice(&env.convert_byte_array(proof).ok()?).ok()?;
-        let (_, body) = identity::group_roster::verify_transition(&previous, &proof).ok()?;
+        let proof = env.convert_byte_array(proof).ok()?;
+        let (_, body) = if passport == JNI_TRUE {
+            identity::group_roster::verify_passport_transition(&previous, &serde_json::from_slice(&proof).ok()?).ok()?
+        } else {
+            identity::group_roster::verify_transition(&previous, &serde_json::from_slice(&proof).ok()?).ok()?
+        };
         Some(env.byte_array_from_slice(&body).ok()?.into_raw())
     })();
     result.unwrap_or(std::ptr::null_mut())

@@ -17,10 +17,15 @@ import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 internal object GroupRosterTrust {
     private val accountPattern = Regex("[0-9a-f]{64}")
     private val devicePattern = Regex("[0-9a-f]{32}")
+    private val _revision = MutableStateFlow(0L)
+    val revision = _revision.asStateFlow()
 
     data class Head(val ownerId: String, val epoch: Int, val digest: String, val rawBody: String?) {
         val body: JSONObject? get() = rawBody?.let(::JSONObject)
@@ -66,7 +71,9 @@ internal object GroupRosterTrust {
         else -> if (canInvite) 1 else 0
     }
 
-    private suspend fun devicesFor(context: Context, account: String, policy: String): JSONArray? {
+    private data class PassportDevices(val devices: JSONArray, val version: Long)
+
+    private suspend fun devicesFor(context: Context, account: String, policy: String): PassportDevices? {
         val keys = MultiDeviceChatSyncManager.verifiedDeviceKeys(context, account) ?: return null
         val masterKey = keys.optString("_master").lowercase()
         val devices = JSONArray()
@@ -77,7 +84,7 @@ internal object GroupRosterTrust {
             if (policy == "MASTER_ONLY" && !master) continue
             devices.put(JSONObject().put("deviceId", deviceId).put("key", key).put("master", master))
         }
-        return devices
+        return PassportDevices(devices, keys.getLong("_version"))
     }
 
     private suspend fun transition(context: Context, groupId: String, change: suspend (JSONObject) -> Unit): JSONObject? {
@@ -119,7 +126,8 @@ internal object GroupRosterTrust {
             "add", "unban" -> if (member == null) {
                 val devices = devicesFor(context, target, body.getString("deliveryDevices")) ?: error("group_roster_passport_missing")
                 members[target] = JSONObject().put("publicId", target).put("role", "MEMBER")
-                    .put("grants", grants("MEMBER", null, customInvite ?: defaultInvite)).put("devices", devices)
+                    .put("grants", grants("MEMBER", null, customInvite ?: defaultInvite)).put("devices", devices.devices)
+                    .put("passportVersion", devices.version)
             }
             "promote", "demote", "update", "restrict" -> if (member != null && (role != null ||
                 action == "promote" || action == "demote" || adminRights != null || restrictedRights != null)) {
@@ -149,7 +157,7 @@ internal object GroupRosterTrust {
                 val id = member.getString("publicId")
                 if (policy != null && policy != oldPolicy) {
                     val devices = devicesFor(context, id, policy) ?: error("group_roster_passport_missing")
-                    member.put("devices", devices)
+                    member.put("devices", devices.devices)
                 }
                 if (permissions != null && member.getString("role") == "MEMBER") {
                     val custom = DbGroupRepository.groupsFlow.value[groupId]?.members?.firstOrNull { it.id == id }?.customPermissions
@@ -214,7 +222,8 @@ internal object GroupRosterTrust {
             val devices = devicesFor(context, member.id, policy) ?: return null
             val admin = member.adminPermissions?.let { JSONObject(GroupRemoteApi.encodeAdminPermissions(it)) }
             val mask = grants(member.role.name, admin, member.customPermissions?.addMembers ?: group.permissions.addMembers)
-            members.put(JSONObject().put("publicId", member.id).put("role", member.role.name).put("grants", mask).put("devices", devices))
+            members.put(JSONObject().put("publicId", member.id).put("role", member.role.name).put("grants", mask)
+                .put("devices", devices.devices).put("passportVersion", devices.version))
         }
         val nextEpoch = if (previous != null && previous.epoch in 1 until group.epoch) group.epoch else group.epoch + 1
         val body = JSONObject()
@@ -274,17 +283,20 @@ internal object GroupRosterTrust {
     ): Boolean = runCatching {
         val db = AnonGramGroupsDb.getDbOrNull() ?: return false
         db.beginTransaction()
+        var changed = false
         try {
             val previous = head(groupId)
             val transition = checkpoint.optJSONObject("transition")
-            val bytes = if (transition != null) {
-                val encoded = Base64.getDecoder().decode(transition.getString("body"))
+            val passport = checkpoint.optJSONObject("passportTransition")
+            val bytes = if (transition != null || passport != null) {
+                val proof = transition ?: passport ?: return false
+                val encoded = Base64.getDecoder().decode(transition?.getString("body") ?: checkpoint.getString("body"))
                 val candidateDigest = digest(encoded)
                 if (previous?.digest == candidateDigest || (previous == null && candidateDigest.equals(confirmationCode?.trim(), ignoreCase = true))) {
                     encoded
                 } else {
                     val old = previous?.rawBody ?: return false
-                    NativeCryptoBridge.verifyGroupTransition(old.toByteArray(Charsets.UTF_8), transition.toString().toByteArray(Charsets.UTF_8))
+                    NativeCryptoBridge.verifyGroupTransition(old.toByteArray(Charsets.UTF_8), proof.toString().toByteArray(Charsets.UTF_8), passport != null)
                         ?: return false
                 }
             } else {
@@ -329,9 +341,11 @@ internal object GroupRosterTrust {
             }
             if (db.insert("group_verified_epochs", SQLiteDatabase.CONFLICT_ABORT, epochValues) == -1L) return false
             db.setTransactionSuccessful()
+            changed = true
             true
         } finally {
             db.endTransaction()
+            if (changed) _revision.update { it + 1 }
         }
     }.getOrDefault(false)
 

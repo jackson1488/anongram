@@ -3,9 +3,11 @@ package com.anongram.app.features.chats.input.voice
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import androidx.compose.foundation.background
+import androidx.compose.foundation.systemGestureExclusion
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import com.anongram.app.features.chats.input.recording.trimTimelineGesture
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,6 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import android.media.MediaMetadataRetriever
+import android.media.MediaDataSource
+import com.anongram.app.features.chats.media.data.MediaVaultManager
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,17 +45,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.runtime.mutableIntStateOf
+import com.anongram.app.features.chats.input.recording.recordingMatte
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.features.chats.media.common.MediaTrimmer
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
@@ -75,12 +79,13 @@ fun VoiceTrimBar(
     onSend: (startFraction: Float, endFraction: Float) -> Unit,
     modifier: Modifier = Modifier,
     isEditingMode: Boolean = false,
+    busy: Boolean = false,
     fallbackDurationSeconds: Int = 4,
     fallbackWaveform: List<Int> = remember { listOf(4, 9, 6, 14, 8, 12, 5, 10, 7, 13, 6, 11, 4, 9, 7, 12, 8, 14, 6, 10) }
 ) {
     val scheme = LocalAnonGramScheme.current
     val density = LocalDensity.current
-    val effectiveWaveform = if (voice != null && voice.waveform.isNotEmpty()) voice.waveform else fallbackWaveform
+    val effectiveWaveform = voice?.waveform?.takeIf { it.isNotEmpty() } ?: fallbackWaveform
 
     val fallbackSec = remember(voice?.durationLabel, fallbackDurationSeconds) {
         if (voice != null) {
@@ -97,12 +102,20 @@ fun VoiceTrimBar(
     var trimStartFraction by remember(voice?.uri) { mutableFloatStateOf(0f) }
     var trimEndFraction by remember(voice?.uri) { mutableFloatStateOf(1f) }
     var mediaPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+    var vaultSource by remember { mutableStateOf<MediaDataSource?>(null) }
 
     LaunchedEffect(voice?.uri) {
         val path = voice?.uri
         if (!path.isNullOrBlank()) {
             val ms = withContext(Dispatchers.IO) {
-                MediaTrimmer.readDurationMs(File(path))
+                val source=MediaVaultManager.openMediaDataSource(path)
+                if(source==null) MediaTrimmer.readDurationMs(File(path))
+                else source.use { ds ->
+                    val meta=MediaMetadataRetriever()
+                    try {meta.setDataSource(ds);meta.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0L}
+                    catch(_:Exception){0L}
+                    finally {runCatching{meta.release()}}
+                }
             }
             if (ms > 0L) actualDurationMs = ms.toInt()
         }
@@ -115,24 +128,29 @@ fun VoiceTrimBar(
                 release()
             }
             mediaPlayer = null
+            runCatching { vaultSource?.close() }
+            vaultSource=null
         }
     }
 
     fun ensurePlayer(): MediaPlayer? {
         mediaPlayer?.let { return it }
         val uriStr = voice?.uri ?: return null
+        val ds=MediaVaultManager.openMediaDataSource(uriStr)
         val file = File(uriStr)
-        if (!file.exists()) return null
+        if (ds==null&&!file.exists()) return null
+        var created:MediaPlayer?=null
         return try {
-            MediaPlayer().apply {
+            MediaPlayer().also{created=it}.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .setUsage(AudioAttributes.USAGE_MEDIA)
                         .build()
                 )
-                setDataSource(file.absolutePath)
+                if(ds!=null)setDataSource(ds) else setDataSource(file.absolutePath)
                 prepare()
+                vaultSource=ds
                 if (duration > 0) actualDurationMs = duration
                 setOnCompletionListener {
                     isPlaying = false
@@ -141,6 +159,8 @@ fun VoiceTrimBar(
                 mediaPlayer = this
             }
         } catch (_: Exception) {
+            runCatching { created?.release() }
+            runCatching { ds?.close() }
             null
         }
     }
@@ -169,17 +189,19 @@ fun VoiceTrimBar(
                     currentProgress
                 }
                 currentProgress = startPos
-                runCatching {
+                isPlaying = runCatching {
                     mp.seekTo((startPos * dur).toInt())
                     mp.start()
-                }
-                isPlaying = true
-            } else {
-                if (currentProgress < trimStartFraction || currentProgress >= trimEndFraction) {
-                    currentProgress = trimStartFraction
-                }
-                isPlaying = true
-            }
+                    true
+                }.getOrDefault(false)
+            } else isPlaying=false
+        }
+    }
+
+    LaunchedEffect(busy) {
+        if (busy) {
+            runCatching { mediaPlayer?.pause() }
+            isPlaying=false
         }
     }
 
@@ -197,12 +219,7 @@ fun VoiceTrimBar(
                     currentProgress = trimStartFraction
                 }
             } else if (mp == null) {
-                val step = 50f / actualDurationMs.toFloat().coerceAtLeast(1000f)
-                currentProgress += step
-                if (currentProgress >= trimEndFraction) {
-                    currentProgress = trimStartFraction
-                    isPlaying = false
-                }
+                isPlaying=false
             }
         }
     }
@@ -223,26 +240,28 @@ fun VoiceTrimBar(
                 indication = null,
                 onClick = {}
             )
-            .padding(horizontal = 6.dp, vertical = 4.dp),
+            .padding(horizontal = 0.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // Кнопка удаления / сброса слева
         IconButton(
+            enabled = !busy,
             onClick = {
                 mediaPlayer?.run {
                     runCatching { stop() }
                     release()
                 }
                 mediaPlayer = null
+                runCatching { vaultSource?.close() };vaultSource=null
                 onDiscard()
             },
-            modifier = Modifier.size(42.dp)
+            modifier = Modifier.size(40.dp).recordingMatte(CircleShape)
         ) {
             Icon(
                 imageVector = Icons.Outlined.Delete,
                 contentDescription = com.anongram.app.features.chats.input.i18n.LocalInputStrings.current.deleteRecording,
                 tint = scheme.textPrimary.copy(alpha = 0.9f),
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
 
@@ -251,31 +270,29 @@ fun VoiceTrimBar(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(scheme.accent.copy(alpha = 0.92f))
-                .border(1.dp, scheme.accent, RoundedCornerShape(24.dp))
-                .padding(horizontal = 8.dp),
+                .height(40.dp)
+                .recordingMatte(RoundedCornerShape(20.dp))
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
-                    .background(scheme.onAccent.copy(alpha = 0.20f))
-                    .clickable { togglePlayPause() }
+                    .background(scheme.accent.copy(alpha = 0.24f))
+                    .clickable(enabled=!busy) { togglePlayPause() }
                     .padding(horizontal = 8.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                     contentDescription = if (isPlaying) com.anongram.app.features.chats.input.i18n.LocalInputStrings.current.pause else com.anongram.app.features.chats.input.i18n.LocalInputStrings.current.listen,
-                    tint = scheme.onAccent,
+                    tint = scheme.textPrimary,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = displayLabel,
-                    color = scheme.onAccent,
+                    color = scheme.textPrimary,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold
@@ -288,32 +305,35 @@ fun VoiceTrimBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .height(36.dp),
+                    .deferBackSwipeWhile { true }
+                    .systemGestureExclusion()
+                    .trimTimelineGesture(trimStartFraction,trimEndFraction,enabled=!busy,
+                        onStart={ trimStartFraction=it; if(currentProgress<it) seekToFraction(it) },
+                        onEnd={ trimEndFraction=it; if(currentProgress>it) seekToFraction(it) },
+                        onSeek=::seekToFraction)
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(scheme.accent.copy(alpha = 0.9f)),
                 contentAlignment = Alignment.CenterStart
             ) {
-                val handleWidthDp = 14.dp
+                val handleWidthDp = 7.dp
                 val handleWidthPx = with(density) { handleWidthDp.toPx() }
                 val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(handleWidthPx * 3f)
                 val usableWidthPx = (totalWidthPx - handleWidthPx * 2f).coerceAtLeast(1f)
-                val minSpan = 0.08f
 
                 // Волна по всей ширине дорожки
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(28.dp)
-                        .padding(horizontal = handleWidthDp / 2f)
-                        .pointerInput(usableWidthPx, trimStartFraction, trimEndFraction) {
-                            detectTapGestures { offset ->
-                                val frac = ((offset.x - handleWidthPx / 2f) / usableWidthPx).coerceIn(0f, 1f)
-                                seekToFraction(frac)
-                            }
-                        },
+                        .padding(horizontal = handleWidthDp / 2f),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val count = effectiveWaveform.size.coerceAtLeast(1)
-                    effectiveWaveform.forEachIndexed { index, height ->
+                    val bars = if(effectiveWaveform.size <= 42) effectiveWaveform else
+                        List(42) { i -> effectiveWaveform[(i * effectiveWaveform.size / 42).coerceAtMost(effectiveWaveform.lastIndex)] }
+                    val count = bars.size.coerceAtLeast(1)
+                    bars.forEachIndexed { index, height ->
                         val barFraction = index.toFloat() / count.toFloat()
                         val isInTrimZone = barFraction in trimStartFraction..trimEndFraction
                         val isPlayed = barFraction <= currentProgress && barFraction >= trimStartFraction
@@ -337,12 +357,12 @@ fun VoiceTrimBar(
                 // Рамка активного выделенного фрагмента между левым и правым ползунком
                 val leftXPx = (trimStartFraction * usableWidthPx).roundToInt()
                 val rightXPx = (handleWidthPx + trimEndFraction * usableWidthPx).roundToInt()
-                val activeWidthDp = with(density) { (rightXPx - leftXPx + handleWidthPx.roundToInt()).toDp() }
+                val activeWidthDp = with(density) { (rightXPx - leftXPx + handleWidthPx.roundToInt()).coerceAtMost(totalWidthPx.toInt()-leftXPx).toDp() }
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(leftXPx, 0) }
                         .width(activeWidthDp)
-                        .height(34.dp)
+                        .height(30.dp)
                         .border(1.5.dp, scheme.onAccent.copy(alpha = 0.85f), RoundedCornerShape(6.dp))
                 )
 
@@ -350,19 +370,9 @@ fun VoiceTrimBar(
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(leftXPx, 0) }
-                        .size(width = handleWidthDp, height = 34.dp)
+                        .size(width = handleWidthDp, height = 30.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(scheme.onAccent)
-                        .pointerInput(usableWidthPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val deltaFraction = dragAmount.x / usableWidthPx
-                                trimStartFraction = (trimStartFraction + deltaFraction).coerceIn(0f, trimEndFraction - minSpan)
-                                if (currentProgress < trimStartFraction) {
-                                    seekToFraction(trimStartFraction)
-                                }
-                            }
-                        },
+                        .background(scheme.onAccent),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -377,19 +387,9 @@ fun VoiceTrimBar(
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(rightXPx, 0) }
-                        .size(width = handleWidthDp, height = 34.dp)
+                        .size(width = handleWidthDp, height = 30.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(scheme.onAccent)
-                        .pointerInput(usableWidthPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val deltaFraction = dragAmount.x / usableWidthPx
-                                trimEndFraction = (trimEndFraction + deltaFraction).coerceIn(trimStartFraction + minSpan, 1f)
-                                if (currentProgress > trimEndFraction) {
-                                    seekToFraction(trimEndFraction)
-                                }
-                            }
-                        },
+                        .background(scheme.onAccent),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -407,15 +407,16 @@ fun VoiceTrimBar(
         // Круглая кнопка отправки [ ➤ ] или подтверждения правки [ ✓ ]
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(scheme.accent)
-                .clickable {
+                .clickable(enabled=!busy) {
                     mediaPlayer?.run {
                         runCatching { stop() }
                         release()
                     }
                     mediaPlayer = null
+                    runCatching { vaultSource?.close() };vaultSource=null
                     onSend(trimStartFraction, trimEndFraction)
                 },
             contentAlignment = Alignment.Center

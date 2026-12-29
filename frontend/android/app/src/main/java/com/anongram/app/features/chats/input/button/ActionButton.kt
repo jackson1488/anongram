@@ -7,6 +7,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import com.anongram.app.features.chats.input.recording.RecordingAudioHalo
+import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -69,6 +74,7 @@ import kotlinx.coroutines.launch
 fun ActionButton(
     canSend: Boolean,
     isEditing: Boolean,
+    audioLevel: Float = 0f,
     isRecording: Boolean,
     isLockedRecording: Boolean,
     isCameraMode: Boolean,
@@ -81,6 +87,8 @@ fun ActionButton(
     onStopLockedRecording: () -> Unit,
     onLockRecording: () -> Unit,
     onCancelRecording: () -> Unit,
+    onCancelSwipeProgress: (Float) -> Unit = {},
+    cancelTravelDp: Float = 96f,
     modifier: Modifier = Modifier
 ) {
     if (!canSend && !isRecording && !isLockedRecording && !allowVoice && !allowVideo) {
@@ -107,6 +115,8 @@ fun ActionButton(
     val currentOnStopLockedRecording by rememberUpdatedState(onStopLockedRecording)
     val currentOnLockRecording by rememberUpdatedState(onLockRecording)
     val currentOnCancelRecording by rememberUpdatedState(onCancelRecording)
+    val reportCancelProgress by rememberUpdatedState(onCancelSwipeProgress)
+    val currentCancelTravel by rememberUpdatedState(cancelTravelDp)
 
     val density = LocalDensity.current
     val lockDistancePx = with(density) { 85.dp.toPx() }
@@ -115,6 +125,10 @@ fun ActionButton(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var isHolding by remember { mutableStateOf(false) }
 
+    val motion by com.anongram.app.features.settings.animations.data.AnimationsSettingsStore.state.collectAsState()
+    val horizontalOffset by animateFloatAsState(dragOffsetX,
+        tween(if(isHolding || motion.reduceMotionEnabled)0 else (140*motion.speedMultiplier).toInt()),
+        label="cancelButtonOffset")
     val isElevated = isHolding || isRecording
     val buttonSize by animateDpAsState(
         targetValue = if (isElevated) 54.dp else 42.dp,
@@ -133,108 +147,85 @@ fun ActionButton(
         label = "haloAlpha"
     )
 
-    val maxCancelDragPx = with(density) { 240.dp.toPx() }
 
     // ВАЖНО: pointerInput прикреплен к НЕПОДВИЖНОМУ внешнему слоту 42x42dp!
     // Его координаты не смещаются при движении кнопки, что полностью исключает дёрганье!
     Box(
         modifier = modifier
             .size(42.dp)
+            .systemGestureExclusion()
             .pointerInput(Unit) {
                 coroutineScope {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val downTime = System.currentTimeMillis()
-                            val startPos = down.position
-
-                            if (currentCanSend) {
-                                val up = waitForUpOrCancellation()
-                                if (up != null) {
-                                    currentOnSend()
-                                }
-                                continue
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val startPos = down.position
+                        val travel=currentCancelTravel.coerceAtLeast(48f)
+                        val velocity=VelocityTracker().apply { addPosition(down.uptimeMillis,down.position) }
+                        if (currentCanSend) {
+                            if (waitForUpOrCancellation()!=null) currentOnSend()
+                            return@awaitEachGesture
+                        }
+                        if (currentIsLocked || currentIsRecording) {
+                            if (waitForUpOrCancellation()!=null) currentOnStopLockedRecording()
+                            return@awaitEachGesture
+                        }
+                        down.consume()
+                        isHolding=true
+                        dragOffsetY=0f
+                        dragOffsetX=0f
+                        reportCancelProgress(0f)
+                        var started=false
+                        var terminal=false
+                        var released=false
+                        val holdJob=this@coroutineScope.launch {
+                            delay(90)
+                            if(!terminal) {
+                                started=true
+                                currentOnStartRecording(if(currentIsCameraMode) RecordMode.CIRCLE else RecordMode.VOICE)
                             }
-
-                            if (currentIsLocked || currentIsRecording) {
-                                val up = waitForUpOrCancellation()
-                                if (up != null) {
-                                    currentOnStopLockedRecording()
-                                }
-                                continue
-                            }
-
-                            isHolding = true
-                            dragOffsetY = 0f
-                            dragOffsetX = 0f
-
-                            var isRecordingStarted = false
-                            var isCancelled = false
-                            var isLocked = false
-
-                            val holdJob = this@coroutineScope.launch {
-                                delay(90)
-                                if (!isCancelled && !isLocked) {
-                                    isRecordingStarted = true
-                                    currentOnStartRecording(
-                                        if (currentIsCameraMode) RecordMode.CIRCLE else RecordMode.VOICE
-                                    )
-                                }
-                            }
-
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-
-                                if (change.pressed) {
-                                    val totalDx = change.position.x - startPos.x
-                                    val totalDy = change.position.y - startPos.y
-
-                                    // Абсолютно гладкое 1:1 следование за пальцем без дрожания
-                                    dragOffsetX = totalDx.coerceIn(-maxCancelDragPx, 0f)
-                                    dragOffsetY = totalDy.coerceIn(-lockDistancePx, 0f)
-
-                                    if (isRecordingStarted) {
-                                        // Если свайпнули до упора влево (220dp+), сразу отменяем
-                                        if (!isCancelled && dragOffsetX <= -with(density) { 220.dp.toPx() }) {
-                                            isCancelled = true
-                                            isHolding = false
-                                            dragOffsetY = 0f
-                                            dragOffsetX = 0f
+                        }
+                        try {
+                            while(true) {
+                                val event=awaitPointerEvent()
+                                val change=event.changes.firstOrNull { it.id==down.id } ?: break
+                                val dx=(change.position.x-startPos.x)/this@pointerInput.density
+                                val dy=(change.position.y-startPos.y)/this@pointerInput.density
+                                velocity.addPosition(change.uptimeMillis,change.position)
+                                released=!change.pressed
+                                if(!terminal) {
+                                    val progress=cancelSwipeProgress(dx,dy,travel)
+                                    dragOffsetX=boundedCancelOffset(dx,dy,travel)*this@pointerInput.density
+                                    reportCancelProgress(progress)
+                                    dragOffsetY=if(kotlin.math.abs(dy)>kotlin.math.abs(dx))
+                                        (change.position.y-startPos.y).coerceIn(-lockDistancePx,0f) else 0f
+                                    if(started) when(voiceHoldDecision(dx,dy,released,travel,if(released)velocity.calculateVelocity().x/this@pointerInput.density else 0f)) {
+                                        VoiceHoldDecision.CANCEL -> {
+                                            terminal=true
                                             currentOnCancelRecording()
-                                        } else if (!isLocked && dragOffsetY <= -lockDistancePx + with(density) { 10.dp.toPx() }) {
-                                            isLocked = true
-                                            isHolding = false
-                                            dragOffsetY = 0f
-                                            dragOffsetX = 0f
+                                        }
+                                        VoiceHoldDecision.LOCK -> {
+                                            terminal=true
                                             currentOnLockRecording()
                                         }
-                                    }
-                                } else {
-                                    holdJob.cancel()
-                                    val duration = System.currentTimeMillis() - downTime
-                                    if (!isRecordingStarted && duration < 200) {
-                                        if (currentIsRecording) {
-                                            currentOnStopLockedRecording()
-                                        } else if (currentCanToggleMode) {
-                                            currentOnToggleCameraMode()
+                                        VoiceHoldDecision.SEND -> {
+                                            terminal=true
+                                            currentOnFinishRecording(true)
                                         }
-                                    } else if (isRecordingStarted) {
-                                        if (!isCancelled && !isLocked) {
-                                            // Если палец отпущен после свайпа влево (дальше 90dp) — отмена!
-                                            if (dragOffsetX < -with(density) { 90.dp.toPx() }) {
-                                                currentOnCancelRecording()
-                                            } else {
-                                                currentOnFinishRecording(true)
-                                            }
-                                        }
+                                        VoiceHoldDecision.NONE -> Unit
+                                    } else if(released && currentCanToggleMode && progress==0f) {
+                                        currentOnToggleCameraMode()
                                     }
-                                    isHolding = false
-                                    dragOffsetY = 0f
-                                    dragOffsetX = 0f
-                                    break
                                 }
+                                change.consume()
+                                if(released || terminal) break
                             }
+                        } finally {
+                            holdJob.cancel()
+                            if(started && !terminal && !released) currentOnCancelRecording()
+                            isHolding=false
+                            dragOffsetY=0f
+                            dragOffsetX=0f
+                            reportCancelProgress(0f)
                         }
                     }
                 }
@@ -275,13 +266,13 @@ fun ActionButton(
             }
         }
 
-        // Физический сдвиг кнопки и ауры за пальцем пользователя (вверх к замку, влево к отмене)
+        // The pointer stays in its stationary slot; only the inner visual moves.
         Box(
             modifier = Modifier
                 .requiredSize(78.dp)
                 .offset {
                     IntOffset(
-                        dragOffsetX.roundToInt(),
+                        horizontalOffset.roundToInt(),
                         dragOffsetY.roundToInt()
                     )
                 },
@@ -297,6 +288,7 @@ fun ActionButton(
                 )
             }
 
+            RecordingAudioHalo(audioLevel, isRecording, Modifier.requiredSize(118.dp))
             // Основная круглая кнопка
             Box(
                 modifier = Modifier

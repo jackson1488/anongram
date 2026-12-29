@@ -3642,7 +3642,10 @@ object MultiDeviceChatSyncManager {
         }
 
         val serverSeq = envelope.optLong("serverSeq", 0L)
-        val clientMsgId = envelope.optString("clientMsgId", "")
+        val clientMsgId = envelope.optString("clientMsgId", "").takeIf(String::isNotBlank)?.let { id ->
+            val group = envelope.optString("groupId", "")
+            if (group.isEmpty()) id else "$group/$senderId/$senderDeviceId/$id"
+        }.orEmpty()
         val isSelfSync = senderId.equals(creds.publicId, ignoreCase = true)
         if (isSelfSync && senderDeviceId.equals(creds.deviceId, ignoreCase = true)) {
             return@withLock if (serverSeq > 0L) serverSeq else null
@@ -4717,7 +4720,7 @@ object MultiDeviceChatSyncManager {
             if (version < previous) return null
             if (version > previous && !versions.edit().putLong(publicId, version).commit()) return null
         }
-        val keys = signed.getJSONObject("keys").put("_master",signed.getString("master"))
+        val keys = signed.getJSONObject("keys").put("_master",signed.getString("master")).put("_version", version)
         if (passportCache.size > 512) passportCache.clear()
         passportCache[publicId] = now to keys
         return keys

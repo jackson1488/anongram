@@ -42,7 +42,8 @@ import com.anongram.app.features.settings.modules.i18n.ModulesI18n
 @Composable
 fun VoiceModuleSettingsScreen(
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenTinyAsrModule: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -68,7 +69,8 @@ fun VoiceModuleSettingsScreen(
         VoiceModuleSection(
             settings = settings,
             assetStates = assetStates,
-            assetManager = assetManager
+            assetManager = assetManager,
+            onOpenTinyAsrModule = onOpenTinyAsrModule
         )
 
         Spacer(modifier = Modifier.height(24.dp))

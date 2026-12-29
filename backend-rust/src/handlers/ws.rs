@@ -1706,13 +1706,24 @@ pub(crate) fn deliver_group_envelope(
             if *checkpoint_epoch != epoch || val.get("rosterDigest").and_then(Value::as_str) != Some(digest.as_str()) {
                 return Err(AppError::Conflict("group_roster_not_confirmed".into()));
             }
-            let approved: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM group_roster_devices WHERE group_id = ?1 AND epoch = ?2 AND public_id = ?3 AND device_id = ?4)",
+            let approved: Option<String> = tx.query_row(
+                "SELECT device_key FROM group_roster_devices WHERE group_id = ?1 AND epoch = ?2 AND public_id = ?3 AND device_id = ?4",
                 params![group_id, epoch, sender_id, sender_device_id], |row| row.get(0),
-            )?;
-            if !approved {
+            ).optional()?;
+            let Some(key) = approved else {
                 return Err(AppError::Forbidden("group_device_not_allowed".into()));
-            }
+            };
+            let valid_signature = (|| {
+                let raw = BASE64.decode(ciphertext_b64).ok()?;
+                let packet: Value = serde_json::from_slice(&raw).ok()?;
+                if packet["epoch"].as_i64()? != epoch { return None; }
+                let ciphertext = packet["ct"].as_str()?;
+                let sig: [u8; 64] = BASE64.decode(packet["signature"].as_str()?).ok()?.try_into().ok()?;
+                let key: [u8; 32] = hex::decode(key).ok()?.try_into().ok()?;
+                let transcript = format!("ANONGRAM_GROUP_DEVICE_V1|{group_id}|{sender_id}|{sender_device_id}|{epoch}|{digest}|{shield_level}|{ciphertext}");
+                crypto::sign::verify_ed25519_raw(&key, transcript.as_bytes(), &sig).ok()
+            })();
+            if valid_signature.is_none() { return Err(AppError::Forbidden("invalid_group_device_signature".into())); }
         }
         if delivery_devices != "LEGACY" {
             if (mode == "PAIRWISE" && shield_level == "pq_v2_sender_key")
@@ -1721,8 +1732,9 @@ pub(crate) fn deliver_group_envelope(
             }
             let permitted: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM devices
-                 WHERE public_id = ?1 AND device_id = ?2 AND revoked = 0 AND (?3 != 'MASTER_ONLY' OR role = 'master'))",
-                params![sender_id, sender_device_id, delivery_devices], |row| row.get(0)
+                 WHERE public_id = ?1 AND device_id = ?2 AND revoked = 0 AND (?3 != 'MASTER_ONLY' OR role = 'master')
+                   AND (session_expires_at = 0 OR session_expires_at > ?4))",
+                params![sender_id, sender_device_id, delivery_devices, now], |row| row.get(0)
             )?;
             if !permitted {
                 return Err(AppError::Forbidden("group_device_not_allowed".into()));

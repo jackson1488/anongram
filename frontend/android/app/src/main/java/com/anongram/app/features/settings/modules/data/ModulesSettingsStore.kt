@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 enum class VoiceSttEngine(val id: String) {
     WHISPER("whisper"),
     VOSK("vosk"),
+    TINY_ASR("tiny_asr"),
     SYSTEM_GOOGLE("system_google");
 
     companion object {

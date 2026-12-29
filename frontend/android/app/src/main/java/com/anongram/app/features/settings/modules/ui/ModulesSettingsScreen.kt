@@ -60,7 +60,8 @@ fun ModulesSettingsScreen(
     onOpenLocalAiModule: () -> Unit = {},
     onOpenFontsModule: () -> Unit = {},
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenTinyAsrModule: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -94,6 +95,7 @@ fun ModulesSettingsScreen(
                 val activeEngineLabel = when (settings.voiceEngine) {
                     VoiceSttEngine.WHISPER -> strings.engineWhisperTitle
                     VoiceSttEngine.VOSK -> strings.engineVoskTitle
+                    VoiceSttEngine.TINY_ASR -> "TinyASR"
                     VoiceSttEngine.SYSTEM_GOOGLE -> strings.engineSystemTitle
                 }
                 val isRecommended = settings.voiceEngine != VoiceSttEngine.SYSTEM_GOOGLE
@@ -144,6 +146,13 @@ fun ModulesSettingsScreen(
                     )
                 }
 
+                HorizontalDivider(
+                    color = scheme.divider,
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(start = 56.dp)
+                )
+
+                com.anongram.app.features.settings.modules.ui.tinyasr.TinyAsrModuleRow(onOpenTinyAsrModule)
                 HorizontalDivider(
                     color = scheme.divider,
                     thickness = 0.5.dp,
