@@ -549,6 +549,7 @@ fun ChatScreen(
     }
 
     val imeMetrics = rememberChatImeMetrics(state, isReplaceAttachOpen = isReplaceAttachSheetOpen)
+    var videoAudioLevel by remember(session.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }
     val isCircleOverlayActive = state.recording.mode == RecordMode.CIRCLE || state.videoReviewDraft != null
     val globalScheme = com.anongram.app.core.theme.LocalAnonGramScheme.current
     val liveGroupsMap by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
@@ -803,6 +804,7 @@ fun ChatScreen(
         if (isCircleOverlayActive) {
             VideoCircleRecordOverlay(
                 recordingState = state.recording,
+                onAudioLevel = { videoAudioLevel=it },
                 isKeyboardVisible = imeMetrics.effectiveKeyboardVisible,
                 bottomInputTopDp = with(density) { imeMetrics.bottomInputTopPx(density).toDp() },
                 reviewVideo = state.videoReviewDraft,
@@ -1133,6 +1135,7 @@ fun ChatScreen(
                     allowVideo = allowGroupVideo,
                     textRestrictedPlaceholder = groupStrings.groupTextRestrictedPlaceholder,
                     voiceEditorActive = voiceEditorActive,
+                    videoAudioLevel = videoAudioLevel,
                     onVoiceEditorActiveChange = { voiceEditorActive=it },
                     modifier = Modifier
                         .zIndex(3f)

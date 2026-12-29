@@ -7,6 +7,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import com.anongram.app.features.chats.input.recording.RecordingAudioHalo
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -69,6 +72,7 @@ import kotlinx.coroutines.launch
 fun ActionButton(
     canSend: Boolean,
     isEditing: Boolean,
+    audioLevel: Float = 0f,
     isRecording: Boolean,
     isLockedRecording: Boolean,
     isCameraMode: Boolean,
@@ -133,13 +137,15 @@ fun ActionButton(
         label = "haloAlpha"
     )
 
-    val maxCancelDragPx = with(density) { 240.dp.toPx() }
+    var slotCenterX by remember { mutableFloatStateOf(0f) }
+    val trashCenterPx = with(density) { 38.dp.toPx() }
 
     // ВАЖНО: pointerInput прикреплен к НЕПОДВИЖНОМУ внешнему слоту 42x42dp!
     // Его координаты не смещаются при движении кнопки, что полностью исключает дёрганье!
     Box(
         modifier = modifier
             .size(42.dp)
+            .onGloballyPositioned { slotCenterX = it.positionInRoot().x + it.size.width / 2f }
             .pointerInput(Unit) {
                 coroutineScope {
                     awaitPointerEventScope {
@@ -147,6 +153,7 @@ fun ActionButton(
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downTime = System.currentTimeMillis()
                             val startPos = down.position
+                            val cancelDistance = (slotCenterX - trashCenterPx).coerceAtLeast(100.dp.toPx())
 
                             if (currentCanSend) {
                                 val up = waitForUpOrCancellation()
@@ -190,13 +197,18 @@ fun ActionButton(
                                     val totalDx = change.position.x - startPos.x
                                     val totalDy = change.position.y - startPos.y
 
-                                    // Абсолютно гладкое 1:1 следование за пальцем без дрожания
-                                    dragOffsetX = totalDx.coerceIn(-maxCancelDragPx, 0f)
-                                    dragOffsetY = totalDy.coerceIn(-lockDistancePx, 0f)
+                                    // Keep the button in its own slot on horizontal motion.
+                                    // A drag to the trash is a gesture, not a moving control.
+                                    if (!isCancelled && !isLocked) {
+                                        dragOffsetX = totalDx.coerceIn(-cancelDistance, 0f)
+                                        dragOffsetY = if (kotlin.math.abs(totalDy) > kotlin.math.abs(totalDx))
+                                            totalDy.coerceIn(-lockDistancePx, 0f) else 0f
+                                        change.consume()
+                                    }
 
                                     if (isRecordingStarted) {
-                                        // Если свайпнули до упора влево (220dp+), сразу отменяем
-                                        if (!isCancelled && dragOffsetX <= -with(density) { 220.dp.toPx() }) {
+                                        // A drag all the way to the trash cancels immediately.
+                                        if (!isCancelled && !isLocked && dragOffsetX <= -cancelDistance) {
                                             isCancelled = true
                                             isHolding = false
                                             dragOffsetY = 0f
@@ -221,8 +233,8 @@ fun ActionButton(
                                         }
                                     } else if (isRecordingStarted) {
                                         if (!isCancelled && !isLocked) {
-                                            // Если палец отпущен после свайпа влево (дальше 90dp) — отмена!
-                                            if (dragOffsetX < -with(density) { 90.dp.toPx() }) {
+                                            // A substantial leftward swipe also cancels on release.
+                                            if (dragOffsetX <= -cancelDistance * 0.72f) {
                                                 currentOnCancelRecording()
                                             } else {
                                                 currentOnFinishRecording(true)
@@ -275,13 +287,13 @@ fun ActionButton(
             }
         }
 
-        // Физический сдвиг кнопки и ауры за пальцем пользователя (вверх к замку, влево к отмене)
+        // Only vertical lock motion moves the button; horizontal cancel does not.
         Box(
             modifier = Modifier
                 .requiredSize(78.dp)
                 .offset {
                     IntOffset(
-                        dragOffsetX.roundToInt(),
+                        0,
                         dragOffsetY.roundToInt()
                     )
                 },
@@ -297,6 +309,7 @@ fun ActionButton(
                 )
             }
 
+            RecordingAudioHalo(audioLevel, isRecording, Modifier.requiredSize(94.dp))
             // Основная круглая кнопка
             Box(
                 modifier = Modifier

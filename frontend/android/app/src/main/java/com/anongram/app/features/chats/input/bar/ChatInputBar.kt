@@ -9,6 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -81,6 +83,7 @@ fun ChatInputBar(
     peerName: String = "",
     editing: ChatMessage?,
     recording: RecordingState,
+    audioLevel: Float = 0f,
     isCameraMode: Boolean,
     allowText: Boolean = true,
     allowEmoji: Boolean = true,
@@ -172,6 +175,7 @@ fun ChatInputBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .deferBackSwipeWhile { true }
             .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
             // Основной островок ввода всегда в дереве (при isLockedRecording / isHiddenByTrim прозрачен, чтобы не терять фокус/клавиатуру)
@@ -339,6 +343,9 @@ fun ChatInputBar(
                                     .padding(start = 12.dp, end = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                Icon(Icons.Outlined.Delete, strings.deleteRecording,
+                                    tint = scheme.textMuted, modifier = Modifier.size(22.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Box(
                                     modifier = Modifier
                                         .size(10.dp)
@@ -366,7 +373,8 @@ fun ChatInputBar(
                     Spacer(modifier = Modifier.width(2.dp))
 
                     ActionButton(
-                        canSend = canSend || pendingForward != null,
+                        canSend = !isRecording && (canSend || pendingForward != null),
+                        audioLevel = audioLevel,
                         isEditing = editing != null,
                         isRecording = isRecording,
                         isLockedRecording = recording.isLocked,
@@ -411,6 +419,7 @@ fun ChatInputBar(
         if (isLockedRecording) {
             VoiceRecordingBar(
                 recording = recording,
+                audioLevel = audioLevel,
                 onCancel = onCancelRecording,
                 onSend = onStopLockedRecording,
                 modifier = Modifier.fillMaxWidth()

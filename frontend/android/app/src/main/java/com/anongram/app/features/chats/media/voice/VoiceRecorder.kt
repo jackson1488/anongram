@@ -48,6 +48,9 @@ class VoiceRecorder {
     private val _liveWaveform = MutableStateFlow<List<Int>>(emptyList())
     val liveWaveform: StateFlow<List<Int>> = _liveWaveform.asStateFlow()
 
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
+
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
@@ -60,6 +63,7 @@ class VoiceRecorder {
         active = session
         _isRecording.value = true
         _liveWaveform.value = emptyList()
+        _audioLevel.value = 0f
         session.future = executor.submit<VoiceRecordResult?> { capture(session) }
         true
     }
@@ -69,6 +73,7 @@ class VoiceRecorder {
             val value = active ?: return null
             value.stopping = true
             _isRecording.value = false
+            _audioLevel.value = 0f
             value
         }
         val result = try {
@@ -99,6 +104,7 @@ class VoiceRecorder {
         }
         _isRecording.value = false
         _liveWaveform.value = emptyList()
+        _audioLevel.value = 0f
     }
 
     @SuppressLint("MissingPermission")
@@ -229,6 +235,7 @@ class VoiceRecorder {
                 synchronized(lock) {
                     if (active === session && !session.discarded) {
                         _liveWaveform.value = reduceVoiceWaveform(rawWave)
+                        _audioLevel.value = ((sqrt(peak / 32768f) - 0.10f) * 1.65f).coerceIn(0f, 1f)
                     }
                 }
             }

@@ -75,6 +75,7 @@ class ChatMessagesViewModel(
     @Volatile
     private var isScreenActive: Boolean = false
     private val voiceRecorder = VoiceRecorder()
+    val voiceAudioLevel = voiceRecorder.audioLevel
     val liveTranscription = LiveTranscriptionController(viewModelScope)
     private val voiceAccountScope = AnonGramEncryptedDb.activeAccountScope
     private val pendingVoiceDraftKey = "$sessionId:voice_pending_segment"
@@ -2211,6 +2212,7 @@ class ChatMessagesViewModel(
     }
 
     fun cancelRecording() {
+        if (voiceTextDispatching) return
         val recording=_uiState.value.recording
         if(recording.mode==RecordMode.VOICE) {
             recordingJob?.cancel(); recordingJob=null
@@ -2267,7 +2269,7 @@ class ChatMessagesViewModel(
         }
     }
 
-    private fun finishVoiceCapture(sendNow:Boolean,sendTextAfter:Boolean=false) {
+    private fun finishVoiceCapture(sendNow:Boolean) {
         val state=_uiState.value
         if(state.recording.mode!=RecordMode.VOICE || state.voiceCaptureBusy) return
         recordingJob?.cancel();recordingJob=null
@@ -2340,7 +2342,6 @@ class ChatMessagesViewModel(
                         _uiState.update {it.copy(voiceReviewDraft=attachment,voiceCaptureError="draft_failed")}
                     }
                     persistDraft()
-                    if(sendTextAfter) sendCapturedText()
                 }
             } catch (_: Exception) {
                 _uiState.update {it.copy(voiceReviewDraft=old?.toVoice()?:oldTransient?.toVoice(),voiceCaptureError="draft_failed")}
@@ -2387,36 +2388,47 @@ class ChatMessagesViewModel(
     }
 
     fun sendVoiceTranscript() {
-        if(_uiState.value.recording.mode==RecordMode.VOICE) finishVoiceCapture(sendNow=false,sendTextAfter=true)
-        else sendCapturedText()
+        // The user's tap selects exactly the transcript available now.
+        // Do not stop/encode audio or wait for the decoder before queueing text.
+        sendCapturedText()
     }
 
     private fun sendCapturedText() {
         val text=liveTranscription.state.value.text.trim()
-        if(text.isEmpty() || text==lastSentTranscript || voiceTextDispatching || _uiState.value.editing!=null) return
+        if(text.isEmpty() || text==lastSentTranscript || voiceTextDispatching || _uiState.value.voiceCaptureBusy || _uiState.value.editing!=null) return
         if (!canSendGroupContent(sessionId,text,null)) return
         voiceTextDispatching=true
         lastSentTranscript=text
-        _uiState.update {it.copy(voiceCaptureBusy=true)}
+        _uiState.update {it.copy(voiceCaptureBusy=true,voiceTextSending=true)}
         val enqueued=enqueueNewText(text,clearComposer=false,onStored={
-            // Only consume the competing audio after the text entered the local outbox.
-            try {
-                if(!clearCapturedVoice(keepTranscript=false)) {
-                    _uiState.update {it.copy(voiceCaptureError="draft_failed")}
+            // The message is already durable and visible. Stop live capture
+            // without finalizing unused audio or waiting for local ASR.
+            recordingJob?.cancel(); recordingJob=null
+            if (_uiState.value.recording.mode == RecordMode.VOICE) {
+                voiceRecorder.cancel()
+            }
+            _uiState.update { it.copy(recording=RecordingState(),voiceReviewDraft=null) }
+            liveTranscription.cancel()
+            // Delete the competing draft off the delivery path.
+            viewModelScope.launch {
+                try {
+                    if(!clearCapturedVoice(keepTranscript=false)) {
+                        _uiState.update {it.copy(voiceCaptureError="draft_failed")}
+                    }
+                } finally {
+                    voiceTextDispatching=false
+                    _uiState.update {it.copy(voiceCaptureBusy=false,voiceTextSending=false)}
                 }
-            } finally {
-                voiceTextDispatching=false
-                _uiState.update {it.copy(voiceCaptureBusy=false)}
             }
         },onStoreFailure={
             lastSentTranscript=null
             voiceTextDispatching=false
-            _uiState.update {it.copy(voiceCaptureBusy=false,voiceCaptureError="draft_failed")}
+            _uiState.update {it.copy(voiceCaptureBusy=false,voiceTextSending=false,voiceCaptureError="draft_failed")}
         })
         if(!enqueued) {
             lastSentTranscript=null
             voiceTextDispatching=false
-            _uiState.update {it.copy(voiceCaptureBusy=false)}
+            _uiState.update {it.copy(voiceCaptureBusy=false,voiceTextSending=false)}
         }
     }
 

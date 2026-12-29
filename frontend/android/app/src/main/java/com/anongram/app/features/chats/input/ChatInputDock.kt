@@ -225,6 +225,7 @@ internal fun BoxScope.ChatInputDock(
     allowVideo: Boolean = true,
     textRestrictedPlaceholder: String = "",
     voiceEditorActive: Boolean = false,
+    videoAudioLevel: Float = 0f,
     onVoiceEditorActiveChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -237,6 +238,7 @@ internal fun BoxScope.ChatInputDock(
     LaunchedEffect(context) { TinyAsrSettingsStore.ensureInitialized(context) }
     val livePreferences by TinyAsrSettingsStore.state.collectAsState()
     val liveState by viewModel.liveTranscription.state.collectAsState()
+    val voiceAudioLevel by viewModel.voiceAudioLevel.collectAsState()
     val voiceRecording=state.recording.mode==RecordMode.VOICE
     val voiceDraft=state.voiceReviewDraft!=null && state.editing==null
     val showLivePanel=com.anongram.app.features.chats.messages.state.shouldShowVoiceTranscriptPanel(
@@ -291,6 +293,7 @@ internal fun BoxScope.ChatInputDock(
                 exit=shrinkVertically(shrinkTowards=Alignment.Bottom,animationSpec=tween(panelTime))+fadeOut(tween(panelTime))) {
                 LiveTranscriptionPanel(
                     state=liveState,recording=voiceRecording,busy=state.voiceCaptureBusy,error=state.voiceCaptureError,
+                    audioLevel=voiceAudioLevel,
                     allowText=allowText,allowVoice=allowVoice,
                     onLanguage=viewModel::setVoiceTranscriptionLanguage,onEdit=viewModel::editVoiceTranscript,
                     onSendText=viewModel::sendVoiceTranscript,onPause=viewModel::pauseVoiceRecordingToDraft,
@@ -345,7 +348,7 @@ internal fun BoxScope.ChatInputDock(
                         }
                     )
                 } else {
-                    val hasTrimOverlay = state.voiceReviewDraft != null || state.videoReviewDraft != null || state.voiceCaptureBusy
+                    val hasTrimOverlay = state.voiceReviewDraft != null || state.videoReviewDraft != null || (state.voiceCaptureBusy && !state.voiceTextSending)
                     val isEditingVoice = state.editing?.attachment is MessageAttachment.Voice
                     val isEditingVideo = state.editing?.attachment is MessageAttachment.VideoCircle
 
@@ -357,6 +360,7 @@ internal fun BoxScope.ChatInputDock(
                             peerName = peerName,
                             editing = state.editing,
                             recording = state.recording,
+                            audioLevel = if(voiceRecording)voiceAudioLevel else videoAudioLevel,
                             isCameraMode = when {
                                 isEditingVoice -> false
                                 isEditingVideo -> true
@@ -508,7 +512,7 @@ internal fun BoxScope.ChatInputDock(
                                 modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp)
                             )
                         }
-                        if (state.voiceCaptureBusy && state.voiceReviewDraft==null) {
+                        if (state.voiceCaptureBusy && !state.voiceTextSending && state.voiceReviewDraft==null) {
                             Box(Modifier.fillMaxWidth().height(52.dp),contentAlignment=Alignment.Center) {
                                 androidx.compose.material3.CircularProgressIndicator(modifier=Modifier.size(24.dp),strokeWidth=2.dp)
                             }

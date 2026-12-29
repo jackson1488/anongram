@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
+import kotlinx.coroutines.flow.collect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
@@ -103,6 +104,7 @@ fun VideoCircleRecordOverlay(
     reviewTrimEnd: Float = 1f,
     reviewSeekTrigger: Pair<Int, Float>? = null,
     onToggleReviewPlay: () -> Unit = {},
+    onAudioLevel: (Float) -> Unit = {},
     onReviewDurationReady: (Long) -> Unit = {},
     onReviewProgressChange: (Float) -> Unit = {},
     onReviewPlayingChange: (Boolean) -> Unit = {},
@@ -134,6 +136,12 @@ fun VideoCircleRecordOverlay(
     val innerCircleSize = outerCircleSize - 10.dp
 
     val cameraManager = remember { VideoCircleCameraManager(context) }
+    val reportAudioLevel by androidx.compose.runtime.rememberUpdatedState(onAudioLevel)
+    LaunchedEffect(cameraManager,isReviewMode) {
+        if(isReviewMode) reportAudioLevel(0f)
+        else cameraManager.audioLevel.collect { reportAudioLevel(it) }
+    }
+    DisposableEffect(Unit) { onDispose { reportAudioLevel(0f) } }
 
     var secondsElapsed by remember { mutableIntStateOf(recordingState?.seconds ?: 0) }
     var isFrontCamera by remember { mutableStateOf(true) }

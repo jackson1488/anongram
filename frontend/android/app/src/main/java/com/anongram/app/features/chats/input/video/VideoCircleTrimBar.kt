@@ -4,10 +4,11 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.systemGestureExclusion
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import com.anongram.app.features.chats.input.recording.trimTimelineGesture
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -42,7 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
@@ -188,6 +188,12 @@ fun VideoCircleTrimBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
+                    .deferBackSwipeWhile { true }
+                    .systemGestureExclusion()
+                    .trimTimelineGesture(trimStartFraction,trimEndFraction,handleWidthDp=14,
+                        onStart={ updatedOnTrimStart(it); updatedOnSeek(it) },
+                        onEnd={ updatedOnTrimEnd(it); if(currentProg>it) updatedOnSeek(it) },
+                        onSeek=updatedOnSeek)
                     .height(36.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
@@ -195,7 +201,6 @@ fun VideoCircleTrimBar(
                 val handleWidthPx = with(density) { handleWidthDp.toPx() }
                 val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(handleWidthPx * 3f)
                 val usableWidthPx = (totalWidthPx - handleWidthPx * 2f).coerceAtLeast(1f)
-                val minSpan = 0.08f
 
                 // Полоса раскадровки
                 Row(
@@ -205,12 +210,6 @@ fun VideoCircleTrimBar(
                         .padding(horizontal = handleWidthDp / 2f)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.45f))
-                        .pointerInput(usableWidthPx) {
-                            detectTapGestures { offset ->
-                                val frac = ((offset.x - handleWidthPx / 2f) / usableWidthPx).coerceIn(0f, 1f)
-                                updatedOnSeek(frac.coerceIn(currentTrimStart, currentTrimEnd))
-                            }
-                        }
                 ) {
                     if (thumbFrames.isNotEmpty()) {
                         thumbFrames.forEach { bmp ->
@@ -276,16 +275,7 @@ fun VideoCircleTrimBar(
                         .offset { IntOffset(leftXPx, 0) }
                         .size(width = handleWidthDp, height = 34.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color.White)
-                        .pointerInput(usableWidthPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val next = (currentTrimStart + dragAmount.x / usableWidthPx)
-                                    .coerceIn(0f, currentTrimEnd - minSpan)
-                                updatedOnTrimStart(next)
-                                updatedOnSeek(next)
-                            }
-                        },
+                        .background(Color.White),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -302,16 +292,7 @@ fun VideoCircleTrimBar(
                         .offset { IntOffset(rightXPx, 0) }
                         .size(width = handleWidthDp, height = 34.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(Color.White)
-                        .pointerInput(usableWidthPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val next = (currentTrimEnd + dragAmount.x / usableWidthPx)
-                                    .coerceIn(currentTrimStart + minSpan, 1f)
-                                updatedOnTrimEnd(next)
-                                if (currentProg > next) updatedOnSeek(next)
-                            }
-                        },
+                        .background(Color.White),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(

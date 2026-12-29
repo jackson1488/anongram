@@ -50,6 +50,7 @@ class VideoCircleCameraManager(private val context: Context) {
     private val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private val glRecorder = CameraGlRecorder()
+    val audioLevel = glRecorder.audioLevel
 
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null

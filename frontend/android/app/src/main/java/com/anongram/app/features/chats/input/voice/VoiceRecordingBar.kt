@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
+import com.anongram.app.features.chats.input.recording.RecordingAudioHalo
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -47,7 +49,8 @@ fun VoiceRecordingBar(
     recording: RecordingState,
     onCancel: () -> Unit,
     onSend: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    audioLevel: Float = 0f
 ) {
     val scheme = LocalAnonGramScheme.current
     val strings = LocalInputStrings.current
@@ -75,9 +78,12 @@ fun VoiceRecordingBar(
             Spacer(Modifier.weight(1f))
         }
         Spacer(Modifier.width(6.dp))
-        Box(Modifier.size(42.dp).clip(CircleShape).background(scheme.accent).clickable(onClick=onSend),
-            contentAlignment=Alignment.Center) {
-            Icon(Icons.AutoMirrored.Outlined.Send,strings.send,tint=scheme.onAccent,modifier=Modifier.size(21.dp))
+        Box(Modifier.size(42.dp),contentAlignment=Alignment.Center) {
+            RecordingAudioHalo(audioLevel,true,Modifier.requiredSize(82.dp))
+            Box(Modifier.size(42.dp).clip(CircleShape).background(scheme.accent).clickable(onClick=onSend),
+                contentAlignment=Alignment.Center) {
+                Icon(Icons.AutoMirrored.Outlined.Send,strings.send,tint=scheme.onAccent,modifier=Modifier.size(21.dp))
+            }
         }
     }
 }

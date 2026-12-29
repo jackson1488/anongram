@@ -3,9 +3,11 @@ package com.anongram.app.features.chats.input.voice
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import androidx.compose.foundation.background
+import androidx.compose.foundation.systemGestureExclusion
+import com.anongram.app.core.navigation.deferBackSwipeWhile
+import com.anongram.app.features.chats.input.recording.trimTimelineGesture
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -43,14 +45,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.runtime.mutableIntStateOf
@@ -305,6 +305,12 @@ fun VoiceTrimBar(
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
+                    .deferBackSwipeWhile { true }
+                    .systemGestureExclusion()
+                    .trimTimelineGesture(trimStartFraction,trimEndFraction,enabled=!busy,
+                        onStart={ trimStartFraction=it; if(currentProgress<it) seekToFraction(it) },
+                        onEnd={ trimEndFraction=it; if(currentProgress>it) seekToFraction(it) },
+                        onSeek=::seekToFraction)
                     .height(32.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(scheme.accent.copy(alpha = 0.9f)),
@@ -314,20 +320,13 @@ fun VoiceTrimBar(
                 val handleWidthPx = with(density) { handleWidthDp.toPx() }
                 val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(handleWidthPx * 3f)
                 val usableWidthPx = (totalWidthPx - handleWidthPx * 2f).coerceAtLeast(1f)
-                val minSpan = 0.08f
 
                 // Волна по всей ширине дорожки
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(28.dp)
-                        .padding(horizontal = handleWidthDp / 2f)
-                        .pointerInput(usableWidthPx, trimStartFraction, trimEndFraction) {
-                            detectTapGestures { offset ->
-                                val frac = ((offset.x - handleWidthPx / 2f) / usableWidthPx).coerceIn(0f, 1f)
-                                seekToFraction(frac)
-                            }
-                        },
+                        .padding(horizontal = handleWidthDp / 2f),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -373,17 +372,7 @@ fun VoiceTrimBar(
                         .offset { IntOffset(leftXPx, 0) }
                         .size(width = handleWidthDp, height = 30.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(scheme.onAccent)
-                        .pointerInput(usableWidthPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val deltaFraction = dragAmount.x / usableWidthPx
-                                trimStartFraction = (trimStartFraction + deltaFraction).coerceIn(0f, trimEndFraction - minSpan)
-                                if (currentProgress < trimStartFraction) {
-                                    seekToFraction(trimStartFraction)
-                                }
-                            }
-                        },
+                        .background(scheme.onAccent),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
@@ -400,17 +389,7 @@ fun VoiceTrimBar(
                         .offset { IntOffset(rightXPx, 0) }
                         .size(width = handleWidthDp, height = 30.dp)
                         .clip(RoundedCornerShape(4.dp))
-                        .background(scheme.onAccent)
-                        .pointerInput(usableWidthPx) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                val deltaFraction = dragAmount.x / usableWidthPx
-                                trimEndFraction = (trimEndFraction + deltaFraction).coerceIn(trimStartFraction + minSpan, 1f)
-                                if (currentProgress > trimEndFraction) {
-                                    seekToFraction(trimEndFraction)
-                                }
-                            }
-                        },
+                        .background(scheme.onAccent),
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
