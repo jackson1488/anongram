@@ -505,6 +505,10 @@ fun MainAppShell(
 
     val showDetailPane = false
     val showDetailOverlay = selectedSession != null
+    val chatAllowsLocalSounds=!isDetailExiting && !isSearchOpen && !isContactsOpen &&
+        !isArchiveOpen && !isLanguageOpen && !isLocalAiOpen && !isLocalAiModulesOpen &&
+        !isQrOpen && !isDirectScannerOpen && !isCreateGroupOpen && !isQuickNewContactOpen
+
 
     BackHandler(enabled = isQrOpen || isDirectScannerOpen) {
         when {
@@ -676,6 +680,7 @@ fun MainAppShell(
                         androidx.compose.runtime.key(currentAccountKey,session.id,shortcutNavigationKey) {
                         ChatScreen(
                             session = session,
+                            messageSoundsVisible=chatAllowsLocalSounds,
                             viewModel = chatMessagesViewModel,
                             onBack = { closeSession() },
                             activeSessions = if(session.id=="0")(chatsState.sessions+chatsState.archivedSessions).distinctBy{it.id} else chatsState.sessions,
@@ -743,6 +748,7 @@ fun MainAppShell(
                     androidx.compose.runtime.key(currentAccountKey,session.id,shortcutNavigationKey) {
                     ChatScreen(
                         session = session,
+                        messageSoundsVisible=chatAllowsLocalSounds,
                         viewModel = chatMessagesViewModel,
                         onBack = { closeSession() },
                         activeSessions = if(session.id=="0")(chatsState.sessions+chatsState.archivedSessions).distinctBy{it.id} else chatsState.sessions,

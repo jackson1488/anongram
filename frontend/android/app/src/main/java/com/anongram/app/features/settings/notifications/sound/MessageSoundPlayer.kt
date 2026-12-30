@@ -34,6 +34,7 @@ internal object MessageSoundPolicy {
 object MessageSoundPlayer {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var foreground = false
+    private val screenGate=MessageSoundScreenGate()
     private var pool: SoundPool? = null
     private var outgoingSample = 0
     private var incomingSample = 0
@@ -43,7 +44,8 @@ object MessageSoundPlayer {
     private var lastOutgoing = -1000L
     private var lastIncoming = -1000L
     private data class Pending(val context: Context, val chatId: String?, val messageId: String?,
-        val outgoing: Boolean, val epoch: Long, val preview: Boolean, val whenMs: Long)
+        val outgoing: Boolean, val epoch: Long, val preview: Boolean, val whenMs: Long,
+        val screenGeneration:Long?)
     private val loading = mutableMapOf<Int, Pending>()
 
     init {
@@ -98,6 +100,16 @@ object MessageSoundPlayer {
             notifications.currentInterruptionFilter==NotificationManager.INTERRUPTION_FILTER_ALL
     }.getOrDefault(false)
 
+    /** Call from the actual conversation composition, not a profile or a repository. */
+    fun setVisibleChat(owner:Any,chatId:String?) {
+        if(screenGate.update(owner,chatId)) {
+            main.post {
+                loading.entries.removeAll { (_,event) -> !event.preview && !stillCurrent(event) }
+                stopPlaying()
+            }
+        }
+    }
+
     fun playMessage(context: Context, chatId: String, messageId: String, outgoing: Boolean) {
         enqueue(context,chatId,messageId,outgoing,false)
     }
@@ -108,8 +120,9 @@ object MessageSoundPlayer {
 
     private fun enqueue(context: Context, chatId: String?, messageId: String?, outgoing: Boolean, preview: Boolean) {
         if (!foreground || !AnonGramEncryptedDb.isUnlocked()) return
+        val screenGeneration=if(preview)null else screenGate.capture(chatId?:return)?:return
         val pending=Pending(context.applicationContext,chatId,messageId,outgoing,
-            AnonGramEncryptedDb.scopeStateFlow.value.epoch,preview,SystemClock.elapsedRealtime())
+            AnonGramEncryptedDb.scopeStateFlow.value.epoch,preview,SystemClock.elapsedRealtime(),screenGeneration)
         main.post {
             if (!stillCurrent(pending) || !androidAllowsSound(pending.context)) return@post
             prepare(pending.context)
@@ -123,6 +136,8 @@ object MessageSoundPlayer {
     private fun stillCurrent(event: Pending): Boolean =
         foreground && AnonGramEncryptedDb.isUnlocked() &&
             AnonGramEncryptedDb.scopeStateFlow.value.epoch==event.epoch &&
+            (event.preview || (event.chatId!=null && event.screenGeneration!=null &&
+                screenGate.stillVisible(event.chatId,event.screenGeneration))) &&
             SystemClock.elapsedRealtime()-event.whenMs<=500L
 
     private fun chatMuted(id: String): Boolean {

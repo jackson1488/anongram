@@ -122,6 +122,7 @@ fun ChatScreen(
     peerViewModel: (@Composable (String) -> ChatMessagesViewModel)? = null,
     profileSessions: List<IChatSession> = activeSessions,
     profileEntrySourceId: String? = null,
+    messageSoundsVisible:Boolean=true,
 ): Unit {
     val fullState by viewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -497,6 +498,24 @@ fun ChatScreen(
     val hasInnerBackTarget = hasChatLocalBackTarget ||
         (isSavedChat && (savedUi.sidebarOpen || savedUi.hasInnerRoute || savedUi.catalogSearching))
 
+    // Only a truly visible conversation owns local send/receive sounds.
+    // This is deliberately not the active-chat/read-receipt flag.
+    val soundOwner=remember(accountScope,session.id){Any()}
+    val soundChatVisible=messageSoundsVisible && !isProfileOnlyEntry && !isUserProfileOpen &&
+        groupMemberProfileId==null && viewingMediaMessage==null && viewingGeoMessage==null &&
+        !isFullEditorOpen && !isWallpaperOpen && !isChatThemeSheetOpen && !isDirectP2pOpen &&
+        !state.isNotificationsOpen && !state.isKeyCheckOpen && !isShortcutPreviewOpen &&
+        !isSearchListMode && (!isSavedChat || (savedUi.isMessageRoute && !savedUi.sidebarOpen))
+    androidx.compose.runtime.SideEffect {
+        com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer.setVisibleChat(
+            soundOwner,session.id.takeIf{soundChatVisible})
+    }
+    DisposableEffect(soundOwner) {
+        onDispose {
+            com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer.setVisibleChat(soundOwner,null)
+        }
+    }
+
     // Publish ownership after every committed composition so outer and inner
     // gesture handlers never intentionally compete for the same Saved page.
     androidx.compose.runtime.SideEffect {
@@ -665,7 +684,8 @@ fun ChatScreen(
                         onChildOverlayOpenChange = inner,
                         peerViewModel = peerViewModel,
                         profileSessions = profileSessions,
-                        profileEntrySourceId = if (isProfileOnlyEntry) profileEntrySourceId ?: session.id else session.id
+                        profileEntrySourceId = if (isProfileOnlyEntry) profileEntrySourceId ?: session.id else session.id,
+                        messageSoundsVisible=messageSoundsVisible
                     )
                 }
             } else {

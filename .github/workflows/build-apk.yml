@@ -2,7 +2,7 @@ name: Build AnonGram Android APK (Cloud CI)
 
 on:
   push:
-    branches: [ "main", "tinyasr-integration" ]
+    branches: [ "main" ]
     paths:
       - "frontend/android/**"
       - "frontend/core/**"

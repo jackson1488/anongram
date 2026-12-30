@@ -9,6 +9,8 @@ import com.anongram.app.core.i18n.LanguageSettingsStore
 data class NotificationSettingsStrings(
     val back: String,
     val inAppSounds: String,
+    val soundEnabledCount:(Int)->String,
+    val allSoundsOff:String,
     val sendSound: String,
     val receiveSound: String,
     val volume: String,
@@ -41,12 +43,14 @@ data class NotificationSettingsStrings(
 
 private val ru = NotificationSettingsStrings(
     back = "Назад",
-    inAppSounds = "Звуки в приложении по умолчанию",
+    inAppSounds = "Звуки в чатах",
+    soundEnabledCount = { n -> "Включено: $n из 2" },
+    allSoundsOff = "Выключены",
     sendSound = "Отправка сообщений",
     receiveSound = "Получение сообщений",
     volume = "Громкость",
     preview = "Прослушать",
-    soundHint = "Настройки звука по умолчанию для всех чатов; исключения можно задать в особых уведомлениях. Звуки работают только в открытом приложении, а громкость регулируется относительно системной громкости уведомлений. Беззвучный режим и «Не беспокоить» всегда имеют приоритет.",
+    soundHint = "Настройки звука по умолчанию для всех чатов; исключения можно задать в особых уведомлениях. Звуки работают только в открытой переписке, не в профиле, а громкость регулируется относительно системной громкости уведомлений. Беззвучный режим и «Не беспокоить» всегда имеют приоритет.",
     specialNotifications = "Особые уведомления",
     localChatSounds = "Звуки в этом чате",
     inherit = "Как в настройках",
@@ -74,12 +78,14 @@ private val ru = NotificationSettingsStrings(
 
 private val en = NotificationSettingsStrings(
     back = "Back",
-    inAppSounds = "Default in-app sounds",
+    inAppSounds = "Chat sounds",
+    soundEnabledCount = { n -> "$n of 2 enabled" },
+    allSoundsOff = "Off",
     sendSound = "Sending messages",
     receiveSound = "Receiving messages",
     volume = "Volume",
     preview = "Preview",
-    soundHint = "These are the defaults for all chats; exceptions can be set in custom notifications. Sounds play only while the app is open. Volume is relative to the system notification volume. Silent mode and Do Not Disturb always take precedence.",
+    soundHint = "These are the defaults for all chats; exceptions can be set in custom notifications. Sounds play only in the visible conversation, not in profiles. Volume is relative to the system notification volume. Silent mode and Do Not Disturb always take precedence.",
     specialNotifications = "Custom notifications",
     localChatSounds = "Sounds in this chat",
     inherit = "Use app settings",

@@ -2,7 +2,7 @@ name: Build downloadable TinyASR native module (ARM64)
 
 on:
   push:
-    branches: [main, tinyasr-integration]
+    branches: [main]
     paths:
       - "frontend/tinyasr-native/**"
       - ".github/workflows/build-tinyasr-native.yml"
