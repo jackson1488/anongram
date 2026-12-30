@@ -340,6 +340,15 @@ object AnonGramEncryptedDb {
         }
     }
 
+    internal fun initializeNotificationScope(context: Context, account: String) {
+        synchronized(dbOpenLock) {
+            if (activeAccountScope == "default") setActiveAccountScope(context, account)
+        }
+    }
+
+    internal fun <T> withNotificationSession(expected: DbScopeEvent, block: () -> T): T? =
+        withUnlockedScope { scope, _ -> if (scope == expected) block() else null }
+
     fun isUnlocked(): Boolean = activeDb != null
 
     fun lock() {

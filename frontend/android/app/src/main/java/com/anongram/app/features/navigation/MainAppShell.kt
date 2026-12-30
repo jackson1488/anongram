@@ -349,13 +349,14 @@ fun MainAppShell(
         if (!allowShortcutNavigation || !shortcutDbScope.unlocked || savedList.isLoading ||
             shortcutDbScope.scope != com.anongram.app.core.db.AnonGramEncryptedDb.normalizeScope(currentAccountKey)) return@LaunchedEffect
         val manager = com.anongram.app.features.chats.shortcuts.data.ChatShortcutManager
+        val openList = manager.isCurrentNotificationList(request)
         val chatId = manager.resolve(request, currentAccountKey)
         // The unlock event may arrive before asynchronous repository hydration.
         // Refresh metadata directly before deciding a launcher target is absent.
         chatsRepository.reloadFromDb()
         val target = chatsRepository.sessionsFlow.value.firstOrNull { it.id == chatId }
         manager.consume(request)
-        if (target == null) {
+        if (target == null && !openList) {
             com.anongram.app.core.ui.AnonToastController.show(shortcutStrings.unavailable)
             return@LaunchedEffect
         }
@@ -370,11 +371,16 @@ fun MainAppShell(
         isLocalAiModulesOpen = false
         isCreateGroupOpen = false
         isQuickNewContactOpen = false
-        selectedSession = null
         savedSourceBackTarget=null
         com.anongram.app.features.chats.saved.state.SavedJumpBus.restorePosition.value=null
         shortcutNavigationKey++
-        openSession(target)
+        if (target != null && request.fromNotification) {
+            chatsViewModel.clearSelection()
+            replaceDetailSession(target)
+        } else {
+            selectedSession = null
+            if (target != null) openSession(target)
+        }
     }
 
     fun closeSession() {

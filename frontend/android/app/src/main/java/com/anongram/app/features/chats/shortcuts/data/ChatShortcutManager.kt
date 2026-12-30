@@ -24,6 +24,8 @@ import java.util.UUID
 object ChatShortcutManager {
     const val ACTION = "com.anongram.app.OPEN_CHAT_SHORTCUT"
     internal const val PIN_CONFIRMED_ACTION = "com.anongram.app.CHAT_SHORTCUT_PIN_CONFIRMED"
+    private const val OPEN_NOTIFICATION_LIST = "com.anongram.app.OPEN_NOTIFICATION_LIST"
+    private const val OPEN_NOTIFICATION = "com.anongram.app.OPEN_CHAT_NOTIFICATION"
     private const val EXTRA_TOKEN = "shortcut_token"
     private const val PREFIX = "chat_shortcut_v1."
     private const val MIUI_OP_INSTALL_SHORTCUT = 10017
@@ -31,7 +33,12 @@ object ChatShortcutManager {
     val pending = MutableStateFlow<Request?>(null)
     private val confirmed = MutableStateFlow<Set<String>>(emptySet())
 
-    data class Request(val token: String?, val requestId: String = UUID.randomUUID().toString())
+    data class Request(
+        val token: String?,
+        val requestId: String = UUID.randomUUID().toString(),
+        val fromNotification: Boolean = false,
+        val notificationList: Boolean = false
+    )
 
     sealed interface PinResult {
         data class Requested(val token: String) : PinResult
@@ -42,11 +49,27 @@ object ChatShortcutManager {
     }
 
     fun accept(intent: Intent?): Boolean {
-        if (intent?.action != ACTION) return false
+        val action = intent?.action ?: return false
+        if (action != ACTION && action != OPEN_NOTIFICATION && action != OPEN_NOTIFICATION_LIST) return false
         val token = intent.getStringExtra(EXTRA_TOKEN)
-        if (token != null && tokenPattern.matches(token)) pending.value = Request(token)
+        if (token != null && tokenPattern.matches(token)) {
+            pending.value = Request(token, fromNotification = action != ACTION, notificationList = action == OPEN_NOTIFICATION_LIST)
+        }
         return true
     }
+
+    internal fun notificationIntent(context: Context, token: String): Intent =
+        Intent(context, MainActivity::class.java)
+            .setAction(OPEN_NOTIFICATION)
+            .setData(Uri.fromParts("anongram-notification", token, null))
+            .putExtra(EXTRA_TOKEN, token)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+    internal fun notificationListIntent(context: Context, token: String): Intent =
+        notificationIntent(context, token).setAction(OPEN_NOTIFICATION_LIST)
+
+    internal fun isCurrentNotificationList(request: Request): Boolean =
+        request.notificationList && request.token == com.anongram.app.features.push.messages.ChatNotificationIntents.listToken()
 
     /** Legacy saved-message launcher shortcuts still navigate only after unlocking. */
     fun acceptLegacySaved() { pending.value = Request(null) }
@@ -54,6 +77,9 @@ object ChatShortcutManager {
     fun resolve(request: Request, accountScope: String): String? {
         if (!AnonGramEncryptedDb.isUnlocked() ||
             AnonGramEncryptedDb.activeAccountScope != AnonGramEncryptedDb.normalizeScope(accountScope)) return null
+        if (request.fromNotification) return request.token?.let {
+            com.anongram.app.features.push.messages.ChatNotificationThreads.get(it)?.chatId
+        }
         return request.token?.let { SecureKvDao.get(PREFIX + it) }
             ?: if (request.token == null) "0" else null
     }

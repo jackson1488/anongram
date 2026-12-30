@@ -33,6 +33,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Some OEM launchers (MIUI) expose home-screen shortcut access separately. -->
     <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
 
@@ -172,6 +173,12 @@
         </provider>
 
         <provider
+            android:name="com.anongram.app.features.push.messages.NotificationThumbnailProvider"
+            android:authorities="${applicationId}.notification-media"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
             android:name="com.anongram.app.features.chats.media.data.EncryptedMediaProvider"
             android:authorities="com.anongram.app.vault"
             android:exported="false"
@@ -185,6 +192,14 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name="com.anongram.app.features.push.testing.NotificationTestActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name="com.anongram.app.features.push.messages.ChatNotificationActionReceiver"
+            android:exported="false" />
 
         <receiver
             android:name="com.anongram.app.features.chats.shortcuts.data.ChatShortcutPinReceiver"

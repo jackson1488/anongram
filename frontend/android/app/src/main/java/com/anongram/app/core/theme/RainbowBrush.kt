@@ -38,6 +38,9 @@ private val RainbowLightBgStops = listOf(
     Color(0xFFD0A8FF)  // Фиолетовый
 )
 
+internal fun notificationRainbowColors(isDark: Boolean): List<Color> =
+    if (isDark) RainbowDarkBgStops else RainbowLightBgStops
+
 /**
  * Единая кисть для исходящих пузырей:
  * - обычная тема -> двухцветный градиент `outgoingBubbleStart..End`;

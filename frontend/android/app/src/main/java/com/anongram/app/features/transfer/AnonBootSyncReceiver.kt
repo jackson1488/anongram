@@ -14,6 +14,8 @@ class AnonBootSyncReceiver : BroadcastReceiver() {
         if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             val appCtx = context.applicationContext
             AnonBackgroundSyncScheduler.triggerIfAnythingPending(appCtx)
+            com.anongram.app.features.push.wake.NotificationInboxSync.ensureStarted(appCtx)
+            com.anongram.app.features.push.wake.NotificationInboxSync.enqueue(appCtx)
             com.anongram.app.features.push.service.AnonChatSyncService.start(appCtx)
         }
     }

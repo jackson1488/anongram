@@ -118,6 +118,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.anongram.app.features.push.service.AnonChatSyncService.start(applicationContext)
+        com.anongram.app.features.push.wake.NotificationInboxSync.enqueue(applicationContext)
+
         com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer.setForeground(this,true)
         isInRecentsOrPaused = false
         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.setForegroundOnline(this, true)
@@ -129,6 +132,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(applicationContext)
         com.anongram.app.features.transfer.AnonBackgroundSyncScheduler.ensureStarted(applicationContext)
+        com.anongram.app.features.push.wake.NotificationInboxSync.ensureStarted(applicationContext)
         com.anongram.app.features.chats.media.data.TempCacheSweeper.sweepStaleCachesAsync(applicationContext)
         handleShareIntent(intent)
         handleDeepLinkIntent(intent)

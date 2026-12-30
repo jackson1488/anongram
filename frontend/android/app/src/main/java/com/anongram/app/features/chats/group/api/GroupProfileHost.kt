@@ -54,6 +54,7 @@ import com.anongram.app.features.contacts.common.Contact
 
 enum class GroupSubScreen(val depth: Int) {
     PROFILE(0),
+    NOTIFICATIONS(1),
     SHORTCUT(1),
     ADD_MEMBERS(1),
     EDIT(1),
@@ -257,6 +258,7 @@ fun GroupProfileHost(
                     onBanMember = ::openMemberBan,
                     onOpenBannedMembers = if (canManageBans) { { navigateTo(GroupSubScreen.BANNED_MEMBERS) } } else null,
                     onToggleMute = { repository.setMuted(group.groupId, !group.isMuted) },
+                    onOpenNotificationSettings = { navigateTo(GroupSubScreen.NOTIFICATIONS) },
                     onMuteForever = { repository.setMuted(group.groupId, true) },
                     onSetMemberRole = { mid, role -> repository.updateMemberRole(group.groupId, mid, role) },
                     onRemoveMember = { mid -> repository.removeMember(group.groupId, mid) },
@@ -318,6 +320,13 @@ fun GroupProfileHost(
                 } else {
                     LaunchedEffect(Unit) { popBack() }
                 }
+            }
+
+            GroupSubScreen.NOTIFICATIONS -> {
+                com.anongram.app.features.settings.notifications.ui.special.NotificationsSettingsDialog(
+                    session = session.copy(title = group.title),
+                    onDismiss = ::popBack
+                )
             }
 
             GroupSubScreen.SHORTCUT -> {

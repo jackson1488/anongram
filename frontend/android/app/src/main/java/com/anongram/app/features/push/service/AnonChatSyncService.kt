@@ -102,7 +102,12 @@ class AnonChatSyncService : Service() {
         return ok
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelfCleanly()
+    }
+
     private fun ensureSyncAndLoops() {
+        com.anongram.app.features.push.wake.NotificationInboxSync.ensureStarted(applicationContext)
         MultiDeviceChatSyncManager.ensureStarted(applicationContext) {
             stopSelfCleanly()
         }

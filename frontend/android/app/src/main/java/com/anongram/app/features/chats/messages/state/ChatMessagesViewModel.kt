@@ -22,6 +22,7 @@ import com.anongram.app.features.drafts.ChatDraft
 import com.anongram.app.features.drafts.ChatDraftsRepository
 import android.content.Context
 import com.anongram.app.features.chats.media.common.MediaTrimmer
+import com.anongram.app.features.chats.messages.data.canSendGroupContent
 import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.media.voice.VoiceRecorder
 import com.anongram.app.features.chats.media.voice.VoiceRecordResult
@@ -76,6 +77,8 @@ class ChatMessagesViewModel(
     private var lastLocalEditMs: Long = 0L
     @Volatile
     private var isScreenActive: Boolean = false
+    private val canMarkChatRead: Boolean
+        get() = isScreenActive && com.anongram.app.features.transfer.MultiDeviceChatSyncManager.isUiForeground()
     private val voiceRecorder = VoiceRecorder()
     val voiceAudioLevel = voiceRecorder.audioLevel
     val liveTranscription = LiveTranscriptionController(viewModelScope)
@@ -158,7 +161,7 @@ class ChatMessagesViewModel(
             val loadedIds = loaded.mapTo(HashSet()) { it.id }
             val hasMoreOlder = _uiState.value.hasMoreOlder
             val initialPinned = persistedPinned.filter { it in loadedIds || hasMoreOlder }
-            val initialFirstUnreadId = if (isScreenActive) loaded.firstOrNull { message -> message.isUnread }?.id else null
+            val initialFirstUnreadId = if (canMarkChatRead) loaded.firstOrNull { message -> message.isUnread }?.id else null
             _uiState.update {
                 it.copy(
                     messages = loaded,
@@ -173,7 +176,7 @@ class ChatMessagesViewModel(
                     pinnedIndex = (initialPinned.size - 1).coerceAtLeast(0)
                 )
             }
-            if (isScreenActive) {
+            if (canMarkChatRead) {
                 val incomingIds = loaded
                     .filter { it.direction == MessageDirection.INCOMING }
                     .takeLast(150)
@@ -205,7 +208,7 @@ class ChatMessagesViewModel(
                 ) {
                     val refreshed = repository.loadMessages(sessionId)
                     val refreshedPinned = com.anongram.app.core.db.schema.chats.ChatsDbDao.loadPinnedMessageIds(sessionId)
-                    if (isScreenActive && refreshed.any { it.isUnread }) {
+                    if (canMarkChatRead && refreshed.any { it.isUnread }) {
                         repository.markAllRead(sessionId)
                         chatsRepository.markAsRead(listOf(sessionId))
                     }
@@ -231,7 +234,7 @@ class ChatMessagesViewModel(
                         }
                         next
                     }
-                    if (isScreenActive && hasNewIncoming && lastIn != null) {
+                    if (canMarkChatRead && hasNewIncoming && lastIn != null) {
                         com.anongram.app.features.wallpapers.shaders.WallpaperPulseBus.emitMessage(sessionId)
                         val incomingIds = refreshed
                             .filter { it.direction == MessageDirection.INCOMING }
@@ -568,20 +571,6 @@ class ChatMessagesViewModel(
     fun appendEmoji(symbol: String) = onInputChange(_uiState.value.input + symbol)
 
     // --- Отправка, доставка, правки ---
-
-    private fun canSendGroupContent(chatId: String, text: String, attachment: MessageAttachment?): Boolean {
-        val groups = com.anongram.app.features.chats.group.data.DbGroupRepository
-        val group = groups.groupsFlow.value[chatId] ?: return true
-        val ctx = com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull() ?: return false
-        val vault = com.anongram.app.features.auth.data.crypto.KeystoreVault(ctx)
-        if (group.deliveryDevices == "MASTER_ONLY" && !vault.isMasterDevice()) return false
-        val publicId = vault.loadIdentity()?.publicId ?: return false
-        val deviceId = vault.loadDeviceIdHex() ?: return false
-        val roster = com.anongram.app.features.chats.group.crypto.GroupRosterTrust.current(group) ?: return false
-        if (roster.key(publicId, deviceId) == null) return false
-        if (group.members.none { it.id.equals(publicId, ignoreCase = true) }) return false
-        return groups.effectivePermissionsFor(group, publicId).allowsMessage(text, attachment)
-    }
 
     fun send() {
         val state = _uiState.value

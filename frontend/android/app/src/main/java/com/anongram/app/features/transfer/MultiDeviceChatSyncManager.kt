@@ -1035,8 +1035,10 @@ object MultiDeviceChatSyncManager {
     }
 
     @Volatile
-    private var isAppForeground: Boolean = true
+    private var isAppForeground: Boolean = false
     private var presenceHeartbeatJob: kotlinx.coroutines.Job? = null
+
+    internal fun isUiForeground(): Boolean = isAppForeground
 
     fun setForegroundOnline(context: Context, online: Boolean) {
         isAppForeground = online
@@ -1044,6 +1046,7 @@ object MultiDeviceChatSyncManager {
         sendPresencePingNow(online)
         presenceHeartbeatJob?.cancel()
         if (online) {
+            activeOpenChatId?.let(ChatsDbDao::notifyChatUpdated)
             clientRef.get()?.forceReconnectIfNeeded()
             syncScope.launch {
                 pullOfflineEnvelopesHttpFallback(context.applicationContext)
@@ -4433,10 +4436,11 @@ object MultiDeviceChatSyncManager {
                 ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
         val incomingSenderAvatarSpec = senderMeta?.optString("avatarSpec", "")?.trim()
             ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val isTargetChatOpen = !isSelfSync && activeOpenChatId?.let {
+        val isTargetChatOpen = !isSelfSync && isAppForeground && activeOpenChatId?.let {
             it.equals(chatId, ignoreCase = true) ||
                 (groupId.isBlank() && com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, chatId))
         } == true
+        val previousMessage = ChatsDbDao.loadMessage(chatId, decoded.id)
         val cleanMsg = decoded.let { m ->
             val base = m.copy(
                 forwardedFrom = null,
@@ -4488,7 +4492,7 @@ object MultiDeviceChatSyncManager {
                 base.copy(
                     direction = MessageDirection.INCOMING,
                     status = MessageStatus.READ,
-                    isUnread = if (isSvc) false else !isTargetChatOpen,
+                    isUnread = !isSvc && !isTargetChatOpen && (previousMessage?.isUnread ?: true),
                     senderId = if (groupId.isNotBlank()) peerSenderPublicId else base.senderId,
                     senderName = if (groupId.isNotBlank()) resolvedSenderName else base.senderName,
                     senderAvatarUri = if (groupId.isNotBlank()) resolvedSenderAvatar else base.senderAvatarUri
@@ -4517,7 +4521,7 @@ object MultiDeviceChatSyncManager {
         }
 
         val dedupKey = "${chatId}|${cleanMsg.id}|${cleanMsg.isEdited}|${cleanMsg.text.hashCode()}|${cleanMsg.attachment?.hashCode() ?: 0}"
-        val alreadyStored = ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)
+        val alreadyStored = previousMessage != null
         if (!ChatsDbDao.upsertMessage(chatId, cleanMsg, groupPeer)) return
         recentMessageCache.put(dedupKey, true)
 
@@ -4574,7 +4578,7 @@ object MultiDeviceChatSyncManager {
                 fingerprint = peerSenderPublicId,
                 lastPreview = cleanMsg.text.ifBlank { "Медиа" },
                 lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
-                unreadCount = if (isTargetChatOpen) 0 else (existing?.unreadCount ?: 0) + 1,
+                unreadCount = if (isTargetChatOpen) 0 else (existing?.unreadCount ?: 0) + if (alreadyStored) 0 else 1,
                 isPinned = existing?.isPinned ?: false,
                 isArchived = resolvedArchived,
                 mutedUntilMs = existing?.mutedUntilMs,
@@ -4641,6 +4645,7 @@ object MultiDeviceChatSyncManager {
 
         val myPidForAck = KeystoreVault(context).loadIdentity()?.publicId?.lowercase().orEmpty()
         val relayMedia = body.optJSONArray("mediaRelay")
+        val notificationMedia = mutableListOf<EphemeralMediaDescriptor>()
         if (relayMedia != null) {
             for (i in 0 until relayMedia.length()) {
                 val item = relayMedia.optJSONObject(i) ?: continue
@@ -4668,6 +4673,7 @@ object MultiDeviceChatSyncManager {
                     chatId = chatId,
                     myPublicId = myPidForAck
                 )
+                notificationMedia.add(desc)
                 PendingMediaDownloadStore.enqueue(desc)
                 if (AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
                     syncScope.launch {
@@ -4678,8 +4684,16 @@ object MultiDeviceChatSyncManager {
         }
 
         if (shouldPlayIncoming && ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)) {
-            com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer
-                .playMessage(context,chatId,cleanMsg.id,outgoing=false)
+            val posted = !isTargetChatOpen && runCatching {
+                val meta = ChatsDbDao.loadAllChatMeta()[chatId] ?: return@runCatching false
+                com.anongram.app.features.push.messages.ChatMessageNotifications.post(
+                    context, meta, cleanMsg, notificationMedia
+                )
+            }.getOrDefault(false)
+            if (!posted && isAppForeground) {
+                com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer
+                    .playMessage(context,chatId,cleanMsg.id,outgoing=false)
+            }
         }
         if (!isSelfSync && groupId.isNotBlank() && loadCredentials(context)?.isMaster == true &&
             com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]?.deliveryDevices == "LEGACY") {

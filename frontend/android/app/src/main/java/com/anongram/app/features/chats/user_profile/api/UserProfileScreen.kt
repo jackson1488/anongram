@@ -975,17 +975,12 @@ fun UserProfileScreen(
                 )
             }
 
-            if (isNotificationSettingsOpen) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(45f)
-                ) {
-                    com.anongram.app.features.settings.notifications.ui.special.NotificationsSettingsDialog(
-                        session = session,
-                        onDismiss = { isNotificationSettingsOpen = false }
-                    )
-                }
+            Box(Modifier.fillMaxSize().zIndex(45f)) {
+                com.anongram.app.features.settings.notifications.ui.special.ChatNotificationSettingsHost(
+                    visible = isNotificationSettingsOpen,
+                    session = session,
+                    onDismiss = { isNotificationSettingsOpen = false }
+                )
             }
 
             AnimatedVisibility(

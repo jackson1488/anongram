@@ -61,7 +61,8 @@ fun GroupProfileActionsRow(
     onMuteForever: () -> Unit,
     onVideoChatClick: () -> Unit = {},
     onLeaveClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenNotificationSettings: () -> Unit = onToggleMute
 ) {
     val strings = GroupI18n.current
     val appLang by com.anongram.app.core.i18n.LanguageSettingsStore.language.collectAsState()
@@ -111,7 +112,7 @@ fun GroupProfileActionsRow(
                 },
                 onOpenMuteSettings = {
                     muteMenuExpanded = false
-                    onToggleMute()
+                    onOpenNotificationSettings()
                 },
                 onMuteForever = {
                     muteMenuExpanded = false

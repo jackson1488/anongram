@@ -13,7 +13,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -719,12 +718,11 @@ private fun ChatMessageActionAndSettingsOverlays(
         )
     }
 
-    if (state.isNotificationsOpen) {
-        com.anongram.app.features.settings.notifications.ui.special.NotificationsSettingsDialog(
-            session = session,
-            onDismiss = viewModel::closeNotifications
-        )
-    }
+    com.anongram.app.features.settings.notifications.ui.special.ChatNotificationSettingsHost(
+        visible = state.isNotificationsOpen,
+        session = session,
+        onDismiss = viewModel::closeNotifications
+    )
 
     if (state.isPinnedMessagesScreenOpen) {
         PinnedMessagesScreen(

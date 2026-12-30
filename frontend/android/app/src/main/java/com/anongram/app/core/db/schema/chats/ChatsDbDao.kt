@@ -142,6 +142,47 @@ object ChatsDbDao {
         }.getOrDefault(false)
     }
 
+    fun loadMessage(chatId: String, messageId: String): ChatMessage? {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return null
+        return runCatching {
+            db.query(
+                "SELECT sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
+                    "FROM messages WHERE chat_id = ? AND message_id = ? AND is_deleted = 0 LIMIT 1",
+                arrayOf(chatId, messageId)
+            ).use { row ->
+                if (!row.moveToFirst()) return@use null
+                decodeMessage(
+                    id = messageId, senderId = row.getString(0), body = row.getString(1),
+                    replyToId = row.getString(2), statusOrd = row.getInt(3), payloadRaw = row.getString(4),
+                    createdAt = row.getLong(5), isEdited = !row.isNull(6) && row.getLong(6) > 0L
+                )
+            }
+        }.getOrNull()
+    }
+
+    fun loadUnreadMessages(chatId: String, limit: Int, throughMs: Long = Long.MAX_VALUE): List<ChatMessage> {
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return emptyList()
+        return runCatching {
+            db.query(
+                "SELECT message_id, sender_id, body, reply_to_id, status, payload_json, created_at, edited_at " +
+                    "FROM messages WHERE chat_id = ? AND is_deleted = 0 AND sender_id = 'INCOMING' " +
+                    "AND instr(payload_json, '\"isUnread\":true') > 0 AND created_at <= ? " +
+                    "ORDER BY created_at DESC, message_id DESC LIMIT ?",
+                arrayOf(chatId, throughMs.toString(), limit.toString())
+            ).use { row ->
+                buildList {
+                    while (row.moveToNext()) {
+                        add(decodeMessage(
+                            id = row.getString(0), senderId = row.getString(1), body = row.getString(2),
+                            replyToId = row.getString(3), statusOrd = row.getInt(4), payloadRaw = row.getString(5),
+                            createdAt = row.getLong(6), isEdited = !row.isNull(7) && row.getLong(7) > 0L
+                        ))
+                    }
+                }.asReversed()
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun loadMessages(chatId: String, limit: Int = 1000): List<ChatMessage> =
         loadMessagesPage(chatId, null, limit)
 
