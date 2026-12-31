@@ -10,6 +10,7 @@ import com.anongram.app.MainActivity
 import com.anongram.app.R
 import com.anongram.app.features.push.messages.ChatNotificationChannels
 import com.anongram.app.features.settings.notifications.data.ChatNotificationSettings
+import com.anongram.app.features.settings.notifications.data.NotificationDelivery
 import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 
 internal object LockedWakeNotification {
@@ -17,8 +18,9 @@ internal object LockedWakeNotification {
 
     fun show(context: Context) {
         val manager = NotificationManagerCompat.from(context)
-        if (!FcmWakeSettings.enabled(context) || !FcmWakeSettings.lockedAlert(context) ||
+        if (!FcmWakeSettings.acceptsWake(context) || !FcmWakeSettings.lockedAlert(context) ||
             !ChatNotificationSettings.isEnabled(context) || !manager.areNotificationsEnabled() ||
+            ChatNotificationSettings.get(context).delivery == NotificationDelivery.OFF ||
             (!ChatNotificationSettings.isCategoryEnabled(context, false) &&
                 !ChatNotificationSettings.isCategoryEnabled(context, true))
         ) return
