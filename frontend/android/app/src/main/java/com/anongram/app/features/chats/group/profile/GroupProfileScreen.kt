@@ -340,7 +340,9 @@ fun GroupProfileScreen(
                                             .clickable {
                                                 val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                                                     as? android.content.ClipboardManager
-                                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", publicGroupUrl))
+                                                val shareable = group.primaryInviteLink?.url ?: publicGroupUrl
+                                                val trustedUrl = com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, group, shareable)
+                                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("group_link", trustedUrl))
                                                 android.widget.Toast.makeText(context, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
                                             }
                                             .padding(horizontal = 4.dp, vertical = 8.dp)

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,14 +73,13 @@ fun GroupQrModal(
     val strings = GroupI18n.current
     val toolsStrings = ToolsI18n.current
 
-    val shareUrl = remember(group.groupId, group.groupType, group.publicHandle, group.primaryInviteLink?.url) {
-        when {
-            group.groupType == GroupType.PUBLIC && group.publicHandle.isNotBlank() ->
-                "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
-            !group.primaryInviteLink?.url.isNullOrBlank() ->
-                group.primaryInviteLink!!.url
-            else -> "anongram://group/${group.groupId}"
-        }
+    val revision by com.anongram.app.features.chats.group.crypto.GroupRosterTrust.revision.collectAsState()
+    val shareUrl = remember(group, revision) {
+        group.primaryInviteLink?.url?.takeIf { it.isNotBlank() }?.let {
+            com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, group, it)
+        } ?: if (group.groupType == GroupType.PUBLIC && group.publicHandle.isNotBlank()) {
+            "https://api.anongram.kairat.engineer/${group.publicHandle.trim().removePrefix("@")}"
+        } else "anongram://group/${group.groupId}"
     }
 
     var showForwardPicker by remember { mutableStateOf(false) }

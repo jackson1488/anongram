@@ -138,6 +138,29 @@ fun ChatScreen(
         Box(modifier.fillMaxSize().background(com.anongram.app.core.theme.LocalAnonGramScheme.current.background))
         return
     }
+    if (session is com.anongram.app.features.chats.group.GroupChatSession) {
+        val groups by com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.collectAsState()
+        val trust = com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+        val revision by trust.revision.collectAsState()
+        val group = groups[session.id]
+        val mustVerify = remember(group, revision) {
+            group != null && !group.viewerBanned && (trust.requiresCode(group) ||
+                (com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.anchor(group.groupId) != null &&
+                    trust.verified(group) == null))
+        }
+        if (mustVerify && group != null) {
+            val identity = remember(accountScope) {
+                com.anongram.app.features.auth.data.crypto.KeystoreVault(context).loadIdentity()?.publicId
+            }
+            val owner = group.members.any {
+                it.id == identity && it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
+            }
+            com.anongram.app.features.chats.group.settings.GroupEncryptionScreen(
+                group, viewerIsOwner = owner, onBack = onBack, entryOnly = true, onVerified = {}
+            )
+            return
+        }
+    }
     val isSavedChat = session.id == SAVED_CHAT_ID
     val initialSavedReturn=remember(accountScope,session.id) {
         if(isSavedChat)SavedJumpBus.restorePosition.value?.takeIf{it.accountScope==accountScope} else null

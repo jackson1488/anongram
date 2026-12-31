@@ -180,6 +180,13 @@ interface GroupStrings {
     val rosterSavedOwner: String
     val rosterOwnerMaster: String
     val rosterRefresh: String
+    val protectedEntryPrompt: String
+    val inviteMembershipVerifying: String
+    val groupEntryMode: String
+    val groupEntryOrdinary: String
+    val groupEntryProtected: String
+    val groupEntryOrdinaryHint: String
+    val groupEntryProtectedHint: String
     val rosterVerificationFailed: String
     val pairwiseMode: String
     val senderKeysMode: String

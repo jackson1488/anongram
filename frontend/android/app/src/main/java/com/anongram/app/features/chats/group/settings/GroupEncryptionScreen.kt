@@ -55,7 +55,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean, onBack: () -> Unit) {
+internal fun GroupEncryptionScreen(
+    group: GroupDetailsUi,
+    viewerIsOwner: Boolean,
+    onBack: () -> Unit,
+    entryOnly: Boolean = false,
+    onVerified: () -> Unit = onBack
+) {
     val strings = GroupI18n.current
     val scheme = LocalAnonGramScheme.current
     val scope = rememberCoroutineScope()
@@ -71,8 +77,16 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
     var code by remember(group.groupId) { mutableStateOf("") }
     val revision by GroupRosterTrust.revision.collectAsState()
     val roster = remember(group, revision) { GroupRosterTrust.current(group) }
+    val codeRequired = remember(group, revision) { GroupRosterTrust.requiresCode(group) }
+    val securityRecord = remember(group, revision) { GroupRosterTrust.verified(group) }
     val knownOwner = remember(group, revision) { GroupRosterTrust.hasTrustAnchor(context, group) }
+    val anchoredInvite = remember(group, revision) {
+        com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.anchor(group.groupId) != null
+    }
     val ownerMaster = remember(context, viewerIsOwner) { viewerIsOwner && KeystoreVault(context).isMasterDevice() }
+    val isProtected = securityRecord?.body?.optInt("codeEpoch")?.let { it > 0 } == true
+    var protectedDraft by remember(group.groupId, isProtected) { mutableStateOf(isProtected) }
+    val requestCode = codeRequired || (!viewerIsOwner && !knownOwner && group.rosterCheckpoint != null)
     var refreshRequest by remember(group.groupId) { mutableStateOf(0) }
     var refreshing by remember(group.groupId) { mutableStateOf(false) }
     var refreshFailed by remember(group.groupId) { mutableStateOf(false) }
@@ -93,7 +107,7 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                 IconButton(onClick = onBack, enabled = !saving) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.back, tint = scheme.textPrimary)
                 }
-                Text(if (viewerIsOwner) strings.encryptionSettings else strings.rosterVerification,
+                Text(if (viewerIsOwner && !entryOnly) strings.encryptionSettings else strings.rosterVerification,
                     color = scheme.textPrimary, fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
             Column(
@@ -105,6 +119,8 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                         roster != null -> strings.rosterVerified
                         refreshing -> strings.rosterRefreshing
                         refreshFailed -> strings.rosterRefreshFailed
+                        codeRequired -> strings.protectedEntryPrompt
+                        anchoredInvite -> strings.inviteMembershipVerifying
                         group.rosterCheckpoint == null && !viewerIsOwner -> strings.rosterWaitingForOwner
                         knownOwner && !viewerIsOwner -> strings.rosterSavedOwner
                         viewerIsOwner && !ownerMaster -> strings.rosterOwnerMaster
@@ -122,7 +138,7 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                             shape = RoundedCornerShape(24.dp)
                         ) { Text(strings.copy) }
                     }
-                    if (!viewerIsOwner && !knownOwner && !refreshing && roster == null && group.rosterCheckpoint != null) {
+                    if (requestCode && !refreshing && roster == null && (securityRecord != null || group.rosterCheckpoint != null)) {
                         OutlinedTextField(
                             value = code, onValueChange = { code = it.take(64) }, singleLine = true,
                             label = { Text(strings.rosterCode) }, modifier = Modifier.fillMaxWidth(),
@@ -138,10 +154,10 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                                 error = null
                                 scope.launch {
                                     try {
-                                        val accepted = withContext(Dispatchers.IO) { GroupRosterTrust.accept(group, code) }
+                                        val accepted = withContext(Dispatchers.IO) { GroupRosterTrust.confirmEntry(group, code) }
                                         if (accepted) {
                                             MultiDeviceChatSyncManager.retryGroupInbox(context)
-                                            onBack()
+                                            onVerified()
                                         } else error = strings.rosterVerificationFailed
                                     } finally {
                                         saving = false
@@ -158,7 +174,7 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                         ) { Text(strings.rosterRefresh) }
                     }
                 }
-                if (ownerMaster && roster == null && !refreshing) {
+                if (ownerMaster && roster == null && !refreshing && !codeRequired && !entryOnly) {
                     val candidate = review
                     if (candidate != null) {
                         val members = candidate.body.getJSONArray("members")
@@ -214,8 +230,36 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                     ) { Text(if (candidate == null) strings.rosterReview else strings.rosterConfirm) }
                 }
                 error?.let { Text(it, color = scheme.textSecondary) }
-                if (viewerIsOwner) {
+                if (viewerIsOwner && !entryOnly) {
                     val canChange = ownerMaster && roster != null && !saving
+                    EncryptionCard(strings.groupEntryMode) {
+                        Column(Modifier.selectableGroup()) {
+                            EncryptionOption(strings.groupEntryOrdinary, !protectedDraft, canChange) { protectedDraft = false }
+                            EncryptionOption(strings.groupEntryProtected, protectedDraft, canChange) { protectedDraft = true }
+                        }
+                        Text(if (protectedDraft) strings.groupEntryProtectedHint else strings.groupEntryOrdinaryHint,
+                            color = scheme.textSecondary)
+                        if (protectedDraft != isProtected) {
+                            Button(
+                                enabled = canChange,
+                                shape = RoundedCornerShape(24.dp),
+                                onClick = {
+                                    saving = true
+                                    error = null
+                                    scope.launch {
+                                        try {
+                                            val result = withContext(Dispatchers.IO) {
+                                                DbGroupRepository.confirmGroupRoster(context, group, protectedDraft)
+                                            }
+                                            if (result.isFailure) error = strings.groupEncryptionSaveFailed
+                                        } finally {
+                                            saving = false
+                                        }
+                                    }
+                                }
+                            ) { Text(strings.save) }
+                        }
+                    }
                     EncryptionCard(strings.encryptionSettings) {
                         Column(Modifier.selectableGroup()) {
                             EncryptionOption(strings.pairwiseMode, mode == "PAIRWISE", canUsePairwise && canChange) { mode = "PAIRWISE" }

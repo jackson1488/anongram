@@ -567,6 +567,13 @@ object DbGroupRepository : IGroupRepository {
                         appearanceJson = GroupRemoteApi.encodeAppearance(details.appearance)
                     ).onSuccess { serverSnap ->
                         upsertFromServerSnapshot(serverSnap)
+                        if (serverSnap.deliveryDevices == "LEGACY" &&
+                            serverSnap.members.all { actual -> members.any { it.id == actual.id && it.role == actual.role } }
+                        ) {
+                            // The create action already authorized these members. Device passports and
+                            // the server's live membership are checked again when signing the roster.
+                            confirmGroupRoster(ctx, serverSnap, requireEntryCode = false)
+                        }
                         draft.initialAvatar?.let { GroupAvatarStore.publishInitial(id, it) }
                         com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupServiceEvent(
                             context = ctx,
@@ -598,6 +605,28 @@ object DbGroupRepository : IGroupRepository {
             isPublic = false,
             slowModeSec = 0
         )
+    }
+
+    internal suspend fun confirmGroupRoster(
+        context: Context,
+        group: GroupDetailsUi,
+        requireEntryCode: Boolean? = null,
+        devices: String = group.deliveryDevices.takeUnless { it == "LEGACY" } ?: "ALL"
+    ): Result<GroupDetailsUi> {
+        val db = AnonGramGroupsDb.getDbOrNull()
+            ?: return Result.failure(IllegalStateException("group_db_locked"))
+        val roster = com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+        val candidate = roster.prepare(context, group, devices, requireEntryCode)
+            ?: return Result.failure(IllegalStateException("group_owner_master_required"))
+        val proof = roster.sign(context, candidate)
+            ?: return Result.failure(IllegalStateException("group_owner_master_required"))
+        return GroupRemoteApi.confirmRoster(context, group.groupId, proof).mapCatching { signed ->
+            check(AnonGramGroupsDb.getDbOrNull() === db && roster.accept(signed, candidate.digest))
+            if (requireEntryCode == true) roster.rememberVerifiedCode(group.groupId, candidate.body.optInt("codeEpoch"))
+            upsertFromServerSnapshot(signed)
+            com.anongram.app.features.transfer.MultiDeviceChatSyncManager.retryGroupInbox(context)
+            signed
+        }
     }
 
     suspend fun updateGroupEncryption(groupId: String, mode: String, devices: String): Result<GroupDetailsUi> {

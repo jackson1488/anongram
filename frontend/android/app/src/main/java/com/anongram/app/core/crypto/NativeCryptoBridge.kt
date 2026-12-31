@@ -143,6 +143,11 @@ object NativeCryptoBridge : ICryptoBridge {
 
     private external fun nativeVerifyGroupTransition(previous: ByteArray, proof: ByteArray, passport: Boolean): ByteArray?
 
+    fun verifyGroupInvite(previous: ByteArray, proof: ByteArray): ByteArray? =
+        if (loaded) runCatching { nativeVerifyGroupInvite(previous, proof) }.getOrNull() else null
+
+    private external fun nativeVerifyGroupInvite(previous: ByteArray, proof: ByteArray): ByteArray?
+
     fun verifiedPrekey(expectedId: String, json: ByteArray): ByteArray? =
         if (loaded) runCatching { nativeVerifiedPrekey(expectedId, json) }.getOrNull() else null
 

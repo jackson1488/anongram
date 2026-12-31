@@ -191,6 +191,10 @@ object UniversalQrRouter {
         val trimmed = normalizeAppLinkToScheme(raw)
         if (trimmed.isBlank()) return QrScanPayload.Unsupported(raw)
 
+        if (com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.isTrustedLink(trimmed)) {
+            return QrScanPayload.GroupTarget(inviteCode = trimmed)
+        }
+
         // 1. Offline direct P2P Device-link URI (`anongram://p2p-link?...`)
         com.anongram.app.features.transfer.offline.domain.OfflineLinkUri.parse(trimmed)?.let {
             return QrScanPayload.OfflineDeviceLink(it)

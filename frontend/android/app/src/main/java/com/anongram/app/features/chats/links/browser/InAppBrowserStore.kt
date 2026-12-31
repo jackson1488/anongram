@@ -440,6 +440,7 @@ object InAppBrowserStore {
     }
 
     private fun extractGroupInviteCode(rawUrl: String): String? {
+        if (com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.isTrustedLink(rawUrl)) return rawUrl
         val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return null
         val host = uri.host?.lowercase().orEmpty()
         if (host != "api.anongram.kairat.engineer" && host != "anongram.kairat.engineer" && host != "anongram.me") {

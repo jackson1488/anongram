@@ -1,6 +1,7 @@
 name: Backend CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ["backend/**", "backend-rust/**", "frontend/core/crates/crypto/**", "frontend/core/crates/identity/**", ".github/workflows/backend.yml"]

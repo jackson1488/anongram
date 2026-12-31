@@ -302,6 +302,8 @@ pub struct JoinInviteRequest {
     #[serde(flatten)]
     pub auth: GroupAuthFields,
     pub code: String,
+    #[serde(default)]
+    pub invite_claim: Option<identity::group_roster::InviteClaim>,
 }
 
 #[derive(Deserialize)]
@@ -2029,6 +2031,8 @@ pub async fn preview_invite(
                 "avatarSpec": avatar_spec,
                 "groupType": group_type,
                 "memberCount": member_count,
+                "rosterDigest": roster::active_digest(conn, &group_id)?,
+                "requiresApprovalWithProof": requires_approval != 0,
                 "requiresApproval": requires_approval != 0 || roster::requires_approved_join(conn, &group_id)?
             }));
         }
@@ -2134,7 +2138,8 @@ pub async fn join_by_invite(
             )
             .unwrap_or(0);
 
-        let needs_approval = roster::requires_approved_join(&conn, &group_id)? || if !matched_invite_code.is_empty() {
+        let has_proof = req.invite_claim.is_some() && !matched_invite_code.is_empty();
+        let needs_approval = (!has_proof && roster::requires_approved_join(&conn, &group_id)?) || if !matched_invite_code.is_empty() {
             inv_req_app != 0
         } else {
             group_req_app != 0
@@ -2173,6 +2178,10 @@ pub async fn join_by_invite(
              VALUES(?1, ?2, 'MEMBER', ?3)",
             params![group_id, actor_id, now],
         )?;
+        if inserted > 0 && has_proof {
+            let claim = req.invite_claim.ok_or_else(|| AppError::Forbidden("invalid_group_invite_proof".into()))?;
+            roster::finish_invite_join(&conn, &group_id, &actor_id, &matched_invite_code, claim, now)?;
+        }
         if inserted > 0 && !matched_invite_code.is_empty() {
             conn.execute(
                 "INSERT OR IGNORE INTO group_invite_uses(code, public_id, joined_at) VALUES(?1, ?2, ?3)",

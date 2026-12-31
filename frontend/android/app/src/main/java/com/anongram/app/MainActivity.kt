@@ -541,6 +541,10 @@ class MainActivity : FragmentActivity() {
         if (intent?.action != android.content.Intent.ACTION_VIEW) return
         val data = intent.data ?: return
         val raw = data.toString()
+        if (com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.isTrustedLink(raw)) {
+            com.anongram.app.features.chats.group.invites.GroupInvitePreviewBus.show(raw)
+            return
+        }
         val isCustomScheme = data.scheme.equals("anongram", ignoreCase = true)
         val isAppLink = (data.scheme.equals("https", ignoreCase = true) || data.scheme.equals("http", ignoreCase = true)) &&
             (data.host.equals("api.anongram.kairat.engineer", ignoreCase = true) ||

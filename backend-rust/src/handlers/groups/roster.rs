@@ -2,7 +2,8 @@ use axum::{extract::State, Json};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use crypto::sign::HybridSignature;
 use identity::group_roster::{
-    self, Device, Member, PassportTransition, Roster, Transition, APPOINT, BAN, INVITE, REMOVE,
+    self, Device, InviteClaim, InviteTransition, Member, PassportTransition, Roster, Transition,
+    APPOINT, BAN, INVITE, REMOVE,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -186,6 +187,63 @@ pub(super) fn requires_approved_join(conn: &Connection, group: &str) -> Result<b
         [group],
         |row| row.get(0),
     )?)
+}
+
+pub(super) fn active_digest(conn: &Connection, group: &str) -> Result<Option<String>, AppError> {
+    Ok(conn.query_row(
+        "SELECT c.digest FROM group_roster_checkpoints c JOIN groups g
+         ON g.group_id = c.group_id AND g.epoch = c.epoch WHERE c.group_id = ?1",
+        [group], |row| row.get(0),
+    ).optional()?)
+}
+
+pub(super) fn finish_invite_join(
+    conn: &Connection,
+    group: &str,
+    actor: &str,
+    code: &str,
+    claim: InviteClaim,
+    now: i64,
+) -> Result<(), AppError> {
+    if claim.grant.code != code {
+        return Err(AppError::Forbidden("invalid_group_invite_proof".into()));
+    }
+    let anchor_matches: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM group_roster_checkpoints
+         WHERE group_id = ?1 AND epoch = ?2 AND digest = ?3 AND owner_id = ?4)",
+        params![group, claim.grant.anchor_epoch, claim.grant.anchor_digest, claim.grant.owner_id],
+        |row| row.get(0),
+    )?;
+    if !anchor_matches {
+        return Err(AppError::Forbidden("invalid_group_invite_proof".into()));
+    }
+    let (previous, digest, policy): (String, String, String) = conn.query_row(
+        "SELECT c.body_json, c.digest, g.delivery_devices FROM group_roster_checkpoints c
+         JOIN groups g ON g.group_id = c.group_id
+         WHERE c.group_id = ?1 ORDER BY c.epoch DESC LIMIT 1",
+        [group], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).optional()?.ok_or_else(|| AppError::Conflict("group_roster_not_confirmed".into()))?;
+    if digest != claim.previous_digest {
+        return Err(AppError::Conflict("group_invite_roster_changed".into()));
+    }
+    let passport: String = conn.query_row(
+        "SELECT passport_blob_b64 FROM accounts WHERE public_id = ?1",
+        [actor], |row| row.get(0),
+    )?;
+    let members = live_members(conn, group, &policy, now)?;
+    let grants = members.iter().find(|member| member.public_id == actor)
+        .map(|member| member.grants).ok_or_else(|| AppError::Forbidden("not_group_member".into()))?;
+    let proof = InviteTransition { claim, passport, grants };
+    let (next, bytes) = group_roster::verify_invite_transition(previous.as_bytes(), &proof)
+        .map_err(|_| AppError::Forbidden("invalid_group_invite_proof".into()))?;
+    if !same_live_members(&next.members, &members) {
+        return Err(AppError::Conflict("group_roster_changed".into()));
+    }
+    conn.execute("UPDATE groups SET epoch = ?2 WHERE group_id = ?1", params![group, next.epoch])?;
+    store_checkpoint(conn, &next, &json!({
+        "inviteTransition": proof,
+        "body": STANDARD.encode(&bytes)
+    }), &bytes)
 }
 
 fn store_checkpoint(
@@ -378,20 +436,25 @@ pub async fn confirm_roster(
         let Some((epoch, mode, policy)) = current.filter(|_| valid_device) else {
             return Err(AppError::Forbidden("group_owner_master_required".into()));
         };
-        let head: Option<(i64, String, String)> = tx.query_row(
-            "SELECT epoch, digest, owner_id FROM group_roster_checkpoints WHERE group_id = ?1 ORDER BY epoch DESC LIMIT 1",
-            [&group], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        let head: Option<(i64, String, String, String)> = tx.query_row(
+            "SELECT epoch, digest, owner_id, body_json FROM group_roster_checkpoints WHERE group_id = ?1 ORDER BY epoch DESC LIMIT 1",
+            [&group], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         ).optional()?;
-        if head.as_ref().is_some_and(|(head_epoch, hash, _)| *head_epoch == epoch && *hash == digest) {
+        if head.as_ref().is_some_and(|(head_epoch, hash, _, _)| *head_epoch == epoch && *hash == digest) {
             return fetch_group_snapshot_conn(&tx, &group)?.ok_or_else(|| AppError::NotFound("group_not_found".into()));
         }
-        let next_epoch = if head.as_ref().is_some_and(|(head_epoch, _, _)| *head_epoch < epoch) {
+        let prior_code_epoch = head.as_ref()
+            .map(|(_, _, _, body)| serde_json::from_str::<Roster>(body).map(|roster| roster.code_epoch))
+            .transpose().map_err(|_| AppError::Internal("invalid_stored_roster_checkpoint".into()))?
+            .unwrap_or_default();
+        let next_epoch = if head.as_ref().is_some_and(|(head_epoch, _, _, _)| *head_epoch < epoch) {
             Some(epoch)
         } else {
             epoch.checked_add(1)
         };
-        if head.as_ref().is_some_and(|(_, _, pinned)| pinned != &owner)
-            || head.as_ref().map_or("", |(_, digest, _)| digest.as_str()) != roster.previous_digest
+        if head.as_ref().is_some_and(|(_, _, pinned, _)| pinned != &owner)
+            || (roster.code_epoch != 0 && roster.code_epoch != prior_code_epoch && roster.code_epoch != roster.epoch)
+            || head.as_ref().map_or("", |(_, digest, _, _)| digest.as_str()) != roster.previous_digest
             || next_epoch != Some(i64::from(roster.epoch))
             || mode != roster.encryption_mode
             || !matches!(roster.delivery_devices.as_str(), "MASTER_ONLY" | "ALL")

@@ -1,6 +1,7 @@
 name: Frontend CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
     paths: ["frontend/**", "!frontend/android/**", ".github/workflows/frontend.yml"]

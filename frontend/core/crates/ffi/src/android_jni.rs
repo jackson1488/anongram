@@ -692,6 +692,24 @@ pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nati
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifyGroupInvite(
+    env: JNIEnv,
+    _class: JClass,
+    previous: JByteArray,
+    proof: JByteArray,
+) -> jbyteArray {
+    let result = (|| {
+        let previous = env.convert_byte_array(previous).ok()?;
+        let proof = env.convert_byte_array(proof).ok()?;
+        let (_, body) = identity::group_roster::verify_invite_transition(
+            &previous, &serde_json::from_slice(&proof).ok()?
+        ).ok()?;
+        Some(env.byte_array_from_slice(&body).ok()?.into_raw())
+    })();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_anongram_app_core_crypto_NativeCryptoBridge_nativeVerifyGroupDevice(
     env: JNIEnv,
     _class: JClass,

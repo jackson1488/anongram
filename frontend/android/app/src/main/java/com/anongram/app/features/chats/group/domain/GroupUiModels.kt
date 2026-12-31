@@ -105,7 +105,7 @@ data class GroupPermissionsUi(
 
     fun allowsMessage(text: String, attachment: MessageAttachment?): Boolean {
         if (text.isNotBlank() && !sendText) return false
-        if (!embedLinks && Regex("""https?://|www[.]""", RegexOption.IGNORE_CASE).containsMatchIn(text)) return false
+        if (!embedLinks && Regex("""https?://|www[.]|anongram://group-invite/""", RegexOption.IGNORE_CASE).containsMatchIn(text)) return false
         return when (attachment) {
             null -> sendText
             is MessageAttachment.Voice -> sendVoiceMessages

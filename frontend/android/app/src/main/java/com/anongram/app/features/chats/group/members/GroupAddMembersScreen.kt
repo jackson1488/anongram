@@ -135,9 +135,11 @@ fun GroupAddMembersScreen(
     }
 
     val topPaddingDp = with(density) { headerHeightPx.toDp() }.coerceAtLeast(136.dp) + 12.dp
-    val inviteUrl = remember(group.inviteLinks, group.publicHandle) {
-        group.inviteLinks.firstOrNull { !it.isRevoked }?.url
-            ?: group.publicHandle.takeIf { it.isNotBlank() }?.let { "https://api.anongram.kairat.engineer/$it" }
+    val rosterRevision by com.anongram.app.features.chats.group.crypto.GroupRosterTrust.revision.collectAsState()
+    val inviteUrl = remember(group, rosterRevision) {
+        group.primaryInviteLink?.url?.let {
+            com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, group, it)
+        } ?: group.publicHandle.takeIf { it.isNotBlank() }?.let { "https://api.anongram.kairat.engineer/$it" }
             ?: ""
     }
 

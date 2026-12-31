@@ -4,6 +4,7 @@ import android.content.Context
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+import com.anongram.app.features.chats.group.crypto.GroupTrustedInvite
 import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.auth.data.remote.ServerConfigStore
 import com.anongram.app.features.chats.group.domain.ChatHistoryVisibility
@@ -292,7 +293,8 @@ object GroupRemoteApi {
         val avatarSpec: String,
         val groupType: GroupType,
         val memberCount: Int,
-        val requiresApproval: Boolean
+        val requiresApproval: Boolean,
+        val rosterDigest: String? = null
     )
 
     data class PublicGroupSearchDto(
@@ -351,9 +353,10 @@ object GroupRemoteApi {
         code: String
     ): Result<GroupInvitePreviewDto> = withContext(Dispatchers.IO) {
         runCatching {
-            val cleanCode = code.trim().removePrefix("+")
+            val cleanCode = GroupTrustedInvite.code(code)
+            val link = GroupTrustedInvite.parse(code)
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
-            val conn = (URL("$baseUrl/api/v1/groups/invite/$cleanCode").openConnection() as HttpURLConnection).apply {
+            val conn = (URL("$baseUrl/api/v1/groups/invite/${android.net.Uri.encode(cleanCode)}").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 6_000
                 readTimeout = 6_000
@@ -364,6 +367,8 @@ object GroupRemoteApi {
             conn.disconnect()
             if (codeResp !in 200..299) error("http_${codeResp}:$raw")
             val o = JSONObject(raw)
+            if (link != null && o.optString("groupId") != link.groupId) error("invalid_invite_code")
+            val rosterDigest = o.optString("rosterDigest").takeIf { it.matches(Regex("[0-9a-f]{64}")) }
             GroupInvitePreviewDto(
                 code = o.optString("code", cleanCode),
                 groupId = o.optString("groupId", ""),
@@ -372,7 +377,10 @@ object GroupRemoteApi {
                 avatarSpec = o.optString("avatarSpec", ""),
                 groupType = if (o.optString("groupType").equals("PUBLIC", true)) GroupType.PUBLIC else GroupType.PRIVATE,
                 memberCount = o.optInt("memberCount", 0),
-                requiresApproval = o.optBoolean("requiresApproval", false)
+                requiresApproval = if (link != null && rosterDigest != null) {
+                    o.optBoolean("requiresApprovalWithProof", true)
+                } else o.optBoolean("requiresApproval", false),
+                rosterDigest = rosterDigest
             )
         }
     }
@@ -381,19 +389,46 @@ object GroupRemoteApi {
         context: Context,
         code: String
     ): Result<JoinInviteOutcome> {
-        val cleanCode = code.trim().removePrefix("+")
-        return signedPost(
-            context = context,
-            path = "/api/v1/groups/invite/join",
-            action = "group_invite_join",
-            extra = cleanCode
-        ) {
-            put("code", cleanCode)
-        }.mapCatching { resp ->
+        val cleanCode = runCatching { GroupTrustedInvite.code(code) }.getOrElse { return Result.failure(it) }
+        val link = GroupTrustedInvite.parse(code)
+        val account = KeystoreVault(context).loadIdentity()?.publicId
+            ?: return Result.failure(IllegalStateException("no_session"))
+        suspend fun submit(): Result<JSONObject> {
+            val claim = if (link == null) null else {
+                val preview = previewInvite(context, code).getOrElse { return Result.failure(it) }
+                val digest = preview.rosterDigest ?: return Result.failure(IllegalStateException("group_roster_not_confirmed"))
+                if (KeystoreVault(context).loadIdentity()?.publicId != account) {
+                    return Result.failure(IllegalStateException("account_changed"))
+                }
+                val passport = com.anongram.app.features.transfer.MultiDeviceChatSyncManager.verifiedDeviceKeys(context, account)
+                    ?.optString("_passportDigest")?.takeIf { it.isNotBlank() }
+                    ?: return Result.failure(IllegalStateException("group_invite_passport_unavailable"))
+                GroupTrustedInvite.remember(link)
+                link.claim(account, digest, passport)
+            }
+            return signedPost(
+                context = context,
+                path = "/api/v1/groups/invite/join",
+                action = "group_invite_join",
+                extra = cleanCode
+            ) {
+                put("code", cleanCode)
+                claim?.let { put("inviteClaim", it) }
+            }
+        }
+        var response = submit()
+        if (link != null && response.exceptionOrNull()?.message.orEmpty().contains("group_invite_roster_changed")) {
+            response = submit()
+        }
+        return response.mapCatching { resp ->
             if (resp.optString("status") == "pending_approval") {
-                JoinInviteOutcome.PendingApproval(resp.optString("groupId", ""))
+                val groupId = resp.optString("groupId")
+                if (link != null && groupId != link.groupId) error("invalid_invite_code")
+                JoinInviteOutcome.PendingApproval(groupId)
             } else {
-                JoinInviteOutcome.Joined(parseGroupSnapshot(resp.getJSONObject("group")))
+                val group = parseGroupSnapshot(resp.getJSONObject("group"))
+                if (link != null && group.groupId != link.groupId) error("invalid_invite_code")
+                JoinInviteOutcome.Joined(group)
             }
         }
     }

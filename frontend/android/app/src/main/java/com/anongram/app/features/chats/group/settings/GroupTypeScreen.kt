@@ -345,7 +345,8 @@ fun GroupTypeScreen(
                                             .background(scheme.accent)
                                             .clickable {
                                                 val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("invite", primaryUrl))
+                                                val shareable = com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(ctx, group, primaryUrl)
+                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("invite", shareable))
                                                 android.widget.Toast.makeText(ctx, strings.copiedToast, android.widget.Toast.LENGTH_SHORT).show()
                                             }
                                             .padding(vertical = 11.dp),
@@ -361,7 +362,8 @@ fun GroupTypeScreen(
                                             .clickable {
                                                 val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                                                     setType("text/plain")
-                                                    putExtra(android.content.Intent.EXTRA_TEXT, primaryUrl)
+                                                    val shareable = com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(ctx, group, primaryUrl)
+                                                    putExtra(android.content.Intent.EXTRA_TEXT, shareable)
                                                 }
                                                 runCatching { ctx.startActivity(android.content.Intent.createChooser(intent, strings.share)) }
                                             }

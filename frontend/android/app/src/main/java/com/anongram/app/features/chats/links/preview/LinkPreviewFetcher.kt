@@ -27,7 +27,7 @@ object LinkPreviewFetcher {
     private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
     private val videoExtensions = setOf("mp4", "webm", "mov", "m4v", "mkv")
     private val urlRegex = Regex(
-        """((?:https?://|www\.)[^\s<>\]\[)"'«»]+)""",
+        """((?:anongram://group-invite/|https?://|www\.)[^\s<>\]\[)"'«»]+)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -53,7 +53,8 @@ object LinkPreviewFetcher {
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim()
-        return if (trimmed.startsWith("http://", ignoreCase = true) ||
+        return if (com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.isTrustedLink(trimmed) ||
+            trimmed.startsWith("http://", ignoreCase = true) ||
             trimmed.startsWith("https://", ignoreCase = true)
         ) {
             trimmed
@@ -72,7 +73,7 @@ object LinkPreviewFetcher {
 
     suspend fun fetch(context: Context, rawUrl: String): LinkPreviewData? {
         val url = normalizeUrl(rawUrl)
-        if (isPrivateOrOnion(url)) return null
+        if (isPrivateOrOnion(url) || (url.startsWith("anongram://") && extractGroupLookupKey(url) == null)) return null
 
         val groupLink = extractGroupLookupKey(url) != null
         if (groupLink) return withContext(Dispatchers.IO) {
@@ -112,6 +113,9 @@ object LinkPreviewFetcher {
     }
 
     fun extractGroupLookupKey(url: String): String? {
+        if (com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.isTrustedLink(url)) {
+            return com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.parse(url)?.code
+        }
         val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return null
         val host = uri.host?.lowercase().orEmpty()
         if (host != "api.anongram.kairat.engineer" && host != "anongram.kairat.engineer" && host != "anongram.me") {

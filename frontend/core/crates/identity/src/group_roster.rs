@@ -13,6 +13,10 @@ pub const REMOVE: u8 = 2;
 pub const BAN: u8 = 4;
 pub const APPOINT: u8 = 8;
 
+fn is_zero(value: &i32) -> bool {
+    *value == 0
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Roster {
@@ -22,6 +26,9 @@ pub struct Roster {
     pub previous_digest: String,
     pub encryption_mode: String,
     pub delivery_devices: String,
+    // Zero is ordinary. A protected group records the epoch that activated code entry.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub code_epoch: i32,
     pub members: Vec<Member>,
 }
 
@@ -115,6 +122,158 @@ pub fn verify_passport_transition(
     Ok((next, bytes))
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteGrant {
+    pub code: String,
+    pub issuer_id: String,
+    pub device_id: String,
+    pub owner_id: String,
+    pub anchor_epoch: i32,
+    pub anchor_digest: String,
+    pub bearer_key: String,
+    pub signature: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteClaim {
+    pub grant: InviteGrant,
+    pub previous_digest: String,
+    pub signature: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteTransition {
+    pub claim: InviteClaim,
+    pub passport: String,
+    pub grants: u8,
+}
+
+fn verify_hex_signature(key: &str, message: &str, signature: &str) -> Result<(), IdentityError> {
+    let key = hex::decode(key)
+        .map_err(|_| IdentityError::Malformed)?
+        .try_into()
+        .map_err(|_| IdentityError::Malformed)?;
+    let signature = hex::decode(signature)
+        .map_err(|_| IdentityError::Malformed)?
+        .try_into()
+        .map_err(|_| IdentityError::Malformed)?;
+    crypto::sign::verify_ed25519_raw(&key, message.as_bytes(), &signature)
+        .map_err(|_| IdentityError::Signature)
+}
+
+pub fn verify_invite_transition(
+    previous: &[u8],
+    proof: &InviteTransition,
+) -> Result<(Roster, Vec<u8>), IdentityError> {
+    let mut next: Roster =
+        serde_json::from_slice(previous).map_err(|_| IdentityError::Malformed)?;
+    let claim = &proof.claim;
+    let grant = &claim.grant;
+    if !valid_roster(&next)
+        || !hex_id(&grant.code, 24)
+        || !hex_id(&grant.bearer_key, 64)
+        || !hex_id(&grant.anchor_digest, 64)
+        || !(1..=next.epoch).contains(&grant.anchor_epoch)
+        || grant.owner_id != next.owner_id
+        || claim.previous_digest != hex::encode(Sha256::digest(previous))
+        || proof.passport.len() > MAX_ENCODED_ROSTER * 3
+        || proof.grants & !INVITE != 0
+    {
+        return Err(IdentityError::Malformed);
+    }
+    let issuer = next
+        .members
+        .iter()
+        .find(|member| {
+            member.public_id == grant.issuer_id
+                && (member.role == "OWNER" || member.grants & INVITE != 0)
+        })
+        .ok_or(IdentityError::Signature)?;
+    let device = issuer
+        .devices
+        .iter()
+        .find(|device| device.device_id == grant.device_id)
+        .ok_or(IdentityError::Signature)?;
+    verify_hex_signature(
+        &device.key,
+        &format!(
+            "ANONGRAM_GROUP_INVITE_V1|{}|{}|{}|{}|{}|{}|{}|{}",
+            next.group_id,
+            grant.code,
+            grant.issuer_id,
+            grant.device_id,
+            grant.owner_id,
+            grant.anchor_epoch,
+            grant.anchor_digest,
+            grant.bearer_key
+        ),
+        &grant.signature,
+    )?;
+
+    let passport_bytes = STANDARD
+        .decode(&proof.passport)
+        .map_err(|_| IdentityError::Malformed)?;
+    let passport = crate::passport::Passport::from_bytes(&passport_bytes)?;
+    let account = passport.public_id();
+    verify_hex_signature(
+        &grant.bearer_key,
+        &format!(
+            "ANONGRAM_GROUP_INVITE_JOIN_V1|{}|{}|{}|{}|{}",
+            next.group_id,
+            grant.code,
+            claim.previous_digest,
+            account,
+            hex::encode(Sha256::digest(&passport_bytes))
+        ),
+        &claim.signature,
+    )?;
+    let insertion = match next
+        .members
+        .binary_search_by(|member| member.public_id.cmp(&account))
+    {
+        Ok(_) => return Err(IdentityError::Malformed),
+        Err(index) => index,
+    };
+    let mut devices: Vec<_> = passport
+        .body()
+        .devices
+        .iter()
+        .filter(|device| !device.revoked)
+        .filter_map(|device| {
+            let master = device.key.ed25519 == passport.body().master.ed25519;
+            (next.delivery_devices == "ALL" || master).then(|| Device {
+                device_id: hex::encode(device.device_id),
+                key: hex::encode(device.key.ed25519),
+                master,
+            })
+        })
+        .collect();
+    if devices.is_empty() {
+        return Err(IdentityError::Malformed);
+    }
+    devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+    next.members.insert(
+        insertion,
+        Member {
+            public_id: account,
+            role: "MEMBER".into(),
+            grants: proof.grants,
+            passport_version: passport.version(),
+            devices,
+        },
+    );
+    next.epoch = next.epoch.checked_add(1).ok_or(IdentityError::Malformed)?;
+    next.previous_digest = claim.previous_digest.clone();
+    if !valid_roster(&next) {
+        return Err(IdentityError::Malformed);
+    }
+    let bytes = serde_json::to_vec(&next).map_err(|_| IdentityError::Malformed)?;
+    Ok((next, bytes))
+}
+
 fn hex_id(input: &str, length: usize) -> bool {
     input.len() == length
         && input
@@ -124,6 +283,7 @@ fn hex_id(input: &str, length: usize) -> bool {
 
 pub fn valid_roster(roster: &Roster) -> bool {
     roster.epoch > 0
+        && (0..=roster.epoch).contains(&roster.code_epoch)
         && matches!(roster.encryption_mode.as_str(), "PAIRWISE" | "SENDER_KEYS")
         && matches!(roster.delivery_devices.as_str(), "ALL" | "MASTER_ONLY")
         && roster
@@ -206,10 +366,14 @@ fn authorized_change(old: &Roster, next: &Roster, actor: &Member, device: &Devic
     let owner = actor.role == "OWNER";
     let admin = actor.role == "ADMIN";
     let policy_changed = old.delivery_devices != next.delivery_devices
-        || old.encryption_mode != next.encryption_mode;
+        || old.encryption_mode != next.encryption_mode
+        || old.code_epoch != next.code_epoch;
     if policy_changed {
         return owner
             && device.master
+            && (old.code_epoch == next.code_epoch
+                || next.code_epoch == 0
+                || next.code_epoch == next.epoch)
             && old.owner_id == next.owner_id
             && old.members.len() == next.members.len()
             && old
@@ -374,6 +538,7 @@ mod tests {
             epoch: 12,
             previous_digest: String::new(),
             delivery_devices: "ALL".into(),
+            code_epoch: 0,
             encryption_mode: "PAIRWISE".into(),
             members: vec![Member {
                 public_id: owner,
@@ -433,6 +598,104 @@ mod tests {
     }
 
     #[test]
+    fn trusted_invite_admits_the_intended_new_account_at_one_epoch() {
+        use crate::passport::{DeviceEntry, Passport, PassportBody};
+        use crypto::sign::sign_ed25519_raw;
+
+        let issuer_seed = [20; 32];
+        let issuer = HybridSigningKey::from_seeds(&issuer_seed, &[21; 32]);
+        let owner_id = public_id_of(issuer.verifying_key());
+        let device_id = hex::encode([1; 16]);
+        let group_id = "group-invite";
+        let old = Roster {
+            group_id: group_id.into(),
+            owner_id: owner_id.clone(),
+            epoch: 12,
+            previous_digest: String::new(),
+            delivery_devices: "ALL".into(),
+            encryption_mode: "PAIRWISE".into(),
+            code_epoch: 12,
+            members: vec![Member {
+                public_id: owner_id.clone(),
+                role: "OWNER".into(),
+                grants: 0,
+                passport_version: 1,
+                devices: vec![Device {
+                    device_id: device_id.clone(),
+                    key: hex::encode(issuer.verifying_key().ed25519),
+                    master: true,
+                }],
+            }],
+        };
+        let previous = serde_json::to_vec(&old).unwrap();
+        let digest = hex::encode(Sha256::digest(&previous));
+
+        let bearer_seed = [26; 32];
+        let bearer = HybridSigningKey::from_seeds(&bearer_seed, &[27; 32]);
+        let bearer_key = hex::encode(bearer.verifying_key().ed25519);
+        let code = "c".repeat(24);
+        let grant_message = format!(
+            "ANONGRAM_GROUP_INVITE_V1|{group_id}|{code}|{owner_id}|{device_id}|{owner_id}|12|{digest}|{bearer_key}"
+        );
+        let grant = InviteGrant {
+            code: code.clone(),
+            issuer_id: owner_id.clone(),
+            device_id,
+            owner_id,
+            anchor_epoch: 12,
+            anchor_digest: digest.clone(),
+            bearer_key,
+            signature: hex::encode(sign_ed25519_raw(&issuer_seed, grant_message.as_bytes())),
+        };
+
+        let newcomer = HybridSigningKey::from_seeds(&[22; 32], &[23; 32]);
+        let newcomer_key = newcomer.verifying_key();
+        let newcomer_id = public_id_of(newcomer_key);
+        let passport = Passport::sign(
+            PassportBody {
+                version: 1,
+                created_at: 1,
+                master: newcomer_key.clone(),
+                encrypted_profile: Vec::new(),
+                prekey: crypto::kem::generate_keypair().public_key().clone(),
+                devices: vec![DeviceEntry {
+                    device_id: [2; 16],
+                    key: newcomer_key.clone(),
+                    added_at: 1,
+                    revoked: false,
+                }],
+            },
+            &newcomer,
+        )
+        .unwrap()
+        .to_bytes();
+        let passport_digest = hex::encode(Sha256::digest(&passport));
+        let join_message = format!(
+            "ANONGRAM_GROUP_INVITE_JOIN_V1|{group_id}|{code}|{digest}|{newcomer_id}|{passport_digest}"
+        );
+        let mut proof = InviteTransition {
+            claim: InviteClaim {
+                grant,
+                previous_digest: digest,
+                signature: hex::encode(sign_ed25519_raw(&bearer_seed, join_message.as_bytes())),
+            },
+            passport: STANDARD.encode(passport),
+            grants: 0,
+        };
+        let (next, bytes) = verify_invite_transition(&previous, &proof).unwrap();
+        assert_eq!(next.epoch, old.epoch + 1);
+        assert_eq!(next.code_epoch, old.code_epoch);
+        assert_eq!(next.members.len(), 2);
+        assert!(next
+            .members
+            .iter()
+            .any(|member| member.public_id == newcomer_id && member.role == "MEMBER"));
+        assert!(verify_invite_transition(&bytes, &proof).is_err());
+        proof.claim.grant.code = "d".repeat(24);
+        assert!(verify_invite_transition(&previous, &proof).is_err());
+    }
+
+    #[test]
     fn signed_membership_changes_link_four_epochs() {
         let seed = [8; 32];
         let key = HybridSigningKey::from_seeds(&seed, &[9; 32]);
@@ -445,6 +708,7 @@ mod tests {
             previous_digest: String::new(),
             encryption_mode: "PAIRWISE".into(),
             delivery_devices: "MASTER_ONLY".into(),
+            code_epoch: 0,
             members: vec![Member {
                 public_id: owner.clone(),
                 role: "OWNER".into(),

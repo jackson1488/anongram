@@ -126,14 +126,15 @@ fun GroupInviteLinksScreen(
 
     fun copyUrl(url: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("invite_link", url))
+        cm?.setPrimaryClip(ClipData.newPlainText("invite_link",
+            com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, group, url)))
         Toast.makeText(context, strings.copiedToast, Toast.LENGTH_SHORT).show()
     }
 
     fun shareUrl(url: String) {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, url)
+            putExtra(Intent.EXTRA_TEXT, com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, group, url))
         }
         runCatching { context.startActivity(Intent.createChooser(intent, strings.share)) }
     }
@@ -634,7 +635,9 @@ fun GroupInviteLinksScreen(
                         Spacer(Modifier.height(16.dp))
                         QrCodeCard(
                             handleText = group.title,
-                            qrPayload = link.url,
+                            qrPayload = remember(group, link.url) {
+                                com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, group, link.url)
+                            },
                             qrColor = scheme.accent
                         )
                         Spacer(Modifier.height(14.dp))

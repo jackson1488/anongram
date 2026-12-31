@@ -4795,6 +4795,7 @@ object MultiDeviceChatSyncManager {
             if (version > previous && !versions.edit().putLong(publicId, version).commit()) return null
         }
         val keys = signed.getJSONObject("keys").put("_master",signed.getString("master")).put("_version", version)
+            .put("_passportDigest", KeyGenerator.bytesToHex(java.security.MessageDigest.getInstance("SHA-256").digest(blob)))
         if (passportCache.size > 512) passportCache.clear()
         passportCache[publicId] = now to keys
         return keys

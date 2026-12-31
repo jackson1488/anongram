@@ -153,11 +153,8 @@ fun CreateGroupFlowHost(
                         )
                         val finalSession = createdSession.copy(isPublic = groupType == GroupType.PUBLIC)
                         if (restricted.isNotEmpty()) {
-                            val details = repository.groupsFlow.value[createdSession.id]
-                            val url = details?.inviteLinks?.firstOrNull { !it.isRevoked }?.url
-                                ?: ""
                             pendingRestrictedContacts = restricted
-                            pendingInviteUrl = url
+                            pendingInviteUrl = ""
                             pendingCreatedSession = finalSession
                         } else {
                             onGroupCreated(finalSession)
@@ -169,10 +166,16 @@ fun CreateGroupFlowHost(
         }
     }
 
-    LaunchedEffect(pendingRestrictedContacts, pendingCreatedSession, repository.groupsFlow.collectAsState().value) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val rosterRevision by com.anongram.app.features.chats.group.crypto.GroupRosterTrust.revision.collectAsState()
+    LaunchedEffect(pendingRestrictedContacts, pendingCreatedSession, repository.groupsFlow.collectAsState().value, rosterRevision) {
         val groupId = pendingCreatedSession?.id ?: return@LaunchedEffect
-        val current = repository.groupsFlow.value[groupId]
-        pendingInviteUrl = current?.inviteLinks?.firstOrNull { !it.isRevoked && it.url.isNotBlank() }?.url.orEmpty()
+        val current = repository.groupsFlow.value[groupId] ?: return@LaunchedEffect
+        if (com.anongram.app.features.chats.group.crypto.GroupRosterTrust.current(current) != null) {
+            pendingInviteUrl = current.primaryInviteLink?.url?.let {
+                com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.forSharing(context, current, it)
+            }.orEmpty()
+        }
     }
 
     if (pendingRestrictedContacts.isNotEmpty()) {
