@@ -2193,6 +2193,8 @@ pub async fn join_by_invite(
             )?;
         }
         if inserted > 0 {
+            conn.execute("DELETE FROM group_join_requests WHERE group_id = ?1 AND public_id = ?2",
+                params![group_id, actor_id])?;
             assign_join_greeting(&conn, &group_id, &actor_id)?;
             let event = if matched_invite_code.is_empty() { "MEMBER_JOINED_PUBLIC" } else { "MEMBER_JOINED_VIA_LINK" };
             record_group_event(&conn, &group_id, &actor_id, "MEMBERS_ADMINS", event, &actor_id, now)?;

@@ -3224,3 +3224,117 @@ async fn banned_group_remains_read_only_and_unban_restores_member_role() {
     assert!(activity["events"].as_array().unwrap().iter().any(|e| e["eventType"] == "JOIN_REQUEST_APPROVED"
         && e["actorId"] == target_id && e["summary"] == applicant_id));
 }
+
+#[tokio::test]
+async fn trusted_invite_admits_new_accounts_and_preserves_the_owner_entry_policy() {
+    use crypto::sign::sign_ed25519_raw;
+    use sha2::{Digest, Sha256};
+
+    async fn register_master(client: &Client, base: &str) -> (MasterSeed, String, String, Passport) {
+        let (_, seed) = MasterSeed::generate(24).unwrap();
+        let key = seed.master_signing_key();
+        let device = [0x31; 16];
+        let (passport, encoded) = make_signed_passport(&seed, 1, vec![DeviceEntry {
+            device_id: device,
+            key: key.verifying_key().clone(),
+            added_at: 1_700_000_001,
+            revoked: false,
+        }]);
+        let account = passport.public_id();
+        let nonce = fetch_challenge(client, base, &account, "register").await;
+        let device = hex::encode(device);
+        client.post(format!("{base}/api/v1/account/register"))
+            .json(&json!({
+                "publicId": account, "deviceIdHex": device, "deviceName": "Master",
+                "passportBlobBase64": encoded, "nonce": nonce,
+                "signature": sign_auth(&key, "register", &account, &nonce, "|1")
+            }))
+            .send().await.unwrap().error_for_status().unwrap();
+        (seed, account, device, passport)
+    }
+
+    async fn command(
+        client: &Client, base: &str, key: &HybridSigningKey, account: &str, device: &str,
+        route: &str, action: &str, extra: &str, mut body: Value,
+    ) -> Value {
+        let nonce = fetch_challenge(client, base, account, action).await;
+        body["publicId"] = json!(account);
+        body["deviceId"] = json!(device);
+        body["signature"] = sign_auth(key, action, account, &nonce, extra);
+        body["nonce"] = json!(nonce);
+        let response = client.post(format!("{base}/api/v1/groups/{route}")).json(&body)
+            .send().await.unwrap();
+        let status = response.status();
+        let output: Value = response.json().await.unwrap();
+        assert!(status.is_success(), "{route}: {status} {output}");
+        output
+    }
+
+    let server = spawn_test_server().await;
+    let client = Client::new();
+    let base = &server.base_url;
+    let (owner, owner_id, owner_device, _) = register_master(&client, base).await;
+    let owner_key = owner.master_signing_key();
+    let (newcomer, newcomer_id, newcomer_device, passport) = register_master(&client, base).await;
+    let newcomer_key = newcomer.master_signing_key();
+
+    for protected in [false, true] {
+        let title = if protected { "Protected group" } else { "Ordinary group" };
+        let created = command(&client, base, &owner_key, &owner_id, &owner_device,
+            "create", "group_create", title, json!({"title": title})).await;
+        let gid = created["group"]["groupId"].as_str().unwrap();
+        let code = created["group"]["invites"][0]["code"].as_str().unwrap();
+        let mut body = json!({
+            "groupId": gid, "ownerId": owner_id, "epoch": 2,
+            "previousDigest": "", "encryptionMode": "PAIRWISE", "deliveryDevices": "ALL",
+            "members": [{
+                "publicId": owner_id, "role": "OWNER", "grants": 0, "passportVersion": 1,
+                "devices": [{"deviceId": owner_device, "key": hex::encode(owner_key.verifying_key().ed25519), "master": true}]
+            }]
+        });
+        if protected { body["codeEpoch"] = json!(2); }
+        let raw_body = serde_json::to_vec(&body).unwrap();
+        let ct = BASE64.encode(&raw_body);
+        let signature = owner_key.sign(format!("ANONGRAM_GROUP_ROSTER_V1|{gid}|{owner_id}|2|{ct}").as_bytes());
+        command(&client, base, &owner_key, &owner_id, &owner_device, "roster/confirm",
+            "group_roster_confirm", gid, json!({"groupId": gid, "proof": {
+                "epoch": 2, "ct": ct, "ed": hex::encode(owner_key.verifying_key().ed25519),
+                "ml": BASE64.encode(&owner_key.verifying_key().mldsa),
+                "sigEd": hex::encode(signature.ed25519), "sigMl": BASE64.encode(&signature.mldsa)
+            }})).await;
+
+        let legacy = command(&client, base, &newcomer_key, &newcomer_id, &newcomer_device,
+            "invite/join", "group_invite_join", code, json!({"code": code})).await;
+        assert_eq!(legacy["status"], "pending_approval");
+
+        let preview: Value = client.get(format!("{base}/api/v1/groups/invite/{code}"))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        let digest = hex::encode(Sha256::digest(&raw_body));
+        assert_eq!(preview["rosterDigest"], digest);
+        assert_eq!(preview["requiresApprovalWithProof"], false);
+
+        let bearer_seed = [0x42; 32];
+        let bearer = HybridSigningKey::from_seeds(&bearer_seed, &[0x43; 32]);
+        let bearer_key = hex::encode(bearer.verifying_key().ed25519);
+        let grant = format!("ANONGRAM_GROUP_INVITE_V1|{gid}|{code}|{owner_id}|{owner_device}|{owner_id}|2|{digest}|{bearer_key}");
+        let passport_digest = hex::encode(Sha256::digest(passport.to_bytes()));
+        let claim = format!("ANONGRAM_GROUP_INVITE_JOIN_V1|{gid}|{code}|{digest}|{newcomer_id}|{passport_digest}");
+        let joined = command(&client, base, &newcomer_key, &newcomer_id, &newcomer_device,
+            "invite/join", "group_invite_join", code, json!({"code": code, "inviteClaim": {
+                "previousDigest": digest,
+                "signature": hex::encode(sign_ed25519_raw(&bearer_seed, claim.as_bytes())),
+                "grant": {
+                    "code": code, "issuerId": owner_id, "ownerId": owner_id, "deviceId": owner_device,
+                    "anchorEpoch": 2, "anchorDigest": digest, "bearerKey": bearer_key,
+                    "signature": hex::encode(owner_key.sign(grant.as_bytes()).ed25519)
+                }
+            }})).await;
+        assert_eq!(joined["status"], "joined");
+        assert_eq!(joined["group"]["epoch"], 3);
+        let checkpoint = &joined["group"]["rosterCheckpoint"];
+        assert!(!checkpoint["inviteTransition"].is_null());
+        let body: Value = serde_json::from_slice(&BASE64.decode(checkpoint["body"].as_str().unwrap()).unwrap()).unwrap();
+        assert_eq!(body.get("codeEpoch").and_then(Value::as_i64), protected.then_some(2));
+        assert!(body["members"].as_array().unwrap().iter().any(|member| member["publicId"] == newcomer_id));
+    }
+}

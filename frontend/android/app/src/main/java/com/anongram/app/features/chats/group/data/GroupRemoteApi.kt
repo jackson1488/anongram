@@ -403,7 +403,6 @@ object GroupRemoteApi {
                 val passport = com.anongram.app.features.transfer.MultiDeviceChatSyncManager.verifiedDeviceKeys(context, account)
                     ?.optString("_passportDigest")?.takeIf { it.isNotBlank() }
                     ?: return Result.failure(IllegalStateException("group_invite_passport_unavailable"))
-                GroupTrustedInvite.remember(link)
                 link.claim(account, digest, passport)
             }
             return signedPost(
@@ -421,13 +420,20 @@ object GroupRemoteApi {
             response = submit()
         }
         return response.mapCatching { resp ->
+            if (KeystoreVault(context).loadIdentity()?.publicId != account) error("account_changed")
             if (resp.optString("status") == "pending_approval") {
                 val groupId = resp.optString("groupId")
-                if (link != null && groupId != link.groupId) error("invalid_invite_code")
+                if (link != null) {
+                    if (groupId != link.groupId) error("invalid_invite_code")
+                    GroupTrustedInvite.remember(link)
+                }
                 JoinInviteOutcome.PendingApproval(groupId)
             } else {
                 val group = parseGroupSnapshot(resp.getJSONObject("group"))
-                if (link != null && group.groupId != link.groupId) error("invalid_invite_code")
+                if (link != null) {
+                    if (group.groupId != link.groupId) error("invalid_invite_code")
+                    GroupTrustedInvite.remember(link)
+                }
                 JoinInviteOutcome.Joined(group)
             }
         }

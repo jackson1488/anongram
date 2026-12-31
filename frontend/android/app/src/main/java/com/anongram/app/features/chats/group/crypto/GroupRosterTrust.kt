@@ -177,7 +177,7 @@ internal object GroupRosterTrust {
 
     private fun codeKey(groupId: String): String? {
         val context = AnonGramEncryptedDb.getAppContextOrNull() ?: return null
-        val device = KeystoreVault(context).loadDeviceIdHex().takeIf(devicePattern::matches) ?: return null
+        val device = KeystoreVault(context).loadDeviceIdHex().trim().lowercase().takeIf(devicePattern::matches) ?: return null
         return "$ENTRY_CODE_PREFIX$device.$groupId"
     }
 

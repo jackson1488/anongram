@@ -99,6 +99,15 @@ fun GroupJoinPreviewSheet(
     var errorText by remember(code) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(code) {
+        val trustedLink = com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.parse(code)
+        trustedLink?.let { link ->
+            DbGroupRepository.groupsFlow.value[link.groupId]?.let { existing ->
+                com.anongram.app.features.chats.group.crypto.GroupTrustedInvite.remember(link)
+                DbGroupRepository.upsertFromServerSnapshot(existing)
+                onJoined(existing)
+                return@LaunchedEffect
+            }
+        }
         DbGroupRepository.findByInviteOrHandle(code)?.let { localMatch ->
             onJoined(localMatch)
             return@LaunchedEffect
