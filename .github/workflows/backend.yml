@@ -2,6 +2,11 @@ name: Backend CI
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_relay:
+        description: Build and upload the tested Linux relay
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: ["backend/**", "backend-rust/**", "frontend/core/crates/crypto/**", "frontend/core/crates/identity/**", ".github/workflows/backend.yml"]
@@ -32,10 +37,10 @@ jobs:
           workspaces: backend-rust
       - run: cargo test --locked --manifest-path backend-rust/Cargo.toml
       - name: Build locked relay for Linux x86_64
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_relay)
         run: cargo build --locked --release --manifest-path backend-rust/Cargo.toml --bin anongram-relay
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_relay)
         with:
           name: anongram-relay-linux-x86_64
           path: backend-rust/target/release/anongram-relay
