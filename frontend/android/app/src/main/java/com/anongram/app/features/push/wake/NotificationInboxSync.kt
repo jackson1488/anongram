@@ -48,6 +48,7 @@ internal object NotificationInboxSync {
                 }
                 previous = event.scope
                 if (event.unlocked) {
+                    DbGroupRepository.syncFromServer(app)
                     ChatMessageNotifications.refresh(app)
                     enqueue(app, replacePending = true)
                 }

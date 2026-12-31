@@ -34,6 +34,7 @@ object GroupRemoteApi {
         action: String,
         extra: String,
         rosterTransition: (suspend () -> JSONObject?)? = null,
+        httpOnly: Boolean = false,
         bodyBuilder: JSONObject.() -> Unit
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!DevModeStore.isNetworkEnabled(context)) {
@@ -79,7 +80,9 @@ object GroupRemoteApi {
                 if (transition != null) put("rosterTransition", transition)
             }
 
-            val ws = com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupCommandOverWs(path, payload)
+            val ws = if (httpOnly) null else {
+                com.anongram.app.features.transfer.MultiDeviceChatSyncManager.sendGroupCommandOverWs(path, payload)
+            }
             if (ws != null) {
                 val result = ws.optJSONObject("body") ?: error("invalid_group_command_response")
                 val status = ws.optInt("status", 500)
@@ -492,10 +495,13 @@ object GroupRemoteApi {
         context = context,
         path = "/api/v1/groups/my",
         action = "group_list",
-        extra = ""
+        extra = "",
+        httpOnly = true
     ) {}.mapCatching { json ->
-        val arr = json.optJSONArray("groups") ?: JSONArray()
-        (0 until arr.length()).map { idx -> parseGroupSnapshot(arr.getJSONObject(idx)) }
+        val arr = json.getJSONArray("groups")
+        (0 until arr.length()).map { idx -> parseGroupSnapshot(arr.getJSONObject(idx)) }.also { groups ->
+            require(groups.all { it.groupId.isNotBlank() } && groups.distinctBy { it.groupId }.size == groups.size)
+        }
     }
 
     suspend fun checkGroupUsername(

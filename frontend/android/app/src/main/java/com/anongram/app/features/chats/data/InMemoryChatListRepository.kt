@@ -117,6 +117,9 @@ class InMemoryChatListRepository(
                         hydrated.isPinned != cur.isPinned ||
                         hydrated.isArchived != cur.isArchived ||
                         hydrated.avatarUri != cur.avatarUri ||
+                        (hydrated is GroupChatSession && cur is GroupChatSession &&
+                            (hydrated.memberCount != cur.memberCount || hydrated.description != cur.description ||
+                                hydrated.isPublic != cur.isPublic || hydrated.slowModeSec != cur.slowModeSec)) ||
                         (hydrated.title.isNotBlank() && hydrated.title != cur.title)
                     ) {
                         sessions[idx] = hydrated
@@ -158,7 +161,7 @@ class InMemoryChatListRepository(
                         latest.attachment
                     )
                 } else {
-                    refreshedBase.withLastMessage("", 0L, null)
+                    refreshedBase
                 }
                 if (updated != base) {
                     sessions[idx] = updated
@@ -576,20 +579,26 @@ class InMemoryChatListRepository(
                 mutedUntil = meta.mutedUntilMs,
                 pagesLeft = 64
             )
-            t == "group" || t == "group_pq" -> GroupChatSession(
-                id = meta.chatId,
-                title = displayTitle,
-                fingerprint = meta.fingerprint,
-                lastMessagePreview = meta.lastPreview,
-                lastMessageEpochMs = meta.lastTs,
-                unreadCount = meta.unreadCount,
-                isPinned = meta.isPinned,
-                isArchived = meta.isArchived,
-                tier = if (t == "group_pq") ChatSecurityTier.POST_QUANTUM else ChatSecurityTier.STANDARD,
-                mutedUntil = meta.mutedUntilMs,
-                avatarUri = resolvedAvatarUri,
-                memberCount = 4
-            )
+            t == "group" || t == "group_pq" -> {
+                val detail = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[meta.chatId]
+                GroupChatSession(
+                    id = meta.chatId,
+                    title = displayTitle,
+                    fingerprint = meta.fingerprint,
+                    lastMessagePreview = meta.lastPreview,
+                    lastMessageEpochMs = meta.lastTs,
+                    unreadCount = meta.unreadCount,
+                    isPinned = meta.isPinned,
+                    isArchived = meta.isArchived,
+                    tier = if (t == "group_pq") ChatSecurityTier.POST_QUANTUM else ChatSecurityTier.STANDARD,
+                    mutedUntil = meta.mutedUntilMs,
+                    avatarUri = meta.avatarUri,
+                    memberCount = detail?.members?.size ?: 2,
+                    description = detail?.description.orEmpty(),
+                    isPublic = detail?.groupType == com.anongram.app.features.chats.group.domain.GroupType.PUBLIC,
+                    slowModeSec = detail?.slowModeSeconds ?: 0
+                )
+            }
             else -> DirectChatSession(
                 id = meta.chatId,
                 title = displayTitle.ifBlank { if (meta.chatId == "0") "Избранное" else "Чат" },

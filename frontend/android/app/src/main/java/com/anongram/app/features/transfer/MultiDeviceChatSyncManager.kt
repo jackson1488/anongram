@@ -539,6 +539,7 @@ object MultiDeviceChatSyncManager {
     fun triggerForegroundCatchUp(context: Context) {
         val appCtx = context.applicationContext
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
+        com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
         syncScope.launch {
             pullOfflineEnvelopesHttpFallback(appCtx)
             flushPendingOutboxNow(appCtx, forceHttp = !isWsReady())
@@ -1874,6 +1875,7 @@ object MultiDeviceChatSyncManager {
     fun triggerPostOfflineSyncIfStarted(context: Context) {
         val appCtx = context.applicationContext
         if (clientRef.get() == null) return
+        com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
         syncScope.launch {
             refreshSiblings(appCtx, force = true)
             pullOwnProfileFromServer(appCtx)
@@ -3144,17 +3146,24 @@ object MultiDeviceChatSyncManager {
             return
         }
         if (msgType == "group_updated") {
-            envelope.optJSONObject("group")?.let { groupJson ->
-                val snap = com.anongram.app.features.chats.group.data.GroupRemoteApi.parseGroupSnapshot(groupJson)
-                val myPid = loadCredentials(context)?.publicId?.trim()?.lowercase().orEmpty()
-                val amIMember = myPid.isNotBlank() && snap.members.any {
-                    it.id.trim().lowercase().removePrefix("dm_") == myPid
-                }
-                if (snap.viewerBanned) {
-                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertFromServerSnapshot(snap)
-                } else if (amIMember) {
-                    com.anongram.app.features.chats.group.data.DbGroupRepository.upsertJoinedGroupFromServerSnapshot(snap)
-                }
+            if (!AnonGramEncryptedDb.isUnlocked()) return
+            val groups = com.anongram.app.features.chats.group.data.DbGroupRepository
+            val session = AnonGramEncryptedDb.scopeStateFlow.value
+            val myPid = loadCredentials(context)?.publicId?.trim()?.lowercase() ?: return
+            if (AnonGramEncryptedDb.normalizeScope(myPid) != session.scope) return
+            val groupId = envelope.optString("groupId")
+            val snapshot = runCatching {
+                com.anongram.app.features.chats.group.data.GroupRemoteApi.parseGroupSnapshot(envelope.getJSONObject("group"))
+            }.getOrNull()
+            if (snapshot == null || snapshot.groupId.isBlank() || snapshot.groupId != groupId) {
+                groups.syncFromServer(context)
+                return
+            }
+
+            AnonGramEncryptedDb.withNotificationSession(session) {
+                val isMember = snapshot.members.any { it.id.trim().lowercase().removePrefix("dm_") == myPid }
+                if (snapshot.viewerBanned) groups.upsertFromServerSnapshot(snapshot)
+                else if (isMember) groups.upsertJoinedGroupFromServerSnapshot(snapshot)
             }
             return
         }

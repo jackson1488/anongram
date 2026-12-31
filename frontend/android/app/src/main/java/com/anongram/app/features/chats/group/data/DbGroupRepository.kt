@@ -22,9 +22,11 @@ import com.anongram.app.features.chats.group.domain.IGroupRepository
 import com.anongram.app.features.chats.common.ChatSecurityTier
 import com.anongram.app.features.profile.avatar.ProfileAvatar
 import com.anongram.app.features.chats.messages.state.SelfDestruct
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -44,11 +46,26 @@ object DbGroupRepository : IGroupRepository {
     override val groupsFlow: StateFlow<Map<String, GroupDetailsUi>> = _groupsFlow.asStateFlow()
     private val pendingCreateIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingRosterHistory = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private data class MembershipRequest(val context: Context, val session: AnonGramEncryptedDb.DbScopeEvent)
+
+    private val membershipRefresh = Channel<MembershipRequest>(Channel.CONFLATED)
+    private var loadedGroupsDb: androidx.sqlite.db.SupportSQLiteDatabase? = null
 
     @Volatile
     private var appContext: Context? = null
 
     init {
+        scope.launch {
+            for ((context, session) in membershipRefresh) {
+                try {
+                    fetchGroupMembership(context, session)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    android.util.Log.w("DbGroupRepository", "Group list refresh could not be applied")
+                }
+            }
+        }
         AnonGramEncryptedDb.addScopeResetListener { _, lockedOrResetting ->
             _groupsFlow.value = emptyMap()
             if (!lockedOrResetting) {
@@ -129,34 +146,35 @@ object DbGroupRepository : IGroupRepository {
     }
 
     fun syncFromServer(context: Context) {
-        appContext = context.applicationContext
-        scope.launch {
-            val myId = KeystoreVault(context).loadIdentity()?.publicId.orEmpty()
-            // 1. Повторно отправляем отложенные физические удаления/выходы на сервер перед синхронизацией
-            AnonGramGroupsDb.listDeletedTombstones().forEach { (gid, role) ->
-                if (role == "OWNER") {
-                    GroupRemoteApi.deleteGroup(context, gid)
-                } else if (myId.isNotBlank()) {
-                    GroupRemoteApi.manageMember(context, gid, "leave", myId)
-                }
-            }
-
-            // 2. Загружаем актуальный список с сервера и физически удаляем устаревшие/распущенные локальные группы
-            GroupRemoteApi.fetchMyGroups(context).onSuccess { list ->
-                val serverIds = list.mapTo(hashSetOf()) { it.groupId }
-                val localIds = _groupsFlow.value.keys.toList()
-                for (gid in localIds) {
-                    if (gid !in serverIds && gid !in pendingCreateIds) {
-                        removeGroupLocallyPhysically(gid)
-                    }
-                }
-                list.forEach { snap ->
-                    if (!AnonGramGroupsDb.isGroupDeletedTombstone(snap.groupId)) {
-                        upsertFromServerSnapshot(snap)
-                    }
-                }
-            }
+        val app = context.applicationContext
+        appContext = app
+        val session = AnonGramEncryptedDb.scopeStateFlow.value
+        if (session.unlocked && AnonGramGroupsDb.isUnlocked()) {
+            membershipRefresh.trySend(MembershipRequest(app, session))
         }
+    }
+
+    private suspend fun fetchGroupMembership(context: Context, session: AnonGramEncryptedDb.DbScopeEvent) {
+        if (AnonGramEncryptedDb.scopeStateFlow.value != session) return
+        val myId = KeystoreVault(context).loadIdentity()?.publicId?.takeIf { it.isNotBlank() } ?: return
+        for ((groupId, role) in AnonGramGroupsDb.listDeletedTombstones()) {
+            if (AnonGramEncryptedDb.scopeStateFlow.value != session) return
+            if (role == "OWNER") GroupRemoteApi.deleteGroup(context, groupId)
+            else if (role == "MEMBER") GroupRemoteApi.manageMember(context, groupId, "leave", myId)
+        }
+
+        val before = _groupsFlow.value
+        val server = GroupRemoteApi.fetchMyGroups(context).getOrNull() ?: return
+        AnonGramEncryptedDb.withNotificationSession(session) {
+            applyGroupMembership(before, server)
+        }
+    }
+
+    @Synchronized
+    private fun applyGroupMembership(before: Map<String, GroupDetailsUi>, server: List<GroupDetailsUi>) {
+        val change = GroupMembershipRefresh.reconcile(before, _groupsFlow.value, server, pendingCreateIds)
+        change.removals.forEach(::removeGroupLocallyPhysically)
+        change.upserts.forEach(::upsertFromServerSnapshot)
     }
 
     @Volatile
@@ -182,8 +200,10 @@ object DbGroupRepository : IGroupRepository {
         }
     }
 
-    fun reloadFromDb() {
+    @Synchronized
+    private fun reloadFromDb() {
         val db = AnonGramGroupsDb.getDbOrNull() ?: return
+        if (loadedGroupsDb === db) return
         ensureMemberAvatarColumn(db)
         val loaded = mutableMapOf<String, GroupDetailsUi>()
         runCatching {
@@ -311,9 +331,22 @@ object DbGroupRepository : IGroupRepository {
                     loaded[gid] = details
                 }
             }
+        }.getOrElse { return }
+        if (AnonGramGroupsDb.getDbOrNull() !== db) return
+        _groupsFlow.update { current -> loaded + current }
+        loadedGroupsDb = db
+        val existingChats = AnonGramGroupsDb.loadAllGroupChatMeta()
+        var repaired = false
+        for (group in _groupsFlow.value.values) {
+            if (group.groupId in existingChats || AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) continue
+            val avatar = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
+            if (publishGroupChatMeta(group, avatar)) repaired = true
         }
-        _groupsFlow.value = loaded
+        if (repaired) ChatsDbDao.notifyChatMetaUpdated()
     }
+
+    private fun publishGroupChatMeta(group: GroupDetailsUi, avatar: String?): Boolean =
+        AnonGramGroupsDb.upsertGroupChatFromMembership(group.groupId, group.title, avatar, group.viewerBanned)
 
     private fun persistGroupToDb(details: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(details.groupId)) return
@@ -418,7 +451,7 @@ object DbGroupRepository : IGroupRepository {
 
     @Synchronized
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
-        if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
+        if (!AnonGramGroupsDb.isUnlocked() || AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
         val roster = com.anongram.app.features.chats.group.crypto.GroupRosterTrust
         val previousEpoch = roster.head(group.groupId)?.epoch ?: 0
         val accepted = roster.accept(group)
@@ -432,7 +465,7 @@ object DbGroupRepository : IGroupRepository {
         _groupsFlow.update { it + (group.groupId to group) }
         persistGroupToDb(group)
         val primarySpec = GroupAvatarStore.primarySpecFor(group.groupId).ifBlank { null }
-        com.anongram.app.features.chats.data.InMemoryChatListRepository.activeInstance?.upsertGroupSessionFromSync(group, primarySpec)
+        if (publishGroupChatMeta(group, primarySpec)) ChatsDbDao.notifyChatMetaUpdated()
         val ctx = appContext
         if (accepted && ctx != null && group.epoch > previousEpoch) {
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.retryGroupInbox(ctx)

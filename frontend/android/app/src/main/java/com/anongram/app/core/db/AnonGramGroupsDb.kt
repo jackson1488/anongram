@@ -418,6 +418,23 @@ object AnonGramGroupsDb {
 
     // --- Separate Group Chat List Meta DAO (`group_chat_meta`) ---
 
+    internal fun upsertGroupChatFromMembership(chatId: String, title: String, avatar: String?, retainAvatar: Boolean): Boolean {
+        val db = getDbOrNull() ?: return false
+        val now = System.currentTimeMillis()
+        return runCatching {
+            db.execSQL(
+                """INSERT INTO group_chat_meta(chat_id, title, chat_type, fingerprint, avatar_ref, last_msg_ts, updated_at)
+                   VALUES(?, ?, 'group_pq', ?, ?, ?, ?)
+                   ON CONFLICT(chat_id) DO UPDATE SET
+                      title = excluded.title,
+                      avatar_ref = CASE WHEN ? = 1 AND excluded.avatar_ref IS NULL
+                                        THEN group_chat_meta.avatar_ref ELSE excluded.avatar_ref END,
+                      updated_at = excluded.updated_at""".trimIndent(),
+                arrayOf(chatId, title, "GRP-" + chatId.takeLast(8).uppercase(), avatar, now, now, if (retainAvatar) 1 else 0)
+            )
+        }.isSuccess
+    }
+
     fun upsertGroupChatMeta(meta: PersistedChatMeta) {
         val db = getDbOrNull() ?: return
         runCatching {
