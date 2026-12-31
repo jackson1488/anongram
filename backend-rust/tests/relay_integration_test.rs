@@ -3326,7 +3326,7 @@ async fn trusted_invite_admits_new_accounts_and_preserves_the_owner_entry_policy
                 "grant": {
                     "code": code, "issuerId": owner_id, "ownerId": owner_id, "deviceId": owner_device,
                     "anchorEpoch": 2, "anchorDigest": digest, "bearerKey": bearer_key,
-                    "signature": hex::encode(owner_key.sign(grant.as_bytes()).ed25519)
+                    "signature": hex::encode(sign_ed25519_raw(&owner.derive("identity/ed25519"), grant.as_bytes()))
                 }
             }})).await;
         assert_eq!(joined["status"], "joined");

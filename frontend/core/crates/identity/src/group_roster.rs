@@ -8,6 +8,8 @@ use crate::{passport::public_id_of, IdentityError};
 pub const SIGNING_PREFIX: &[u8] = b"ANONGRAM_GROUP_ROSTER_V1|";
 const MAX_ENCODED_ROSTER: usize = 512 * 1024;
 pub const TRANSITION_PREFIX: &[u8] = b"ANONGRAM_GROUP_TRANSITION_V1|";
+pub const INVITE_GRANT_PREFIX: &[u8] = b"ANONGRAM_GROUP_INVITE_V1|";
+pub const INVITE_CLAIM_PREFIX: &[u8] = b"ANONGRAM_GROUP_INVITE_JOIN_V1|";
 pub const INVITE: u8 = 1;
 pub const REMOVE: u8 = 2;
 pub const BAN: u8 = 4;

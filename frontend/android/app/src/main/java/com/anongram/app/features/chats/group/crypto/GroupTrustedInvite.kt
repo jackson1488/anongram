@@ -1,18 +1,20 @@
 package com.anongram.app.features.chats.group.crypto
 
 import android.content.Context
-import android.net.Uri
+import com.anongram.app.core.crypto.NativeCryptoBridge
 import com.anongram.app.core.db.schema.core.SecureKvDao
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.chats.group.domain.GroupDetailsUi
 import com.anongram.app.features.transfer.MultiDeviceChatSyncManager
 import org.json.JSONObject
+import java.net.URI
 import java.security.SecureRandom
 
 /** The link carries a bearer signing key. Only signatures leave this device during redemption. */
 internal object GroupTrustedInvite {
     private const val HOST = "group-invite"
+    private const val SCHEME = "anongram://$HOST/"
     private const val PREFIX = "group_invite_anchor."
     private val codePattern = Regex("[0-9a-f]{24}")
     private val groupPattern = Regex("[0-9a-f]{32}")
@@ -37,8 +39,10 @@ internal object GroupTrustedInvite {
             return try {
                 val key = KeyGenerator.bytesToHex(KeyGenerator.deriveEd25519PublicKey(secret))
                 val transcript = "ANONGRAM_GROUP_INVITE_JOIN_V1|$groupId|$code|$previousDigest|$publicId|$passportDigest"
+                val signature = NativeCryptoBridge.signGroupDevice(secret, transcript.toByteArray())
+                    ?: error("group_invite_sign_failed")
                 JSONObject().put("previousDigest", previousDigest)
-                    .put("signature", KeyGenerator.bytesToHex(KeyGenerator.signEd25519(secret, transcript.toByteArray())))
+                    .put("signature", KeyGenerator.bytesToHex(signature))
                     .put("grant", JSONObject().put("code", code).put("issuerId", issuer).put("deviceId", device)
                         .put("ownerId", anchor.owner).put("anchorEpoch", anchor.epoch).put("anchorDigest", anchor.digest)
                         .put("bearerKey", key).put("signature", grantSignature))
@@ -51,10 +55,11 @@ internal object GroupTrustedInvite {
     }
 
     fun parse(raw: String): Link? {
-        val uri = Uri.parse(raw)
-        if (uri.scheme != "anongram" || uri.host != HOST) return null
-        val code = uri.pathSegments.singleOrNull()?.takeIf(codePattern::matches) ?: return null
-        val parts = uri.fragment?.takeIf { it.length <= 480 }?.split('.') ?: return null
+        if (!isTrustedLink(raw)) return null
+        val uri = runCatching { URI(raw) }.getOrNull() ?: return null
+        if (uri.host != HOST || uri.rawQuery != null || uri.rawUserInfo != null) return null
+        val code = uri.rawPath?.removePrefix("/")?.takeIf(codePattern::matches) ?: return null
+        val parts = uri.rawFragment?.takeIf { it.length <= 480 }?.split('.') ?: return null
         if (parts.size != 9 || parts[0] != "1") return null
         val group = parts[1]
         val owner = parts[2]
@@ -71,7 +76,7 @@ internal object GroupTrustedInvite {
         return Link(code, group, Anchor(owner, epoch, digest), issuer, device, seed, signature)
     }
 
-    fun isTrustedLink(raw: String): Boolean = Uri.parse(raw).let { it.scheme == "anongram" && it.host == HOST }
+    fun isTrustedLink(raw: String): Boolean = raw.startsWith(SCHEME)
 
     fun code(raw: String): String = if (isTrustedLink(raw)) {
         parse(raw)?.code ?: error("invalid_invite_code")
@@ -79,7 +84,8 @@ internal object GroupTrustedInvite {
 
     fun forSharing(context: Context, group: GroupDetailsUi, raw: String): String {
         if (isTrustedLink(raw)) return raw
-        val code = Uri.parse(raw).lastPathSegment?.removePrefix("+")?.takeIf(codePattern::matches) ?: return raw
+        val code = runCatching { URI(raw).path.substringAfterLast('/') }.getOrNull()
+            ?.removePrefix("+")?.takeIf(codePattern::matches) ?: return raw
         val roster = GroupRosterTrust.current(group) ?: return raw
         val vault = KeystoreVault(context)
         val issuer = vault.loadIdentity()?.publicId ?: return raw
@@ -96,8 +102,9 @@ internal object GroupTrustedInvite {
             val seed = KeyGenerator.bytesToHex(secret)
             val key = KeyGenerator.bytesToHex(KeyGenerator.deriveEd25519PublicKey(secret))
             val transcript = "ANONGRAM_GROUP_INVITE_V1|${group.groupId}|$code|$issuer|$device|$owner|${roster.epoch}|${roster.digest}|$key"
-            val signature = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(signer, transcript.toByteArray()))
-            "anongram://$HOST/$code#1.${group.groupId}.$owner.${roster.epoch}.${roster.digest}.$issuer.$device.$seed.$signature"
+            val signed = NativeCryptoBridge.signGroupDevice(signer, transcript.toByteArray()) ?: return raw
+            val signature = KeyGenerator.bytesToHex(signed)
+            "$SCHEME$code#1.${group.groupId}.$owner.${roster.epoch}.${roster.digest}.$issuer.$device.$seed.$signature"
         } finally {
             signer.fill(0)
             secret.fill(0)

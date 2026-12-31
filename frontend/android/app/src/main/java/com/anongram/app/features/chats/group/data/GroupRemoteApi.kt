@@ -403,7 +403,7 @@ object GroupRemoteApi {
                 val passport = com.anongram.app.features.transfer.MultiDeviceChatSyncManager.verifiedDeviceKeys(context, account)
                     ?.optString("_passportDigest")?.takeIf { it.isNotBlank() }
                     ?: return Result.failure(IllegalStateException("group_invite_passport_unavailable"))
-                link.claim(account, digest, passport)
+                runCatching { link.claim(account, digest, passport) }.getOrElse { return Result.failure(it) }
             }
             return signedPost(
                 context = context,
