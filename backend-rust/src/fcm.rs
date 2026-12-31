@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::{
     crypto_auth::normalize_hex_id,
-    db::now_unix,
+    db::{now_unix, Db},
     error::AppError,
     handlers::groups::{verify_group_actor, GroupAuthFields},
     state::AppState,
@@ -247,6 +247,33 @@ impl FcmSender {
     }
 }
 
+fn pending_token(
+    db: &Db,
+    account: &str,
+    device: &str,
+    now: i64,
+) -> Result<Option<String>, AppError> {
+    db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT t.token FROM device_fcm_tokens t
+             JOIN devices d USING (public_id, device_id)
+             JOIN accounts a USING (public_id)
+             WHERE t.public_id = ?1 AND t.device_id = ?2 AND d.revoked = 0
+               AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
+               AND a.status = 'active'
+               AND EXISTS (
+                 SELECT 1 FROM offline_envelopes e
+                 WHERE e.recipient_id = ?1 AND e.target_device_id = ?2 AND e.expires_at > ?3
+                   AND e.shield_level <> 'pq_v2_group_control' AND e.client_msg_tag <> ''
+                   AND e.sender_id <> e.recipient_id)",
+            params![account, device, now],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    })
+}
+
 pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
     let Some(sender) = state.fcm.as_ref() else {
         return;
@@ -254,15 +281,12 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         return;
     };
-    let registered = state
-        .db
-        .with_conn(|conn| {
-            Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM device_fcm_tokens WHERE public_id = ?1 AND device_id = ?2)",
-        params![account, device], |row| row.get::<_, bool>(0),
-    )?)
-        })
-        .unwrap_or(false);
+    let registered = state.db.with_conn(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM device_fcm_tokens WHERE public_id = ?1 AND device_id = ?2)",
+            params![account, device], |row| row.get::<_, bool>(0),
+        ).map_err(Into::into)
+    }).unwrap_or(false);
     if !registered {
         return;
     }
@@ -281,19 +305,7 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
     runtime.spawn(async move {
         // Give the primary WebSocket enough time to ACK the pending messages.
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let token = state.db.with_conn(|conn| Ok(conn.query_row(
-            "SELECT t.token FROM device_fcm_tokens t
-             JOIN devices d USING (public_id, device_id)
-             JOIN accounts a USING (public_id)
-             WHERE t.public_id = ?1 AND t.device_id = ?2 AND d.revoked = 0
-               AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
-               AND a.status = 'active'
-               AND EXISTS (
-                 SELECT 1 FROM offline_envelopes e
-                 WHERE e.recipient_id = ?1 AND e.target_device_id = ?2 AND e.expires_at > ?3
-                   AND e.shield_level <> 'pq_v2_group_control' AND e.client_msg_tag <> '')",
-            params![target.0, target.1, now_unix()], |row| row.get::<_, String>(0),
-        ).optional()?)).ok().flatten();
+        let token = pending_token(&state.db, &target.0, &target.1, now_unix()).ok().flatten();
         if let Some(token) = token {
             if sender.send(&token).await {
                 let _ = state.db.with_conn(|conn| {
@@ -307,4 +319,59 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
             pending.remove(&target);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fcm_wake_requires_an_unacknowledged_message_for_the_active_device() {
+        let db = Db::open_in_memory().unwrap();
+        db.with_conn(|conn| {
+            conn.execute_batch("
+                INSERT INTO accounts(public_id, master_ed25519_hex, master_mldsa_b64, passport_version,
+                    passport_blob_b64, lite_recovery_verifier, created_at, updated_at)
+                    VALUES('recipient', '', '', 1, '', '', 1, 1);
+                INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at)
+                    VALUES('recipient', 'phone', '', '', 'linked', 1, 1);
+                INSERT INTO device_fcm_tokens VALUES('recipient', 'phone', 'fixture:token');
+                INSERT INTO offline_envelopes (recipient_id, target_device_id, sender_id, sender_device_id,
+                    shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_tag)
+                    VALUES ('recipient', 'phone', 'sender', 'peer', 'dr_v1', '', '', 1, 10, 'message'),
+                           ('recipient', 'phone', 'sender', 'peer', 'pq_v2_group_control', '', '', 1, 10, 'group'),
+                           ('recipient', 'phone', 'recipient', 'tablet', 'dr_v1', '', '', 1, 10, 'mirror'),
+                           ('recipient', 'phone', 'sender', 'peer', 'dr_v1', '', '', 1, 10, '');")?;
+            Ok(())
+        }).unwrap();
+
+        let wake = |device, now| pending_token(&db, "recipient", device, now).unwrap();
+        assert_eq!(wake("phone", 2).as_deref(), Some("fixture:token"));
+        assert_eq!(wake("tablet", 2), None);
+        assert_eq!(wake("phone", 10), None);
+
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE devices SET session_expires_at = 2 WHERE device_id = 'phone'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(wake("phone", 2), None);
+
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE devices SET session_expires_at = 0 WHERE device_id = 'phone'",
+                [],
+            )?;
+            conn.execute(
+                "DELETE FROM offline_envelopes WHERE client_msg_tag = 'message'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(wake("phone", 2), None);
+    }
 }
