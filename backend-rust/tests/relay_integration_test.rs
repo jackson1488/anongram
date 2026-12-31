@@ -17,6 +17,7 @@ struct TestServer {
     base_url: String,
     ws_url: String,
     transfers_dir: std::path::PathBuf,
+    db: Db,
     _temp_dir: TempDir,
 }
 
@@ -24,7 +25,7 @@ async fn spawn_test_server() -> TestServer {
     let temp_dir = TempDir::new().unwrap();
     let transfers_dir = temp_dir.path().join("transfers");
     let db = Db::open_in_memory().unwrap();
-    let state = AppState::new(db, &transfers_dir);
+    let state = AppState::new(db.clone(), &transfers_dir);
     let router = build_router(state);
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -37,6 +38,7 @@ async fn spawn_test_server() -> TestServer {
         base_url: format!("http://{addr}"),
         ws_url: format!("ws://{addr}/ws"),
         transfers_dir,
+        db,
         _temp_dir: temp_dir,
     }
 }
@@ -3376,4 +3378,49 @@ async fn test_fcm_registration_binds_token_and_device_to_challenge() {
         "signature": signature, "token": null
     })).send().await.unwrap();
     assert_eq!(removed.status().as_u16(), 200);
+}
+
+#[tokio::test]
+async fn test_locked_preview_requires_enrolled_signed_device_and_preserves_offline_message() {
+    let server = spawn_test_server().await;
+    let client = Client::new();
+    let (seed, _, device, account, _, _) =
+        register_identity(&client, &server.base_url, None, "preview_fixture").await;
+    let signing_key = seed.master_signing_key();
+    let device = hex::encode(device);
+    let now = anongram_relay::db::now_unix();
+    server.db.with_conn(|conn| {
+        conn.execute("INSERT INTO device_fcm_tokens(public_id, device_id, token, preview_key)
+                      VALUES(?1, ?2, 'preview:token', 'opaque-certificate')", rusqlite::params![account, device])?;
+        conn.execute("INSERT INTO offline_envelopes(recipient_id, target_device_id, sender_id, sender_device_id,
+                       shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_id, push_preview)
+                      VALUES(?1, ?2, 'sender', 'device', 'dr_v1', 'wrap', 'cipher', ?3, ?4, 'id', 'opaque-preview')",
+            rusqlite::params![account, device, now, now + 60])?;
+        Ok(())
+    }).unwrap();
+
+    let action = "device_preview_pull";
+    let nonce = fetch_challenge(&client, &server.base_url, &account, action).await;
+    let signature = sign_auth(&signing_key, action, &account, &nonce, &device);
+    let response = client.post(format!("{}/api/v1/push/previews", server.base_url)).json(&json!({
+        "publicId": account, "deviceId": device, "nonce": nonce, "signature": signature
+    })).send().await.unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    assert_eq!(response.json::<Value>().await.unwrap()["previews"], json!([
+        {"sender":"sender", "messageId":"id", "payload":"opaque-preview"}
+    ]));
+    server.db.with_conn(|conn| {
+        let queued: i64 = conn.query_row("SELECT COUNT(*) FROM offline_envelopes", [], |row| row.get(0))?;
+        assert_eq!(queued, 1);
+        conn.execute("UPDATE devices SET revoked = 1 WHERE public_id = ?1 AND device_id = ?2",
+            rusqlite::params![account, device])?;
+        Ok(())
+    }).unwrap();
+
+    let nonce = fetch_challenge(&client, &server.base_url, &account, action).await;
+    let signature = sign_auth(&signing_key, action, &account, &nonce, &device);
+    let response = client.post(format!("{}/api/v1/push/previews", server.base_url)).json(&json!({
+        "publicId": account, "deviceId": device, "nonce": nonce, "signature": signature
+    })).send().await.unwrap();
+    assert_eq!(response.json::<Value>().await.unwrap()["previews"], json!([]));
 }

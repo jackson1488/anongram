@@ -2268,11 +2268,13 @@ object MultiDeviceChatSyncManager {
         val cleanRecipient = recipientPublicId.trim().lowercase()
         val aad = "$aadPrefix|$cleanRecipient".toByteArray(StandardCharsets.UTF_8)
         val plain = plainBytes ?: body.toString().toByteArray(StandardCharsets.UTF_8)
-        val sealed = sealDeviceFrame(context ?: return null, cleanRecipient, plain, aad, targets, expectedSender)
+        val app = context ?: return null
+        val sealed = sealDeviceFrame(app, cleanRecipient, plain, aad, targets, expectedSender)
             ?: return null
+        val envelopeId = java.util.UUID.randomUUID().toString()
         return JSONObject().apply {
             put("type", "multi_envelope")
-            put("clientMsgId", java.util.UUID.randomUUID().toString())
+            put("clientMsgId", envelopeId)
             put("recipientId", cleanRecipient)
             put("shieldLevel", SHIELD_LEVEL)
             put("ciphertextB64", sealed.ciphertextB64)
@@ -2294,6 +2296,24 @@ object MultiDeviceChatSyncManager {
                             put("clientMsgTag", sha256Tag("msg|$bodyChatId|$msgId"))
                         }
                         put("chatTag", sha256Tag("chat|$bodyChatId"))
+                        if (msgId.isNotBlank() && aadPrefix == "anongram/p2p-sync/v1" && bodyChatId.startsWith("dm_")) {
+                            val message = body.optJSONObject("msg")
+                            val payload = message?.optString("payloadRaw")?.let { raw -> runCatching { JSONObject(raw) }.getOrNull() }
+                            if (message != null && payload != null && !payload.optBoolean("isSystemEvent") &&
+                                !payload.has("attachment") && !message.optBoolean("isEdited")) {
+                                kotlinx.coroutines.withTimeoutOrNull(2500) {
+                                    try {
+                                        com.anongram.app.features.push.wake.LockedPreview.attach(
+                                            app, cleanRecipient, envelopeId, message.optString("text"), getJSONArray("wraps")
+                                        )
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        // Preview availability must not prevent delivery of the original message.
+                                    }
+                                }
+                            }
+                        }
                     }
                     "chat_msg_delete_everyone" -> {
                         val msgId = body.optString("messageId", "")

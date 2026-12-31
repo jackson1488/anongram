@@ -65,10 +65,11 @@ object AuthRemoteApi {
     suspend fun fetchChallenge(
         context: Context,
         publicId: String,
-        action: String
+        action: String,
+        timeoutMs: Int? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val path = "/api/v1/auth/challenge?publicId=${urlEncode(publicId)}&action=${urlEncode(action)}"
-        getJson(context, path).mapCatching { json ->
+        getJson(context, path, timeoutMs = timeoutMs).mapCatching { json ->
             json.optString("nonce", "").ifBlank {
                 throw IllegalStateException("missing_nonce")
             }
@@ -1408,7 +1409,8 @@ object AuthRemoteApi {
     private fun getJson(
         context: Context,
         path: String,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Int? = null
     ): Result<JSONObject> = runCatching {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) {
             throw IOException("dev_simulated_offline")
@@ -1416,8 +1418,8 @@ object AuthRemoteApi {
         val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
         val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
+            connectTimeout = timeoutMs ?: CONNECT_TIMEOUT_MS
+            readTimeout = timeoutMs ?: READ_TIMEOUT_MS
             setRequestProperty("Accept", "application/json")
             extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
         }

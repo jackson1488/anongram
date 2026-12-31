@@ -35,6 +35,7 @@ object GroupRemoteApi {
         extra: String,
         rosterTransition: (suspend () -> JSONObject?)? = null,
         httpOnly: Boolean = false,
+        timeoutMs: Int? = null,
         bodyBuilder: JSONObject.() -> Unit
     ): Result<JSONObject> = withContext(Dispatchers.IO) {
         if (!DevModeStore.isNetworkEnabled(context)) {
@@ -47,7 +48,7 @@ object GroupRemoteApi {
             val deviceIdHex = vault.loadDeviceIdHex().orEmpty()
             val isMaster = identity.deviceRole == com.anongram.app.features.auth.domain.model.DeviceRole.MASTER
             val transition = rosterTransition?.invoke()
-            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, action).getOrThrow()
+            val nonce = AuthRemoteApi.fetchChallenge(context, publicId, action, timeoutMs).getOrThrow()
             val msg = KeyGenerator.buildAuthSigningMessage(
                 action = action,
                 publicId = publicId,
@@ -94,8 +95,8 @@ object GroupRemoteApi {
             val baseUrl = ServerConfigStore.getApiBaseUrl(context).trimEnd('/')
             val conn = (URL("$baseUrl$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 8_000
-                readTimeout = 10_000
+                connectTimeout = timeoutMs ?: 8_000
+                readTimeout = timeoutMs ?: 10_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
@@ -491,13 +492,40 @@ object GroupRemoteApi {
         }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
     }
 
-    internal suspend fun registerWakeToken(context: Context, token: String?): Result<JSONObject> = signedPost(
-        context = context,
-        path = "/api/v1/push/fcm",
-        action = "device_fcm_update",
-        extra = "${KeystoreVault(context).loadDeviceIdHex().lowercase()}:${token.orEmpty()}",
-        httpOnly = true
-    ) { put("token", token ?: JSONObject.NULL) }
+    internal suspend fun registerWakeToken(
+        context: Context,
+        token: String?,
+        certificate: String = ""
+    ): Result<JSONObject> {
+        val device = KeystoreVault(context).loadDeviceIdHex().lowercase()
+        val binding = "$device:${token.orEmpty()}"
+        return signedPost(
+            context = context,
+            path = "/api/v1/push/fcm",
+            action = "device_fcm_update",
+            extra = if (certificate.isEmpty()) binding else "$binding:$certificate",
+            httpOnly = true
+        ) {
+            put("token", token ?: JSONObject.NULL)
+            if (certificate.isNotEmpty()) put("preview_key", certificate)
+        }
+    }
+
+    internal suspend fun fetchPreviewKeys(context: Context, peer: String): JSONArray? =
+        signedPost(
+            context, "/api/v1/push/preview-keys", "device_preview_keys", peer, httpOnly = true, timeoutMs = 700
+        ) {
+            put("peer", peer)
+        }.getOrNull()?.optJSONArray("keys")
+
+    internal suspend fun pullNotificationPreviews(context: Context): JSONArray? =
+        signedPost(
+            context,
+            "/api/v1/push/previews",
+            "device_preview_pull",
+            KeystoreVault(context).loadDeviceIdHex().lowercase(),
+            httpOnly = true
+        ) {}.getOrNull()?.optJSONArray("previews")
 
     suspend fun fetchMyGroups(context: Context): Result<List<GroupDetailsUi>> = signedPost(
         context = context,

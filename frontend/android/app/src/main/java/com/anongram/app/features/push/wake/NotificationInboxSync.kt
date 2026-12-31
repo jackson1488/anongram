@@ -51,6 +51,7 @@ internal object NotificationInboxSync {
                 previous = event.scope
                 if (event.unlocked) {
                     LockedWakeNotification.clear(app)
+                    LockedPreview.capturePolicy(app)
                     if (FcmWakeSettings.enabled(app)) FcmWakeSettings.scheduleRegistration(app)
                     DbGroupRepository.syncFromServer(app)
                     ChatMessageNotifications.refresh(app)
@@ -60,12 +61,18 @@ internal object NotificationInboxSync {
         }
         scope.launch {
             ChatsDbDao.chatUpdatesFlow.collect { chatId ->
-                if (AnonGramEncryptedDb.isUnlocked()) ChatMessageNotifications.discardIfRead(app, chatId)
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    ChatMessageNotifications.discardIfRead(app, chatId)
+                    LockedPreview.capturePolicy(app)
+                }
             }
         }
         scope.launch {
             ChatsDbDao.chatDeletedFlow.collect { chatId ->
-                if (AnonGramEncryptedDb.isUnlocked()) ChatMessageNotifications.discardIfRead(app, chatId)
+                if (AnonGramEncryptedDb.isUnlocked()) {
+                    ChatMessageNotifications.discardIfRead(app, chatId)
+                    LockedPreview.capturePolicy(app)
+                }
             }
         }
         scope.launch {
@@ -88,6 +95,10 @@ internal object NotificationInboxSync {
         }
         scope.launch {
             ChatNotificationSettings.changes.drop(1).collect {
+                LockedPreview.capturePolicy(app)
+                if (!ChatNotificationSettings.isEnabled(app) ||
+                    ChatNotificationSettings.get(app).delivery == com.anongram.app.features.settings.notifications.data.NotificationDelivery.OFF
+                ) LockedWakeNotification.clear(app)
                 ChatMessageNotifications.refresh(app)
             }
         }
@@ -140,6 +151,9 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
             MultiDeviceChatSyncManager.backgroundTick(app)
         } else if (wakeSignal) {
             LockedWakeNotification.show(app)
+            val preview = LockedPreview.latest(app)
+            if (preview != null && AnonGramEncryptedDb.activeAccountScope == expected &&
+                !AnonGramEncryptedDb.isUnlocked()) LockedWakeNotification.show(app, preview)
         }
         return Result.success()
     }

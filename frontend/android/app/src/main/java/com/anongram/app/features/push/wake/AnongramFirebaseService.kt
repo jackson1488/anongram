@@ -49,10 +49,26 @@ internal object FcmWakeSettings {
 
     fun enabled(context: Context): Boolean = prefs(context).getBoolean("enabled", false)
     fun lockedAlert(context: Context): Boolean = prefs(context).getBoolean("locked_alert", true)
+    fun lockedPreview(context: Context): Boolean =
+        enabled(context) && prefs(context).getBoolean("locked_preview", false)
+
+    fun setLockedPreview(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean("locked_preview", enabled).apply()
+        if (enabled) LockedPreview.capturePolicy(context) else {
+            LockedPreview.clear(context)
+            LockedWakeNotification.clear(context)
+        }
+        scheduleRegistration(context)
+    }
 
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("enabled", enabled).apply()
-        if (!enabled) LockedWakeNotification.clear(context)
+        if (!enabled) {
+            LockedPreview.clear(context)
+            LockedWakeNotification.clear(context)
+        } else {
+            LockedPreview.capturePolicy(context)
+        }
         scheduleRegistration(context)
     }
 
@@ -76,6 +92,7 @@ internal object FcmWakeSettings {
     fun onLogout(context: Context) {
         val wasRegistered = acceptsWake(context)
         recordRegistration(context, null)
+        LockedPreview.clear(context)
         LockedWakeNotification.clear(context)
         if (available(context)) {
             WorkManager.getInstance(context).cancelUniqueWork("anongram-fcm-registration")
@@ -111,7 +128,14 @@ class FcmRegistrationWorker(context: Context, params: WorkerParameters) : Corout
         if (vault.loadIdentity()?.publicId != account || enabled != FcmWakeSettings.enabled(context)) {
             return Result.success()
         }
-        if (GroupRemoteApi.registerWakeToken(context, token).isFailure) {
+        val previewEnabled = token != null && FcmWakeSettings.lockedPreview(context)
+        val certificate = if (previewEnabled) LockedPreview.certificate(context, account, vault.loadDeviceIdHex().lowercase())
+            ?: return if (runAttemptCount < 3) Result.retry() else Result.failure()
+        else ""
+        if (vault.loadIdentity()?.publicId != account || previewEnabled != FcmWakeSettings.lockedPreview(context)) {
+            return Result.success()
+        }
+        if (GroupRemoteApi.registerWakeToken(context, token, certificate).isFailure) {
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
         if (vault.loadIdentity()?.publicId == account && enabled == FcmWakeSettings.enabled(context)) {

@@ -30,6 +30,8 @@ pub(crate) struct DeviceFcmRequest {
     #[serde(flatten)]
     auth: GroupAuthFields,
     token: Option<String>,
+    #[serde(default)]
+    preview_key: String,
 }
 
 pub(crate) async fn register_device(
@@ -49,12 +51,15 @@ pub(crate) async fn register_device(
     {
         return Err(AppError::BadRequest("invalid_fcm_registration".into()));
     }
-    let account = verify_group_actor(
-        &state,
-        &req.auth,
-        "device_fcm_update",
-        &format!("{device}:{token}"),
-    )?;
+    if req.preview_key.len() > 2400 || (!req.preview_key.is_empty() && token.is_empty()) {
+        return Err(AppError::BadRequest("invalid_fcm_preview_key".into()));
+    }
+    let extra = if req.preview_key.is_empty() {
+        format!("{device}:{token}")
+    } else {
+        format!("{device}:{token}:{}", req.preview_key)
+    };
+    let account = verify_group_actor(&state, &req.auth, "device_fcm_update", &extra)?;
     state.db.with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
         let eligible: bool = tx.query_row(
@@ -74,15 +79,81 @@ pub(crate) async fn register_device(
             tx.execute("DELETE FROM device_fcm_tokens WHERE token = ?1 AND (public_id <> ?2 OR device_id <> ?3)",
                 params![token, account, device])?;
             tx.execute(
-                "INSERT INTO device_fcm_tokens(public_id, device_id, token) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token",
-                params![account, device, token],
+                "INSERT INTO device_fcm_tokens(public_id, device_id, token, preview_key) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token, preview_key = excluded.preview_key",
+                params![account, device, token, req.preview_key],
             )?;
         }
         tx.commit()?;
         Ok(())
     })?;
     Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PreviewKeyRequest {
+    #[serde(flatten)]
+    auth: GroupAuthFields,
+    peer: String,
+}
+
+pub(crate) async fn preview_keys(
+    State(state): State<AppState>,
+    Json(req): Json<PreviewKeyRequest>,
+) -> Result<Json<Value>, AppError> {
+    let peer = normalize_hex_id(&req.peer);
+    let actor = verify_group_actor(&state, &req.auth, "device_preview_keys", &peer)?;
+    state
+        .rate_limiter
+        .check_rate("device_preview_keys", &actor, 60, 60)?;
+    let keys = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT t.device_id, t.preview_key FROM device_fcm_tokens t
+             JOIN devices d USING(public_id, device_id) JOIN accounts a USING(public_id)
+             WHERE t.public_id = ?1 AND t.preview_key <> '' AND a.status = 'active' AND d.revoked = 0
+             AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?2)
+             LIMIT 32",
+        )?;
+        let rows = stmt.query_map(params![peer, now_unix()], |row| {
+            Ok(json!({"deviceId": row.get::<_, String>(0)?, "certificate": row.get::<_, String>(1)?}))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    Ok(Json(json!({"keys": keys})))
+}
+
+pub(crate) async fn pull_previews(
+    State(state): State<AppState>,
+    Json(auth): Json<GroupAuthFields>,
+) -> Result<Json<Value>, AppError> {
+    let device = normalize_hex_id(&auth.device_id);
+    let account = verify_group_actor(&state, &auth, "device_preview_pull", &device)?;
+    state
+        .rate_limiter
+        .check_rate("device_preview_pull", &account, 60, 60)?;
+    let previews = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT e.sender_id, e.client_msg_id, e.push_preview
+             FROM offline_envelopes e
+             JOIN device_fcm_tokens t ON t.public_id = e.recipient_id AND t.device_id = e.target_device_id
+             JOIN devices d USING(public_id, device_id)
+             JOIN accounts a USING(public_id)
+             WHERE t.public_id = ?1 AND t.device_id = ?2 AND a.status = 'active' AND d.revoked = 0
+             AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
+             AND t.preview_key <> '' AND e.group_id = '' AND e.push_preview <> ''
+             AND e.expires_at > ?3 AND e.created_at >= ?3 - 900
+             ORDER BY e.id DESC LIMIT 10",
+        )?;
+        let rows = stmt.query_map(params![account, device, now_unix()], |row| {
+            Ok(json!({
+                "sender": row.get::<_, String>(0)?,
+                "messageId": row.get::<_, String>(1)?,
+                "payload": row.get::<_, String>(2)?,
+            }))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    Ok(Json(json!({"previews": previews})))
 }
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -264,7 +335,7 @@ fn pending_token(
                AND EXISTS (
                  SELECT 1 FROM offline_envelopes e
                  WHERE e.recipient_id = ?1 AND e.target_device_id = ?2 AND e.expires_at > ?3
-                   AND e.shield_level <> 'pq_v2_group_control' AND e.client_msg_tag <> ''
+                   AND e.shield_level <> 'pq_v2_group_control' AND (e.client_msg_tag <> '' OR e.group_id <> '')
                    AND e.sender_id <> e.recipient_id)",
             params![account, device, now],
             |row| row.get(0),
@@ -335,7 +406,7 @@ mod tests {
                     VALUES('recipient', '', '', 1, '', '', 1, 1);
                 INSERT INTO devices(public_id, device_id, device_pk_hex, device_name, role, added_at, last_seen_at)
                     VALUES('recipient', 'phone', '', '', 'linked', 1, 1);
-                INSERT INTO device_fcm_tokens VALUES('recipient', 'phone', 'fixture:token');
+                INSERT INTO device_fcm_tokens(public_id, device_id, token) VALUES('recipient', 'phone', 'fixture:token');
                 INSERT INTO offline_envelopes (recipient_id, target_device_id, sender_id, sender_device_id,
                     shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at, client_msg_tag)
                     VALUES ('recipient', 'phone', 'sender', 'peer', 'dr_v1', '', '', 1, 10, 'message'),

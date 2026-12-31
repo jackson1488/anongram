@@ -354,6 +354,31 @@ class KeystoreVault(private val context: Context) {
             ?: if (!prefs.contains(KEY_ENCRYPTED_HYBRID_KEM_SK)) generatePair(nowSeconds()) else null
     }
 
+    internal fun notificationPreviewKey(account: String, create: Boolean): Pair<ByteArray, ByteArray>? = synchronized(kemLock) {
+        if (loadIdentity()?.publicId != account) return null
+        val store = previewPrefs(account)
+        val stored = store.getString("key", null)
+        val combined = if (stored != null) decryptBytes(stored)
+            else if (create) com.anongram.app.core.crypto.NativeCryptoBridge.generateStoredKem() else null
+        if (combined == null) return null
+        try {
+            if (combined.size != 4800) return null
+            if (stored == null && !store.edit().putString("key", encryptBytes(combined)).commit()) return null
+            combined.copyOfRange(0, 1600) to combined.copyOfRange(1600, combined.size)
+        } finally {
+            combined.fill(0)
+        }
+    }
+
+    internal fun clearNotificationPreviewKey(account: String) {
+        synchronized(kemLock) { previewPrefs(account).edit().remove("key").commit() }
+    }
+
+    private fun previewPrefs(account: String) = context.getSharedPreferences(
+        com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName("anongram_preview_key", account),
+        Context.MODE_PRIVATE
+    )
+
     private fun nowSeconds() = System.currentTimeMillis() / 1000L
 
     private fun readPair(publicKey: String, encryptedKey: String): Pair<ByteArray, ByteArray>? = runCatching {

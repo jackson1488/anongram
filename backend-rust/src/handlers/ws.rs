@@ -36,6 +36,8 @@ const WS_MAX_FRAMES_PER_10S: usize = 60;
 struct WrapEntry {
     target_device_id: String,
     wrapped_cek_b64: String,
+    #[serde(default)]
+    preview: String,
 }
 
 #[derive(Debug)]
@@ -1389,6 +1391,10 @@ pub(crate) fn deliver_multi_envelope(
     if !retract_msg_tag.is_empty() {
         let _ = state.db.with_conn(|conn| {
             conn.execute(
+                "UPDATE offline_envelopes SET push_preview = '' WHERE sender_id = ?1 AND recipient_id = ?2 AND client_msg_tag = ?3 AND push_preview <> ''",
+                params![sender_id, recipient_id, retract_msg_tag],
+            )?;
+            conn.execute(
                 "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND client_msg_tag = ?3 AND shield_level != 'dr_v1'",
                 params![sender_id, recipient_id, retract_msg_tag],
             )?;
@@ -1397,6 +1403,10 @@ pub(crate) fn deliver_multi_envelope(
     }
     if !retract_chat_tag.is_empty() {
         let _ = state.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE offline_envelopes SET push_preview = '' WHERE sender_id = ?1 AND recipient_id = ?2 AND chat_tag = ?3 AND created_at <= ?4 AND push_preview <> ''",
+                params![sender_id, recipient_id, retract_chat_tag, retract_before_ts],
+            )?;
             conn.execute(
                 "DELETE FROM offline_envelopes WHERE sender_id = ?1 AND recipient_id = ?2 AND chat_tag = ?3 AND created_at <= ?4 AND shield_level != 'dr_v1'",
                 params![sender_id, recipient_id, retract_chat_tag, retract_before_ts],
@@ -1454,12 +1464,16 @@ pub(crate) fn deliver_multi_envelope(
                     return Ok(existing_id);
                 }
             }
+            let preview = if shield_level == "dr_v1" && recipient_id != sender_id &&
+                !client_msg_tag.is_empty() && !client_msg_id.is_empty() && wrap.preview.len() <= 4096 {
+                wrap.preview.as_str()
+            } else { "" };
             conn.execute(
                 "INSERT INTO offline_envelopes(
                     recipient_id, target_device_id, sender_id, sender_device_id,
                     shield_level, wrapped_cek_b64, ciphertext_b64, created_at, expires_at,
-                    client_msg_tag, chat_tag, client_msg_id
-                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    client_msg_tag, chat_tag, client_msg_id, push_preview
+                 ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     recipient_id,
                     target_device_id,
@@ -1472,7 +1486,8 @@ pub(crate) fn deliver_multi_envelope(
                     expires_at,
                     client_msg_tag,
                     chat_tag,
-                    client_msg_id
+                    client_msg_id,
+                    preview,
                 ],
             )?;
             Ok(conn.last_insert_rowid())
