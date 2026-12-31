@@ -17,6 +17,10 @@ internal object NotificationReadReceipts {
     const val MAX_IDS = 150
     const val ID_PREFIX = "notification_read_"
 
+    fun relayAccepted(response: JSONObject, expectedDevices: Int): Boolean =
+        expectedDevices > 0 &&
+            response.optInt("deliveredCount").toLong() + response.optInt("queuedCount") >= expectedDevices
+
     fun enqueue(
         context: Context,
         publicId: String,

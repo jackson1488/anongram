@@ -2005,13 +2005,13 @@ object MultiDeviceChatSyncManager {
                     val client = clientRef.get()
                     if (wsReady && !forceHttp && item.attemptCount == 0 && client != null) {
                         val ticket = when {
-                            readReceipt -> NotificationReadReceipts.KIND
+                            readReceipt -> "${NotificationReadReceipts.KIND}|${frame.optJSONArray("wraps")?.length() ?: 0}"
                             route == "own" -> "sib_only"
                             else -> "peer"
                         }
                         client.enqueueJson(frame, trackingId = "$accountScope|${item.chatId}|${item.messageId}|$ticket")
                         PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "ws_sent_awaiting_ack")
-                    } else if (sendEnvelopeHttpFallback(appCtx, creds, frame)) {
+                    } else if (sendEnvelopeHttpFallback(appCtx, creds, frame, requireAllTargets = readReceipt)) {
                         PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = false)
                     } else {
                         PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "http_relay_failed")
@@ -2339,7 +2339,8 @@ object MultiDeviceChatSyncManager {
     private suspend fun sendEnvelopeHttpFallback(
         context: Context,
         creds: RelayWsSyncClient.Credentials,
-        envelopeFrame: JSONObject
+        envelopeFrame: JSONObject,
+        requireAllTargets: Boolean = false
     ): Boolean {
         val nonce = AuthRemoteApi.fetchChallenge(context, creds.publicId, "relay_send").getOrNull() ?: return false
         val vault = KeystoreVault(context)
@@ -2373,7 +2374,11 @@ object MultiDeviceChatSyncManager {
             ed25519Hex = edHex,
             mldsaBase64 = mlB64
         )
-        val sent = result.isSuccess
+        val sent = result.getOrNull()?.let { response ->
+            !requireAllTargets || NotificationReadReceipts.relayAccepted(
+                response, envelopeFrame.optJSONArray("wraps")?.length() ?: 0
+            )
+        } == true
         if (envelopeFrame.optString("type") == "group_envelope") {
             val groupId = envelopeFrame.optString("groupId")
             val error = result.exceptionOrNull() as? com.anongram.app.features.auth.data.remote.HttpApiException
@@ -4130,10 +4135,13 @@ object MultiDeviceChatSyncManager {
                     } else {
                         val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
                             ?: return@withLock null
-                        val roster = GroupRosterTrust.current(group) ?: return@withLock null
-                        groupId.takeIf {
-                            !group.viewerBanned && roster.key(senderId, authenticatedSenderDeviceId) != null
+                        val allowed = if (group.deliveryDevices == "LEGACY") {
+                            group.members.any { it.id.removePrefix("dm_").equals(senderId, ignoreCase = true) }
+                        } else {
+                            val roster = GroupRosterTrust.current(group) ?: return@withLock null
+                            roster.key(senderId, authenticatedSenderDeviceId) != null
                         }
+                        groupId.takeIf { !group.viewerBanned && allowed }
                     }
                     val ids = body.optJSONArray("readIds")
                     if (chatId != null && ids != null && ids.length() in 1..NotificationReadReceipts.MAX_IDS) {

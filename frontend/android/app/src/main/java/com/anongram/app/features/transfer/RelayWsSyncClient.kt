@@ -537,7 +537,9 @@ internal class RelayWsSyncClient(
                 val cid = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() }
                 val trackingId = if (cid != null) awaitingAckByClientMsgId.remove(cid) else awaitingAckIds.poll()
                 if (trackingId != null) {
-                    onEnvelopeAckResult(trackingId, true, null)
+                    val expected = trackingId.substringAfter("|${NotificationReadReceipts.KIND}|", "").toIntOrNull()
+                    val accepted = expected == null || NotificationReadReceipts.relayAccepted(obj, expected)
+                    onEnvelopeAckResult(trackingId, accepted, if (accepted) null else "relay_receipt_incomplete")
                 }
             }
             "device_revoked" -> {

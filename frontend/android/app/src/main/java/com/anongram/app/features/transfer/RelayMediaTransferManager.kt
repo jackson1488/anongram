@@ -891,6 +891,13 @@ object RelayMediaTransferManager {
             }
             if (storedUri == null) return false
             PendingMediaDownloadStore.remove(descriptor.fileId)
+            if (descriptor.chatId.isNotBlank() &&
+                (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.FILES)
+            ) {
+                runCatching {
+                    com.anongram.app.features.push.messages.ChatMessageNotifications.refreshChat(context, descriptor.chatId)
+                }
+            }
 
             // Автосохранение входящего фото/видео в галерею, если включено в настройках
             if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.VIDEO) {
@@ -909,9 +916,6 @@ object RelayMediaTransferManager {
             }
             if (descriptor.chatId.isNotBlank()) {
                 ChatsDbDao.notifyChatUpdated(descriptor.chatId)
-                if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.FILES) {
-                    com.anongram.app.features.push.messages.ChatMessageNotifications.refreshChat(context, descriptor.chatId)
-                }
             }
             true
         } catch (_: kotlinx.coroutines.CancellationException) {
