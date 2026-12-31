@@ -491,6 +491,14 @@ object GroupRemoteApi {
         }.mapCatching { parseGroupSnapshot(it.getJSONObject("group")) }
     }
 
+    internal suspend fun registerWakeToken(context: Context, token: String?): Result<JSONObject> = signedPost(
+        context = context,
+        path = "/api/v1/push/fcm",
+        action = "device_fcm_update",
+        extra = "${KeystoreVault(context).loadDeviceIdHex().lowercase()}:${token.orEmpty()}",
+        httpOnly = true
+    ) { put("token", token ?: JSONObject.NULL) }
+
     suspend fun fetchMyGroups(context: Context): Result<List<GroupDetailsUi>> = signedPost(
         context = context,
         path = "/api/v1/groups/my",

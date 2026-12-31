@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramIslandCard
 import com.anongram.app.features.push.messages.ChatNotificationChannels
+import com.anongram.app.features.push.wake.FcmWakeSettings
 import com.anongram.app.features.settings.notifications.data.ChatNotificationPreferences
 import com.anongram.app.features.settings.notifications.data.ChatNotificationSettings
 import com.anongram.app.features.settings.notifications.data.NotificationDelivery
@@ -51,6 +52,8 @@ internal fun NotificationToggleCard(modifier: Modifier = Modifier) {
     val enabled = remember(context, version) { ChatNotificationSettings.isEnabled(context) }
     val privateEnabled = remember(context, version) { ChatNotificationSettings.isCategoryEnabled(context, false) }
     val groupEnabled = remember(context, version) { ChatNotificationSettings.isCategoryEnabled(context, true) }
+    val fcm = remember(context) { mutableStateOf(FcmWakeSettings.enabled(context)) }
+    val lockedAlert = remember(context) { mutableStateOf(FcmWakeSettings.lockedAlert(context)) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         NotificationSection(strings.backgroundOptions) {
             NotificationSwitch(strings.notificationsEnabled, enabled) { ChatNotificationSettings.setEnabled(context, it) }
@@ -61,6 +64,20 @@ internal fun NotificationToggleCard(modifier: Modifier = Modifier) {
             NotificationDivider()
             NotificationSwitch(strings.groups, groupEnabled) {
                 ChatNotificationSettings.setCategoryEnabled(context, true, it)
+            }
+            if (FcmWakeSettings.available(context)) {
+                NotificationDivider()
+                NotificationSwitch(strings.fcmWake, fcm.value) {
+                    fcm.value = it
+                    FcmWakeSettings.setEnabled(context, it)
+                }
+                if (fcm.value) {
+                    NotificationDivider()
+                    NotificationSwitch(strings.fcmLockedAlert, lockedAlert.value) {
+                        lockedAlert.value = it
+                        FcmWakeSettings.setLockedAlert(context, it)
+                    }
+                }
             }
         }
         NotificationPreferenceCards()

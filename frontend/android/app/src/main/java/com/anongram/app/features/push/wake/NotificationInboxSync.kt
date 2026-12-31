@@ -9,6 +9,7 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -46,8 +47,11 @@ internal object NotificationInboxSync {
                 if (event.scope != previous || !event.unlocked) {
                     ChatMessageNotifications.hideActive(app, preserveGeneric = event.scope == previous)
                 }
+                if (event.scope != previous) LockedWakeNotification.clear(app)
                 previous = event.scope
                 if (event.unlocked) {
+                    LockedWakeNotification.clear(app)
+                    if (FcmWakeSettings.enabled(app)) FcmWakeSettings.scheduleRegistration(app)
                     DbGroupRepository.syncFromServer(app)
                     ChatMessageNotifications.refresh(app)
                     enqueue(app, replacePending = true)
@@ -89,7 +93,7 @@ internal object NotificationInboxSync {
         }
     }
 
-    fun enqueue(context: Context, replacePending: Boolean = false) {
+    fun enqueue(context: Context, replacePending: Boolean = false, wakeSignal: Boolean = false) {
         val app = context.applicationContext
         val vault = KeystoreVault(app)
         if (!vault.hasSession()) return
@@ -97,11 +101,15 @@ internal object NotificationInboxSync {
         if (account == "default") return
         val request = OneTimeWorkRequestBuilder<NotificationInboxWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInputData(workDataOf("account" to account))
+            .setInputData(workDataOf("account" to account, "fcm_wake" to wakeSignal))
+            .apply {
+                if (wakeSignal && android.os.Build.VERSION.SDK_INT >= 31) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            }
             .build()
+        val workName = if (wakeSignal) "anongram-fcm-inbox-$account" else "anongram-notification-inbox-$account"
         runCatching {
             WorkManager.getInstance(app).enqueueUniqueWork(
-                "anongram-notification-inbox-$account",
+                workName,
                 if (replacePending) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 request
             )
@@ -116,6 +124,8 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
         if (AnonGramEncryptedDb.normalizeScope(KeystoreVault(app).loadIdentity()?.publicId) != expected) {
             return Result.success()
         }
+        val wakeSignal = inputData.getBoolean("fcm_wake", false)
+        if (wakeSignal && !FcmWakeSettings.enabled(app)) return Result.success()
         AnonGramEncryptedDb.initializeNotificationScope(app, expected)
         if (AnonGramEncryptedDb.activeAccountScope != expected) return Result.success()
         if (!AnonGramEncryptedDb.isUnlocked()) {
@@ -124,9 +134,12 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
             runCatching { AnonGramEncryptedDb.ensureOpenWithoutPasscode(app) }
         }
         if (AnonGramEncryptedDb.activeAccountScope == expected && AnonGramEncryptedDb.isUnlocked()) {
+            LockedWakeNotification.clear(app)
             com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(app)
             com.anongram.app.features.chats.group.data.DbGroupRepository.init(app)
             MultiDeviceChatSyncManager.backgroundTick(app)
+        } else if (wakeSignal) {
+            LockedWakeNotification.show(app)
         }
         return Result.success()
     }

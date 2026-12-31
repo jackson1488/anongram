@@ -1500,6 +1500,9 @@ pub(crate) fn deliver_multi_envelope(
             }
         }
         let outbound = outbound_val.to_string();
+        if !client_msg_tag.is_empty() && recipient_id != sender_id {
+            crate::fcm::schedule(state, &recipient_id, &target_device_id);
+        }
 
         if state
             .ws_hub
@@ -1850,6 +1853,9 @@ pub(crate) fn deliver_group_envelope(
         })?;
         if delivered {
             delivered_count += 1;
+        }
+        if !is_control && recipient_id != sender_id {
+            crate::fcm::schedule(state, &recipient_id, &target_device_id);
         }
     }
 

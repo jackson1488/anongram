@@ -67,6 +67,13 @@ impl Db {
                 PRIMARY KEY(public_id, device_id)
             );
 
+            CREATE TABLE IF NOT EXISTS device_fcm_tokens (
+                public_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                token TEXT NOT NULL UNIQUE,
+                PRIMARY KEY(public_id, device_id)
+            );
+
             CREATE TABLE IF NOT EXISTS handles (
                 handle_norm TEXT PRIMARY KEY,
                 handle_display TEXT NOT NULL,

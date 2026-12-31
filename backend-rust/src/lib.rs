@@ -1,6 +1,7 @@
 pub mod crypto_auth;
 pub mod db;
 pub mod error;
+mod fcm;
 pub mod handlers;
 pub mod rate_limit;
 pub mod state;
@@ -240,6 +241,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/dev-ai/chat", post(dev_ai::chat_dev_ai))
         .route("/api/v1/dev-ai/chat/stream", post(dev_ai::chat_dev_ai_stream))
         // Zero-Knowledge Groups & Invite Links
+        .route("/api/v1/push/fcm", post(groups::set_device_fcm))
         .route("/api/v1/groups/create", post(groups::create_group))
         .route("/api/v1/groups/update", post(groups::update_group))
         .route("/api/v1/groups/delete", post(groups::delete_group))

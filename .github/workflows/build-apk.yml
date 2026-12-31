@@ -39,6 +39,7 @@ jobs:
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       MAPBOX_ACCESS_TOKEN: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
+      FCM_ANDROID_CONFIG: ${{ secrets.FCM_ANDROID_CONFIG }}
 
     steps:
       - name: 📥 Checkout repository

@@ -1,7 +1,29 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// The optional Firebase client config is injected by CI or found in the project root.
+val firebaseConfig = providers.environmentVariable("FCM_ANDROID_CONFIG").orNull?.takeIf { it.isNotBlank() }
+    ?: rootProject.file("../../google-services.json").takeIf { it.isFile }?.readText()
+val firebaseResources = firebaseConfig?.let { raw ->
+    val config = JsonSlurper().parseText(raw) as Map<*, *>
+    val project = config["project_info"] as Map<*, *>
+    val client = (config["client"] as List<*>).filterIsInstance<Map<*, *>>().single { entry ->
+        val info = entry["client_info"] as Map<*, *>
+        (info["android_client_info"] as Map<*, *>)["package_name"] == "com.anongram.app"
+    }
+    val info = client["client_info"] as Map<*, *>
+    val api = (client["api_key"] as List<*>).first() as Map<*, *>
+    mapOf(
+        "google_app_id" to info["mobilesdk_app_id"],
+        "gcm_defaultSenderId" to project["project_number"],
+        "project_id" to project["project_id"],
+        "google_api_key" to api["current_key"]
+    ).mapValues { (_, value) -> requireNotNull(value).toString() }
 }
 
 android {
@@ -11,6 +33,7 @@ android {
 
     defaultConfig {
         applicationId = "com.anongram.app"
+        firebaseResources?.forEach { (name, value) -> resValue("string", name, value) }
         minSdk = 28
         targetSdk = 35
         // Растёт с каждой сборкой CI: нужно для установки поверх старой версии.
@@ -78,6 +101,7 @@ android {
         jvmTarget = "21"
     }
     buildFeatures {
+        resValues = true
         compose = true
         buildConfig = true
     }
@@ -114,6 +138,8 @@ android {
 }
 
 dependencies {
+    implementation("com.google.firebase:firebase-messaging:25.0.1")
+
     val composeBom = platform("androidx.compose:compose-bom:2024.10.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)

@@ -325,6 +325,7 @@ pub struct AppState {
     pub transfers_dir: PathBuf,
     pub ws_hub: WsHub,
     pub rate_limiter: RateLimiter,
+    pub(crate) fcm: Option<Arc<crate::fcm::FcmSender>>,
     /// Per-blob set of actor IDs that already ACKed a media blob (prevents duplicate ACK abuse).
     pub media_acks: Arc<Mutex<HashMap<String, HashSet<String>>>>,
 }
@@ -338,6 +339,7 @@ impl AppState {
             transfers_dir: dir,
             ws_hub: WsHub::new(),
             rate_limiter: RateLimiter::new(),
+            fcm: crate::fcm::FcmSender::configured(),
             media_acks: Arc::new(Mutex::new(HashMap::new())),
         }
     }

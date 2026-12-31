@@ -377,6 +377,55 @@ fn verify_group_actor(
     Ok(public_id)
 }
 
+#[derive(Deserialize)]
+pub struct DeviceFcmRequest {
+    #[serde(flatten)]
+    auth: GroupAuthFields,
+    token: Option<String>,
+}
+
+pub async fn set_device_fcm(
+    State(state): State<AppState>,
+    Json(req): Json<DeviceFcmRequest>,
+) -> Result<Json<Value>, AppError> {
+    let device = normalize_hex_id(&req.auth.device_id);
+    let token = req.token.as_deref().unwrap_or("");
+    if device.is_empty() || req.token.as_ref().is_some_and(|_| token.is_empty() || token.len() > 4096 ||
+        !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-')))
+    {
+        return Err(AppError::BadRequest("invalid_fcm_registration".into()));
+    }
+    let account = verify_group_actor(&state, &req.auth, "device_fcm_update", &format!("{device}:{token}"))?;
+    state.db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices d JOIN accounts a USING(public_id)
+             WHERE d.public_id = ?1 AND d.device_id = ?2 AND d.revoked = 0
+               AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
+               AND a.status = 'active')",
+            params![account, device, now_unix()], |row| row.get(0),
+        )?;
+        if !eligible {
+            return Err(AppError::Forbidden("device_inactive".into()));
+        }
+        if token.is_empty() {
+            tx.execute("DELETE FROM device_fcm_tokens WHERE public_id = ?1 AND device_id = ?2",
+                params![account, device])?;
+        } else {
+            tx.execute("DELETE FROM device_fcm_tokens WHERE token = ?1 AND (public_id <> ?2 OR device_id <> ?3)",
+                params![token, account, device])?;
+            tx.execute(
+                "INSERT INTO device_fcm_tokens(public_id, device_id, token) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token",
+                params![account, device, token],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })?;
+    Ok(Json(json!({"ok": true})))
+}
+
 fn fetch_group_snapshot_conn(conn: &Connection, group_id: &str) -> Result<Option<Value>, AppError> {
     let row: Option<(
         String,

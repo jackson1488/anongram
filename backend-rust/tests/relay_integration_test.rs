@@ -3338,3 +3338,42 @@ async fn trusted_invite_admits_new_accounts_and_preserves_the_owner_entry_policy
         assert!(body["members"].as_array().unwrap().iter().any(|member| member["publicId"] == newcomer_id));
     }
 }
+
+#[tokio::test]
+async fn test_fcm_registration_binds_token_and_device_to_challenge() {
+    let server = spawn_test_server().await;
+    let client = Client::new();
+    let (seed, _, device, account, _, _) =
+        register_identity(&client, &server.base_url, None, "fcm_fixture").await;
+    let signing_key = seed.master_signing_key();
+    let device = hex::encode(device);
+    let endpoint = format!("{}/api/v1/push/fcm", server.base_url);
+    let action = "device_fcm_update";
+    let nonce = fetch_challenge(&client, &server.base_url, &account, action).await;
+    let signature = sign_auth(&signing_key, action, &account, &nonce, &format!("{device}:fixture:token"));
+    let registration = json!({
+        "publicId": account, "deviceId": device, "nonce": nonce,
+        "signature": signature, "token": "fixture:token"
+    });
+    let accepted = client.post(&endpoint).json(&registration).send().await.unwrap();
+    assert_eq!(accepted.status().as_u16(), 200);
+
+    let replay = client.post(&endpoint).json(&registration).send().await.unwrap();
+    assert!(replay.status().is_client_error());
+
+    let nonce = fetch_challenge(&client, &server.base_url, &account, action).await;
+    let signature = sign_auth(&signing_key, action, &account, &nonce, &format!("{device}:fixture:token"));
+    let modified = client.post(&endpoint).json(&json!({
+        "publicId": account, "deviceId": device, "nonce": nonce,
+        "signature": signature, "token": "fixture:other"
+    })).send().await.unwrap();
+    assert!(modified.status().is_client_error());
+
+    let nonce = fetch_challenge(&client, &server.base_url, &account, action).await;
+    let signature = sign_auth(&signing_key, action, &account, &nonce, &format!("{device}:"));
+    let removed = client.post(endpoint).json(&json!({
+        "publicId": account, "deviceId": device, "nonce": nonce,
+        "signature": signature, "token": null
+    })).send().await.unwrap();
+    assert_eq!(removed.status().as_u16(), 200);
+}
