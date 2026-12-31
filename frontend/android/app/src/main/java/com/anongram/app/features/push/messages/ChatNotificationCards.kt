@@ -27,6 +27,7 @@ import com.anongram.app.features.transfer.EphemeralMediaDescriptor
 internal object ChatNotificationCards {
     const val GROUP = "anongram.notification.conversations"
     const val SUMMARY_TAG = "anongram.notification.summary"
+    const val REPLY_STATUS = "anongram.notification.replyStatus"
 
     fun chat(
         context: Context,
@@ -106,7 +107,7 @@ internal object ChatNotificationCards {
             }.take(3).toMap()
         for (message in visibleMessages) {
             val item = NotificationCompat.MessagingStyle.Message(
-                ChatNotificationContent.text(message, strings, hasPicture = message.id in pictures),
+                ChatNotificationContent.line(message, strings, group, hasPicture = message.id in pictures),
                 message.epochMs, senderFor(message)
             )
             pictures[message.id]?.let { item.setData(NotificationThumbnailProvider.MIME, it) }
@@ -114,19 +115,24 @@ internal object ChatNotificationCards {
         }
         if (visibleMessages.isEmpty()) style.addMessage(strings.newMessage, time, person)
 
+        val ownGroupReply = group && visibleMessages.lastOrNull()?.direction == MessageDirection.OUTGOING
         val collapsedText = visibleMessages.lastOrNull()?.let { message ->
-            val text = ChatNotificationContent.text(message, strings, hasPicture = singlePhoto != null)
+            val text = ChatNotificationContent.line(message, strings, group, hasPicture = singlePhoto != null)
                 .replace('\n', ' ')
             val sender = senderFor(message)
-            if (group && sender != null && sender !== person) {
-                strings.senderPreview(sender.name.toString(), text)
-            } else text
+            when {
+                ownGroupReply -> strings.senderPreview(strings.you, text)
+                group && sender != null && sender !== person -> strings.senderPreview(sender.name.toString(), text)
+                else -> text
+            }
         } ?: strings.newMessage
-        ChatNotificationShortcuts.publish(
-            context, token, person, chatIcon, title.hashCode() * 31 + meta.avatarUri.hashCode(), testActions != null
-        )?.let(card::setShortcutId)
-        card.setLargeIcon(avatar)
-            .setContentText(collapsedText)
+        if (!ownGroupReply) {
+            ChatNotificationShortcuts.publish(
+                context, token, person, chatIcon, title.hashCode() * 31 + meta.avatarUri.hashCode(), testActions != null
+            )?.let(card::setShortcutId)
+            card.setLargeIcon(avatar)
+        }
+        card.setContentText(collapsedText)
             .setSubText(ChatNotificationAge.subText(time, meta.unreadCount))
             .setNumber(meta.unreadCount)
             .addAction(testActions?.first ?: ChatNotificationIntents.reply(context, token, thread.replySession, strings.reply, strings.replyHere))
@@ -136,9 +142,16 @@ internal object ChatNotificationCards {
         } else style)
         return card.build().also {
             it.extras.putInt(ChatNotificationAge.COUNT, meta.unreadCount)
-            if (group) it.extras.putCharSequence(Notification.EXTRA_TEXT, collapsedText)
+            if (group) {
+                it.extras.putCharSequence(Notification.EXTRA_TEXT, collapsedText)
+                it.extras.putString(REPLY_STATUS, replyStatus(visibleMessages))
+            }
         }
     }
+
+    fun replyStatus(messages: List<ChatMessage>): String =
+        messages.filter { it.direction == MessageDirection.OUTGOING }
+            .joinToString(separator = "|") { "${it.id}:${it.status.name}" }
 
     fun summary(context: Context, channelId: String, newest: Long, unreadCount: Int, detailed: Boolean,
         testGroup: String? = null, testDismiss: PendingIntent? = null): Notification {

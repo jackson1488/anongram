@@ -174,6 +174,12 @@ interface GroupStrings {
     val rosterConfirm: String
     val rosterCode: String
     val rosterVerified: String
+    val rosterRefreshing: String
+    val rosterRefreshFailed: String
+    val rosterWaitingForOwner: String
+    val rosterSavedOwner: String
+    val rosterOwnerMaster: String
+    val rosterRefresh: String
     val rosterVerificationFailed: String
     val pairwiseMode: String
     val senderKeysMode: String

@@ -3,9 +3,21 @@ package com.anongram.app.features.push.messages
 import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
+import com.anongram.app.features.chats.messages.domain.MessageDirection
+import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.settings.notifications.i18n.NotificationSettingsStrings
 
 internal object ChatNotificationContent {
+    fun line(message: ChatMessage, strings: NotificationSettingsStrings, group: Boolean, hasPicture: Boolean): String {
+        val body = text(message, strings, hasPicture)
+        if (!group || message.direction != MessageDirection.OUTGOING) return body
+        return when (message.status) {
+            MessageStatus.SENT -> "$body  ✓"
+            MessageStatus.READ -> "$body  ✓✓"
+            else -> body
+        }
+    }
+
     fun text(message: ChatMessage, strings: NotificationSettingsStrings, hasPicture: Boolean = false): String {
         val caption = message.text.take(2500)
         val label = when (val attachment = message.attachment) {

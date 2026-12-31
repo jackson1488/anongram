@@ -101,7 +101,10 @@ internal object ChatMessageNotifications {
         AnonGramEncryptedDb.withNotificationSession(event) {
             val token = ChatNotificationThreads.token(chatId)
             val thread = ChatNotificationThreads.get(token) ?: return@withNotificationSession
-            if (ChatsDbDao.loadMessage(chatId, thread.messageId)?.isUnread == true) return@withNotificationSession
+            if (ChatsDbDao.loadMessage(chatId, thread.messageId)?.isUnread == true) {
+                if (thread.replies.isNotEmpty()) refreshReplyStatus(context, token, thread)
+                return@withNotificationSession
+            }
             val latest = ChatsDbDao.loadUnreadMessages(chatId, 1).lastOrNull()
             if (latest == null) {
                 removeThread(context, token)
@@ -114,6 +117,14 @@ internal object ChatMessageNotifications {
                 render(context, change = token)
             }
         }
+    }
+
+    private fun refreshReplyStatus(context: Context, token: String, thread: ChatNotificationThreads.Thread) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        val previous = manager.activeNotifications.firstOrNull { it.tag == TAG_PREFIX + token }
+            ?.notification?.extras?.getString(ChatNotificationCards.REPLY_STATUS) ?: return
+        val replies = thread.replies.mapNotNull { ChatsDbDao.loadMessage(thread.chatId, it) }
+        if (ChatNotificationCards.replyStatus(replies) != previous) render(context, change = token)
     }
 
     fun dismiss(context: Context, token: String, revision: String) {

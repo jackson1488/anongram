@@ -5,6 +5,7 @@ import com.anongram.app.features.chats.messages.domain.ChatMessage
 import com.anongram.app.features.chats.messages.domain.FileKind
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
+import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.push.messages.ChatNotificationContent
 import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 import org.junit.Assert.assertEquals
@@ -35,6 +36,14 @@ class ChatNotificationContentTest {
         assertEquals("3 файла", ChatNotificationContent.text(message(MessageAttachment.FileGroup(List(3) { file })), ru))
         assertEquals("12 файлов", ChatNotificationContent.text(message(MessageAttachment.FileGroup(List(12) { file })), ru))
         assertEquals("3 files", ChatNotificationContent.text(message(MessageAttachment.FileGroup(List(3) { file })), en))
+    }
+
+    @Test
+    fun groupReplyShowsOnlyTheActualDeliveryStatus() {
+        val reply = ChatMessage("reply", MessageDirection.OUTGOING, "Hi", 1L, MessageStatus.SENDING)
+        assertEquals("Hi", ChatNotificationContent.line(reply, en, group = true, hasPicture = false))
+        assertEquals("Hi  ✓", ChatNotificationContent.line(reply.copy(status = MessageStatus.SENT), en, group = true, hasPicture = false))
+        assertEquals("Hi  ✓✓", ChatNotificationContent.line(reply.copy(status = MessageStatus.READ), en, group = true, hasPicture = false))
     }
 
     private fun message(attachment: MessageAttachment, text: String = "") =

@@ -1,5 +1,7 @@
 package com.anongram.app.features.chats.group.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +19,16 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,11 +43,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramScreenSurface
+import com.anongram.app.features.auth.data.crypto.KeystoreVault
 import com.anongram.app.features.chats.group.data.DbGroupRepository
 import com.anongram.app.features.chats.group.data.GroupRemoteApi
 import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
 import com.anongram.app.features.chats.group.domain.GroupDetailsUi
 import com.anongram.app.features.chats.group.i18n.GroupI18n
+import com.anongram.app.features.transfer.MultiDeviceChatSyncManager
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -61,8 +69,23 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
     var error by remember { mutableStateOf<String?>(null) }
     var review by remember(group.groupId, group.epoch, devices) { mutableStateOf<GroupRosterTrust.Review?>(null) }
     var code by remember(group.groupId) { mutableStateOf("") }
-    var codeAccepted by remember(group.groupId, group.epoch) { mutableStateOf(false) }
-    val roster = GroupRosterTrust.current(group)
+    val revision by GroupRosterTrust.revision.collectAsState()
+    val roster = remember(group, revision) { GroupRosterTrust.current(group) }
+    val knownOwner = remember(group, revision) { GroupRosterTrust.hasTrustAnchor(context, group) }
+    val ownerMaster = remember(context, viewerIsOwner) { viewerIsOwner && KeystoreVault(context).isMasterDevice() }
+    var refreshRequest by remember(group.groupId) { mutableStateOf(0) }
+    var refreshing by remember(group.groupId) { mutableStateOf(false) }
+    var refreshFailed by remember(group.groupId) { mutableStateOf(false) }
+
+    LaunchedEffect(group.groupId, refreshRequest) {
+        if (roster != null) return@LaunchedEffect
+        refreshing = true
+        try {
+            refreshFailed = !DbGroupRepository.refreshRosterVerification(context, group.groupId)
+        } finally {
+            refreshing = false
+        }
+    }
 
     AnonGramScreenSurface {
         Column(Modifier.fillMaxWidth()) {
@@ -77,29 +100,65 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(if (roster != null || codeAccepted) strings.rosterVerified else strings.rosterReadOnly, color = scheme.textPrimary)
-                if (viewerIsOwner && roster != null) {
-                    Text(strings.rosterCode, color = scheme.textSecondary)
-                    SelectionContainer { Text(roster.digest, color = scheme.textPrimary) }
-                }
-                if (!viewerIsOwner && roster == null && !codeAccepted) {
-                    OutlinedTextField(
-                        value = code, onValueChange = { code = it.take(64) }, singleLine = true,
-                        label = { Text(strings.rosterCode) }, modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = scheme.textPrimary, unfocusedTextColor = scheme.textPrimary,
-                            focusedBorderColor = scheme.accent, unfocusedBorderColor = scheme.islandBorder
+                EncryptionCard(strings.rosterVerification) {
+                    val status = when {
+                        roster != null -> strings.rosterVerified
+                        refreshing -> strings.rosterRefreshing
+                        refreshFailed -> strings.rosterRefreshFailed
+                        group.rosterCheckpoint == null && !viewerIsOwner -> strings.rosterWaitingForOwner
+                        knownOwner && !viewerIsOwner -> strings.rosterSavedOwner
+                        viewerIsOwner && !ownerMaster -> strings.rosterOwnerMaster
+                        else -> strings.rosterReadOnly
+                    }
+                    Text(status, color = scheme.textSecondary)
+                    if (viewerIsOwner && roster != null) {
+                        Text(strings.rosterCode, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+                        SelectionContainer { Text(roster.digest, color = scheme.textSecondary) }
+                        OutlinedButton(
+                            onClick = {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText(strings.rosterCode, roster.digest))
+                            },
+                            shape = RoundedCornerShape(24.dp)
+                        ) { Text(strings.copy) }
+                    }
+                    if (!viewerIsOwner && !knownOwner && !refreshing && roster == null && group.rosterCheckpoint != null) {
+                        OutlinedTextField(
+                            value = code, onValueChange = { code = it.take(64) }, singleLine = true,
+                            label = { Text(strings.rosterCode) }, modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = scheme.textPrimary, unfocusedTextColor = scheme.textPrimary,
+                                focusedBorderColor = scheme.accent, unfocusedBorderColor = scheme.islandBorder
+                            )
                         )
-                    )
-                    Button(enabled = !saving && code.trim().length == 64, shape = RoundedCornerShape(24.dp),
-                        onClick = {
-                            codeAccepted = GroupRosterTrust.accept(group, code)
-                            if (codeAccepted) onBack() else error = strings.rosterVerificationFailed
-                        }
-                    ) { Text(strings.rosterConfirm) }
+                        Button(enabled = !saving && code.trim().length == 64, shape = RoundedCornerShape(24.dp),
+                            onClick = {
+                                saving = true
+                                error = null
+                                scope.launch {
+                                    try {
+                                        val accepted = withContext(Dispatchers.IO) { GroupRosterTrust.accept(group, code) }
+                                        if (accepted) {
+                                            MultiDeviceChatSyncManager.retryGroupInbox(context)
+                                            onBack()
+                                        } else error = strings.rosterVerificationFailed
+                                    } finally {
+                                        saving = false
+                                    }
+                                }
+                            }
+                        ) { Text(strings.rosterConfirm) }
+                    }
+                    if (roster == null && !refreshing && (!ownerMaster || refreshFailed)) {
+                        OutlinedButton(
+                            onClick = { refreshRequest++ },
+                            enabled = !saving,
+                            shape = RoundedCornerShape(24.dp)
+                        ) { Text(strings.rosterRefresh) }
+                    }
                 }
-                if (viewerIsOwner && roster == null) {
+                if (ownerMaster && roster == null && !refreshing) {
                     val candidate = review
                     if (candidate != null) {
                         val members = candidate.body.getJSONArray("members")
@@ -156,41 +215,62 @@ internal fun GroupEncryptionScreen(group: GroupDetailsUi, viewerIsOwner: Boolean
                 }
                 error?.let { Text(it, color = scheme.textSecondary) }
                 if (viewerIsOwner) {
-                Column(Modifier.selectableGroup()) {
-                    EncryptionOption(strings.pairwiseMode, mode == "PAIRWISE", canUsePairwise && !saving) { mode = "PAIRWISE" }
-                    EncryptionOption(strings.senderKeysMode, mode == "SENDER_KEYS", !saving) { mode = "SENDER_KEYS" }
-                }
-                Text(strings.pairwiseMemberLimit, color = scheme.textSecondary)
-                Text(strings.groupDeliveryDevices, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
-                Column(Modifier.selectableGroup()) {
-                    EncryptionOption(strings.groupMasterOnly, devices == "MASTER_ONLY", !saving) { devices = "MASTER_ONLY" }
-                    EncryptionOption(strings.groupAllDevices, devices == "ALL", !saving) { devices = "ALL" }
-                }
-                Button(
-                    enabled = !saving && (mode != "PAIRWISE" || canUsePairwise) &&
-                        (mode != group.encryptionMode || devices != group.deliveryDevices),
-                    onClick = {
-                        saving = true
-                        error = null
-                        scope.launch {
-                            try {
-                                DbGroupRepository.updateGroupEncryption(group.groupId, mode, devices)
-                                    .onSuccess { onBack() }
-                                    .onFailure { failure ->
-                                        error = if (failure.message.orEmpty().contains("group_pairwise_limit")) {
-                                            strings.pairwiseMemberLimit
-                                        } else strings.groupEncryptionSaveFailed
-                                    }
-                            } finally {
-                                saving = false
+                    val canChange = ownerMaster && roster != null && !saving
+                    EncryptionCard(strings.encryptionSettings) {
+                        Column(Modifier.selectableGroup()) {
+                            EncryptionOption(strings.pairwiseMode, mode == "PAIRWISE", canUsePairwise && canChange) { mode = "PAIRWISE" }
+                            EncryptionOption(strings.senderKeysMode, mode == "SENDER_KEYS", canChange) { mode = "SENDER_KEYS" }
+                        }
+                        Text(strings.pairwiseMemberLimit, color = scheme.textSecondary)
+                    }
+                    val canSelectInitialDevices = ownerMaster && roster == null && group.deliveryDevices == "LEGACY" && !saving
+                    EncryptionCard(strings.groupDeliveryDevices) {
+                        Column(Modifier.selectableGroup()) {
+                            EncryptionOption(strings.groupMasterOnly, devices == "MASTER_ONLY", canChange || canSelectInitialDevices) {
+                                devices = "MASTER_ONLY"
+                            }
+                            EncryptionOption(strings.groupAllDevices, devices == "ALL", canChange || canSelectInitialDevices) {
+                                devices = "ALL"
                             }
                         }
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent)
-                ) { Text(strings.save) }
+                    }
+                    Button(
+                        enabled = canChange && (mode != "PAIRWISE" || canUsePairwise) &&
+                            (mode != group.encryptionMode || devices != group.deliveryDevices),
+                        onClick = {
+                            saving = true
+                            error = null
+                            scope.launch {
+                                try {
+                                    DbGroupRepository.updateGroupEncryption(group.groupId, mode, devices)
+                                        .onSuccess { onBack() }
+                                        .onFailure { failure ->
+                                            error = if (failure.message.orEmpty().contains("group_pairwise_limit")) {
+                                                strings.pairwiseMemberLimit
+                                            } else strings.groupEncryptionSaveFailed
+                                        }
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = scheme.accent, contentColor = scheme.onAccent)
+                    ) { Text(strings.save) }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EncryptionCard(title: String, content: @Composable () -> Unit) {
+    val scheme = LocalAnonGramScheme.current
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = scheme.card) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, color = scheme.textPrimary, fontWeight = FontWeight.SemiBold)
+            content()
         }
     }
 }

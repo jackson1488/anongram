@@ -54,10 +54,12 @@ internal object GroupRosterTrust {
     fun deviceTranscript(group: String, account: String, device: String, roster: VerifiedRoster, level: String, ct: String): ByteArray =
         "ANONGRAM_GROUP_DEVICE_V1|$group|$account|$device|${roster.epoch}|${roster.digest}|$level|$ct".toByteArray(Charsets.UTF_8)
 
-    fun head(groupId: String): Head? = AnonGramGroupsDb.getDbOrNull()?.query(
+    fun head(groupId: String): Head? = AnonGramGroupsDb.getDbOrNull()?.let { readHead(it, groupId) }
+
+    private fun readHead(db: androidx.sqlite.db.SupportSQLiteDatabase, groupId: String): Head? = db.query(
         "SELECT owner_id, checkpoint_epoch, checkpoint_digest, checkpoint_json FROM group_roster_trust WHERE group_id = ?",
         arrayOf(groupId)
-    )?.use { row ->
+    ).use { row ->
         if (!row.moveToFirst()) return@use null
         Head(row.getString(0), row.getInt(1), row.getString(2), row.getString(3).takeIf(String::isNotBlank))
     }
@@ -250,22 +252,39 @@ internal object GroupRosterTrust {
             .put("sigEd", signature.ed25519Hex).put("sigMl", signature.mldsaBase64).put("ct", review.encoded)
     }
 
+    private fun ownAccountId(context: Context?, group: GroupDetailsUi): String? {
+        val id = context?.let { KeystoreVault(it).loadIdentity()?.publicId } ?: return null
+        return id.takeIf { candidate ->
+            group.members.any { it.id == candidate && it.role == GroupMemberRole.OWNER }
+        }
+    }
+
+    fun hasTrustAnchor(context: Context?, group: GroupDetailsUi): Boolean =
+        head(group.groupId) != null || ownAccountId(context, group) != null
+
     fun accept(group: GroupDetailsUi, confirmationCode: String? = null): Boolean = runCatching {
+        if (group.viewerBanned) return false
         val checkpoint = group.rosterCheckpoint?.let(::JSONObject) ?: return false
-        acceptCheckpoint(group.groupId, checkpoint, group, confirmationCode)
+        val accountId = ownAccountId(com.anongram.app.core.db.AnonGramEncryptedDb.getAppContextOrNull(), group)
+        acceptCheckpoint(group.groupId, checkpoint, group, confirmationCode, accountId)
     }.getOrDefault(false)
 
     suspend fun catchUp(context: Context, group: GroupDetailsUi): Boolean {
         if (group.viewerBanned || group.rosterCheckpoint == null) return false
-        var cursor = head(group.groupId)?.epoch ?: return false
+        val account = ownAccountId(context, group)
+        var cursor = head(group.groupId)?.epoch ?: if (account != null) 0 else return false
+        val db = AnonGramGroupsDb.getDbOrNull() ?: return false
         // Each page advances the local signed chain before the cursor can move.
         repeat(32) {
             if (cursor >= group.epoch) return current(group) != null
             val response = GroupRemoteApi.fetchRosterHistory(context, group.groupId, cursor).getOrNull() ?: return false
+            if (AnonGramGroupsDb.getDbOrNull() !== db) return false
             val records = response.optJSONArray("records") ?: return false
             for (index in 0 until records.length()) {
                 val record = records.optJSONObject(index) ?: return false
-                if (!acceptCheckpoint(group.groupId, record)) return false
+                if (AnonGramGroupsDb.getDbOrNull() !== db) return false
+                if (!acceptCheckpoint(group.groupId, record, localOwnerId = account)) return false
+                if ((readHead(db, group.groupId)?.epoch ?: 0) >= group.epoch) return current(group) != null
             }
             val next = head(group.groupId)?.epoch ?: return false
             if (next <= cursor) return false
@@ -279,20 +298,24 @@ internal object GroupRosterTrust {
         groupId: String,
         checkpoint: JSONObject,
         group: GroupDetailsUi? = null,
-        confirmationCode: String? = null
+        confirmationCode: String? = null,
+        localOwnerId: String? = null
     ): Boolean = runCatching {
         val db = AnonGramGroupsDb.getDbOrNull() ?: return false
         db.beginTransaction()
         var changed = false
         try {
-            val previous = head(groupId)
+            val previous = readHead(db, groupId)
+            val hasCheckpoint = previous?.rawBody != null
             val transition = checkpoint.optJSONObject("transition")
             val passport = checkpoint.optJSONObject("passportTransition")
             val bytes = if (transition != null || passport != null) {
                 val proof = transition ?: passport ?: return false
                 val encoded = Base64.getDecoder().decode(transition?.getString("body") ?: checkpoint.getString("body"))
                 val candidateDigest = digest(encoded)
-                if (previous?.digest == candidateDigest || (previous == null && candidateDigest.equals(confirmationCode?.trim(), ignoreCase = true))) {
+                if (previous?.digest == candidateDigest ||
+                    (!hasCheckpoint && candidateDigest.equals(confirmationCode?.trim(), ignoreCase = true))
+                ) {
                     encoded
                 } else {
                     val old = previous?.rawBody ?: return false
@@ -321,10 +344,19 @@ internal object GroupRosterTrust {
             if (epoch <= 0 || body.getString("groupId") != groupId || policy !in setOf("MASTER_ONLY", "ALL") ||
                 mode !in setOf("PAIRWISE", "SENDER_KEYS") || !validMembers(body.getJSONArray("members"), owner)
             ) return false
-            if (previous == null && !hash.equals(confirmationCode?.trim(), ignoreCase = true)) return false
-            if (previous != null && epoch < previous.epoch) return false
-            if (previous?.epoch == epoch) return previous.digest == hash
-            if (previous != null && body.getString("previousDigest") != previous.digest) return false
+            if (previous?.rawBody != null) {
+                if (epoch < previous.epoch) return false
+                if (epoch == previous.epoch) return previous.digest == hash
+                if (body.getString("previousDigest") != previous.digest) return false
+            } else if (!GroupRosterBootstrap.canAccept(
+                    pinnedOwner = previous?.ownerId ?: localOwnerId,
+                    checkpointOwner = owner,
+                    ownerSigned = transition == null && passport == null,
+                    parentDigest = body.getString("previousDigest"),
+                    digest = hash,
+                    confirmationCode = confirmationCode
+                )
+            ) return false
             val values = ContentValues().apply {
                 put("group_id", groupId)
                 put("owner_id", owner)

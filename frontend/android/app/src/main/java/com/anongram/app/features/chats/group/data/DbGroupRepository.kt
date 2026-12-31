@@ -407,6 +407,15 @@ object DbGroupRepository : IGroupRepository {
         upsertFromServerSnapshot(group)
     }
 
+    internal suspend fun refreshRosterVerification(context: Context, groupId: String): Boolean {
+        val db = AnonGramGroupsDb.getDbOrNull() ?: return false
+        appContext = context.applicationContext
+        val snapshot = GroupRemoteApi.fetchGroupSnapshot(context, groupId).getOrNull() ?: return false
+        if (snapshot.groupId != groupId || AnonGramGroupsDb.getDbOrNull() !== db) return false
+        upsertFromServerSnapshot(snapshot)
+        return true
+    }
+
     @Synchronized
     override fun upsertFromServerSnapshot(group: GroupDetailsUi) {
         if (AnonGramGroupsDb.isGroupDeletedTombstone(group.groupId)) return
@@ -428,7 +437,7 @@ object DbGroupRepository : IGroupRepository {
         if (accepted && ctx != null && group.epoch > previousEpoch) {
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.retryGroupInbox(ctx)
         }
-        if (!accepted && ctx != null && group.rosterCheckpoint != null && roster.head(group.groupId) != null &&
+        if (!accepted && ctx != null && group.rosterCheckpoint != null && roster.hasTrustAnchor(ctx, group) &&
             pendingRosterHistory.add(group.groupId)
         ) {
             scope.launch {
