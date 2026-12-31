@@ -125,7 +125,7 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
             return Result.success()
         }
         val wakeSignal = inputData.getBoolean("fcm_wake", false)
-        if (wakeSignal && !FcmWakeSettings.enabled(app)) return Result.success()
+        if (wakeSignal && !FcmWakeSettings.acceptsWake(app)) return Result.success()
         AnonGramEncryptedDb.initializeNotificationScope(app, expected)
         if (AnonGramEncryptedDb.activeAccountScope != expected) return Result.success()
         if (!AnonGramEncryptedDb.isUnlocked()) {

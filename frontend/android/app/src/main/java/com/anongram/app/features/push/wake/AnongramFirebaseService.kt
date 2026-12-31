@@ -24,13 +24,13 @@ class AnongramFirebaseService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["event"] == "inbox" && FcmWakeSettings.enabled(applicationContext)) {
+        if (message.data["event"] == "inbox" && FcmWakeSettings.acceptsWake(applicationContext)) {
             NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
         }
     }
 
     override fun onDeletedMessages() {
-        if (FcmWakeSettings.enabled(applicationContext)) {
+        if (FcmWakeSettings.acceptsWake(applicationContext)) {
             NotificationInboxSync.enqueue(applicationContext)
         }
     }
@@ -61,6 +61,28 @@ internal object FcmWakeSettings {
         if (!enabled) LockedWakeNotification.clear(context)
     }
 
+    private fun registration(context: Context) =
+        context.getSharedPreferences("anongram_fcm_registration", Context.MODE_PRIVATE)
+
+    fun acceptsWake(context: Context): Boolean {
+        val account = KeystoreVault(context).loadIdentity()?.publicId ?: return false
+        return enabled(context) && registration(context).getString("account", null) == account
+    }
+
+    fun recordRegistration(context: Context, account: String?) {
+        registration(context).edit().putString("account", account).apply()
+    }
+
+    fun onLogout(context: Context) {
+        val wasRegistered = acceptsWake(context)
+        recordRegistration(context, null)
+        LockedWakeNotification.clear(context)
+        if (available(context)) {
+            WorkManager.getInstance(context).cancelUniqueWork("anongram-fcm-registration")
+            if (wasRegistered) FirebaseMessaging.getInstance().deleteToken()
+        }
+    }
+
     fun scheduleRegistration(context: Context) {
         if (!KeystoreVault(context).hasSession() || !available(context)) return
         val request = OneTimeWorkRequestBuilder<FcmRegistrationWorker>()
@@ -89,7 +111,12 @@ class FcmRegistrationWorker(context: Context, params: WorkerParameters) : Corout
         if (vault.loadIdentity()?.publicId != account || enabled != FcmWakeSettings.enabled(context)) {
             return Result.success()
         }
-        return if (GroupRemoteApi.registerWakeToken(context, token).isSuccess) Result.success()
-            else if (runAttemptCount < 3) Result.retry() else Result.failure()
+        if (GroupRemoteApi.registerWakeToken(context, token).isFailure) {
+            return if (runAttemptCount < 3) Result.retry() else Result.failure()
+        }
+        if (vault.loadIdentity()?.publicId == account && enabled == FcmWakeSettings.enabled(context)) {
+            FcmWakeSettings.recordRegistration(context, account.takeIf { enabled })
+        }
+        return Result.success()
     }
 }

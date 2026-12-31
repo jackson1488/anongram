@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use axum::{extract::State, Json};
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
@@ -14,9 +15,75 @@ use ring::{
 };
 use rusqlite::{params, OptionalExtension};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
-use crate::{db::now_unix, state::AppState};
+use crate::{
+    crypto_auth::normalize_hex_id,
+    db::now_unix,
+    error::AppError,
+    handlers::groups::{verify_group_actor, GroupAuthFields},
+    state::AppState,
+};
+
+#[derive(Deserialize)]
+pub(crate) struct DeviceFcmRequest {
+    #[serde(flatten)]
+    auth: GroupAuthFields,
+    token: Option<String>,
+}
+
+pub(crate) async fn register_device(
+    State(state): State<AppState>,
+    Json(req): Json<DeviceFcmRequest>,
+) -> Result<Json<Value>, AppError> {
+    let device = normalize_hex_id(&req.auth.device_id);
+    let token = req.token.as_deref().unwrap_or("");
+    if device.is_empty()
+        || req.token.as_ref().is_some_and(|_| {
+            token.is_empty()
+                || token.len() > 4096
+                || !token
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'_' | b'-'))
+        })
+    {
+        return Err(AppError::BadRequest("invalid_fcm_registration".into()));
+    }
+    let account = verify_group_actor(
+        &state,
+        &req.auth,
+        "device_fcm_update",
+        &format!("{device}:{token}"),
+    )?;
+    state.db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices d JOIN accounts a USING(public_id)
+             WHERE d.public_id = ?1 AND d.device_id = ?2 AND d.revoked = 0
+               AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
+               AND a.status = 'active')",
+            params![account, device, now_unix()], |row| row.get(0),
+        )?;
+        if !eligible {
+            return Err(AppError::Forbidden("device_inactive".into()));
+        }
+        if token.is_empty() {
+            tx.execute("DELETE FROM device_fcm_tokens WHERE public_id = ?1 AND device_id = ?2",
+                params![account, device])?;
+        } else {
+            tx.execute("DELETE FROM device_fcm_tokens WHERE token = ?1 AND (public_id <> ?2 OR device_id <> ?3)",
+                params![token, account, device])?;
+            tx.execute(
+                "INSERT INTO device_fcm_tokens(public_id, device_id, token) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token",
+                params![account, device, token],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    })?;
+    Ok(Json(json!({"ok": true})))
+}
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const MAX_PENDING: usize = 1024;
@@ -153,7 +220,7 @@ impl FcmSender {
                 "message": {
                     "token": token,
                     "data": {"event": "inbox"},
-                    "android": {"priority": "high", "ttl": "60s", "collapse_key": "inbox"}
+                    "android": {"priority": "high", "ttl": "900s", "collapse_key": "inbox"}
                 }
             }))
             .send()
@@ -227,9 +294,6 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
                    AND e.shield_level <> 'pq_v2_group_control' AND e.client_msg_tag <> '')",
             params![target.0, target.1, now_unix()], |row| row.get::<_, String>(0),
         ).optional()?)).ok().flatten();
-        if let Ok(mut pending) = sender.pending.lock() {
-            pending.remove(&target);
-        }
         if let Some(token) = token {
             if sender.send(&token).await {
                 let _ = state.db.with_conn(|conn| {
@@ -238,6 +302,9 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
                     Ok(())
                 });
             }
+        }
+        if let Ok(mut pending) = sender.pending.lock() {
+            pending.remove(&target);
         }
     });
 }

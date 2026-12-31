@@ -1113,6 +1113,10 @@ pub async fn burn_account(
             params![public_id],
         )?;
         tx.execute(
+            "DELETE FROM device_fcm_tokens WHERE public_id = ?1",
+            params![public_id],
+        )?;
+        tx.execute(
             "DELETE FROM auth_challenges WHERE public_id = ?1",
             params![public_id],
         )?;

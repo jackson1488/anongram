@@ -445,6 +445,9 @@ class AuthRepositoryImpl(
                 }
             }
 
+            runCatching {
+                com.anongram.app.features.push.wake.FcmWakeSettings.onLogout(appContext)
+            }
             com.anongram.app.features.push.service.AnonChatSyncService.stop(appContext)
             com.anongram.app.features.transfer.MultiDeviceChatSyncManager.stop()
             AnonGramEncryptedDb.lock()

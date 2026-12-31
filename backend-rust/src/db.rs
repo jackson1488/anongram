@@ -74,6 +74,12 @@ impl Db {
                 PRIMARY KEY(public_id, device_id)
             );
 
+            CREATE TRIGGER IF NOT EXISTS device_fcm_token_on_revoke
+            AFTER UPDATE OF revoked ON devices WHEN NEW.revoked <> 0
+            BEGIN
+                DELETE FROM device_fcm_tokens WHERE public_id = NEW.public_id AND device_id = NEW.device_id;
+            END;
+
             CREATE TABLE IF NOT EXISTS handles (
                 handle_norm TEXT PRIMARY KEY,
                 handle_display TEXT NOT NULL,
@@ -683,6 +689,7 @@ impl Db {
                     params![pid],
                 );
                 let _ = conn.execute("DELETE FROM push_tokens WHERE public_id = ?1", params![pid]);
+                let _ = conn.execute("DELETE FROM device_fcm_tokens WHERE public_id = ?1", params![pid]);
                 let _ = conn.execute(
                     "DELETE FROM auth_challenges WHERE public_id = ?1",
                     params![pid],
