@@ -58,9 +58,15 @@ object PendingOutboxStore {
             if (existingIdx >= 0) {
                 current[existingIdx] = cleanItem
             } else {
-                val perAccCount = current.count { it.accountScope == cleanItem.accountScope }
+                val perAccCount = current.count {
+                    it.accountScope == cleanItem.accountScope &&
+                        !it.messageId.startsWith(NotificationReadReceipts.ID_PREFIX)
+                }
                 if (perAccCount >= MAX_ITEMS_PER_ACCOUNT) {
-                    val oldestIdx = current.indexOfFirst { it.accountScope == cleanItem.accountScope }
+                    val oldestIdx = current.indexOfFirst {
+                        it.accountScope == cleanItem.accountScope &&
+                            !it.messageId.startsWith(NotificationReadReceipts.ID_PREFIX)
+                    }
                     if (oldestIdx >= 0) current.removeAt(oldestIdx)
                 }
                 current.add(cleanItem)
@@ -68,6 +74,23 @@ object PendingOutboxStore {
             writeQueueLocked(appCtx, current)
         }
     }
+
+    internal fun enqueueReadReceipts(context: Context, items: List<PendingOutboxItem>): Boolean =
+        synchronized(ioLock) {
+            if (items.isEmpty()) return@synchronized true
+            val current = readQueueLocked(context)
+            val scope = items.first().accountScope
+            val newItems = items.filter { item ->
+                current.none { it.accountScope == scope && it.chatId == item.chatId && it.messageId == item.messageId }
+            }
+            val pendingReceipts = current.count {
+                it.accountScope == scope && it.messageId.startsWith(NotificationReadReceipts.ID_PREFIX)
+            }
+            if (pendingReceipts + newItems.size > MAX_ITEMS_PER_ACCOUNT) {
+                return@synchronized false
+            }
+            writeQueueLocked(context, current + newItems)
+        }
 
     fun listAll(context: Context): List<PendingOutboxItem> = synchronized(ioLock) {
         readQueueLocked(context.applicationContext)
@@ -190,10 +213,10 @@ object PendingOutboxStore {
         return parseQueueJson(raw)
     }
 
-    private fun writeQueueLocked(context: Context, list: List<PendingOutboxItem>) {
+    private fun writeQueueLocked(context: Context, list: List<PendingOutboxItem>): Boolean {
         val json = encodeQueueJson(list)
         val enc = KeystoreVault(context).encryptAuxString(json)
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_QUEUE_ENC, enc)
             .commit()

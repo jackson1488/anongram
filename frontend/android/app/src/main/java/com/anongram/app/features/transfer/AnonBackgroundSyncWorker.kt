@@ -146,7 +146,9 @@ class AnonBackgroundSyncWorker(
         // Saved v2 needs an unlocked account database. It has its own per-device
         // revision receipts and must never be completed by this worker's server ACK.
         needsRetry = MultiDeviceChatSyncManager.syncSavedMessages(appCtx) || needsRetry
+        MultiDeviceChatSyncManager.flushNotificationReadReceiptsFromWorker(appCtx)
         val queued = PendingOutboxStore.listAll(appCtx)
+            .filterNot { it.messageId.startsWith(NotificationReadReceipts.ID_PREFIX) }
         if (queued.isNotEmpty()) {
             val byScope = queued.groupBy { it.accountScope }
             val wsUrl = ServerConfigStore.getWsUrl(appCtx)

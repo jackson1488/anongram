@@ -75,6 +75,10 @@ data class NotificationSettingsStrings(
     val videoCircle: String,
     val video: String,
     val photoAlbum: String,
+    val albumItems: (Int, Boolean) -> String,
+    val fileCount: (Int) -> String,
+    val trackCount: (Int) -> String,
+    val senderPreview: (String, String) -> String,
     val notificationsEnabled: String,
     val notificationSummary: String,
     val replyHere: String,
@@ -88,6 +92,18 @@ data class NotificationSettingsStrings(
     val repeatNotification: String,
     val reminders: String,
 )
+
+private fun ruCount(count: Int, one: String, few: String, many: String): String {
+    val unit = when {
+        count % 100 in 11..14 -> many
+        count % 10 == 1 -> one
+        count % 10 in 2..4 -> few
+        else -> many
+    }
+    return "$count $unit"
+}
+
+private fun enCount(count: Int, unit: String): String = "$count " + if (count == 1) unit else "${unit}s"
 
 private val ru = NotificationSettingsStrings(
     back = "Назад",
@@ -157,6 +173,10 @@ private val ru = NotificationSettingsStrings(
     videoCircle = "Видеокружок",
     video = "Видео",
     photoAlbum = "Фотоальбом",
+    albumItems = { count, photosOnly -> if (photosOnly) "$count фото" else ruCount(count, "файл", "файла", "файлов") },
+    fileCount = { count -> ruCount(count, "файл", "файла", "файлов") },
+    trackCount = { count -> ruCount(count, "трек", "трека", "треков") },
+    senderPreview = { name, message -> "$name: $message" },
     notificationsEnabled = "Уведомления о сообщениях",
     notificationSummary = "Новые сообщения",
     replyHere = "Ответить в чат",
@@ -239,6 +259,10 @@ private val en = NotificationSettingsStrings(
     videoCircle = "Video message",
     video = "Video",
     photoAlbum = "Photo album",
+    albumItems = { count, photosOnly -> enCount(count, if (photosOnly) "photo" else "item") },
+    fileCount = { count -> enCount(count, "file") },
+    trackCount = { count -> enCount(count, "track") },
+    senderPreview = { name, message -> "$name: $message" },
     notificationsEnabled = "Message notifications",
     notificationSummary = "New messages",
     replyHere = "Reply to chat",
@@ -254,15 +278,18 @@ private val en = NotificationSettingsStrings(
 )
 
 object NotificationsI18n {
+    internal fun forLanguage(language: AppLanguage): NotificationSettingsStrings =
+        if (language == AppLanguage.EN) en else ru
+
     fun forContext(context: Context): NotificationSettingsStrings {
         LanguageSettingsStore.ensureInitialized(context.applicationContext)
-        return if (LanguageSettingsStore.language.value == AppLanguage.EN) en else ru
+        return forLanguage(LanguageSettingsStore.language.value)
     }
 
     val current: NotificationSettingsStrings
         @Composable
         get() {
             val lang by LanguageSettingsStore.language.collectAsState()
-            return if (lang == AppLanguage.EN) en else ru
+            return forLanguage(lang)
         }
 }

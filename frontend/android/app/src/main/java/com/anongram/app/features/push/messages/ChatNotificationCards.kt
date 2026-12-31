@@ -73,51 +73,70 @@ internal object ChatNotificationCards {
         val groupSenders = mutableMapOf<String, Person>()
         fun senderFor(message: ChatMessage): Person? {
             if (message.direction == MessageDirection.OUTGOING) return null
+            if (!group) return person
+            val peer = message.senderId?.let { PeerPresenceStore.getPeerState(it) }
             val name = message.senderName?.takeUnless(String::isBlank)
-            if (!group || name == null) return person
-            return groupSenders.getOrPut(message.senderId ?: name) {
-                val hidden = message.senderId?.let { PeerPresenceStore.getPeerState(it).peerHidesAvatar } == true
-                val senderAvatar = ChatNotificationImages.avatar(name, message.senderAvatarUri.takeUnless { hidden }, theme)
-                Person.Builder().setName(name).setIcon(IconCompat.createWithBitmap(senderAvatar)).build()
+                ?: peer?.displayName?.takeUnless(String::isBlank) ?: return person
+            val senderKey = message.senderId ?: name
+            return groupSenders.getOrPut(senderKey) {
+                val spec = (message.senderAvatarUri ?: peer?.avatarSpec).takeUnless { peer?.peerHidesAvatar == true }
+                val senderAvatar = ChatNotificationImages.avatar(name, spec, theme)
+                Person.Builder().setName(name)
+                    .setKey(ChatNotificationThreads.token("sender/$token/$senderKey"))
+                    .setIcon(IconCompat.createWithBitmap(senderAvatar)).build()
             }
         }
 
         val me = Person.Builder().setName(strings.you).build()
         val style = NotificationCompat.MessagingStyle(me).setGroupConversation(group)
         if (group) style.setConversationTitle(title)
-        val pictures = visibleMessages.asReversed().asSequence().mapNotNull { message ->
-            val picture = if (testPicture != null && (message.attachment is MessageAttachment.Photo ||
+        fun pictureFor(message: ChatMessage): Bitmap? {
+            return if (testPicture != null && (message.attachment is MessageAttachment.Photo ||
                 message.attachment is MessageAttachment.MediaAlbum)) {
                 testPicture
             } else ChatNotificationImages.picture(message.attachment, media)
-            picture?.let { NotificationThumbnailProvider.add(context, it) }?.let { message.id to it }
-        }.take(3).toMap()
+        }
+
+        val singlePhoto = visibleMessages.singleOrNull()?.takeIf { message ->
+            !group && (message.attachment as? MessageAttachment.Photo)?.let { !it.isVideo && !it.hasSpoiler } == true
+        }?.let(::pictureFor)
+        val pictures = if (singlePhoto != null) emptyMap() else visibleMessages.asReversed().asSequence()
+            .mapNotNull { message ->
+                pictureFor(message)?.let { NotificationThumbnailProvider.add(context, it) }?.let { message.id to it }
+            }.take(3).toMap()
         for (message in visibleMessages) {
             val item = NotificationCompat.MessagingStyle.Message(
-                ChatNotificationContent.text(message, strings), message.epochMs, senderFor(message)
+                ChatNotificationContent.text(message, strings, hasPicture = message.id in pictures),
+                message.epochMs, senderFor(message)
             )
             pictures[message.id]?.let { item.setData(NotificationThumbnailProvider.MIME, it) }
             style.addMessage(item)
         }
         if (visibleMessages.isEmpty()) style.addMessage(strings.newMessage, time, person)
 
-        val latestSender = visibleMessages.lastOrNull { it.direction == MessageDirection.INCOMING }
-        val mainAvatar = if (group && latestSender?.senderName?.isNotBlank() == true) {
-            val hidden = latestSender.senderId?.let { PeerPresenceStore.getPeerState(it).peerHidesAvatar } == true
-            ChatNotificationImages.avatar(latestSender.senderName.orEmpty(), latestSender.senderAvatarUri.takeUnless { hidden }, theme)
-        } else avatar
+        val collapsedText = visibleMessages.lastOrNull()?.let { message ->
+            val text = ChatNotificationContent.text(message, strings, hasPicture = singlePhoto != null)
+                .replace('\n', ' ')
+            val sender = senderFor(message)
+            if (group && sender != null && sender !== person) {
+                strings.senderPreview(sender.name.toString(), text)
+            } else text
+        } ?: strings.newMessage
         ChatNotificationShortcuts.publish(
             context, token, person, chatIcon, title.hashCode() * 31 + meta.avatarUri.hashCode(), testActions != null
         )?.let(card::setShortcutId)
-        card.setLargeIcon(mainAvatar)
-            .setContentText(visibleMessages.lastOrNull()?.let { ChatNotificationContent.text(it, strings) } ?: strings.newMessage)
+        card.setLargeIcon(avatar)
+            .setContentText(collapsedText)
             .setSubText(ChatNotificationAge.subText(time, meta.unreadCount))
             .setNumber(meta.unreadCount)
             .addAction(testActions?.first ?: ChatNotificationIntents.reply(context, token, thread.replySession, strings.reply, strings.replyHere))
             .addAction(testActions?.second ?: ChatNotificationIntents.read(context, token, thread.revision, strings.markRead))
-            .setStyle(style)
+        card.setStyle(if (singlePhoto != null) {
+            NotificationCompat.BigPictureStyle().bigPicture(singlePhoto).setSummaryText(collapsedText)
+        } else style)
         return card.build().also {
             it.extras.putInt(ChatNotificationAge.COUNT, meta.unreadCount)
+            if (group) it.extras.putCharSequence(Notification.EXTRA_TEXT, collapsedText)
         }
     }
 

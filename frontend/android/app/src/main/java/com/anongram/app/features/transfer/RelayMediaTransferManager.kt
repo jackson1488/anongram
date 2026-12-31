@@ -346,16 +346,20 @@ object RelayMediaTransferManager {
             if (srcBmp == null) return ""
             val w = srcBmp.width.coerceAtLeast(1)
             val h = srcBmp.height.coerceAtLeast(1)
-            val maxDim = 28f
+            val maxDim = if (isVideo) 28f else 224f
             val scale = (maxDim / maxOf(w, h).toFloat()).coerceAtMost(1f)
             val dstW = (w * scale).toInt().coerceAtLeast(1)
             val dstH = (h * scale).toInt().coerceAtLeast(1)
             val tiny = Bitmap.createScaledBitmap(srcBmp, dstW, dstH, true)
             val out = ByteArrayOutputStream()
             tiny.compress(Bitmap.CompressFormat.JPEG, 55, out)
+            if (out.size() > 12_000) {
+                out.reset()
+                tiny.compress(Bitmap.CompressFormat.JPEG, 35, out)
+            }
             if (tiny !== srcBmp) tiny.recycle()
             srcBmp.recycle()
-            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (out.size() <= 12_000) Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP) else ""
         }.getOrDefault("")
     }
 
@@ -905,6 +909,9 @@ object RelayMediaTransferManager {
             }
             if (descriptor.chatId.isNotBlank()) {
                 ChatsDbDao.notifyChatUpdated(descriptor.chatId)
+                if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.FILES) {
+                    com.anongram.app.features.push.messages.ChatMessageNotifications.refreshChat(context, descriptor.chatId)
+                }
             }
             true
         } catch (_: kotlinx.coroutines.CancellationException) {

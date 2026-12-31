@@ -663,22 +663,49 @@ object ChatsDbDao {
         if (clean.isEmpty()) return
         val db = AnonGramEncryptedDb.getDbOrNull() ?: return
         runCatching {
-            val allMsgs = loadMessages(clean, 300)
-            val toMark = allMsgs.filter { it.isUnread && (readUpToMs <= 0L || it.epochMs <= readUpToMs) }
-            if (toMark.isNotEmpty()) {
-                upsertMessagesBatch(clean, toMark.map { it.copy(isUnread = false) })
+            val through = if (readUpToMs > 0L) readUpToMs else Long.MAX_VALUE
+            val unread = "\"isUnread\":true"
+            val remainingUnread: Int
+            db.beginTransaction()
+            try {
+                db.execSQL(
+                    "UPDATE messages SET payload_json = replace(payload_json, ?, ?) " +
+                        "WHERE chat_id = ? AND is_deleted = 0 AND sender_id = 'INCOMING' " +
+                        "AND created_at <= ? AND instr(payload_json, ?) > 0",
+                    arrayOf(unread, "\"isUnread\":false", clean, through, unread)
+                )
+                remainingUnread = db.query(
+                    "SELECT count(*) FROM messages WHERE chat_id = ? AND is_deleted = 0 " +
+                        "AND sender_id = 'INCOMING' AND instr(payload_json, ?) > 0",
+                    arrayOf(clean, unread)
+                ).use { row -> row.moveToFirst(); row.getInt(0) }
+                db.execSQL("UPDATE chats SET unread_count = ? WHERE chat_id = ?", arrayOf(remainingUnread, clean))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
-            val remainingUnread = allMsgs.count { it.isUnread && readUpToMs > 0L && it.epochMs > readUpToMs }
-            db.execSQL(
-                "UPDATE chats SET unread_count = ? WHERE chat_id = ?",
-                arrayOf(remainingUnread, clean)
-            )
             if (com.anongram.app.core.db.AnonGramGroupsDb.hasGroupChat(clean)) {
                 com.anongram.app.core.db.AnonGramGroupsDb.updateGroupChatUnread(clean, remainingUnread)
             }
             _chatUpdatesFlow.tryEmit(clean)
             _chatMetaUpdatesFlow.tryEmit(Unit)
         }
+    }
+
+    internal fun markOutgoingMessagesReadInChat(chatId: String, ids: List<String>): Boolean {
+        if (ids.isEmpty()) return true
+        val db = AnonGramEncryptedDb.getDbOrNull() ?: return false
+        return runCatching {
+            val matchIds = ids.joinToString(",") { "?" }
+            val args = arrayOf(MessageStatus.READ.ordinal.toString(), chatId,
+                MessageStatus.SENT.ordinal.toString(), MessageStatus.SENDING.ordinal.toString()) + ids
+            db.execSQL(
+                "UPDATE messages SET status = ? WHERE chat_id = ? AND is_deleted = 0 " +
+                    "AND sender_id = 'OUTGOING' AND status IN (?, ?) AND message_id IN ($matchIds)",
+                args
+            )
+            _chatUpdatesFlow.tryEmit(chatId)
+        }.isSuccess
     }
 
     fun markOutgoingMessagesReadByPeer(

@@ -150,6 +150,14 @@ internal object ChatMessageNotifications {
         ChatNotificationReminder.enqueue(context, token, "", 0)
     }
 
+    fun refreshChat(context: Context, chatId: String) {
+        val event = AnonGramEncryptedDb.scopeStateFlow.value
+        AnonGramEncryptedDb.withNotificationSession(event) {
+            val token = ChatNotificationThreads.token(chatId)
+            if (ChatNotificationThreads.get(token) != null) render(context, change = token)
+        }
+    }
+
     fun refresh(context: Context) {
         val event = AnonGramEncryptedDb.scopeStateFlow.value
         AnonGramEncryptedDb.withNotificationSession(event) {

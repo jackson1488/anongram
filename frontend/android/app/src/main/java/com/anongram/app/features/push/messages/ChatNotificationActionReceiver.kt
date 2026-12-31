@@ -70,10 +70,13 @@ class ChatNotificationActionReceiver : BroadcastReceiver() {
                 ?: return@withNotificationSession
 
             if (text == null) {
-                val readIds = ChatsDbDao.loadUnreadMessages(meta.chatId, 150, incoming.epochMs).map { it.id }
+                val unread = ChatsDbDao.loadUnreadMessages(meta.chatId, Int.MAX_VALUE, incoming.epochMs)
+                if (unread.none { it.id == incoming.id } ||
+                    !MultiDeviceChatSyncManager.queueNotificationReadReceipts(app, meta, unread)
+                ) return@withNotificationSession
                 ChatsDbDao.markChatReadUpTo(meta.chatId, incoming.epochMs)
                 MultiDeviceChatSyncManager.publishChatReadSync(listOf(meta.chatId), incoming.epochMs)
-                MultiDeviceChatSyncManager.sendPeerReadReceipt(meta.chatId, incoming.id, readIds)
+                MultiDeviceChatSyncManager.sendPeerReadReceipt(meta.chatId, incoming.id, unread.map { it.id })
                 ChatMessageNotifications.discardIfRead(app, meta.chatId)
                 return@withNotificationSession
             }

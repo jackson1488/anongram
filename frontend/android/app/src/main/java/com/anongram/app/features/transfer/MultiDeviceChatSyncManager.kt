@@ -476,6 +476,17 @@ object MultiDeviceChatSyncManager {
         )
     }
 
+    internal fun queueNotificationReadReceipts(
+        context: Context,
+        chat: PersistedChatMeta,
+        messages: List<ChatMessage>
+    ): Boolean {
+        val creds = loadCredentials(context) ?: return false
+        return NotificationReadReceipts.enqueue(
+            context, creds.publicId, chat, resolvePeerPublicId(chat.chatId, chat, creds.publicId), messages
+        )
+    }
+
     fun sendPeerReadReceipt(
         targetPublicId: String,
         lastReadId: String,
@@ -1889,10 +1900,13 @@ object MultiDeviceChatSyncManager {
         val chatId = parts[1]
         val messageId = parts[2]
         val kind = parts[3]
-        if (kind == "sib_only" || kind == "peer") {
+        val readReceipt = kind == NotificationReadReceipts.KIND
+        if (kind == "sib_only" || kind == "peer" || readReceipt) {
             if (ok) {
-                PendingOutboxStore.removeAndMarkDelivered(appCtx, scope, chatId, messageId, recordReceipt = true)
-                AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(scope, chatId, messageId))
+                PendingOutboxStore.removeAndMarkDelivered(appCtx, scope, chatId, messageId, recordReceipt = !readReceipt)
+                if (!readReceipt) {
+                    AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(scope, chatId, messageId))
+                }
             } else {
                 PendingOutboxStore.markAttempt(appCtx, scope, chatId, messageId, err ?: "ws_delivery_failed")
                 AnonBackgroundSyncScheduler.enqueueImmediate(appCtx)
@@ -1926,18 +1940,27 @@ object MultiDeviceChatSyncManager {
         }
     }
 
-    private suspend fun flushPendingOutboxForActiveAccount(context: Context) {
+    internal suspend fun flushNotificationReadReceiptsFromWorker(context: Context) {
+        flushPendingOutboxForActiveAccount(context, onlyReadReceipts = true)
+    }
+
+    private suspend fun flushPendingOutboxForActiveAccount(context: Context, onlyReadReceipts: Boolean = false) {
         outboxFlushMutex.withLock {
             val appCtx = context.applicationContext
             val creds = loadCredentials(appCtx) ?: return
             val accountScope = AnonGramEncryptedDb.normalizeScope(creds.publicId)
             val items = PendingOutboxStore.listForAccount(appCtx, accountScope)
             if (items.isEmpty()) return
-            val siblingTargets = getSiblingTargets(appCtx)
+            if (onlyReadReceipts && (!AnonGramEncryptedDb.isUnlocked() ||
+                    AnonGramEncryptedDb.activeAccountScope != accountScope)) return
+            val siblingTargets = if (onlyReadReceipts) emptyList() else getSiblingTargets(appCtx)
             val wsReady = isWsReady()
-            val forceHttp = outboxForceHttp.getAndSet(false)
+            val forceHttp = onlyReadReceipts || outboxForceHttp.getAndSet(false)
             var anyDeferred = false
             for (item in items) {
+                val body = runCatching { JSONObject(item.baseBodyJson) }.getOrNull() ?: continue
+                val readReceipt = body.optString("kind") == NotificationReadReceipts.KIND
+                if (onlyReadReceipts && !readReceipt) continue
                 if (item.chatId == "0") {
                     // Saved v2 replays the durable SQLCipher state; the old server-ACK outbox
                     // must not bypass it or discard a newer revision.
@@ -1945,7 +1968,6 @@ object MultiDeviceChatSyncManager {
                         PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, "0", item.messageId, recordReceipt = false)
                     continue
                 }
-                val body = runCatching { JSONObject(item.baseBodyJson) }.getOrNull() ?: continue
                 if (body.optBoolean("_needsMediaUpload", false)) {
                     val prepared = preparePendingOutboxBodyForSend(appCtx, body)
                     if (!prepared) {
@@ -1982,7 +2004,11 @@ object MultiDeviceChatSyncManager {
                     }
                     val client = clientRef.get()
                     if (wsReady && !forceHttp && item.attemptCount == 0 && client != null) {
-                        val ticket = if (route == "own") "sib_only" else "peer"
+                        val ticket = when {
+                            readReceipt -> NotificationReadReceipts.KIND
+                            route == "own" -> "sib_only"
+                            else -> "peer"
+                        }
                         client.enqueueJson(frame, trackingId = "$accountScope|${item.chatId}|${item.messageId}|$ticket")
                         PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "ws_sent_awaiting_ack")
                     } else if (sendEnvelopeHttpFallback(appCtx, creds, frame)) {
@@ -2051,7 +2077,7 @@ object MultiDeviceChatSyncManager {
                     AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(accountScope, item.chatId, item.messageId))
                 }
             }
-            if (anyDeferred) {
+            if (anyDeferred && !onlyReadReceipts) {
                 AnonBackgroundSyncScheduler.enqueueImmediate(appCtx)
             }
         }
@@ -4092,6 +4118,32 @@ object MultiDeviceChatSyncManager {
                     }
                 } else {
                     applyBlockAction()
+                }
+            }
+            NotificationReadReceipts.KIND -> if (!isSelfSync && envelopeGroupId.isEmpty()) {
+                val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
+                val groupId = body.optString("receiptGroupId").trim()
+                val blocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(senderId)
+                if (!blocked && (groupId.isNotEmpty() || policy.readReceiptsEnabled)) {
+                    val chatId = if (groupId.isEmpty()) {
+                        resolveAuthorizedChatId("", false, senderId)
+                    } else {
+                        val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
+                            ?: return@withLock null
+                        val roster = GroupRosterTrust.current(group) ?: return@withLock null
+                        groupId.takeIf {
+                            !group.viewerBanned && roster.key(senderId, authenticatedSenderDeviceId) != null
+                        }
+                    }
+                    val ids = body.optJSONArray("readIds")
+                    if (chatId != null && ids != null && ids.length() in 1..NotificationReadReceipts.MAX_IDS) {
+                        val readIds = (0 until ids.length()).map { ids.optString(it).trim() }
+                            .filter { it.isNotEmpty() && it.length <= 256 }.distinct()
+                        if (readIds.isNotEmpty()) {
+                            if (!ChatsDbDao.markOutgoingMessagesReadInChat(chatId, readIds)) return@withLock null
+                            _peerReadFlow.tryEmit(PeerReadReceiptEvent(senderId, readIds, readIds.last(), groupId))
+                        }
+                    }
                 }
             }
             "chat_read_sync" -> if (isSelfSync) {

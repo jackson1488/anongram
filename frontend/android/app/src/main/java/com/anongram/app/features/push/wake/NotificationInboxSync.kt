@@ -16,6 +16,7 @@ import androidx.work.workDataOf
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.features.auth.data.crypto.KeystoreVault
+import com.anongram.app.features.chats.group.data.DbGroupRepository
 import com.anongram.app.features.push.messages.ChatMessageNotifications
 import com.anongram.app.features.settings.notifications.data.ChatNotificationSettings
 import com.anongram.app.features.transfer.MultiDeviceChatSyncManager
@@ -60,6 +61,24 @@ internal object NotificationInboxSync {
         scope.launch {
             ChatsDbDao.chatDeletedFlow.collect { chatId ->
                 if (AnonGramEncryptedDb.isUnlocked()) ChatMessageNotifications.discardIfRead(app, chatId)
+            }
+        }
+        scope.launch {
+            var previous = emptyMap<String, com.anongram.app.features.chats.group.domain.GroupDetailsUi>()
+            DbGroupRepository.groupsFlow.collect { groups ->
+                (previous.keys + groups.keys).forEach { chatId ->
+                    val before = previous[chatId]
+                    val after = groups[chatId]
+                    if (before?.title != after?.title ||
+                        before?.avatarSpecFromServer != after?.avatarSpecFromServer ||
+                        before?.protectContent != after?.protectContent ||
+                        before?.viewerBanned != after?.viewerBanned ||
+                        before?.permissions != after?.permissions || before?.members != after?.members
+                    ) {
+                        ChatMessageNotifications.refreshChat(app, chatId)
+                    }
+                }
+                previous = groups
             }
         }
         scope.launch {
