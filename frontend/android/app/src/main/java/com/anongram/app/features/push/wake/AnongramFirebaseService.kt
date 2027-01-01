@@ -6,6 +6,8 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.anongram.app.core.db.AnonGramEncryptedDb
@@ -16,6 +18,8 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 class AnongramFirebaseService : FirebaseMessagingService() {
@@ -31,12 +35,16 @@ class AnongramFirebaseService : FirebaseMessagingService() {
 
     override fun onDeletedMessages() {
         if (FcmWakeSettings.acceptsWake(applicationContext)) {
-            NotificationInboxSync.enqueue(applicationContext)
+            NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
         }
     }
 }
 
+internal enum class FcmRegistrationState { UNAVAILABLE, PENDING, GOOGLE_RETRY, RELAY_RETRY, REGISTERED }
+
 internal object FcmWakeSettings {
+    private const val REGISTRATION = "anongram-fcm-registration"
+    private const val REFRESH = "anongram-fcm-refresh"
     private fun prefs(context: Context) = context.getSharedPreferences(
         AnonGramEncryptedDb.scopedPrefsName(
             "anongram_fcm",
@@ -59,7 +67,7 @@ internal object FcmWakeSettings {
             LockedWakeNotification.clear(context)
         }
         LockedPreview.capturePolicy(context)
-        scheduleRegistration(context)
+        scheduleRegistration(context, replace = true)
     }
 
     fun setLockedAlert(context: Context, enabled: Boolean) {
@@ -79,26 +87,46 @@ internal object FcmWakeSettings {
         registration(context).edit().putString("account", account).apply()
     }
 
+    fun state(context: Context): FcmRegistrationState {
+        if (!available(context)) return FcmRegistrationState.UNAVAILABLE
+        return FcmRegistrationState.entries.firstOrNull { it.name == prefs(context).getString("registration_state", null) }
+            ?: FcmRegistrationState.PENDING
+    }
+
+    fun recordState(context: Context, state: FcmRegistrationState) {
+        prefs(context).edit().putString("registration_state", state.name).apply()
+    }
+
     fun onLogout(context: Context) {
         val wasRegistered = acceptsWake(context)
         recordRegistration(context, null)
         LockedPreview.clear(context)
         LockedWakeNotification.clear(context)
         if (available(context)) {
-            WorkManager.getInstance(context).cancelUniqueWork("anongram-fcm-registration")
+            val work = WorkManager.getInstance(context)
+            work.cancelUniqueWork(REGISTRATION)
+            work.cancelUniqueWork(REFRESH)
+            FirebaseMessaging.getInstance().isAutoInitEnabled = false
+            recordState(context, FcmRegistrationState.PENDING)
             if (wasRegistered) FirebaseMessaging.getInstance().deleteToken()
         }
     }
 
-    fun scheduleRegistration(context: Context) {
+    fun scheduleRegistration(context: Context, replace: Boolean = false) {
         if (!KeystoreVault(context).hasSession() || !available(context)) return
-        val request = OneTimeWorkRequestBuilder<FcmRegistrationWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .build()
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            "anongram-fcm-registration", ExistingWorkPolicy.REPLACE, request
+        val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+        val work = WorkManager.getInstance(context)
+        work.enqueueUniquePeriodicWork(
+            REFRESH, ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<FcmRegistrationWorker>(6, TimeUnit.HOURS)
+                .setInitialDelay(6, TimeUnit.HOURS).setConstraints(constraints).build()
+        )
+        work.enqueueUniqueWork(
+            REGISTRATION, if (replace) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<FcmRegistrationWorker>().setConstraints(constraints).build()
         )
     }
+
 }
 
 class FcmRegistrationWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -107,29 +135,36 @@ class FcmRegistrationWorker(context: Context, params: WorkerParameters) : Corout
         val vault = KeystoreVault(context)
         val account = vault.loadIdentity()?.publicId ?: return Result.success()
         if (!FcmWakeSettings.available(context)) return Result.success()
-        val enabled = FcmWakeSettings.enabled(context)
-        val token = if (enabled) {
+        val messaging = FirebaseMessaging.getInstance()
+        messaging.isAutoInitEnabled = true
+        val token = withTimeoutOrNull(20_000) {
             suspendCancellableCoroutine<String?> { continuation ->
-                FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                messaging.token.addOnCompleteListener { task ->
                     if (continuation.isActive) continuation.resume(if (task.isSuccessful) task.result else null)
                 }
-            } ?: return if (runAttemptCount < 3) Result.retry() else Result.failure()
-        } else null
-        if (vault.loadIdentity()?.publicId != account || enabled != FcmWakeSettings.enabled(context)) {
-            return Result.success()
+            }
         }
-        val previewEnabled = token != null && FcmWakeSettings.lockedPreview(context)
-        val certificate = if (previewEnabled) LockedPreview.certificate(context, account, vault.loadDeviceIdHex().lowercase())
-            ?: ""
-        else ""
+        if (vault.loadIdentity()?.publicId != account) return Result.success()
+        if (token.isNullOrBlank()) {
+            FcmWakeSettings.recordState(context, FcmRegistrationState.GOOGLE_RETRY)
+            return Result.retry()
+        }
+        val previewEnabled = FcmWakeSettings.lockedPreview(context)
+        val certificate = if (previewEnabled) {
+            LockedPreview.certificate(context, account, vault.loadDeviceIdHex().lowercase()).orEmpty()
+        } else ""
         if (vault.loadIdentity()?.publicId != account || previewEnabled != FcmWakeSettings.lockedPreview(context)) {
             return Result.success()
         }
         if (GroupRemoteApi.registerWakeToken(context, token, certificate, LockedPreview.suppression(context, account)).isFailure) {
-            return if (runAttemptCount < 3) Result.retry() else Result.failure()
+            if (vault.loadIdentity()?.publicId == account) {
+                FcmWakeSettings.recordState(context, FcmRegistrationState.RELAY_RETRY)
+            }
+            return Result.retry()
         }
-        if (vault.loadIdentity()?.publicId == account && enabled == FcmWakeSettings.enabled(context)) {
-            FcmWakeSettings.recordRegistration(context, account.takeIf { enabled })
+        if (vault.loadIdentity()?.publicId == account) {
+            FcmWakeSettings.recordRegistration(context, account)
+            FcmWakeSettings.recordState(context, FcmRegistrationState.REGISTERED)
         }
         return Result.success()
     }

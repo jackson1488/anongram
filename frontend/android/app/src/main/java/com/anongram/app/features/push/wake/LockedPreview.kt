@@ -1,6 +1,9 @@
 package com.anongram.app.features.push.wake
 
 import android.content.Context
+import android.graphics.Bitmap
+import com.anongram.app.features.push.messages.ChatNotificationImages
+import java.io.ByteArrayOutputStream
 import com.anongram.app.core.crypto.NativeCryptoBridge
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
@@ -29,6 +32,25 @@ internal object LockedPreview {
     private val encoder = Base64.getEncoder()
     private val decoder = Base64.getDecoder()
     private val cache = ConcurrentHashMap<Pair<String, String>, Pair<Long, JSONArray>>()
+
+    private val thumbnails = ConcurrentHashMap<String, String>()
+
+    private fun thumbnail(spec: String?): String? {
+        if (spec.isNullOrBlank()) return null
+        val key = digest(spec)
+        thumbnails[key]?.let { return it }
+        val photo = ChatNotificationImages.profilePhoto(spec) ?: return null
+        val size = maxOf(photo.width, photo.height)
+        val output = if (size > 96) Bitmap.createScaledBitmap(
+            photo, (96 * photo.width / size).coerceAtLeast(1), (96 * photo.height / size).coerceAtLeast(1), true
+        ) else photo
+        val buffer = ByteArrayOutputStream()
+        if (!output.compress(Bitmap.CompressFormat.PNG, 100, buffer)) return null
+        val encoded = "img|${encoder.encodeToString(buffer.toByteArray())}"
+        if (thumbnails.size >= 64) thumbnails.clear()
+        thumbnails[key] = encoded
+        return encoded
+    }
 
     private fun now() = System.currentTimeMillis() / 1000
 
@@ -70,7 +92,7 @@ internal object LockedPreview {
                     val hidesAvatar = com.anongram.app.features.chats.direct.PeerPresenceStore
                         .getPeerState(meta.fingerprint, meta.fingerprint).peerHidesAvatar
                     entry.put("name", meta.title.take(160))
-                    if (!hidesAvatar) entry.put("avatar", meta.avatarUri?.takeIf { it.length <= 96_000 })
+                    if (!hidesAvatar) entry.put("avatar", thumbnail(meta.avatarUri))
                 }
                 snapshot.put(digest(id), entry)
                 if (id.removePrefix("dm_").matches(accountPattern)) {
@@ -89,7 +111,7 @@ internal object LockedPreview {
             if (suppression(context, account) != wire) {
                 runCatching { vault.sealNotificationProfile(wire) }.getOrNull()?.let {
                     store.edit().putString("sealedSuppression", it).apply()
-                    FcmWakeSettings.scheduleRegistration(context)
+                    FcmWakeSettings.scheduleRegistration(context, replace = true)
                 }
             }
             runCatching { vault.sealNotificationProfile(snapshot.toString()) }.getOrNull()?.let {
@@ -106,16 +128,17 @@ internal object LockedPreview {
         val vault = KeystoreVault(context)
         val account = vault.loadIdentity()?.publicId ?: return
         vault.clearNotificationPreviewKey(account)
+        thumbnails.clear()
         policy(context, account).edit().remove("snapshot").apply()
     }
 
-    suspend fun showPending(context: Context, expectedScope: String) {
-        if (!ChatNotificationSettings.isEnabled(context)) return
+    suspend fun showPending(context: Context, expectedScope: String): Boolean {
+        if (!ChatNotificationSettings.isEnabled(context)) return true
         val vault = KeystoreVault(context)
-        val account = vault.loadIdentity()?.publicId ?: return
+        val account = vault.loadIdentity()?.publicId ?: return true
         val store = policy(context, account)
-        val pending = GroupRemoteApi.pullNotificationPreviews(context) ?: return
-        val rows = pending.optJSONArray("pending") ?: return
+        val pending = GroupRemoteApi.pullNotificationPreviews(context) ?: return false
+        val rows = pending.optJSONArray("pending") ?: return true
         val snapshot = store.getString("snapshot", null)?.let(vault::openNotificationProfile)
             ?.let { runCatching { JSONObject(it) }.getOrNull() }
         val global = ChatNotificationSettings.get(context)
@@ -137,21 +160,28 @@ internal object LockedPreview {
             val rich = group.isEmpty() && cached != null && FcmWakeSettings.lockedPreview(context) &&
                 ChatNotificationSettings.preview(global.preview, settings.preview) != NotificationPreview.GENERIC
             if (AnonGramEncryptedDb.activeAccountScope != expectedScope || AnonGramEncryptedDb.isUnlocked() ||
-                vault.loadIdentity()?.publicId != account) return
+                vault.loadIdentity()?.publicId != account) return true
             val name = if (rich) cached?.optString("name")?.takeIf(String::isNotBlank) else null
             val avatar = if (name != null) cached?.optString("avatar")?.takeIf(String::isNotBlank) else null
-            if (!LockedWakeNotification.show(context, mode, name, avatar)) return
+            if (!LockedWakeNotification.show(context, mode, name, avatar)) return true
             store.edit().putLong("shownSequence", sequence).apply()
             if (rich && ChatNotificationSettings.preview(global.preview, settings.preview) == NotificationPreview.FULL) {
                 val excerpt = latest(context, pending.optJSONArray("previews"), sender, row.optString("messageId"))
                 if (excerpt != null && AnonGramEncryptedDb.activeAccountScope == expectedScope &&
                     !AnonGramEncryptedDb.isUnlocked() && vault.loadIdentity()?.publicId == account &&
                     FcmWakeSettings.lockedPreview(context)) {
-                    LockedWakeNotification.show(context, mode, name, avatar, excerpt)
+                    val currentGlobal = ChatNotificationSettings.get(context)
+                    val currentChat = ChatNotificationSettings.get(context, chatId)
+                    val currentMode = ChatNotificationSettings.effectiveDelivery(currentGlobal, currentChat)
+                    if (currentMode != NotificationDelivery.OFF &&
+                        ChatNotificationSettings.preview(currentGlobal.preview, currentChat.preview) == NotificationPreview.FULL) {
+                        LockedWakeNotification.show(context, currentMode, name, avatar, excerpt)
+                    }
                 }
             }
-            return
+            return true
         }
+        return true
     }
 
     fun certificate(context: Context, account: String, device: String): String? = runCatching {

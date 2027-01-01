@@ -32,6 +32,7 @@ internal object LockedWakeNotification {
         val card = NotificationCompat.Builder(context, channel.id)
             .setSmallIcon(R.drawable.ic_notif_shield)
             .setContentTitle(name ?: title)
+            .setContentText(excerpt ?: title.takeIf { name != null })
             .setContentIntent(open)
             .setAutoCancel(true)
             .setSilent(quiet || excerpt != null)
@@ -42,7 +43,6 @@ internal object LockedWakeNotification {
             .apply {
                 if (name != null) setLargeIcon(ChatNotificationImages.avatar(name, avatar, ChatNotificationCards.theme(context, null)))
                 if (excerpt != null) {
-                    setContentText(excerpt)
                     setStyle(NotificationCompat.BigTextStyle().bigText(excerpt))
                     setTimeoutAfter(10 * 60 * 1000L)
                 }

@@ -14,6 +14,8 @@ import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.features.push.data.PushSettingsStore
 import com.anongram.app.features.push.service.AnonChatSyncService
 import com.anongram.app.features.push.wake.NotificationInboxSync
+import com.anongram.app.features.push.wake.FcmRegistrationState
+import com.anongram.app.features.push.wake.FcmWakeSettings
 import com.anongram.app.features.settings.dev.data.DevModeStore
 import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 import com.anongram.app.features.settings.notifications.ui.components.NotificationRow
@@ -32,6 +34,16 @@ internal fun NotificationDeliveryStatus() {
         }
     }
     NotificationSection(strings.deliveryStatus) {
+        val fcmLabel = when (status.fcm) {
+            FcmRegistrationState.UNAVAILABLE -> strings.fcmUnavailable
+            FcmRegistrationState.PENDING -> strings.fcmPending
+            FcmRegistrationState.GOOGLE_RETRY -> strings.fcmGoogleRetry
+            FcmRegistrationState.RELAY_RETRY -> strings.fcmRelayRetry
+            FcmRegistrationState.REGISTERED -> strings.fcmRegistered
+        }
+        NotificationRow(strings.fcmWake, fcmLabel) {
+            FcmWakeSettings.scheduleRegistration(context, replace = true)
+        }
         when {
             !status.permission -> NotificationRow(strings.systemNotificationSettings, strings.off) {
                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
@@ -62,11 +74,11 @@ internal fun NotificationDeliveryStatus() {
 
 private data class DeliverySnapshot(
     val permission: Boolean, val networkEnabled: Boolean, val databaseOpen: Boolean,
-    val enabled: Boolean, val running: Boolean
+    val enabled: Boolean, val running: Boolean, val fcm: FcmRegistrationState
 )
 
 private fun snapshot(context: android.content.Context) = DeliverySnapshot(
     NotificationManagerCompat.from(context).areNotificationsEnabled(),
     DevModeStore.isNetworkEnabled(), AnonGramEncryptedDb.isUnlocked(),
-    PushSettingsStore.isForegroundServiceEnabled(context), AnonChatSyncService.isRunning
+    PushSettingsStore.isForegroundServiceEnabled(context), AnonChatSyncService.isRunning, FcmWakeSettings.state(context)
 )

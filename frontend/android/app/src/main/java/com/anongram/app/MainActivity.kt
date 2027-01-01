@@ -119,6 +119,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         com.anongram.app.features.push.service.AnonChatSyncService.start(applicationContext)
+        com.anongram.app.features.push.wake.FcmWakeSettings.scheduleRegistration(applicationContext)
         com.anongram.app.features.push.wake.NotificationInboxSync.enqueue(applicationContext)
 
         com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer.setForeground(this,true)

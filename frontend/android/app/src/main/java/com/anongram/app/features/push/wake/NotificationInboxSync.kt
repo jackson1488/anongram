@@ -37,7 +37,10 @@ internal object NotificationInboxSync {
         val app = context.applicationContext
         ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (intent.action == Intent.ACTION_USER_PRESENT) enqueue(app)
+                if (intent.action == Intent.ACTION_USER_PRESENT) {
+                    FcmWakeSettings.scheduleRegistration(app)
+                    enqueue(app)
+                }
             }
         }, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED)
 
@@ -152,7 +155,7 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
             com.anongram.app.features.chats.group.data.DbGroupRepository.init(app)
             MultiDeviceChatSyncManager.backgroundTick(app)
         } else if (wakeSignal || inputData.getBoolean("socket_hint", false)) {
-            LockedPreview.showPending(app, expected)
+            if (!LockedPreview.showPending(app, expected) && runAttemptCount < 3) return Result.retry()
         }
         return Result.success()
     }
