@@ -389,6 +389,7 @@ impl Db {
             "ALTER TABLE offline_envelopes ADD COLUMN push_preview TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE device_fcm_tokens ADD COLUMN suppression TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE device_fcm_tokens ADD COLUMN preview_key TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE device_fcm_tokens ADD COLUMN preview_format INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN can_send INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN can_delete_everyone INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN can_manage_devices INTEGER NOT NULL DEFAULT 0",

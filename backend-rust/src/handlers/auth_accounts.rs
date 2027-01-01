@@ -2330,6 +2330,10 @@ pub struct RelayPullHttpRequest {
     pub since_seq: Option<i64>,
     pub ack_up_to: Option<i64>,
     pub ack_seqs: Option<Vec<i64>>,
+    #[serde(default)]
+    pub ack_only: bool,
+    #[serde(default)]
+    pub want_next_challenge: bool,
 }
 
 /// `POST /api/v1/relay/pull`
@@ -2386,27 +2390,37 @@ pub async fn relay_pull_http(
         &meta,
     )?;
 
-    let (envelopes, has_more) = {
-        let target = if target_device_id == "master" {
-            public_id.chars().take(32).collect::<String>()
-        } else {
-            target_device_id
-        };
+    let target = if target_device_id == "master" {
+        public_id.chars().take(32).collect::<String>()
+    } else {
+        target_device_id
+    };
+    let (envelopes, has_more) = if req.ack_only {
+        if let Some(seqs) = req.ack_seqs.as_deref() {
+            crate::handlers::ws::ack_offline_envelopes_by_ids(&state, &public_id, &target, seqs);
+        }
+        (Vec::new(), false)
+    } else {
         crate::handlers::ws::fetch_offline_envelopes_paged(
-            &state,
-            &public_id,
-            &target,
-            req.since_seq,
-            req.ack_up_to,
-            req.ack_seqs.as_deref(),
-            200,
+            &state, &public_id, &target, req.since_seq, req.ack_up_to,
+            req.ack_seqs.as_deref(), 200,
         )
     };
-    Ok(Json(json!({
-        "status": "ok",
-        "envelopes": envelopes,
-        "hasMore": has_more
-    })))
+    let mut response = json!({"status": "ok", "envelopes": envelopes, "hasMore": has_more});
+    if req.want_next_challenge {
+        let nonce = random_hex(32);
+        let expires_at = now_unix() + CHALLENGE_TTL_SECS;
+        state.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO auth_challenges(nonce, public_id, action, expires_at)
+                 VALUES(?1, ?2, 'relay_pull', ?3)",
+                params![nonce, public_id, expires_at],
+            )?;
+            Ok(())
+        })?;
+        response["nextChallenge"] = json!({"nonce": nonce, "expiresAt": expires_at});
+    }
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]

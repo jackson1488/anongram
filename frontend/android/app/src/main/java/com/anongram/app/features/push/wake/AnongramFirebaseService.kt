@@ -30,7 +30,11 @@ class AnongramFirebaseService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         if (!FcmWakeSettings.acceptsWake(applicationContext)) return
         when (message.data["event"]) {
-            "inbox" -> NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
+            "inbox" -> {
+                com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(applicationContext)
+                PushTiming.mark("on_message_received")
+                NotificationInboxSync.wakeFromFcm(applicationContext, message.data["preview"])
+            }
             "dev_fcm_test" -> com.anongram.app.features.push.testing.NotificationTestRunner
                 .onTransportTestReceived(applicationContext, false)
         }
@@ -38,7 +42,7 @@ class AnongramFirebaseService : FirebaseMessagingService() {
 
     override fun onDeletedMessages() {
         if (FcmWakeSettings.acceptsWake(applicationContext)) {
-            NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
+            NotificationInboxSync.wakeFromFcm(applicationContext)
         }
     }
 }
@@ -159,7 +163,14 @@ class FcmRegistrationWorker(context: Context, params: WorkerParameters) : Corout
         if (vault.loadIdentity()?.publicId != account || previewEnabled != FcmWakeSettings.lockedPreview(context)) {
             return Result.success()
         }
-        if (GroupRemoteApi.registerWakeToken(context, token, certificate, LockedPreview.suppression(context, account)).isFailure) {
+        val suppression = LockedPreview.suppression(context, account)
+        val registered = if (certificate.isNotEmpty()) {
+            GroupRemoteApi.registerWakeToken(context, token, certificate, suppression, fastPreview = true)
+                .recoverCatching {
+                    GroupRemoteApi.registerWakeToken(context, token, certificate, suppression).getOrThrow()
+                }
+        } else GroupRemoteApi.registerWakeToken(context, token, suppression = suppression)
+        if (registered.isFailure) {
             if (vault.loadIdentity()?.publicId == account) {
                 FcmWakeSettings.recordState(context, FcmRegistrationState.RELAY_RETRY)
             }

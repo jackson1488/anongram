@@ -26,9 +26,13 @@ internal object ChatNotificationChannels {
     fun quiet(context: Context): NotificationChannel =
         register(context, QUIET, NotificationsI18n.forContext(context).quietChannel, NotificationManager.IMPORTANCE_LOW)
 
-    fun lockedAlert(context: Context): NotificationChannel =
-        register(context, "anongram.messages.locked", NotificationsI18n.forContext(context).messageChannel,
+    fun lockedAlert(context: Context, chatId: String?): NotificationChannel {
+        val custom = chatId?.let { ChatNotificationSettings.get(context, it).channel }
+            ?: ChatNotificationSettings.get(context).channel
+        return if (custom != null) resolve(context, chatId)
+        else register(context, "anongram.messages.locked", NotificationsI18n.forContext(context).messageChannel,
             NotificationManager.IMPORTANCE_HIGH)
+    }
 
     fun settingsIntent(context: Context, chatId: String?): Intent =
         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
@@ -71,6 +75,7 @@ internal object ChatNotificationChannels {
         val channel = NotificationChannel(id, name, importance).apply {
             val audio = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build()
             setSound(sound, audio)
+            if (!vibrates) vibrationPattern = null
             enableVibration(vibrates)
         }
         manager.createNotificationChannel(channel)

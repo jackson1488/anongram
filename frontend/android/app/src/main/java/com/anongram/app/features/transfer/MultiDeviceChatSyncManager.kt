@@ -80,7 +80,16 @@ object MultiDeviceChatSyncManager {
     private var periodicProfilePullJob: kotlinx.coroutines.Job? = null
     private var periodicHttpPullJob: kotlinx.coroutines.Job? = null
     private var wsAuthedObserverJob: kotlinx.coroutines.Job? = null
-    private val httpPullInFlight = AtomicBoolean(false)
+    private val httpPullMutex = Mutex()
+    private var httpPullCursor: HttpPullCursor? = null
+
+    private data class HttpPullCursor(
+        val credentials: RelayWsSyncClient.Credentials,
+        val endpoint: String,
+        var nextNonce: String? = null,
+        var nonceDeadline: Long = 0L,
+        val acks: MutableSet<Long> = linkedSetOf()
+    )
     private val networkCallbackRef = AtomicReference<ConnectivityManager.NetworkCallback?>(null)
 
     private val _wsReadyFlow = MutableStateFlow(false)
@@ -2454,92 +2463,102 @@ object MultiDeviceChatSyncManager {
     internal suspend fun pullNotificationInbox(context: Context): Boolean =
         pullOfflineEnvelopesHttpFallback(context)
 
-    private suspend fun pullOfflineEnvelopesHttpFallback(context: Context): Boolean {
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return true
-        if (!AnonGramEncryptedDb.isUnlocked()) return false
-        if (!httpPullInFlight.compareAndSet(false, true)) return false
-        try {
-            val creds = loadCredentials(context) ?: return false
-            val vault = KeystoreVault(context)
-            val deviceIdHex = if (creds.isMaster) "" else creds.deviceId.lowercase()
-            val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
-
-            suspend fun signAndPull(ackSeqs: List<Long>?): AuthRemoteApi.RelayPullPage? {
-                val nonce = AuthRemoteApi.fetchChallenge(context, creds.publicId, "relay_pull").getOrNull() ?: return null
-                val payload = KeyGenerator.buildAuthSigningMessage(
-                    action = "relay_pull",
-                    publicId = creds.publicId,
-                    nonce = nonce,
-                    extra = actorTag
-                )
-                var edHex = ""
-                var mlB64 = ""
-                if (creds.isMaster) {
-                    val phrase = vault.loadSeedPhrase() ?: return null
-                    val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
-                    edHex = hybrid.ed25519Hex
-                    mlB64 = hybrid.mldsaBase64
-                } else {
-                    val seedHex = vault.loadDeviceSeedHex() ?: return null
-                    val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return null
-                    edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
-                }
-                return AuthRemoteApi.pullRelayEnvelopesHttp(
-                    context = context,
-                    publicId = creds.publicId,
-                    deviceIdHex = deviceIdHex,
-                    nonce = nonce,
-                    ed25519Hex = edHex,
-                    mldsaBase64 = mlB64,
-                    sinceSeq = 0L,
-                    ackUpTo = null,
-                    ackSeqs = ackSeqs
-                ).getOrNull()
-            }
-
-            var pendingAcks: List<Long>? = null
-            var pages = 0
-            while (pages < 25) {
-                pages++
-                val page = signAndPull(pendingAcks)
-                if (page == null) {
-                    if (!isWsReady()) {
-                        _channelStateFlow.value = SyncChannelState.OFFLINE
-                    }
-                    return false
-                }
-                pendingAcks = null
-                _wsHealthyFlow.value = true
-                _channelStateFlow.value = if (isWsReady()) SyncChannelState.AUTHED else SyncChannelState.DEGRADED
-                if (page.envelopes.isEmpty()) break
-
-                val ackedBatch = mutableListOf<Long>()
-                for (env in page.envelopes) {
-                    val ackSeq = runCatching {
-                        processEncryptedEnvelopeSequentially(context, env)
-                    }.getOrNull()
-                    if (ackSeq != null && ackSeq > 0L) {
-                        ackedBatch.add(ackSeq)
-                    }
-                }
-                if (ackedBatch.isEmpty()) break
-
-                val wsClient = clientRef.get()
-                if (wsClient != null && isWsReady()) {
-                    wsClient.sendAckEnvelopes(ackedBatch)
-                } else {
-                    pendingAcks = ackedBatch
-                }
-                if (!page.hasMore) break
-            }
-            if (!pendingAcks.isNullOrEmpty()) {
-                // Подтверждаем последний батч на сервере по HTTP, если WS неактивен
-                if (signAndPull(pendingAcks) == null) return false
-            }
-            return true
-        } finally {
-            httpPullInFlight.set(false)
+    private suspend fun signAndPull(
+        context: Context, cursor: HttpPullCursor, ackOnly: Boolean = false
+    ): AuthRemoteApi.RelayPullPage? {
+        val creds = cursor.credentials
+        if (loadCredentials(context) != creds ||
+            ServerConfigStore.getApiBaseUrl(context) != cursor.endpoint) return null
+        val vault = KeystoreVault(context)
+        val deviceIdHex = if (creds.isMaster) "" else creds.deviceId.lowercase()
+        val nonce = cursor.nextNonce?.takeIf {
+            android.os.SystemClock.elapsedRealtime() < cursor.nonceDeadline
+        } ?: AuthRemoteApi.fetchChallenge(context, creds.publicId, "relay_pull").getOrNull() ?: return null
+        cursor.nextNonce = null
+        if (loadCredentials(context) != creds ||
+            ServerConfigStore.getApiBaseUrl(context) != cursor.endpoint) return null
+        val payload = KeyGenerator.buildAuthSigningMessage(
+            action = "relay_pull",
+            publicId = creds.publicId,
+            nonce = nonce,
+            extra = deviceIdHex.ifBlank { "master" }
+        )
+        val edHex: String
+        val mlB64: String
+        if (creds.isMaster) {
+            val phrase = vault.loadSeedPhrase() ?: return null
+            val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
+            edHex = hybrid.ed25519Hex
+            mlB64 = hybrid.mldsaBase64
+        } else {
+            val seedHex = vault.loadDeviceSeedHex() ?: return null
+            val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return null
+            try { edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload)) }
+            finally { bytes.fill(0) }
+            mlB64 = ""
         }
+        val sentAcks = cursor.acks.take(200)
+        return AuthRemoteApi.pullRelayEnvelopesHttp(
+            context, creds.publicId, deviceIdHex, nonce, edHex, mlB64,
+            sinceSeq = 0L, ackSeqs = sentAcks, ackOnly = ackOnly
+        ).getOrNull()?.also { response ->
+            cursor.nextNonce = response.nextNonce
+            cursor.nonceDeadline = android.os.SystemClock.elapsedRealtime() + 90_000
+            cursor.acks.removeAll(sentAcks.toSet())
+        }
+    }
+
+    private suspend fun pullOfflineEnvelopesHttpFallback(context: Context): Boolean = httpPullMutex.withLock {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return@withLock true
+        if (!AnonGramEncryptedDb.isUnlocked()) return@withLock false
+        val creds = loadCredentials(context) ?: return@withLock false
+        val scope = AnonGramEncryptedDb.scopeStateFlow.value
+        val endpoint = ServerConfigStore.getApiBaseUrl(context)
+        val cursor = httpPullCursor?.takeIf { it.credentials == creds && it.endpoint == endpoint }
+            ?: HttpPullCursor(creds, endpoint).also { httpPullCursor = it }
+
+        for (pageIndex in 0 until 25) {
+            val page = signAndPull(context, cursor)
+            if (page == null) {
+                if (!isWsReady()) _channelStateFlow.value = SyncChannelState.OFFLINE
+                return@withLock false
+            }
+            if (loadCredentials(context) != creds || AnonGramEncryptedDb.scopeStateFlow.value != scope) break
+            _wsHealthyFlow.value = true
+            _channelStateFlow.value = if (isWsReady()) SyncChannelState.AUTHED else SyncChannelState.DEGRADED
+            if (page.envelopes.isEmpty()) break
+
+            val acked = mutableListOf<Long>()
+            for (envelope in page.envelopes) {
+                if (AnonGramEncryptedDb.scopeStateFlow.value != scope) break
+                try {
+                    if (envelope.optString("groupId").isNotBlank()) {
+                        com.anongram.app.features.chats.group.data.DbGroupRepository.init(context)
+                    }
+                    processEncryptedEnvelopeSequentially(context, envelope)?.takeIf { it > 0L }?.let(acked::add)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // An unapplied envelope stays queued for the next sync.
+                }
+            }
+            if (acked.isEmpty()) break
+            val wsClient = clientRef.get()
+            if (wsClient != null && isWsReady()) wsClient.sendAckEnvelopes(acked)
+            else cursor.acks.addAll(acked)
+            if (!page.hasMore) break
+        }
+        if (cursor.acks.isNotEmpty()) {
+            syncScope.launch {
+                kotlinx.coroutines.delay(100)
+                httpPullMutex.withLock {
+                    if (httpPullCursor === cursor && cursor.acks.isNotEmpty()) {
+                        signAndPull(context, cursor, ackOnly = true)
+                    }
+                }
+            }
+        }
+        true
     }
 
     fun publishMessageUpsert(chatId: String, message: ChatMessage, forceRetry: Boolean = false) {
@@ -4847,6 +4866,7 @@ object MultiDeviceChatSyncManager {
             .put("_passportDigest", KeyGenerator.bytesToHex(java.security.MessageDigest.getInstance("SHA-256").digest(blob)))
         if (passportCache.size > 512) passportCache.clear()
         passportCache[publicId] = now to keys
+        com.anongram.app.features.push.wake.LockedPreview.rememberVerifiedDevices(context, publicId, keys)
         return keys
     }
 

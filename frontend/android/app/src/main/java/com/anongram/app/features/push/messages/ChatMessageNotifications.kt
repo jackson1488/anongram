@@ -18,6 +18,8 @@ import java.util.UUID
 internal object ChatMessageNotifications {
     const val TAG_PREFIX = "anongram.chat."
     const val ID = 1
+    const val BURST_WINDOW_MS = 2_500L
+    const val PENDING_PREVIEW = "anongram.notification.pending_preview"
     private const val REVISION = "anongram.notification.revision"
 
     fun playMode(context: Context, meta: PersistedChatMeta): NotificationDelivery {
@@ -76,6 +78,7 @@ internal object ChatMessageNotifications {
             )
             ChatNotificationThreads.put(token, thread)
             val posted = render(context, change = token, alert = true, media = media)
+            if (posted) com.anongram.app.features.push.wake.PushTiming.mark("notification_posted")
             val minutes = ChatNotificationSettings.get(context, meta.chatId).reminderMinutes
                 ?: ChatNotificationSettings.get(context).reminderMinutes ?: 0
             ChatNotificationReminder.enqueue(context, token, thread.revision, minutes.takeIf {
@@ -271,6 +274,11 @@ internal object ChatMessageNotifications {
             val card = ChatNotificationCards.chat(
                 context, token, thread, chat, messages, channel.id, preview, grouped,
                 silent = !alert || token != change || mode == NotificationDelivery.QUIET,
+                updateExisting = posted?.let { current ->
+                    current.notification.channelId == channel.id && (!alert || token != change ||
+                        mode == NotificationDelivery.QUIET || current.notification.extras.getBoolean(PENDING_PREVIEW) ||
+                        System.currentTimeMillis() - current.postTime in 0L..BURST_WINDOW_MS)
+                } == true,
                 media = if (token == change && media.isNotEmpty()) media else if (preview == NotificationPreview.FULL) {
                     com.anongram.app.features.transfer.PendingMediaDownloadStore.listAll().filter { it.chatId == chat.chatId }
                 } else emptyList()

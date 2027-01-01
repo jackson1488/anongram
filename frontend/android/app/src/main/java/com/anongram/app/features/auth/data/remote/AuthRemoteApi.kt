@@ -888,7 +888,8 @@ object AuthRemoteApi {
 
     data class RelayPullPage(
         val envelopes: List<JSONObject>,
-        val hasMore: Boolean
+        val hasMore: Boolean,
+        val nextNonce: String? = null
     )
 
     suspend fun pullRelayEnvelopesHttp(
@@ -900,12 +901,15 @@ object AuthRemoteApi {
         mldsaBase64: String,
         sinceSeq: Long? = null,
         ackUpTo: Long? = null,
-        ackSeqs: List<Long>? = null
+        ackSeqs: List<Long>? = null,
+        ackOnly: Boolean = false
     ): Result<RelayPullPage> = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("publicId", publicId)
             if (deviceIdHex.isNotBlank()) put("deviceIdHex", deviceIdHex)
             put("nonce", nonce)
+            put("wantNextChallenge", true)
+            if (ackOnly) put("ackOnly", true)
             put("ed25519Hex", ed25519Hex)
             if (mldsaBase64.isNotBlank()) put("mldsaBase64", mldsaBase64)
             if (sinceSeq != null) put("sinceSeq", sinceSeq)
@@ -925,7 +929,8 @@ object AuthRemoteApi {
             }
             RelayPullPage(
                 envelopes = list,
-                hasMore = resp.optBoolean("hasMore", false)
+                hasMore = resp.optBoolean("hasMore", false),
+                nextNonce = resp.optJSONObject("nextChallenge")?.optString("nonce")?.takeIf(String::isNotBlank)
             )
         }
     }

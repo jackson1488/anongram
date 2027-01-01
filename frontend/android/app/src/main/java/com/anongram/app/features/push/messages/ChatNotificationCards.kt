@@ -43,7 +43,8 @@ internal object ChatNotificationCards {
         testActions: Pair<NotificationCompat.Action, NotificationCompat.Action>? = null,
         testPicture: Bitmap? = null,
         testGroup: String? = null,
-        testDismiss: PendingIntent? = null
+        testDismiss: PendingIntent? = null,
+        updateExisting: Boolean = false
     ): Notification {
         val strings = NotificationsI18n.forContext(context)
         val open = if (testActions == null) ChatNotificationIntents.openChat(context, token) else null
@@ -57,8 +58,9 @@ internal object ChatNotificationCards {
             .setContentTitle(title)
             .setColor(theme.accent.toArgb())
             .setPublicVersion(base(context, channelId, time, open).setContentTitle(strings.newMessage).build())
-            .setSilent(silent)
-            .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_DEFAULT)
+            .setSilent(silent && !updateExisting)
+            .setOnlyAlertOnce(updateExisting)
+            .setPriority(if (silent && !updateExisting) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_DEFAULT)
         card.setDeleteIntent(testDismiss ?: ChatNotificationIntents.dismiss(context, token, thread.revision))
         if (grouped) card.setGroup(testGroup ?: GROUP)
             .setSortKey((Long.MAX_VALUE - thread.receivedAt.coerceAtLeast(0L)).toString().padStart(19, '0') + token)

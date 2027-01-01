@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -34,6 +34,7 @@ pub(crate) struct DeviceFcmRequest {
     preview_key: String,
     #[serde(default)]
     suppression: String,
+    preview_format: Option<u8>,
 }
 
 pub(crate) async fn register_device(
@@ -92,6 +93,11 @@ pub(crate) async fn register_device(
     } else {
         format!("{extra}|{suppression}")
     };
+    let (preview_format, extra) = match req.preview_format {
+        None | Some(1) => (1, extra),
+        Some(2) if !req.preview_key.is_empty() => (2, format!("{extra}|v2")),
+        _ => return Err(AppError::BadRequest("invalid_fcm_preview_format".into())),
+    };
     let account = verify_group_actor(&state, &req.auth, "device_fcm_update", &extra)?;
     state.db.with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
@@ -112,10 +118,11 @@ pub(crate) async fn register_device(
             tx.execute("DELETE FROM device_fcm_tokens WHERE token = ?1 AND (public_id <> ?2 OR device_id <> ?3)",
                 params![token, account, device])?;
             tx.execute(
-                "INSERT INTO device_fcm_tokens(public_id, device_id, token, preview_key, suppression) VALUES (?1, ?2, ?3, ?4, ?5)
+                "INSERT INTO device_fcm_tokens(public_id, device_id, token, preview_key, suppression, preview_format) VALUES (?1, ?2, ?3, ?4, ?5, ?7)
                  ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token, preview_key = excluded.preview_key,
+                    preview_format = excluded.preview_format,
                     suppression = CASE WHEN ?6 THEN excluded.suppression ELSE device_fcm_tokens.suppression END",
-                params![account, device, token, req.preview_key, suppression, !req.suppression.is_empty()],
+                params![account, device, token, req.preview_key, suppression, !req.suppression.is_empty(), preview_format],
             )?;
         }
         tx.commit()?;
@@ -142,14 +149,18 @@ pub(crate) async fn preview_keys(
         .check_rate("device_preview_keys", &actor, 60, 60)?;
     let keys = state.db.with_conn(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT t.device_id, t.preview_key FROM device_fcm_tokens t
+            "SELECT t.device_id, t.preview_key, t.preview_format FROM device_fcm_tokens t
              JOIN devices d USING(public_id, device_id) JOIN accounts a USING(public_id)
              WHERE t.public_id = ?1 AND t.preview_key <> '' AND a.status = 'active' AND d.revoked = 0
              AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?2)
              LIMIT 32",
         )?;
         let rows = stmt.query_map(params![peer, now_unix()], |row| {
-            Ok(json!({"deviceId": row.get::<_, String>(0)?, "certificate": row.get::<_, String>(1)?}))
+            Ok(json!({
+                "deviceId": row.get::<_, String>(0)?,
+                "certificate": row.get::<_, String>(1)?,
+                "previewFormat": row.get::<_, u8>(2)?,
+            }))
         })?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     })?;
@@ -278,7 +289,7 @@ pub(crate) async fn test_device(
         ).optional().map_err(Into::into)
             })?
             .ok_or_else(|| AppError::NotFound("fcm_device_not_registered".into()))?;
-    match sender.send(&token, "dev_fcm_test").await {
+    match sender.send(&token, "dev_fcm_test", None).await {
         SignalResult::Accepted => Ok(Json(json!({"accepted": true}))),
         SignalResult::Unregistered => {
             remove_token(&state.db, &account, &device, &token);
@@ -292,7 +303,7 @@ pub(crate) async fn test_device(
 enum SignalResult {
     Accepted,
     Unregistered,
-    Retry,
+    Retry(Duration),
     Rejected,
 }
 
@@ -327,7 +338,7 @@ pub(crate) struct FcmSender {
     key: RsaKeyPair,
     client: reqwest::Client,
     token: tokio::sync::Mutex<Option<(String, i64)>>,
-    pending: Mutex<HashSet<(String, String)>>,
+    pending: Mutex<HashMap<(String, String), bool>>,
 }
 
 impl FcmSender {
@@ -339,7 +350,27 @@ impl FcmSender {
         if sender.is_none() {
             tracing::warn!("FCM credentials unavailable or invalid");
         }
-        sender.map(Arc::new)
+        sender.map(|sender| {
+            let sender = Arc::new(sender);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let weak = Arc::downgrade(&sender);
+                runtime.spawn(async move {
+                    let mut interval = tokio::time::interval(Duration::from_secs(60));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        interval.tick().await;
+                        let Some(sender) = weak.upgrade() else { break };
+                        let _ = sender.access_token().await;
+                        let _ = sender
+                            .client
+                            .head("https://fcm.googleapis.com/")
+                            .send()
+                            .await;
+                    }
+                });
+            }
+            sender
+        })
     }
 
     fn from_json(data: &[u8]) -> Option<Self> {
@@ -365,17 +396,19 @@ impl FcmSender {
             key,
             client: reqwest::Client::builder()
                 .timeout(Duration::from_secs(8))
+                .pool_idle_timeout(Duration::from_secs(300))
+                .tcp_keepalive(Duration::from_secs(30))
                 .build()
                 .ok()?,
             token: tokio::sync::Mutex::new(None),
-            pending: Mutex::new(HashSet::new()),
+            pending: Mutex::new(HashMap::new()),
         })
     }
 
     async fn access_token(&self) -> Option<String> {
         let mut cached = self.token.lock().await;
         let now = now_unix();
-        if let Some((token, _)) = cached.as_ref().filter(|(_, expires)| *expires > now + 30) {
+        if let Some((token, _)) = cached.as_ref().filter(|(_, expires)| *expires > now + 90) {
             return Some(token.clone());
         }
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
@@ -424,15 +457,19 @@ impl FcmSender {
         Some(token.access_token)
     }
 
-    async fn send(&self, token: &str, event: &str) -> SignalResult {
+    async fn send(&self, token: &str, event: &str, preview: Option<&str>) -> SignalResult {
         let Some(access_token) = self.access_token().await else {
             tracing::warn!("FCM OAuth token unavailable");
-            return SignalResult::Retry;
+            return SignalResult::Retry(Duration::from_secs(2));
         };
         let endpoint = format!(
             "https://fcm.googleapis.com/v1/projects/{}/messages:send",
             self.account.project_id
         );
+        let mut data = json!({"event": event});
+        if let Some(preview) = preview {
+            data["preview"] = json!(preview);
+        }
         let response = self
             .client
             .post(endpoint)
@@ -440,15 +477,15 @@ impl FcmSender {
             .json(&json!({
                 "message": {
                     "token": token,
-                    "data": {"event": event},
-                    "android": {"priority": "high", "ttl": "900s", "collapse_key": event}
+                    "data": data,
+                    "android": {"priority": "high", "ttl": "900s"}
                 }
             }))
             .send()
             .await;
         let Ok(response) = response else {
             tracing::warn!("FCM transport error");
-            return SignalResult::Retry;
+            return SignalResult::Retry(Duration::from_secs(2));
         };
         let status = response.status();
         if status.is_success() {
@@ -457,10 +494,22 @@ impl FcmSender {
         tracing::warn!(http_status = status.as_u16(), "FCM rejected signal");
         if status == reqwest::StatusCode::UNAUTHORIZED {
             *self.token.lock().await = None;
-            return SignalResult::Retry;
+            return SignalResult::Retry(Duration::from_secs(2));
         }
         if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-            return SignalResult::Retry;
+            let default_delay = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                60
+            } else {
+                2
+            };
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|header| header.to_str().ok())
+                .and_then(|seconds| seconds.parse::<u64>().ok())
+                .unwrap_or(default_delay)
+                .max(default_delay);
+            return SignalResult::Retry(Duration::from_secs(retry_after));
         }
         if status == reqwest::StatusCode::NOT_FOUND
             && response
@@ -482,33 +531,38 @@ impl FcmSender {
     }
 }
 
-fn pending_token(
+struct PendingWake {
+    token: String,
+    preview: Option<String>,
+}
+
+fn pending_wake(
     db: &Db,
     account: &str,
     device: &str,
     now: i64,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<PendingWake>, AppError> {
     db.with_conn(|conn| {
         conn.query_row(
-            "SELECT t.token FROM device_fcm_tokens t
+            "SELECT t.token, CASE WHEN t.preview_format = 2 AND t.preview_key <> ''
+                       AND e.group_id = '' AND substr(e.push_preview, 1, 3) = 'v2|'
+                       AND length(CAST(e.push_preview AS BLOB)) <= 3600 THEN e.push_preview END
+             FROM device_fcm_tokens t
              JOIN devices d USING (public_id, device_id)
              JOIN accounts a USING (public_id)
+             JOIN offline_envelopes e ON e.recipient_id = t.public_id AND e.target_device_id = t.device_id
              WHERE t.public_id = ?1 AND t.device_id = ?2 AND d.revoked = 0
                AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
-               AND a.status = 'active'
-               AND EXISTS (
-                 SELECT 1 FROM offline_envelopes e
-                 WHERE e.recipient_id = ?1 AND e.target_device_id = ?2 AND e.expires_at > ?3
-                   AND e.shield_level <> 'pq_v2_group_control' AND (e.client_msg_tag <> '' OR e.group_id <> '')
-                   AND e.sender_id <> e.recipient_id AND e.created_at >= ?3 - 900
-                   AND NOT EXISTS(SELECT 1 FROM json_each(t.suppression) m
-                     WHERE (m.key = '*' OR m.key = CASE WHEN e.group_id = '' THEN 'dm_' || e.sender_id ELSE e.group_id END)
-                       AND (m.value = 0 OR m.value > ?3)))",
+               AND a.status = 'active' AND e.expires_at > ?3
+               AND e.shield_level <> 'pq_v2_group_control' AND (e.client_msg_tag <> '' OR e.group_id <> '')
+               AND e.sender_id <> e.recipient_id AND e.created_at >= ?3 - 900
+               AND NOT EXISTS(SELECT 1 FROM json_each(t.suppression) m
+                   WHERE (m.key = '*' OR m.key = CASE WHEN e.group_id = '' THEN 'dm_' || e.sender_id ELSE e.group_id END)
+                   AND (m.value = 0 OR m.value > ?3))
+             ORDER BY e.id DESC LIMIT 1",
             params![account, device, now],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(Into::into)
+            |row| Ok(PendingWake { token: row.get(0)?, preview: row.get(1)? }),
+        ).optional().map_err(Into::into)
     })
 }
 
@@ -529,42 +583,74 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str, socket_sen
         return;
     }
 
+    tracing::debug!(stage = "fcm_schedule_started", socket_sent);
     let target = (account.to_owned(), device.to_owned());
     {
         let Ok(mut pending) = sender.pending.lock() else {
             return;
         };
-        if pending.len() >= MAX_PENDING || !pending.insert(target.clone()) {
+        if let Some(dirty) = pending.get_mut(&target) {
+            *dirty = true;
             return;
         }
+        if pending.len() >= MAX_PENDING {
+            return;
+        }
+        pending.insert(target.clone(), false);
     }
     let state = state.clone();
     let sender = sender.clone();
     runtime.spawn(async move {
-        // Give the primary WebSocket enough time to ACK the pending messages.
         if socket_sent {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        for attempt in 0..3 {
-            let Some(token) = pending_token(&state.db, &target.0, &target.1, now_unix())
-                .ok()
-                .flatten()
-            else {
+        loop {
+            // A signal covers all rows queued up to this send. New arrivals mark
+            // the device dirty and get a fresh eligibility check after it.
+            if let Ok(mut pending) = sender.pending.lock() {
+                if let Some(dirty) = pending.get_mut(&target) {
+                    *dirty = false;
+                }
+            }
+            for attempt in 0..3 {
+                let Some(wake) = pending_wake(&state.db, &target.0, &target.1, now_unix())
+                    .ok()
+                    .flatten()
+                else {
+                    break;
+                };
+                match sender
+                    .send(&wake.token, "inbox", wake.preview.as_deref())
+                    .await
+                {
+                    SignalResult::Accepted => {
+                        tracing::debug!(stage = "fcm_accepted_by_google", attempt);
+                        break;
+                    }
+                    SignalResult::Unregistered => {
+                        remove_token(&state.db, &target.0, &target.1, &wake.token);
+                        break;
+                    }
+                    SignalResult::Retry(delay) if delay >= Duration::from_secs(60) => {
+                        // Keep the target in flight so arrivals cannot bypass Google backoff.
+                        tokio::time::sleep(delay).await;
+                        if attempt == 2 {
+                            break;
+                        }
+                    }
+                    SignalResult::Retry(delay) if attempt < 2 => {
+                        tokio::time::sleep(delay.max(Duration::from_secs(2 << attempt))).await;
+                    }
+                    _ => break,
+                }
+            }
+            let Ok(mut pending) = sender.pending.lock() else {
                 break;
             };
-            match sender.send(&token, "inbox").await {
-                SignalResult::Unregistered => {
-                    remove_token(&state.db, &target.0, &target.1, &token);
-                    break;
-                }
-                SignalResult::Retry if attempt < 2 => {
-                    tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
-                }
-                _ => break,
+            if !pending.get(&target).copied().unwrap_or(false) {
+                pending.remove(&target);
+                break;
             }
-        }
-        if let Ok(mut pending) = sender.pending.lock() {
-            pending.remove(&target);
         }
     });
 }
@@ -593,10 +679,57 @@ mod tests {
             Ok(())
         }).unwrap();
 
-        let wake = |device, now| pending_token(&db, "recipient", device, now).unwrap();
+        let wake = |device, now| {
+            pending_wake(&db, "recipient", device, now)
+                .unwrap()
+                .map(|wake| wake.token)
+        };
         assert_eq!(wake("phone", 2).as_deref(), Some("fixture:token"));
         assert_eq!(wake("tablet", 2), None);
         assert_eq!(wake("phone", 10), None);
+        db.with_conn(|conn| {
+            conn.execute_batch("
+                UPDATE offline_envelopes SET push_preview = 'v2|example-ciphertext|example-wrap'
+                    WHERE client_msg_tag = 'message';
+                UPDATE device_fcm_tokens SET preview_key = 'fixture-certificate' WHERE device_id = 'phone';
+            ")?;
+            Ok(())
+        }).unwrap();
+        let preview = || {
+            pending_wake(&db, "recipient", "phone", 2)
+                .unwrap()
+                .and_then(|wake| wake.preview)
+        };
+        assert_eq!(preview(), None);
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE device_fcm_tokens SET preview_format = 2 WHERE device_id = 'phone'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            preview().as_deref(),
+            Some("v2|example-ciphertext|example-wrap")
+        );
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE device_fcm_tokens SET suppression = ?1 WHERE device_id = 'phone'",
+                [r#"{"dm_sender":0}"#],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(wake("phone", 2), None);
+        db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE device_fcm_tokens SET suppression = '{}' WHERE device_id = 'phone'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
 
         db.with_conn(|conn| {
             conn.execute(

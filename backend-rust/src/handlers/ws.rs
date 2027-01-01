@@ -1522,6 +1522,7 @@ pub(crate) fn deliver_multi_envelope(
             queued_count += 1;
         }
         if !client_msg_tag.is_empty() && !is_retract && recipient_id != sender_id {
+            tracing::debug!(stage = "envelope_created", server_seq);
             crate::fcm::schedule(state, &recipient_id, &target_device_id, sent);
         }
     }
@@ -1868,6 +1869,7 @@ pub(crate) fn deliver_group_envelope(
             delivered_count += 1;
         }
         if !is_control && recipient_id != sender_id {
+            tracing::debug!(stage = "envelope_created", server_seq = seq);
             crate::fcm::schedule(state, &recipient_id, &target_device_id, delivered);
         }
     }

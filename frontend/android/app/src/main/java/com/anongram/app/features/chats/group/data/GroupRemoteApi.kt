@@ -496,12 +496,14 @@ object GroupRemoteApi {
         context: Context,
         token: String?,
         certificate: String = "",
-        suppression: String = ""
+        suppression: String = "",
+        fastPreview: Boolean = false
     ): Result<JSONObject> {
         val device = KeystoreVault(context).loadDeviceIdHex().lowercase()
         var binding = "$device:${token.orEmpty()}"
         if (certificate.isNotEmpty()) binding += ":$certificate"
         if (suppression.isNotEmpty()) binding += "|$suppression"
+        if (fastPreview) binding += "|v2"
         return signedPost(
             context = context,
             path = "/api/v1/push/fcm",
@@ -512,6 +514,7 @@ object GroupRemoteApi {
             put("token", token ?: JSONObject.NULL)
             if (certificate.isNotEmpty()) put("preview_key", certificate)
             if (suppression.isNotEmpty()) put("suppression", suppression)
+            if (fastPreview) put("preview_format", 2)
         }
     }
 
