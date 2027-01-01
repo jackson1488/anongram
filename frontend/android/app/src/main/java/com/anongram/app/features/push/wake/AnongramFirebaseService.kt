@@ -54,10 +54,11 @@ internal object FcmWakeSettings {
 
     fun setLockedPreview(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("locked_preview", enabled).apply()
-        if (enabled) LockedPreview.capturePolicy(context) else {
+        if (!enabled) {
             LockedPreview.clear(context)
             LockedWakeNotification.clear(context)
         }
+        LockedPreview.capturePolicy(context)
         scheduleRegistration(context)
     }
 

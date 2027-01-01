@@ -31,7 +31,8 @@ import com.anongram.app.features.chats.common.MuteDuration
 @Composable
 internal fun MuteDurationSheet(
     onSelect: (MuteDuration) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    title: String = com.anongram.app.features.settings.notifications.i18n.NotificationsI18n.current.muteTemporarily
 ) {
     val scheme = LocalAnonGramScheme.current
 
@@ -41,7 +42,7 @@ internal fun MuteDurationSheet(
     ) {
         Column(modifier = Modifier.padding(bottom = 24.dp)) {
             Text(
-                text = "Отключить уведомления",
+                text = title,
                 fontWeight = FontWeight.Bold,
                 color = scheme.textPrimary,
                 fontSize = 15.sp,

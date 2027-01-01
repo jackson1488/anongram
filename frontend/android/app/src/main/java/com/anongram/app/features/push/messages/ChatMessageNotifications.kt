@@ -29,7 +29,10 @@ internal object ChatMessageNotifications {
         val default = if (ChatNotificationSettings.isCategoryEnabled(context, group)) {
             ChatNotificationSettings.get(context).delivery
         } else NotificationDelivery.OFF
-        return ChatNotificationSettings.delivery(default, ChatNotificationSettings.get(context, meta.chatId).delivery)
+        return ChatNotificationSettings.effectiveDelivery(
+            ChatNotificationSettings.get(context).copy(delivery = default),
+            ChatNotificationSettings.get(context, meta.chatId)
+        )
     }
 
     fun allowsPreview(context: Context, meta: PersistedChatMeta): Boolean {

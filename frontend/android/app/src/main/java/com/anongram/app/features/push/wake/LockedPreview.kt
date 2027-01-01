@@ -78,7 +78,7 @@ internal object LockedPreview {
                     val global = ChatNotificationSettings.get(context)
                     val mutedUntil = meta.mutedUntilMs ?: -1L
                     if (!ChatNotificationSettings.isCategoryEnabled(context, group) ||
-                        ChatNotificationSettings.delivery(global.delivery, prefs.delivery) == NotificationDelivery.OFF ||
+                        ChatNotificationSettings.effectiveDelivery(global, prefs) == NotificationDelivery.OFF ||
                         entry.optBoolean("hidden")
                     ) suppressed.put(id, 0)
                     else if (mutedUntil == 0L) suppressed.put(id, 0)
@@ -132,7 +132,7 @@ internal object LockedPreview {
             val mutedUntil = cached?.optLong("mutedUntil", -1L) ?: -1L
             if (cached?.optBoolean("hidden") == true || mutedUntil == 0L || mutedUntil > System.currentTimeMillis()) continue
             val settings = ChatNotificationSettings.get(context, chatId)
-            val mode = ChatNotificationSettings.delivery(global.delivery, settings.delivery)
+            val mode = ChatNotificationSettings.effectiveDelivery(global, settings)
             if (mode == NotificationDelivery.OFF) continue
             val rich = group.isEmpty() && cached != null && FcmWakeSettings.lockedPreview(context) &&
                 ChatNotificationSettings.preview(global.preview, settings.preview) != NotificationPreview.GENERIC
@@ -254,7 +254,7 @@ internal object LockedPreview {
                 val chatId = "dm_$sender"
                 val global = ChatNotificationSettings.get(context)
                 val settings = ChatNotificationSettings.get(context, chatId)
-                if (ChatNotificationSettings.delivery(global.delivery, settings.delivery) == NotificationDelivery.OFF ||
+                if (ChatNotificationSettings.effectiveDelivery(global, settings) == NotificationDelivery.OFF ||
                     ChatNotificationSettings.preview(global.preview, settings.preview) != NotificationPreview.FULL) continue
                 val plain = MultiDeviceWsCipher.openWithHybridSecret(device, sk, pk, fields[3], fields[2], binding) ?: continue
                 try {

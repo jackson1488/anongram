@@ -12,7 +12,8 @@ internal data class ChatNotificationPreferences(
     val delivery: NotificationDelivery = NotificationDelivery.INHERIT,
     val preview: NotificationPreview = NotificationPreview.INHERIT,
     val reminderMinutes: Int? = null,
-    val channel: String? = null
+    val channel: String? = null,
+    val quietUntil: Long = 0L
 )
 
 internal object ChatNotificationSettings {
@@ -49,7 +50,8 @@ internal object ChatNotificationSettings {
                     }
             },
             reminderMinutes = prefs.getInt("$key.reminder", -1).takeIf { it in listOf(0, 15, 30, 60) },
-            channel = prefs.getString("$key.channel", null)
+            channel = prefs.getString("$key.channel", null),
+            quietUntil = prefs.getLong("$key.quietUntil", 0L)
         )
     }
 
@@ -61,9 +63,22 @@ internal object ChatNotificationSettings {
             .putString(if (chatId == null) "$key.preview" else "$key.previewOverride", value.preview.name)
             .putInt("$key.reminder", value.reminderMinutes ?: -1)
             .putString("$key.channel", value.channel)
+            .putLong("$key.quietUntil", value.quietUntil)
             .apply()
         changes.value++
     }
+
+    fun setChatMuted(chatId: String, until: Long?) {
+        val dao = com.anongram.app.core.db.schema.chats.ChatsDbDao
+        val meta = dao.loadAllChatMeta()[chatId] ?: return
+        dao.upsertChatMeta(meta.copy(mutedUntilMs = until))
+        dao.notifyChatUpdated(chatId)
+        changes.value++
+    }
+
+    fun effectiveDelivery(global: ChatNotificationPreferences, chat: ChatNotificationPreferences): NotificationDelivery =
+        if (chat.quietUntil > System.currentTimeMillis() && chat.delivery != NotificationDelivery.OFF)
+            NotificationDelivery.QUIET else delivery(global.delivery, chat.delivery)
 
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean("notifications_enabled", true)
 

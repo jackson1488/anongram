@@ -117,9 +117,22 @@ internal fun NotificationPreferenceCards(chatId: String? = null) {
     )
 
     NotificationSection(strings.general) {
-        NotificationChoice(strings.notificationMode, checkNotNull(modes[prefs.delivery]),
-            modes.filterKeys { chatId != null || it != NotificationDelivery.INHERIT }) {
-            update(prefs.copy(delivery = it))
+        val timedMute = if (chatId != null) {
+            com.anongram.app.core.db.schema.chats.ChatsDbDao.loadAllChatMeta()[chatId]?.mutedUntilMs
+        } else null
+        val displayedMode = when {
+            timedMute != null && (timedMute == 0L || timedMute > System.currentTimeMillis()) -> NotificationDelivery.OFF
+            prefs.quietUntil > System.currentTimeMillis() -> NotificationDelivery.QUIET
+            else -> prefs.delivery
+        }
+        NotificationChoice(strings.notificationMode, modes.getValue(displayedMode),
+            modes.filterKeys { chatId != null || it != NotificationDelivery.INHERIT }) { chosen ->
+            if (chatId != null && chosen == NotificationDelivery.OFF) {
+                ChatNotificationSettings.setChatMuted(chatId, 0)
+            } else {
+                if (chatId != null && timedMute != null) ChatNotificationSettings.setChatMuted(chatId, null)
+                update(prefs.copy(delivery = chosen, quietUntil = 0L))
+            }
         }
         NotificationDivider()
         NotificationChoice(strings.privacy, previews.getValue(prefs.preview), previews) {

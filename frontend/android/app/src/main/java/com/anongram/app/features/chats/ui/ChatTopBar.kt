@@ -33,7 +33,9 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.WifiTethering
-import com.anongram.app.features.chats.ui.components.MuteDurationCustomBottomSheet
+import com.anongram.app.features.chats.mainmenu.components.MuteDurationSheet
+import com.anongram.app.features.settings.notifications.data.ChatNotificationSettings
+import com.anongram.app.features.settings.notifications.data.NotificationDelivery
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -477,15 +479,18 @@ private fun ChatMenu(
     val devicePerms by com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.state.collectAsState()
     val soundContext = androidx.compose.ui.platform.LocalContext.current
     val soundStrings = com.anongram.app.features.settings.notifications.i18n.NotificationsI18n.current
-    val soundOverride by remember(soundContext, session.id) {
-        com.anongram.app.features.settings.notifications.data.MessageSoundSettingsStore.observeChat(soundContext,session.id)
-    }.collectAsState()
-    val soundMuted = soundOverride == com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SILENT
+    val notificationRevision by ChatNotificationSettings.changes.collectAsState()
+    val chatPrefs = remember(soundContext, session.id, notificationRevision) {
+        ChatNotificationSettings.get(soundContext, session.id)
+    }
+    val soundMuted = ChatNotificationSettings.effectiveDelivery(
+        ChatNotificationSettings.get(soundContext), chatPrefs
+    ) == NotificationDelivery.QUIET
     val isGroupOwner = isGroup && groupRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
     val isGroupPrivileged = isGroup && (isGroupOwner || groupRole == com.anongram.app.features.chats.group.domain.GroupMemberRole.ADMIN)
     var menuOpen by remember { mutableStateOf(false) }
     var isNotificationsSubmenu by remember { mutableStateOf(false) }
-    var showMuteDurationSheet by remember { mutableStateOf(false) }
+    var durationMode by remember { mutableStateOf<NotificationDelivery?>(null) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     var showDeleteChatDialog by remember { mutableStateOf(false) }
 
@@ -603,11 +608,10 @@ private fun ChatMenu(
                     icon = Icons.Outlined.VolumeOff,
                     label = if (soundMuted) soundStrings.sound else soundStrings.silent
                 ) {
-                    com.anongram.app.features.settings.notifications.data.MessageSoundSettingsStore.setChatOverride(
-                        soundContext, session.id, if (soundMuted)
-                            com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SOUND
-                        else com.anongram.app.features.settings.notifications.data.MessageSoundOverride.SILENT
-                    )
+                    ChatNotificationSettings.set(soundContext, session.id, chatPrefs.copy(
+                        delivery = if (soundMuted) NotificationDelivery.ALERT else NotificationDelivery.QUIET,
+                        quietUntil = 0
+                    ))
                     menuOpen = false
                     isNotificationsSubmenu = false
                 }
@@ -615,11 +619,17 @@ private fun ChatMenu(
                 // 3. Выключить на время... (Фото 3)
                 MenuAction(
                     icon = Icons.Outlined.NotificationsPaused,
-                    label = "Выключить на время…"
+                    label = soundStrings.muteTemporarily
                 ) {
                     menuOpen = false
                     isNotificationsSubmenu = false
-                    showMuteDurationSheet = true
+                    durationMode = NotificationDelivery.OFF
+                }
+
+                MenuAction(icon = Icons.Outlined.VolumeOff, label = soundStrings.quietTemporarily) {
+                    menuOpen = false
+                    isNotificationsSubmenu = false
+                    durationMode = NotificationDelivery.QUIET
                 }
 
                 // 4. Настроить
@@ -635,9 +645,9 @@ private fun ChatMenu(
                 // 5. Выключить уведомления (красным)
                 MenuAction(
                     icon = Icons.Outlined.NotificationsOff,
-                    label = "Выключить уведомления",
-                    tint = Color(0xFFFF5252)
+                    label = if (session.isMuted) soundStrings.sound else soundStrings.off
                 ) {
+                    ChatNotificationSettings.setChatMuted(session.id, if (session.isMuted) null else 0L)
                     menuOpen = false
                     isNotificationsSubmenu = false
                 }
@@ -646,12 +656,22 @@ private fun ChatMenu(
     }
 
     // Bottom-sheet выбора времени отключения уведомлений (Фото 3)
-    if (showMuteDurationSheet) {
-        MuteDurationCustomBottomSheet(
-            onConfirm = { _ ->
-                showMuteDurationSheet = false
+    durationMode?.let { mode ->
+        MuteDurationSheet(
+            onSelect = { duration ->
+                val until = duration.untilEpochMs()
+                if (mode == NotificationDelivery.OFF) {
+                    ChatNotificationSettings.setChatMuted(session.id, until)
+                } else {
+                    ChatNotificationSettings.set(soundContext, session.id, chatPrefs.copy(
+                        delivery = if (until == 0L) NotificationDelivery.QUIET else chatPrefs.delivery,
+                        quietUntil = until
+                    ))
+                }
+                durationMode = null
             },
-            onDismiss = { showMuteDurationSheet = false }
+            onDismiss = { durationMode = null },
+            title = if (mode == NotificationDelivery.QUIET) soundStrings.quietTemporarily else soundStrings.muteTemporarily
         )
     }
 

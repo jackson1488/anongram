@@ -116,6 +116,7 @@ class InMemoryChatListRepository(
                         hydrated.unreadCount != cur.unreadCount ||
                         hydrated.isPinned != cur.isPinned ||
                         hydrated.isArchived != cur.isArchived ||
+                        hydrated.mutedUntil != cur.mutedUntil ||
                         hydrated.avatarUri != cur.avatarUri ||
                         (hydrated is GroupChatSession && cur is GroupChatSession &&
                             (hydrated.memberCount != cur.memberCount || hydrated.description != cur.description ||
@@ -259,9 +260,11 @@ class InMemoryChatListRepository(
         untilEpochMs: Long?
     ): List<IChatSession> {
         synchronized(sessions) {
-            mutateAll(sessionIds) { it.withMutedUntil(untilEpochMs).also(::persistSessionMeta) }
+            mutateAll(sessionIds) {
+                com.anongram.app.features.settings.notifications.data.ChatNotificationSettings.setChatMuted(it.id, untilEpochMs)
+                it.withMutedUntil(untilEpochMs)
+            }
         }
-        sessionIds.forEach(ChatsDbDao::notifyChatUpdated)
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
     }
