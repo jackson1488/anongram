@@ -39,6 +39,7 @@ internal object NotificationTestRunner {
     private const val CLEAR = "test-notification-clear"
     private const val LOCKED_TAG = PREFIX + "pin"
     private const val FCM_TAG = PREFIX + "fcm"
+    private const val FOREGROUND_TAG = PREFIX + "foreground"
     private const val ID = 2
     private val cards = linkedMapOf<String, Card>()
 
@@ -71,13 +72,15 @@ internal object NotificationTestRunner {
         } ?: false
     }
 
-    fun onFcmTestReceived(context: Context) {
+    fun onTransportTestReceived(context: Context, foreground: Boolean) {
         DevModeStore.ensureInitialized(context)
         if (!DevModeStore.isEnabled()) return
         val strings = NotificationTestStrings.forContext(context)
         com.anongram.app.features.push.wake.LockedWakeNotification.show(
             context, com.anongram.app.features.settings.notifications.data.NotificationDelivery.ALERT,
-            strings.fcmTest, null, strings.fcmReceived, FCM_TAG
+            if (foreground) strings.foregroundChannel else strings.fcmChannel,
+            null, if (foreground) strings.foregroundReceived else strings.fcmReceived,
+            if (foreground) FOREGROUND_TAG else FCM_TAG
         )
     }
 

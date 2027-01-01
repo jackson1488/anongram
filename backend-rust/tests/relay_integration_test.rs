@@ -3424,3 +3424,54 @@ async fn test_locked_preview_requires_enrolled_signed_device_and_preserves_offli
     })).send().await.unwrap();
     assert_eq!(response.json::<Value>().await.unwrap()["previews"], json!([]));
 }
+
+#[tokio::test]
+async fn notification_test_uses_only_the_requested_devices_websocket() {
+    let server = spawn_test_server().await;
+    let client = Client::new();
+    let (seed, device_key, device_id, account, _, _) =
+        register_identity(&client, &server.base_url, None, "foreground_test").await;
+    let device = hex::encode(device_id);
+    let signing_key = seed.master_signing_key();
+    let action = "device_fcm_test";
+    let sign_and_post = |extra: String| {
+        let client = &client;
+        let server = &server;
+        let account = &account;
+        let device = &device;
+        let signing_key = &signing_key;
+        async move {
+            let nonce = fetch_challenge(client, &server.base_url, account, action).await;
+            let signature = sign_auth(signing_key, action, account, &nonce, &extra);
+            client.post(format!("{}/api/v1/push/test", server.base_url)).json(&json!({
+                "publicId": account, "deviceId": device, "nonce": nonce,
+                "signature": signature, "channel": "foreground"
+            })).send().await.unwrap()
+        }
+    };
+
+    let wrong_channel_signature = sign_and_post(device.clone()).await;
+    assert!(wrong_channel_signature.status().is_client_error());
+
+    let extra = format!("{device}:foreground");
+    let disconnected = sign_and_post(extra.clone()).await;
+    assert_eq!(disconnected.status().as_u16(), 200);
+    assert_eq!(disconnected.json::<Value>().await.unwrap()["accepted"], false);
+
+    let (_sink, mut socket) = ws_connect_and_auth(&server.ws_url, &account, &device, &device_key, true).await;
+    let connected = sign_and_post(extra).await;
+    assert_eq!(connected.status().as_u16(), 200);
+    assert_eq!(connected.json::<Value>().await.unwrap()["accepted"], true);
+    let signal = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(Ok(frame)) = socket.next().await {
+            if let WsMsg::Text(body) = frame {
+                let message: Value = serde_json::from_str(&body).unwrap();
+                if message["type"] == "dev_foreground_notification" {
+                    return Some(message);
+                }
+            }
+        }
+        None
+    }).await.unwrap();
+    assert_eq!(signal, Some(json!({"type": "dev_foreground_notification"})));
+}

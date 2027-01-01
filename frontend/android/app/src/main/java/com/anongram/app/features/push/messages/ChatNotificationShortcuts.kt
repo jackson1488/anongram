@@ -39,6 +39,15 @@ internal object ChatNotificationShortcuts {
         }.getOrNull()
     }
 
+    fun find(context: Context, token: String): String? {
+        if (Build.VERSION.SDK_INT < 30) return null
+        val id = PREFIX + token
+        if (published.containsKey(id)) return id
+        return runCatching {
+            ShortcutManagerCompat.getDynamicShortcuts(context).firstOrNull { it.id == id }?.id
+        }.getOrNull()
+    }
+
     fun remove(context: Context, tokens: Collection<String>) {
         if (Build.VERSION.SDK_INT < 30 || tokens.isEmpty()) return
         val ids = tokens.map { PREFIX + it }

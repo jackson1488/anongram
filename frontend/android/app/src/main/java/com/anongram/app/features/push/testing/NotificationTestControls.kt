@@ -41,6 +41,7 @@ internal fun NotificationTestControls() {
     val profile = profiles.firstOrNull { it.id == profileId } ?: profiles.firstOrNull()
     var scenario by remember { mutableStateOf(NotificationTestScenario.SINGLE) }
     var busy by remember { mutableStateOf(false) }
+    var foreground by remember { mutableStateOf(false) }
     Column {
         NotificationSection(strings.title) {
             if (profile != null) {
@@ -67,13 +68,27 @@ internal fun NotificationTestControls() {
             NotificationDivider()
             NotificationRow(strings.clear, null) { NotificationTestRunner.clear(context) }
             NotificationDivider()
-            NotificationRow(strings.fcmTest, null) {
+            val channels = mapOf(false to strings.fcmChannel, true to strings.foregroundChannel)
+            NotificationChoice(strings.testChannel, channels.getValue(foreground), channels) { foreground = it }
+            NotificationRow(strings.transportTest, null) {
                 if (busy) return@NotificationRow
+                val selectedForeground = foreground
+                if (selectedForeground &&
+                    !com.anongram.app.features.push.service.AnonChatSyncService.isRunning) {
+                    AnonToastController.show(strings.foregroundFailed)
+                    return@NotificationRow
+                }
                 busy = true
                 coroutineScope.launch {
                     try {
-                        val accepted = com.anongram.app.features.chats.group.data.GroupRemoteApi.sendFcmTest(context)
-                        AnonToastController.show(if (accepted) strings.fcmAccepted else strings.fcmFailed)
+                        val accepted = com.anongram.app.features.chats.group.data.GroupRemoteApi
+                            .sendNotificationTest(context, selectedForeground)
+                        val result = if (selectedForeground) {
+                            if (accepted) strings.foregroundAccepted else strings.foregroundFailed
+                        } else {
+                            if (accepted) strings.fcmAccepted else strings.fcmFailed
+                        }
+                        AnonToastController.show(result)
                     } finally {
                         busy = false
                     }

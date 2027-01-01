@@ -20,7 +20,9 @@ internal data class NotificationTestStrings(
     val post: String, val clear: String, val relay: String, val relayHint: String,
     val sent: String, val unavailable: String, val shown: String,
     val sample: String, val sampleLong: String, val sampleName: String,
-    val fcmTest: String, val fcmAccepted: String, val fcmFailed: String, val fcmReceived: String
+    val testChannel: String, val fcmChannel: String, val foregroundChannel: String,
+    val transportTest: String, val fcmAccepted: String, val fcmFailed: String, val fcmReceived: String,
+    val foregroundAccepted: String, val foregroundFailed: String, val foregroundReceived: String
 ) {
     companion object {
         fun forContext(context: Context): NotificationTestStrings {
@@ -37,8 +39,11 @@ internal data class NotificationTestStrings(
             "Карточки опубликованы", "Проверка уведомлений AnonGram",
             "Это длинное сообщение для проверки переноса текста и раскрытия карточки. Каждый абзац должен читаться после раскрытия уведомления.",
             "Тестовый профиль",
-            "Проверить Google Push", "Google принял сигнал", "Google Push не отправлен. Проверь статус регистрации.",
-            "Сигнал Google Push получен"
+            "Канал доставки", "Google Push (FCM)", "Фоновая служба (WebSocket)",
+            "Проверить канал", "Google принял сигнал", "Google Push не отправлен. Проверь статус регистрации.",
+            "Сигнал Google Push получен",
+            "Сигнал отправлен по WebSocket", "Запусти фоновую службу и дождись подключения",
+            "Сигнал WebSocket получен фоновой службой"
         )
         private val en = NotificationTestStrings(
             "Notification testing", "Avatar profile", "Template",
@@ -49,8 +54,11 @@ internal data class NotificationTestStrings(
             "Test cards posted", "AnonGram notification test",
             "This long message checks text wrapping and expansion. Each paragraph should be legible when the notification is expanded.",
             "Test profile",
-            "Test Google Push", "Google accepted the signal", "Google Push could not be sent. Check the registration status.",
-            "Google Push signal received"
+            "Delivery channel", "Google Push (FCM)", "Foreground service (WebSocket)",
+            "Test delivery channel", "Google accepted the signal", "Google Push could not be sent. Check the registration status.",
+            "Google Push signal received",
+            "Signal sent over WebSocket", "Start the foreground service and wait for it to connect",
+            "WebSocket signal received by the foreground service"
         )
     }
 }

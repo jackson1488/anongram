@@ -264,13 +264,6 @@ class AnonChatSyncService : Service() {
             0xFF7C3AED.toInt()
         }
         val largeBitmap = com.anongram.app.features.push.data.PushSettingsStore.loadLargeIconBitmap(this)
-        val remoteViews = android.widget.RemoteViews(packageName, R.layout.notification_background_sync).apply {
-            setViewVisibility(R.id.notif_left_icon, if (largeBitmap == null) android.view.View.GONE else android.view.View.VISIBLE)
-            if (largeBitmap != null) setImageViewBitmap(R.id.notif_left_icon, largeBitmap)
-            setTextViewText(R.id.notif_title, effectiveTitle)
-            setTextViewText(R.id.notif_body, effectiveBody)
-        }
-
         val targetChannelId = if (pushCfg.hideStatusBarIcon) CHANNEL_ID_MIN else CHANNEL_ID
         val effectiveSmallIcon = if (pushCfg.hideStatusBarIcon) {
             R.drawable.ic_notif_transparent
@@ -282,8 +275,7 @@ class AnonChatSyncService : Service() {
             .setContentTitle(effectiveTitle)
             .setContentText(effectiveBody)
             .setContentIntent(openPending)
-            .setCustomContentView(remoteViews)
-            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setShowWhen(false)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -296,6 +288,10 @@ class AnonChatSyncService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setColor(resolvedAccentInt)
 
+        if (largeBitmap != null) {
+            val icon = android.graphics.Bitmap.createScaledBitmap(largeBitmap, 84, 84, true)
+            builder.setLargeIcon(icon)
+        }
         if (pushCfg.showStopAction) builder.addAction(0, s.foregroundServiceStopAction, stopPending)
         return builder.build()
     }

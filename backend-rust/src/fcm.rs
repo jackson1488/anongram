@@ -217,15 +217,50 @@ pub(crate) async fn pull_previews(
     Ok(Json(json!({"previews": previews, "pending": pending})))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct TestDeviceRequest {
+    #[serde(flatten)]
+    auth: GroupAuthFields,
+    #[serde(default)]
+    channel: String,
+}
+
 pub(crate) async fn test_device(
     State(state): State<AppState>,
-    Json(auth): Json<GroupAuthFields>,
+    Json(req): Json<TestDeviceRequest>,
 ) -> Result<Json<Value>, AppError> {
-    let device = normalize_hex_id(&auth.device_id);
-    let account = verify_group_actor(&state, &auth, "device_fcm_test", &device)?;
+    let device = normalize_hex_id(&req.auth.device_id);
+    if device.is_empty() {
+        return Err(AppError::BadRequest("missing_device_id".into()));
+    }
+    let extra = match req.channel.as_str() {
+        "" | "fcm" => device.clone(),
+        "foreground" => format!("{device}:foreground"),
+        _ => return Err(AppError::BadRequest("invalid_test_channel".into())),
+    };
+    let account = verify_group_actor(&state, &req.auth, "device_fcm_test", &extra)?;
     state
         .rate_limiter
         .check_rate("device_fcm_test", &account, 4, 60)?;
+    if req.channel == "foreground" {
+        let active = state.db.with_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM devices d JOIN accounts a USING(public_id)
+                 WHERE d.public_id = ?1 AND d.device_id = ?2 AND a.status = 'active'
+                 AND d.revoked = 0 AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3))",
+                params![account, device, now_unix()], |row| row.get::<_, bool>(0),
+            ).map_err(Into::into)
+        })?;
+        if !active {
+            return Err(AppError::Forbidden("device_inactive".into()));
+        }
+        let accepted = state.ws_hub.send_to_device(
+            &account,
+            &device,
+            &json!({"type": "dev_foreground_notification"}).to_string(),
+        );
+        return Ok(Json(json!({"accepted": accepted})));
+    }
     let sender = state
         .fcm
         .as_ref()

@@ -163,7 +163,7 @@ internal object LockedPreview {
                 vault.loadIdentity()?.publicId != account) return true
             val name = if (rich) cached?.optString("name")?.takeIf(String::isNotBlank) else null
             val avatar = if (name != null) cached?.optString("avatar")?.takeIf(String::isNotBlank) else null
-            if (!LockedWakeNotification.show(context, mode, name, avatar)) return true
+            if (!LockedWakeNotification.show(context, mode, name, avatar, chatId = chatId)) return true
             store.edit().putLong("shownSequence", sequence).apply()
             if (rich && ChatNotificationSettings.preview(global.preview, settings.preview) == NotificationPreview.FULL) {
                 val excerpt = latest(context, pending.optJSONArray("previews"), sender, row.optString("messageId"))
@@ -175,7 +175,7 @@ internal object LockedPreview {
                     val currentMode = ChatNotificationSettings.effectiveDelivery(currentGlobal, currentChat)
                     if (currentMode != NotificationDelivery.OFF &&
                         ChatNotificationSettings.preview(currentGlobal.preview, currentChat.preview) == NotificationPreview.FULL) {
-                        LockedWakeNotification.show(context, currentMode, name, avatar, excerpt)
+                        LockedWakeNotification.show(context, currentMode, name, avatar, excerpt, chatId = chatId)
                     }
                 }
             }

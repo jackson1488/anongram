@@ -3129,6 +3129,12 @@ object MultiDeviceChatSyncManager {
 
     private fun handleIncomingEnvelope(context: Context, envelope: JSONObject) {
         val msgType = envelope.optString("type")
+        if (msgType == "dev_foreground_notification") {
+            if (com.anongram.app.features.push.service.AnonChatSyncService.isRunning) {
+                com.anongram.app.features.push.testing.NotificationTestRunner.onTransportTestReceived(context, true)
+            }
+            return
+        }
         if (msgType == "group_invite_contact_check") {
             val requestId = envelope.optString("requestId")
             val actor = envelope.optString("actorPublicId")

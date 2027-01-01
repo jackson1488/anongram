@@ -571,7 +571,7 @@ internal class RelayWsSyncClient(
             "peer_acl_updated", "self_privacy_sync", "sync_complete",
             "device_permissions_updated", "session_history_deleted",
             "group_updated", "group_deleted", "group_removed", "group_command_result",
-            "group_invite_contact_check" -> onEnvelope(obj)
+            "group_invite_contact_check", "dev_foreground_notification" -> onEnvelope(obj)
             "" -> if (topError.isNotBlank()) {
                 if (obj.has("groupId")) onEnvelope(obj)
                 val cid = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() }

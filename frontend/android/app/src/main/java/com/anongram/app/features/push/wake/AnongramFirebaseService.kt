@@ -32,7 +32,7 @@ class AnongramFirebaseService : FirebaseMessagingService() {
         when (message.data["event"]) {
             "inbox" -> NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
             "dev_fcm_test" -> com.anongram.app.features.push.testing.NotificationTestRunner
-                .onFcmTestReceived(applicationContext)
+                .onTransportTestReceived(applicationContext, false)
         }
     }
 
