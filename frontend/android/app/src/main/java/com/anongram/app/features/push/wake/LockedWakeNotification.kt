@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 import com.anongram.app.MainActivity
 import com.anongram.app.R
 import com.anongram.app.features.push.messages.ChatNotificationChannels
@@ -26,13 +28,15 @@ internal object LockedWakeNotification {
         val quiet = mode == NotificationDelivery.QUIET
         val channel = if (quiet) ChatNotificationChannels.quiet(context) else ChatNotificationChannels.lockedAlert(context)
         if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
-        val title = NotificationsI18n.forContext(context).newMessage
+        val strings = NotificationsI18n.forContext(context)
+        val title = strings.newMessage
+        val body = excerpt ?: title
         val open = PendingIntent.getActivity(context, ID, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val card = NotificationCompat.Builder(context, channel.id)
             .setSmallIcon(R.drawable.ic_notif_shield)
             .setContentTitle(name ?: title)
-            .setContentText(excerpt ?: title.takeIf { name != null })
+            .setContentText(body.takeIf { name != null })
             .setContentIntent(open)
             .setAutoCancel(true)
             .setSilent(quiet || excerpt != null)
@@ -41,9 +45,19 @@ internal object LockedWakeNotification {
             .setPublicVersion(NotificationCompat.Builder(context, channel.id)
                 .setSmallIcon(R.drawable.ic_notif_shield).setContentTitle(title).build())
             .apply {
-                if (name != null) setLargeIcon(ChatNotificationImages.avatar(name, avatar, ChatNotificationCards.theme(context, null)))
+                if (name != null) {
+                    val sender = Person.Builder()
+                        .setName(name)
+                        .setIcon(IconCompat.createWithBitmap(
+                            ChatNotificationImages.avatar(name, avatar, ChatNotificationCards.theme(context, null))
+                        ))
+                        .build()
+                    val recipient = Person.Builder().setName(strings.you).build()
+                    setStyle(NotificationCompat.MessagingStyle(recipient)
+                        .setGroupConversation(false)
+                        .addMessage(body, System.currentTimeMillis(), sender))
+                }
                 if (excerpt != null) {
-                    setStyle(NotificationCompat.BigTextStyle().bigText(excerpt))
                     setTimeoutAfter(10 * 60 * 1000L)
                 }
             }
