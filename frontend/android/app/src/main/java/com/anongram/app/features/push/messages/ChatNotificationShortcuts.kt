@@ -17,14 +17,19 @@ internal object ChatNotificationShortcuts {
     private const val PREFIX = "notification-conversation-"
     private val published = ConcurrentHashMap<String, Int>()
 
-    fun publish(context: Context, token: String, person: Person, icon: IconCompat, identity: Int, test: Boolean): String? {
+    fun publish(
+        context: Context, token: String, person: Person, icon: IconCompat, identity: Int,
+        test: Boolean, openAppOnly: Boolean = false
+    ): String? {
         if (Build.VERSION.SDK_INT < 30) return null
         val id = PREFIX + token
         if (published[id] == identity) return id
-        val launch = if (test) {
-            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+        val launch = when {
+            test -> Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
                 .setData(Uri.fromParts("anongram-notification-test", token, null))
-        } else ChatShortcutManager.notificationIntent(context, token)
+            openAppOnly -> Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+            else -> ChatShortcutManager.notificationIntent(context, token)
+        }
         val shortcut = ShortcutInfoCompat.Builder(context, id)
             .setShortLabel(person.name?.takeIf { it.isNotBlank() } ?: context.getText(R.string.app_name))
             .setIntent(launch)

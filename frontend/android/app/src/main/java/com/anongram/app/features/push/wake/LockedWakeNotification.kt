@@ -21,6 +21,7 @@ import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 
 internal object LockedWakeNotification {
     private const val ID = 0x414746
+    private const val LOCKED_SHORTCUT = "locked-preview"
 
     fun show(
         context: Context, mode: NotificationDelivery, name: String?, avatar: String?,
@@ -38,6 +39,9 @@ internal object LockedWakeNotification {
         val body = excerpt ?: title
         val open = PendingIntent.getActivity(context, ID, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        if (name == null && testTag == null) {
+            ChatNotificationShortcuts.remove(context, listOf(LOCKED_SHORTCUT))
+        }
         val card = NotificationCompat.Builder(context, channel.id)
             .setSmallIcon(R.drawable.ic_notif_shield)
             .setContentTitle(name ?: title)
@@ -70,6 +74,10 @@ internal object LockedWakeNotification {
                         )
                     } else {
                         token?.let { ChatNotificationShortcuts.find(context, it) }
+                            ?: ChatNotificationShortcuts.publish(
+                                context, LOCKED_SHORTCUT, sender, icon,
+                                31 * name.hashCode() + avatar.hashCode(), test = false, openAppOnly = true
+                            )
                     }
                     shortcut?.let { setShortcutId(it) }
                 }
@@ -85,5 +93,6 @@ internal object LockedWakeNotification {
 
     fun clear(context: Context) {
         context.getSystemService(NotificationManager::class.java)?.cancel(ID)
+        ChatNotificationShortcuts.remove(context, listOf(LOCKED_SHORTCUT))
     }
 }
