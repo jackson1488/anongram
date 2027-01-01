@@ -66,6 +66,19 @@ internal fun NotificationTestControls() {
             }
             NotificationDivider()
             NotificationRow(strings.clear, null) { NotificationTestRunner.clear(context) }
+            NotificationDivider()
+            NotificationRow(strings.fcmTest, null) {
+                if (busy) return@NotificationRow
+                busy = true
+                coroutineScope.launch {
+                    try {
+                        val accepted = com.anongram.app.features.chats.group.data.GroupRemoteApi.sendFcmTest(context)
+                        AnonToastController.show(if (accepted) strings.fcmAccepted else strings.fcmFailed)
+                    } finally {
+                        busy = false
+                    }
+                }
+            }
             if (profile != null && peers.any { it.id == profile.id }) {
                 NotificationDivider()
                 NotificationRow(strings.relay, profile.title) {

@@ -217,6 +217,60 @@ pub(crate) async fn pull_previews(
     Ok(Json(json!({"previews": previews, "pending": pending})))
 }
 
+pub(crate) async fn test_device(
+    State(state): State<AppState>,
+    Json(auth): Json<GroupAuthFields>,
+) -> Result<Json<Value>, AppError> {
+    let device = normalize_hex_id(&auth.device_id);
+    let account = verify_group_actor(&state, &auth, "device_fcm_test", &device)?;
+    state
+        .rate_limiter
+        .check_rate("device_fcm_test", &account, 4, 60)?;
+    let sender = state
+        .fcm
+        .as_ref()
+        .ok_or_else(|| AppError::Internal("fcm_unavailable".into()))?;
+    let token =
+        state
+            .db
+            .with_conn(|conn| {
+                conn.query_row(
+            "SELECT t.token FROM device_fcm_tokens t JOIN devices d USING(public_id, device_id)
+             JOIN accounts a USING(public_id)
+             WHERE t.public_id = ?1 AND t.device_id = ?2 AND a.status = 'active' AND d.revoked = 0
+               AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)",
+            params![account, device, now_unix()], |row| row.get::<_, String>(0),
+        ).optional().map_err(Into::into)
+            })?
+            .ok_or_else(|| AppError::NotFound("fcm_device_not_registered".into()))?;
+    match sender.send(&token, "dev_fcm_test").await {
+        SignalResult::Accepted => Ok(Json(json!({"accepted": true}))),
+        SignalResult::Unregistered => {
+            remove_token(&state.db, &account, &device, &token);
+            Err(AppError::NotFound("fcm_device_not_registered".into()))
+        }
+        _ => Err(AppError::Internal("fcm_send_failed".into())),
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum SignalResult {
+    Accepted,
+    Unregistered,
+    Retry,
+    Rejected,
+}
+
+fn remove_token(db: &Db, account: &str, device: &str, token: &str) {
+    let _ = db.with_conn(|conn| {
+        conn.execute(
+            "DELETE FROM device_fcm_tokens WHERE public_id = ?1 AND device_id = ?2 AND token = ?3",
+            params![account, device, token],
+        )?;
+        Ok(())
+    });
+}
+
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const MAX_PENDING: usize = 1024;
 
@@ -335,15 +389,15 @@ impl FcmSender {
         Some(token.access_token)
     }
 
-    async fn send(&self, token: &str) -> bool {
+    async fn send(&self, token: &str, event: &str) -> SignalResult {
         let Some(access_token) = self.access_token().await else {
-            return false;
+            tracing::warn!("FCM OAuth token unavailable");
+            return SignalResult::Retry;
         };
         let endpoint = format!(
             "https://fcm.googleapis.com/v1/projects/{}/messages:send",
             self.account.project_id
         );
-        // The remote transport receives only a constant signal and the installation token.
         let response = self
             .client
             .post(endpoint)
@@ -351,31 +405,45 @@ impl FcmSender {
             .json(&json!({
                 "message": {
                     "token": token,
-                    "data": {"event": "inbox"},
-                    "android": {"priority": "high", "ttl": "900s", "collapse_key": "inbox"}
+                    "data": {"event": event},
+                    "android": {"priority": "high", "ttl": "900s", "collapse_key": event}
                 }
             }))
             .send()
             .await;
-        let Ok(response) = response else { return false };
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        let Ok(response) = response else {
+            tracing::warn!("FCM transport error");
+            return SignalResult::Retry;
+        };
+        let status = response.status();
+        if status.is_success() {
+            return SignalResult::Accepted;
+        }
+        tracing::warn!(http_status = status.as_u16(), "FCM rejected signal");
+        if status == reqwest::StatusCode::UNAUTHORIZED {
             *self.token.lock().await = None;
+            return SignalResult::Retry;
         }
-        if response.status() != reqwest::StatusCode::NOT_FOUND {
-            return false;
+        if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return SignalResult::Retry;
         }
-        response
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|body| {
-                body["error"]["details"].as_array().map(|details| {
-                    details
-                        .iter()
-                        .any(|detail| detail["errorCode"] == "UNREGISTERED")
+        if status == reqwest::StatusCode::NOT_FOUND
+            && response
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|body| {
+                    body["error"]["details"].as_array().map(|details| {
+                        details
+                            .iter()
+                            .any(|detail| detail["errorCode"] == "UNREGISTERED")
+                    })
                 })
-            })
-            .unwrap_or(false)
+                .unwrap_or(false)
+        {
+            return SignalResult::Unregistered;
+        }
+        SignalResult::Rejected
     }
 }
 
@@ -442,14 +510,22 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str, socket_sen
         if socket_sent {
             tokio::time::sleep(Duration::from_millis(700)).await;
         }
-        let token = pending_token(&state.db, &target.0, &target.1, now_unix()).ok().flatten();
-        if let Some(token) = token {
-            if sender.send(&token).await {
-                let _ = state.db.with_conn(|conn| {
-                    conn.execute("DELETE FROM device_fcm_tokens WHERE public_id = ?1 AND device_id = ?2 AND token = ?3",
-                        params![target.0, target.1, token])?;
-                    Ok(())
-                });
+        for attempt in 0..3 {
+            let Some(token) = pending_token(&state.db, &target.0, &target.1, now_unix())
+                .ok()
+                .flatten()
+            else {
+                break;
+            };
+            match sender.send(&token, "inbox").await {
+                SignalResult::Unregistered => {
+                    remove_token(&state.db, &target.0, &target.1, &token);
+                    break;
+                }
+                SignalResult::Retry if attempt < 2 => {
+                    tokio::time::sleep(Duration::from_secs(2 << attempt)).await;
+                }
+                _ => break,
             }
         }
         if let Ok(mut pending) = sender.pending.lock() {

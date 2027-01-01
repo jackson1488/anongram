@@ -118,7 +118,7 @@ object PushStringsRu : PushStrings {
     override val customNotifTitleLabel = "Заголовок уведомления"
     override val customNotifBodyLabel = "Текст уведомления"
     override val showStopActionTitle = "Кнопка «Отключить фон»"
-    override val showStopActionSubtitle = "Показывать кнопку быстрой остановки в шторке"
+    override val showStopActionSubtitle = "Показывать действие «Отключить фон» в раскрытом уведомлении"
     override val hideStatusBarIconTitle = "Скрыть значок в строке состояния"
     override val hideStatusBarIconSubtitle =
         "Убирает иконку рядом с часами и с экрана блокировки (тихий канал без влияния на доставку)"
@@ -141,7 +141,7 @@ object PushStringsRu : PushStrings {
     override val iconPresetNote = "Заметка"
 
     override val largeIconSectionTitle = "Своя картинка / аватарка слева"
-    override val largeIconNone = "Иконка"
+    override val largeIconNone = "Только текст"
     override val largeIconProfile = "Из профиля"
     override val largeIconGallery = "Из галереи"
     override val largeIconPickButton = "Выбрать фото из галереи"
@@ -199,7 +199,7 @@ object PushStringsEn : PushStrings {
     override val customNotifTitleLabel = "Notification title"
     override val customNotifBodyLabel = "Notification text"
     override val showStopActionTitle = "“Stop background” button"
-    override val showStopActionSubtitle = "Show quick-stop action button in the notification"
+    override val showStopActionSubtitle = "Show “Stop background” in the expanded notification"
     override val hideStatusBarIconTitle = "Hide status bar icon"
     override val hideStatusBarIconSubtitle =
         "Hides the icon next to the clock and on lockscreen (silent channel, delivery unaffected)"
@@ -222,7 +222,7 @@ object PushStringsEn : PushStrings {
     override val iconPresetNote = "Note"
 
     override val largeIconSectionTitle = "Custom image / avatar on left"
-    override val largeIconNone = "Icon"
+    override val largeIconNone = "Text only"
     override val largeIconProfile = "Profile"
     override val largeIconGallery = "Gallery"
     override val largeIconPickButton = "Choose photo from gallery"

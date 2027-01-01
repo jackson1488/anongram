@@ -28,8 +28,11 @@ class AnongramFirebaseService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        if (message.data["event"] == "inbox" && FcmWakeSettings.acceptsWake(applicationContext)) {
-            NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
+        if (!FcmWakeSettings.acceptsWake(applicationContext)) return
+        when (message.data["event"]) {
+            "inbox" -> NotificationInboxSync.enqueue(applicationContext, wakeSignal = true)
+            "dev_fcm_test" -> com.anongram.app.features.push.testing.NotificationTestRunner
+                .onFcmTestReceived(applicationContext)
         }
     }
 

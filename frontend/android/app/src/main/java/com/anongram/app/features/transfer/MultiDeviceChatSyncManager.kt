@@ -1057,7 +1057,14 @@ object MultiDeviceChatSyncManager {
         com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(context)
         sendPresencePingNow(online)
         presenceHeartbeatJob?.cancel()
+        if (!online && !com.anongram.app.features.push.data.PushSettingsStore.isForegroundServiceEnabled(context)) {
+            stop()
+            return
+        }
         if (online) {
+            if (clientRef.get() == null) {
+                onDeviceRevokedCallback?.let { ensureStarted(context, it) }
+            }
             activeOpenChatId?.let(ChatsDbDao::notifyChatUpdated)
             clientRef.get()?.forceReconnectIfNeeded()
             syncScope.launch {
@@ -2444,12 +2451,15 @@ object MultiDeviceChatSyncManager {
         RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
     }
 
-    private suspend fun pullOfflineEnvelopesHttpFallback(context: Context) {
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        if (!AnonGramEncryptedDb.isUnlocked()) return
-        if (!httpPullInFlight.compareAndSet(false, true)) return
+    internal suspend fun pullNotificationInbox(context: Context): Boolean =
+        pullOfflineEnvelopesHttpFallback(context)
+
+    private suspend fun pullOfflineEnvelopesHttpFallback(context: Context): Boolean {
+        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return true
+        if (!AnonGramEncryptedDb.isUnlocked()) return false
+        if (!httpPullInFlight.compareAndSet(false, true)) return false
         try {
-            val creds = loadCredentials(context) ?: return
+            val creds = loadCredentials(context) ?: return false
             val vault = KeystoreVault(context)
             val deviceIdHex = if (creds.isMaster) "" else creds.deviceId.lowercase()
             val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
@@ -2496,7 +2506,7 @@ object MultiDeviceChatSyncManager {
                     if (!isWsReady()) {
                         _channelStateFlow.value = SyncChannelState.OFFLINE
                     }
-                    return
+                    return false
                 }
                 pendingAcks = null
                 _wsHealthyFlow.value = true
@@ -2524,8 +2534,9 @@ object MultiDeviceChatSyncManager {
             }
             if (!pendingAcks.isNullOrEmpty()) {
                 // Подтверждаем последний батч на сервере по HTTP, если WS неактивен
-                signAndPull(pendingAcks)
+                if (signAndPull(pendingAcks) == null) return false
             }
+            return true
         } finally {
             httpPullInFlight.set(false)
         }

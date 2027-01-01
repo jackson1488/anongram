@@ -190,35 +190,10 @@ fun BackgroundDeliverySettingsScreen(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(42.dp)
+                            .size(28.dp)
                             .clip(CircleShape)
                             .border(0.8.dp, scheme.islandBorder, CircleShape)
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(CircleShape)
-                            .background(resolvedAccentColor),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val iconRes = smallIconDrawableForPreset(pushState.smallIconPreset)
-                        if (iconRes != null) {
-                            Icon(
-                                painter = painterResource(id = iconRes),
-                                contentDescription = null,
-                                tint = scheme.onAccent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.NotificationsActive,
-                                contentDescription = null,
-                                tint = scheme.onAccent,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
                 }
 
                 Column(modifier = Modifier.weight(1f)) {
@@ -240,15 +215,6 @@ fun BackgroundDeliverySettingsScreen(
                     )
                 }
 
-                if (pushState.showStopAction) {
-                    Text(
-                        text = strings.foregroundServiceStopAction,
-                        color = resolvedAccentColor,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -284,6 +250,7 @@ fun BackgroundDeliverySettingsScreen(
                             AnonChatSyncService.start(context)
                         } else {
                             AnonChatSyncService.stop(context)
+                            com.anongram.app.features.push.wake.FcmWakeSettings.scheduleRegistration(context)
                         }
                     },
                     colors = SwitchDefaults.colors(

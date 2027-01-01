@@ -19,7 +19,10 @@ import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 internal object LockedWakeNotification {
     private const val ID = 0x414746
 
-    fun show(context: Context, mode: NotificationDelivery, name: String?, avatar: String?, excerpt: String? = null): Boolean {
+    fun show(
+        context: Context, mode: NotificationDelivery, name: String?, avatar: String?,
+        excerpt: String? = null, testTag: String? = null
+    ): Boolean {
         val manager = NotificationManagerCompat.from(context)
         if ((!FcmWakeSettings.lockedAlert(context) && name == null) ||
             !ChatNotificationSettings.isEnabled(context) || !manager.areNotificationsEnabled()
@@ -38,7 +41,7 @@ internal object LockedWakeNotification {
             .setContentText(body.takeIf { name != null })
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setSilent(quiet || excerpt != null)
+            .setSilent(quiet || (excerpt != null && testTag == null))
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(NotificationCompat.Builder(context, channel.id)
@@ -62,7 +65,9 @@ internal object LockedWakeNotification {
                 }
             }
             .build()
-        return runCatching { manager.notify(ID, card) }.isSuccess
+        return runCatching {
+            if (testTag == null) manager.notify(ID, card) else manager.notify(testTag, ID, card)
+        }.isSuccess
     }
 
     fun clear(context: Context) {

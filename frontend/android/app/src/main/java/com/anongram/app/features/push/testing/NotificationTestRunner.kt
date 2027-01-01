@@ -37,6 +37,8 @@ internal object NotificationTestRunner {
     private const val REPLY = "test-notification-reply"
     private const val READ = "test-notification-read"
     private const val CLEAR = "test-notification-clear"
+    private const val LOCKED_TAG = PREFIX + "pin"
+    private const val FCM_TAG = PREFIX + "fcm"
     private const val ID = 2
     private val cards = linkedMapOf<String, Card>()
 
@@ -54,12 +56,29 @@ internal object NotificationTestRunner {
         val count = scenario.chatCount
         val people = profiles.take(count).map { it to NotificationTestProfiles.fetchAvatar(context, it) }
         return AnonGramEncryptedDb.withNotificationSession(scope) {
+            if (scenario == NotificationTestScenario.LOCKED_PIN) {
+                val (profile, avatar) = people.first()
+                return@withNotificationSession com.anongram.app.features.push.wake.LockedWakeNotification.show(
+                    context, com.anongram.app.features.settings.notifications.data.NotificationDelivery.ALERT,
+                    profile.title, avatar, strings.sample, LOCKED_TAG
+                )
+            }
             synchronized(this) {
                 clear(context)
                 populate(context, scenario, people, strings, scope, count)
             }
             true
         } ?: false
+    }
+
+    fun onFcmTestReceived(context: Context) {
+        DevModeStore.ensureInitialized(context)
+        if (!DevModeStore.isEnabled()) return
+        val strings = NotificationTestStrings.forContext(context)
+        com.anongram.app.features.push.wake.LockedWakeNotification.show(
+            context, com.anongram.app.features.settings.notifications.data.NotificationDelivery.ALERT,
+            strings.fcmTest, null, strings.fcmReceived, FCM_TAG
+        )
     }
 
     private fun populate(context: Context, scenario: NotificationTestScenario,

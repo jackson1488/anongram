@@ -49,6 +49,8 @@ class AnonChatSyncService : Service() {
         if (intent?.action == ACTION_STOP) {
             com.anongram.app.features.push.data.PushSettingsStore
                 .setForegroundServiceEnabled(applicationContext, false)
+            if (!MultiDeviceChatSyncManager.isUiForeground()) MultiDeviceChatSyncManager.stop()
+            com.anongram.app.features.push.wake.FcmWakeSettings.scheduleRegistration(applicationContext)
             stopSelfCleanly()
             return START_NOT_STICKY
         }
@@ -262,24 +264,11 @@ class AnonChatSyncService : Service() {
             0xFF7C3AED.toInt()
         }
         val largeBitmap = com.anongram.app.features.push.data.PushSettingsStore.loadLargeIconBitmap(this)
-        val leftBadgeBitmap = largeBitmap ?: renderDisguiseBadgeBitmap(
-            iconRes = smallIconRes,
-            isDefaultAppIcon = pushCfg.smallIconPreset == com.anongram.app.features.push.data.NotifSmallIconPreset.DEFAULT,
-            accentColor = resolvedAccentInt
-        )
-
         val remoteViews = android.widget.RemoteViews(packageName, R.layout.notification_background_sync).apply {
-            setImageViewBitmap(R.id.notif_left_icon, leftBadgeBitmap)
+            setViewVisibility(R.id.notif_left_icon, if (largeBitmap == null) android.view.View.GONE else android.view.View.VISIBLE)
+            if (largeBitmap != null) setImageViewBitmap(R.id.notif_left_icon, largeBitmap)
             setTextViewText(R.id.notif_title, effectiveTitle)
             setTextViewText(R.id.notif_body, effectiveBody)
-            if (pushCfg.showStopAction) {
-                setViewVisibility(R.id.notif_stop_btn, android.view.View.VISIBLE)
-                setTextViewText(R.id.notif_stop_btn, s.foregroundServiceStopAction)
-                setTextColor(R.id.notif_stop_btn, resolvedAccentInt)
-                setOnClickPendingIntent(R.id.notif_stop_btn, stopPending)
-            } else {
-                setViewVisibility(R.id.notif_stop_btn, android.view.View.GONE)
-            }
         }
 
         val targetChannelId = if (pushCfg.hideStatusBarIcon) CHANNEL_ID_MIN else CHANNEL_ID
@@ -294,7 +283,7 @@ class AnonChatSyncService : Service() {
             .setContentText(effectiveBody)
             .setContentIntent(openPending)
             .setCustomContentView(remoteViews)
-            .setCustomBigContentView(remoteViews)
+            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
@@ -307,40 +296,8 @@ class AnonChatSyncService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setColor(resolvedAccentInt)
 
+        if (pushCfg.showStopAction) builder.addAction(0, s.foregroundServiceStopAction, stopPending)
         return builder.build()
-    }
-
-    private fun renderDisguiseBadgeBitmap(
-        iconRes: Int,
-        isDefaultAppIcon: Boolean,
-        accentColor: Int
-    ): android.graphics.Bitmap {
-        val sizePx = 128
-        val out = android.graphics.Bitmap.createBitmap(sizePx, sizePx, android.graphics.Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(out)
-        val drawable = ContextCompat.getDrawable(this, iconRes)
-        if (isDefaultAppIcon && drawable != null) {
-            val path = android.graphics.Path().apply {
-                addCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, android.graphics.Path.Direction.CW)
-            }
-            canvas.save()
-            canvas.clipPath(path)
-            drawable.setBounds(0, 0, sizePx, sizePx)
-            drawable.draw(canvas)
-            canvas.restore()
-            return out
-        }
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = accentColor
-        }
-        canvas.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, paint)
-        if (drawable != null) {
-            val inset = (sizePx * 0.24f).toInt()
-            drawable.mutate().setTint(android.graphics.Color.WHITE)
-            drawable.setBounds(inset, inset, sizePx - inset, sizePx - inset)
-            drawable.draw(canvas)
-        }
-        return out
     }
 
     companion object {

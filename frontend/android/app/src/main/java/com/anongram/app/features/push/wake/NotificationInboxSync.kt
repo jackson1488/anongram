@@ -122,11 +122,19 @@ internal object NotificationInboxSync {
                 if ((wakeSignal || socketHint) && android.os.Build.VERSION.SDK_INT >= 31) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             }
             .build()
-        val workName = if (wakeSignal || socketHint) "anongram-fcm-inbox-$account" else "anongram-notification-inbox-$account"
+        val workName = when {
+            wakeSignal -> "anongram-fcm-inbox-$account"
+            socketHint -> "anongram-socket-inbox-$account"
+            else -> "anongram-notification-inbox-$account"
+        }
         runCatching {
             WorkManager.getInstance(app).enqueueUniqueWork(
                 workName,
-                if (replacePending) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                when {
+                    wakeSignal -> ExistingWorkPolicy.APPEND_OR_REPLACE
+                    replacePending -> ExistingWorkPolicy.REPLACE
+                    else -> ExistingWorkPolicy.KEEP
+                },
                 request
             )
         }
@@ -142,6 +150,7 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
         }
         val wakeSignal = inputData.getBoolean("fcm_wake", false)
         if (wakeSignal && !FcmWakeSettings.acceptsWake(app)) return Result.success()
+        com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(app)
         AnonGramEncryptedDb.initializeNotificationScope(app, expected)
         if (AnonGramEncryptedDb.activeAccountScope != expected) return Result.success()
         if (!AnonGramEncryptedDb.isUnlocked()) {
@@ -151,9 +160,14 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
         }
         if (AnonGramEncryptedDb.activeAccountScope == expected && AnonGramEncryptedDb.isUnlocked()) {
             LockedWakeNotification.clear(app)
-            com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(app)
-            com.anongram.app.features.chats.group.data.DbGroupRepository.init(app)
-            MultiDeviceChatSyncManager.backgroundTick(app)
+            DbGroupRepository.init(app)
+            if (wakeSignal) {
+                if (!MultiDeviceChatSyncManager.pullNotificationInbox(app) && runAttemptCount < 3) {
+                    return Result.retry()
+                }
+            } else {
+                MultiDeviceChatSyncManager.backgroundTick(app)
+            }
         } else if (wakeSignal || inputData.getBoolean("socket_hint", false)) {
             if (!LockedPreview.showPending(app, expected) && runAttemptCount < 3) return Result.retry()
         }

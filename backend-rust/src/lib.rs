@@ -242,6 +242,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/dev-ai/chat/stream", post(dev_ai::chat_dev_ai_stream))
         // Zero-Knowledge Groups & Invite Links
         .route("/api/v1/push/fcm", post(fcm::register_device))
+        .route("/api/v1/push/test", post(fcm::test_device))
         .route("/api/v1/push/preview-keys", post(fcm::preview_keys))
         .route("/api/v1/push/previews", post(fcm::pull_previews))
         .route("/api/v1/groups/create", post(groups::create_group))

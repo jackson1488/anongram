@@ -522,6 +522,12 @@ object GroupRemoteApi {
             put("peer", peer)
         }.getOrNull()?.optJSONArray("keys")
 
+    internal suspend fun sendFcmTest(context: Context): Boolean =
+        signedPost(
+            context, "/api/v1/push/test", "device_fcm_test",
+            KeystoreVault(context).loadDeviceIdHex().lowercase(), httpOnly = true
+        ) {}.getOrNull()?.optBoolean("accepted") == true
+
     internal suspend fun pullNotificationPreviews(context: Context): JSONObject? =
         signedPost(
             context,
