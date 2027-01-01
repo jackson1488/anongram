@@ -11,10 +11,21 @@ import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
+import com.anongram.app.features.settings.notifications.data.ChatNotificationSettings
+import com.anongram.app.features.settings.notifications.data.NotificationDelivery
+import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -28,6 +39,20 @@ import com.anongram.app.features.chats.common.IChatSession
 @Composable
 internal fun ChatTrailingBadges(session: IChatSession, modifier: Modifier = Modifier) {
     val scheme = LocalAnonGramScheme.current
+    val context = LocalContext.current
+    val strings = NotificationsI18n.current
+    val revision by ChatNotificationSettings.changes.collectAsState()
+    var muted by remember(session.id, session.mutedUntil) { mutableStateOf(session.isMuted) }
+    LaunchedEffect(session.id, session.mutedUntil) {
+        val end = session.mutedUntil ?: return@LaunchedEffect
+        if (end > 0L) {
+            delay((end - System.currentTimeMillis()).coerceAtLeast(0))
+            muted = false
+        }
+    }
+    val off = remember(context, session.id, revision) {
+        ChatNotificationSettings.get(context, session.id).delivery == NotificationDelivery.OFF
+    }
 
     Row(
         modifier = modifier,
@@ -54,10 +79,10 @@ internal fun ChatTrailingBadges(session: IChatSession, modifier: Modifier = Modi
             }
         }
 
-        if (session.isMuted) {
+        if (muted || off) {
             Icon(
                 imageVector = Icons.Outlined.NotificationsOff,
-                contentDescription = "Уведомления отключены",
+                contentDescription = strings.off,
                 tint = scheme.textMuted,
                 modifier = Modifier.size(14.dp)
             )
@@ -68,12 +93,12 @@ internal fun ChatTrailingBadges(session: IChatSession, modifier: Modifier = Modi
                 modifier = Modifier
                     .size(20.dp)
                     .clip(CircleShape)
-                    .background(scheme.accent),
+                    .background(if (muted || off) scheme.card else scheme.accent),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = if (session.unreadCount > 99) "99+" else session.unreadCount.toString(),
-                    color = scheme.onAccent,
+                    color = if (muted || off) scheme.textMuted else scheme.onAccent,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Black
                 )

@@ -261,6 +261,7 @@ class InMemoryChatListRepository(
         synchronized(sessions) {
             mutateAll(sessionIds) { it.withMutedUntil(untilEpochMs).also(::persistSessionMeta) }
         }
+        sessionIds.forEach(ChatsDbDao::notifyChatUpdated)
         notifyChanged()
         return synchronized(sessions) { sessions.toList() }
     }

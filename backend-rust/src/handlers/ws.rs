@@ -1505,6 +1505,7 @@ pub(crate) fn deliver_multi_envelope(
             "senderId": sender_id,
             "senderDeviceId": sender_device_id,
             "shieldLevel": shield_level,
+            "notificationHint": !client_msg_tag.is_empty() && !is_retract && recipient_id != sender_id,
             "wrappedCekB64": wrap.wrapped_cek_b64,
             "ciphertextB64": ciphertext_b64,
             "timestamp": now
@@ -1514,18 +1515,14 @@ pub(crate) fn deliver_multi_envelope(
                 m.insert("clientMsgId".to_string(), json!(client_msg_id));
             }
         }
-        let outbound = outbound_val.to_string();
-        if !client_msg_tag.is_empty() && recipient_id != sender_id {
-            crate::fcm::schedule(state, &recipient_id, &target_device_id);
-        }
-
-        if state
-            .ws_hub
-            .send_to_device(&recipient_id, &target_device_id, &outbound)
-        {
+        let sent = state.ws_hub.send_to_device(&recipient_id, &target_device_id, &outbound_val.to_string());
+        if sent {
             delivered_count += 1;
         } else {
             queued_count += 1;
+        }
+        if !client_msg_tag.is_empty() && !is_retract && recipient_id != sender_id {
+            crate::fcm::schedule(state, &recipient_id, &target_device_id, sent);
         }
     }
 
@@ -1850,6 +1847,7 @@ pub(crate) fn deliver_group_envelope(
             "wrappedCekB64": wrapped_cek,
             "ciphertextB64": ciphertext_b64,
             "groupId": group_id,
+            "notificationHint": !is_control && recipient_id != sender_id,
             "epoch": val.get("epoch"),
             "timestamp": now
         });
@@ -1870,7 +1868,7 @@ pub(crate) fn deliver_group_envelope(
             delivered_count += 1;
         }
         if !is_control && recipient_id != sender_id {
-            crate::fcm::schedule(state, &recipient_id, &target_device_id);
+            crate::fcm::schedule(state, &recipient_id, &target_device_id, delivered);
         }
     }
 

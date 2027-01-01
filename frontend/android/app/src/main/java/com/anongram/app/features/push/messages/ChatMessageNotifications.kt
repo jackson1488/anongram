@@ -24,7 +24,7 @@ internal object ChatMessageNotifications {
         val group = meta.chatType == "group"
         val settings = if (group) DbGroupRepository.groupsFlow.value[meta.chatId] else null
         if (!ChatNotificationSettings.isEnabled(context) || meta.isDeleted || settings?.isMuted == true ||
-            settings?.viewerBanned == true || (meta.mutedUntilMs ?: 0L) > System.currentTimeMillis()
+            settings?.viewerBanned == true || meta.mutedUntilMs?.let { it == 0L || it > System.currentTimeMillis() } == true
         ) return NotificationDelivery.OFF
         val default = if (ChatNotificationSettings.isCategoryEnabled(context, group)) {
             ChatNotificationSettings.get(context).delivery
@@ -273,6 +273,7 @@ internal object ChatMessageNotifications {
                 } else emptyList()
             )
             card.extras.putString(REVISION, thread.revision)
+            if (posted != null && posted.notification.channelId != channel.id) manager.cancel(TAG_PREFIX + token, ID)
             manager.notify(TAG_PREFIX + token, ID, card)
         }
         return change in visible

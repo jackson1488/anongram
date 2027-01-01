@@ -3701,6 +3701,9 @@ object MultiDeviceChatSyncManager {
             runCatching { AnonGramEncryptedDb.ensureOpenWithoutPasscode(context.applicationContext) }
         }
         if (!AnonGramEncryptedDb.isUnlocked() || AnonGramEncryptedDb.activeAccountScope != expectedScope) {
+            if (AnonGramEncryptedDb.activeAccountScope == expectedScope && envelope.optBoolean("notificationHint")) {
+                com.anongram.app.features.push.wake.NotificationInboxSync.enqueue(context, socketHint = true)
+            }
             return@withLock null
         }
 

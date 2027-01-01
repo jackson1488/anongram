@@ -32,6 +32,8 @@ pub(crate) struct DeviceFcmRequest {
     token: Option<String>,
     #[serde(default)]
     preview_key: String,
+    #[serde(default)]
+    suppression: String,
 }
 
 pub(crate) async fn register_device(
@@ -59,6 +61,37 @@ pub(crate) async fn register_device(
     } else {
         format!("{device}:{token}:{}", req.preview_key)
     };
+    let suppression = if req.suppression.is_empty() {
+        "{}"
+    } else {
+        let values = if req.suppression.len() <= 64_000 {
+            serde_json::from_str::<std::collections::HashMap<String, i64>>(&req.suppression).ok()
+        } else {
+            None
+        };
+        let valid = values.is_some_and(|values| {
+            values.len() <= 1000
+                && values.iter().all(|(key, end)| {
+                    *end >= 0
+                        && (key == "*"
+                            || (key.len() <= 132
+                                && key
+                                    .strip_prefix("dm_")
+                                    .unwrap_or(key)
+                                    .bytes()
+                                    .all(|b| b.is_ascii_hexdigit())))
+                })
+        });
+        if !valid {
+            return Err(AppError::BadRequest("invalid_fcm_suppression".into()));
+        }
+        req.suppression.as_str()
+    };
+    let extra = if req.suppression.is_empty() {
+        extra
+    } else {
+        format!("{extra}|{suppression}")
+    };
     let account = verify_group_actor(&state, &req.auth, "device_fcm_update", &extra)?;
     state.db.with_conn(|conn| {
         let tx = conn.unchecked_transaction()?;
@@ -79,9 +112,10 @@ pub(crate) async fn register_device(
             tx.execute("DELETE FROM device_fcm_tokens WHERE token = ?1 AND (public_id <> ?2 OR device_id <> ?3)",
                 params![token, account, device])?;
             tx.execute(
-                "INSERT INTO device_fcm_tokens(public_id, device_id, token, preview_key) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token, preview_key = excluded.preview_key",
-                params![account, device, token, req.preview_key],
+                "INSERT INTO device_fcm_tokens(public_id, device_id, token, preview_key, suppression) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(public_id, device_id) DO UPDATE SET token = excluded.token, preview_key = excluded.preview_key,
+                    suppression = CASE WHEN ?6 THEN excluded.suppression ELSE device_fcm_tokens.suppression END",
+                params![account, device, token, req.preview_key, suppression, !req.suppression.is_empty()],
             )?;
         }
         tx.commit()?;
@@ -153,7 +187,34 @@ pub(crate) async fn pull_previews(
         })?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     })?;
-    Ok(Json(json!({"previews": previews})))
+    let pending = state.db.with_conn(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT e.id, e.sender_id, e.group_id, e.client_msg_id
+             FROM offline_envelopes e
+             JOIN devices d ON d.public_id = e.recipient_id AND d.device_id = e.target_device_id
+             JOIN accounts a ON a.public_id = d.public_id
+             WHERE e.recipient_id = ?1 AND e.target_device_id = ?2 AND d.revoked = 0 AND a.status = 'active'
+             AND (d.role = 'master' OR d.session_expires_at = 0 OR d.session_expires_at > ?3)
+             AND e.expires_at > ?3 AND e.created_at >= ?3 - 900 AND e.sender_id <> e.recipient_id
+             AND e.shield_level <> 'pq_v2_group_control' AND (e.client_msg_tag <> '' OR e.group_id <> '')
+             AND (e.group_id = '' OR EXISTS (
+                 SELECT 1 FROM group_members m JOIN groups g ON g.group_id = m.group_id
+                 WHERE m.group_id = e.group_id AND m.public_id = e.recipient_id
+                 AND e.group_epoch = g.epoch AND (g.delivery_devices <> 'MASTER_ONLY' OR d.role = 'master')
+             ))
+             ORDER BY e.id DESC LIMIT 20",
+        )?;
+        let rows = stmt.query_map(params![account, device, now_unix()], |row| {
+            Ok(json!({
+                "sequence": row.get::<_, i64>(0)?,
+                "sender": row.get::<_, String>(1)?,
+                "group": row.get::<_, String>(2)?,
+                "messageId": row.get::<_, String>(3)?,
+            }))
+        })?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })?;
+    Ok(Json(json!({"previews": previews, "pending": pending})))
 }
 
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -336,7 +397,10 @@ fn pending_token(
                  SELECT 1 FROM offline_envelopes e
                  WHERE e.recipient_id = ?1 AND e.target_device_id = ?2 AND e.expires_at > ?3
                    AND e.shield_level <> 'pq_v2_group_control' AND (e.client_msg_tag <> '' OR e.group_id <> '')
-                   AND e.sender_id <> e.recipient_id)",
+                   AND e.sender_id <> e.recipient_id AND e.created_at >= ?3 - 900
+                   AND NOT EXISTS(SELECT 1 FROM json_each(t.suppression) m
+                     WHERE (m.key = '*' OR m.key = CASE WHEN e.group_id = '' THEN 'dm_' || e.sender_id ELSE e.group_id END)
+                       AND (m.value = 0 OR m.value > ?3)))",
             params![account, device, now],
             |row| row.get(0),
         )
@@ -345,7 +409,7 @@ fn pending_token(
     })
 }
 
-pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
+pub(crate) fn schedule(state: &AppState, account: &str, device: &str, socket_sent: bool) {
     let Some(sender) = state.fcm.as_ref() else {
         return;
     };
@@ -375,7 +439,9 @@ pub(crate) fn schedule(state: &AppState, account: &str, device: &str) {
     let sender = sender.clone();
     runtime.spawn(async move {
         // Give the primary WebSocket enough time to ACK the pending messages.
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        if socket_sent {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
         let token = pending_token(&state.db, &target.0, &target.1, now_unix()).ok().flatten();
         if let Some(token) = token {
             if sender.send(&token).await {

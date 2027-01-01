@@ -495,19 +495,23 @@ object GroupRemoteApi {
     internal suspend fun registerWakeToken(
         context: Context,
         token: String?,
-        certificate: String = ""
+        certificate: String = "",
+        suppression: String = ""
     ): Result<JSONObject> {
         val device = KeystoreVault(context).loadDeviceIdHex().lowercase()
-        val binding = "$device:${token.orEmpty()}"
+        var binding = "$device:${token.orEmpty()}"
+        if (certificate.isNotEmpty()) binding += ":$certificate"
+        if (suppression.isNotEmpty()) binding += "|$suppression"
         return signedPost(
             context = context,
             path = "/api/v1/push/fcm",
             action = "device_fcm_update",
-            extra = if (certificate.isEmpty()) binding else "$binding:$certificate",
+            extra = binding,
             httpOnly = true
         ) {
             put("token", token ?: JSONObject.NULL)
             if (certificate.isNotEmpty()) put("preview_key", certificate)
+            if (suppression.isNotEmpty()) put("suppression", suppression)
         }
     }
 
@@ -518,14 +522,14 @@ object GroupRemoteApi {
             put("peer", peer)
         }.getOrNull()?.optJSONArray("keys")
 
-    internal suspend fun pullNotificationPreviews(context: Context): JSONArray? =
+    internal suspend fun pullNotificationPreviews(context: Context): JSONObject? =
         signedPost(
             context,
             "/api/v1/push/previews",
             "device_preview_pull",
             KeystoreVault(context).loadDeviceIdHex().lowercase(),
             httpOnly = true
-        ) {}.getOrNull()?.optJSONArray("previews")
+        ) {}.getOrNull()
 
     suspend fun fetchMyGroups(context: Context): Result<List<GroupDetailsUi>> = signedPost(
         context = context,

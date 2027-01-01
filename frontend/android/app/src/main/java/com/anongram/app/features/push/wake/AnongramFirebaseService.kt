@@ -47,27 +47,16 @@ internal object FcmWakeSettings {
 
     fun available(context: Context): Boolean = FirebaseApp.getApps(context).isNotEmpty()
 
-    fun enabled(context: Context): Boolean = prefs(context).getBoolean("enabled", false)
+    fun enabled(context: Context): Boolean = available(context)
     fun lockedAlert(context: Context): Boolean = prefs(context).getBoolean("locked_alert", true)
     fun lockedPreview(context: Context): Boolean =
-        enabled(context) && prefs(context).getBoolean("locked_preview", false)
+        prefs(context).getBoolean("locked_preview", true)
 
     fun setLockedPreview(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean("locked_preview", enabled).apply()
         if (enabled) LockedPreview.capturePolicy(context) else {
             LockedPreview.clear(context)
             LockedWakeNotification.clear(context)
-        }
-        scheduleRegistration(context)
-    }
-
-    fun setEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean("enabled", enabled).apply()
-        if (!enabled) {
-            LockedPreview.clear(context)
-            LockedWakeNotification.clear(context)
-        } else {
-            LockedPreview.capturePolicy(context)
         }
         scheduleRegistration(context)
     }
@@ -130,12 +119,12 @@ class FcmRegistrationWorker(context: Context, params: WorkerParameters) : Corout
         }
         val previewEnabled = token != null && FcmWakeSettings.lockedPreview(context)
         val certificate = if (previewEnabled) LockedPreview.certificate(context, account, vault.loadDeviceIdHex().lowercase())
-            ?: return if (runAttemptCount < 3) Result.retry() else Result.failure()
+            ?: ""
         else ""
         if (vault.loadIdentity()?.publicId != account || previewEnabled != FcmWakeSettings.lockedPreview(context)) {
             return Result.success()
         }
-        if (GroupRemoteApi.registerWakeToken(context, token, certificate).isFailure) {
+        if (GroupRemoteApi.registerWakeToken(context, token, certificate, LockedPreview.suppression(context, account)).isFailure) {
             return if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
         if (vault.loadIdentity()?.publicId == account && enabled == FcmWakeSettings.enabled(context)) {

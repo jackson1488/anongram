@@ -9,6 +9,8 @@ import androidx.core.app.NotificationManagerCompat
 import com.anongram.app.MainActivity
 import com.anongram.app.R
 import com.anongram.app.features.push.messages.ChatNotificationChannels
+import com.anongram.app.features.push.messages.ChatNotificationCards
+import com.anongram.app.features.push.messages.ChatNotificationImages
 import com.anongram.app.features.settings.notifications.data.ChatNotificationSettings
 import com.anongram.app.features.settings.notifications.data.NotificationDelivery
 import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
@@ -16,26 +18,29 @@ import com.anongram.app.features.settings.notifications.i18n.NotificationsI18n
 internal object LockedWakeNotification {
     private const val ID = 0x414746
 
-    fun show(context: Context, excerpt: String? = null) {
+    fun show(context: Context, mode: NotificationDelivery, name: String?, avatar: String?, excerpt: String? = null): Boolean {
         val manager = NotificationManagerCompat.from(context)
-        if (!FcmWakeSettings.acceptsWake(context) ||
-            (if (excerpt == null) !FcmWakeSettings.lockedAlert(context) else !FcmWakeSettings.lockedPreview(context)) ||
-            !ChatNotificationSettings.isEnabled(context) || !manager.areNotificationsEnabled() ||
-            ChatNotificationSettings.get(context).delivery == NotificationDelivery.OFF ||
-            (!ChatNotificationSettings.isCategoryEnabled(context, false) &&
-                !ChatNotificationSettings.isCategoryEnabled(context, true))
-        ) return
+        if ((!FcmWakeSettings.lockedAlert(context) && name == null) ||
+            !ChatNotificationSettings.isEnabled(context) || !manager.areNotificationsEnabled()
+        ) return false
+        val quiet = mode == NotificationDelivery.QUIET
+        val channel = if (quiet) ChatNotificationChannels.quiet(context) else ChatNotificationChannels.lockedAlert(context)
+        if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
+        val title = NotificationsI18n.forContext(context).newMessage
         val open = PendingIntent.getActivity(context, ID, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val card = NotificationCompat.Builder(context, ChatNotificationChannels.quiet(context).id)
+        val card = NotificationCompat.Builder(context, channel.id)
             .setSmallIcon(R.drawable.ic_notif_shield)
-            .setContentTitle(NotificationsI18n.forContext(context).newMessage)
+            .setContentTitle(name ?: title)
             .setContentIntent(open)
             .setAutoCancel(true)
-            .setSilent(true)
+            .setSilent(quiet || excerpt != null)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(NotificationCompat.Builder(context, channel.id)
+                .setSmallIcon(R.drawable.ic_notif_shield).setContentTitle(title).build())
             .apply {
+                if (name != null) setLargeIcon(ChatNotificationImages.avatar(name, avatar, ChatNotificationCards.theme(context, null)))
                 if (excerpt != null) {
                     setContentText(excerpt)
                     setStyle(NotificationCompat.BigTextStyle().bigText(excerpt))
@@ -43,7 +48,7 @@ internal object LockedWakeNotification {
                 }
             }
             .build()
-        runCatching { manager.notify(ID, card) }
+        return runCatching { manager.notify(ID, card) }.isSuccess
     }
 
     fun clear(context: Context) {

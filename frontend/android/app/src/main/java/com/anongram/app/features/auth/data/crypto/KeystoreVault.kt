@@ -374,6 +374,10 @@ class KeystoreVault(private val context: Context) {
         synchronized(kemLock) { previewPrefs(account).edit().remove("key").commit() }
     }
 
+    internal fun sealNotificationProfile(text: String): String = encryptString(text)
+
+    internal fun openNotificationProfile(text: String): String? = decryptString(text)
+
     private fun previewPrefs(account: String) = context.getSharedPreferences(
         com.anongram.app.core.db.AnonGramEncryptedDb.scopedPrefsName("anongram_preview_key", account),
         Context.MODE_PRIVATE

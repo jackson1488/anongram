@@ -14,7 +14,7 @@ import java.util.UUID
 
 internal object ChatNotificationChannels {
     private const val DEFAULT = "anongram.messages.default"
-    const val QUIET = "anongram.messages.quiet"
+    const val QUIET = "anongram.messages.quiet.v2"
 
     fun resolve(context: Context, chatId: String?): NotificationChannel {
         val strings = NotificationsI18n.forContext(context)
@@ -25,6 +25,10 @@ internal object ChatNotificationChannels {
 
     fun quiet(context: Context): NotificationChannel =
         register(context, QUIET, NotificationsI18n.forContext(context).quietChannel, NotificationManager.IMPORTANCE_LOW)
+
+    fun lockedAlert(context: Context): NotificationChannel =
+        register(context, "anongram.messages.locked", NotificationsI18n.forContext(context).messageChannel,
+            NotificationManager.IMPORTANCE_HIGH)
 
     fun settingsIntent(context: Context, chatId: String?): Intent =
         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)

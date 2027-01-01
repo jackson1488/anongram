@@ -387,6 +387,7 @@ impl Db {
             "ALTER TABLE offline_envelopes ADD COLUMN group_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE offline_envelopes ADD COLUMN group_epoch INTEGER",
             "ALTER TABLE offline_envelopes ADD COLUMN push_preview TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE device_fcm_tokens ADD COLUMN suppression TEXT NOT NULL DEFAULT '{}'",
             "ALTER TABLE device_fcm_tokens ADD COLUMN preview_key TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE devices ADD COLUMN can_send INTEGER NOT NULL DEFAULT 1",
             "ALTER TABLE devices ADD COLUMN can_delete_everyone INTEGER NOT NULL DEFAULT 1",

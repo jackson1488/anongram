@@ -14,6 +14,7 @@ import com.anongram.app.features.settings.notifications.data.NotificationPreview
 import com.anongram.app.features.transfer.MultiDeviceChatSyncManager
 import com.anongram.app.features.transfer.MultiDeviceWsCipher
 import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
@@ -48,27 +49,109 @@ internal object LockedPreview {
         KeyGenerator.bytesToHex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray()))
 
     fun capturePolicy(context: Context) {
-        if (!FcmWakeSettings.lockedPreview(context)) return
-        val account = KeystoreVault(context).loadIdentity()?.publicId ?: return
+        val vault = KeystoreVault(context)
+        val account = vault.loadIdentity()?.publicId ?: return
         val event = AnonGramEncryptedDb.scopeStateFlow.value
         if (event.scope != AnonGramEncryptedDb.normalizeScope(account)) return
         AnonGramEncryptedDb.withNotificationSession(event) {
-            val allowed = ChatsDbDao.loadAllChatMeta().values.mapNotNull { meta ->
-                val peer = meta.chatId.removePrefix("dm_")
-                if (!meta.chatId.startsWith("dm_") || !peer.matches(accountPattern) ||
-                    meta.chatType != "direct" || ChatMessageNotifications.playMode(context, meta) == NotificationDelivery.OFF ||
-                    ChatMessageNotifications.preview(context, meta) != NotificationPreview.FULL) null
-                else digest(peer)
-            }.toSet()
-            policy(context, account).edit().putStringSet("allowed", allowed).apply()
+            val store = policy(context, account)
+            val snapshot = JSONObject()
+            val suppressed = JSONObject()
+            if (!ChatNotificationSettings.isEnabled(context)) suppressed.put("*", 0)
+            ChatsDbDao.loadAllChatMeta().values.take(999).forEach { meta ->
+                val group = meta.chatType == "group"
+                val id = meta.chatId
+                if (!group && (!id.startsWith("dm_") || !id.removePrefix("dm_").matches(accountPattern))) return@forEach
+                val groupDetails = if (group) com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[id] else null
+                val entry = JSONObject().put("mutedUntil", meta.mutedUntilMs ?: -1L)
+                    .put("hidden", meta.isDeleted || groupDetails?.isMuted == true || groupDetails?.viewerBanned == true)
+                if (!group && FcmWakeSettings.lockedPreview(context) &&
+                    ChatMessageNotifications.preview(context, meta) != NotificationPreview.GENERIC) {
+                    val hidesAvatar = com.anongram.app.features.chats.direct.PeerPresenceStore
+                        .getPeerState(meta.fingerprint, meta.fingerprint).peerHidesAvatar
+                    entry.put("name", meta.title.take(160))
+                    if (!hidesAvatar) entry.put("avatar", meta.avatarUri?.takeIf { it.length <= 96_000 })
+                }
+                snapshot.put(digest(id), entry)
+                if (id.removePrefix("dm_").matches(accountPattern)) {
+                    val prefs = ChatNotificationSettings.get(context, id)
+                    val global = ChatNotificationSettings.get(context)
+                    val mutedUntil = meta.mutedUntilMs ?: -1L
+                    if (!ChatNotificationSettings.isCategoryEnabled(context, group) ||
+                        ChatNotificationSettings.delivery(global.delivery, prefs.delivery) == NotificationDelivery.OFF ||
+                        entry.optBoolean("hidden")
+                    ) suppressed.put(id, 0)
+                    else if (mutedUntil == 0L) suppressed.put(id, 0)
+                    else if (mutedUntil > System.currentTimeMillis()) suppressed.put(id, (mutedUntil - 1) / 1000 + 1)
+                }
+            }
+            val wire = suppressed.toString()
+            if (suppression(context, account) != wire) {
+                runCatching { vault.sealNotificationProfile(wire) }.getOrNull()?.let {
+                    store.edit().putString("sealedSuppression", it).apply()
+                    FcmWakeSettings.scheduleRegistration(context)
+                }
+            }
+            runCatching { vault.sealNotificationProfile(snapshot.toString()) }.getOrNull()?.let {
+                store.edit().putString("snapshot", it).apply()
+            }
         }
     }
+
+    fun suppression(context: Context, account: String): String =
+        policy(context, account).getString("sealedSuppression", null)
+            ?.let(KeystoreVault(context)::openNotificationProfile).orEmpty()
 
     fun clear(context: Context) {
         val vault = KeystoreVault(context)
         val account = vault.loadIdentity()?.publicId ?: return
         vault.clearNotificationPreviewKey(account)
-        policy(context, account).edit().clear().apply()
+        policy(context, account).edit().remove("snapshot").apply()
+    }
+
+    suspend fun showPending(context: Context, expectedScope: String) {
+        if (!ChatNotificationSettings.isEnabled(context)) return
+        val vault = KeystoreVault(context)
+        val account = vault.loadIdentity()?.publicId ?: return
+        val store = policy(context, account)
+        val pending = GroupRemoteApi.pullNotificationPreviews(context) ?: return
+        val rows = pending.optJSONArray("pending") ?: return
+        val snapshot = store.getString("snapshot", null)?.let(vault::openNotificationProfile)
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val global = ChatNotificationSettings.get(context)
+        val last = store.getLong("shownSequence", 0)
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val sequence = row.optLong("sequence")
+            if (sequence <= last) break
+            val sender = row.optString("sender")
+            val group = row.optString("group")
+            if (!sender.matches(accountPattern) || !ChatNotificationSettings.isCategoryEnabled(context, group.isNotEmpty())) continue
+            val chatId = group.ifEmpty { "dm_$sender" }
+            val cached = snapshot?.optJSONObject(digest(chatId))
+            val mutedUntil = cached?.optLong("mutedUntil", -1L) ?: -1L
+            if (cached?.optBoolean("hidden") == true || mutedUntil == 0L || mutedUntil > System.currentTimeMillis()) continue
+            val settings = ChatNotificationSettings.get(context, chatId)
+            val mode = ChatNotificationSettings.delivery(global.delivery, settings.delivery)
+            if (mode == NotificationDelivery.OFF) continue
+            val rich = group.isEmpty() && cached != null && FcmWakeSettings.lockedPreview(context) &&
+                ChatNotificationSettings.preview(global.preview, settings.preview) != NotificationPreview.GENERIC
+            if (AnonGramEncryptedDb.activeAccountScope != expectedScope || AnonGramEncryptedDb.isUnlocked() ||
+                vault.loadIdentity()?.publicId != account) return
+            val name = if (rich) cached?.optString("name")?.takeIf(String::isNotBlank) else null
+            val avatar = if (name != null) cached?.optString("avatar")?.takeIf(String::isNotBlank) else null
+            if (!LockedWakeNotification.show(context, mode, name, avatar)) return
+            store.edit().putLong("shownSequence", sequence).apply()
+            if (rich && ChatNotificationSettings.preview(global.preview, settings.preview) == NotificationPreview.FULL) {
+                val excerpt = latest(context, pending.optJSONArray("previews"), sender, row.optString("messageId"))
+                if (excerpt != null && AnonGramEncryptedDb.activeAccountScope == expectedScope &&
+                    !AnonGramEncryptedDb.isUnlocked() && vault.loadIdentity()?.publicId == account &&
+                    FcmWakeSettings.lockedPreview(context)) {
+                    LockedWakeNotification.show(context, mode, name, avatar, excerpt)
+                }
+            }
+            return
+        }
     }
 
     fun certificate(context: Context, account: String, device: String): String? = runCatching {
@@ -141,22 +224,20 @@ internal object LockedPreview {
         }
     }
 
-    suspend fun latest(context: Context): String? {
+    private suspend fun latest(context: Context, list: JSONArray?, peer: String, messageId: String): String? {
         if (!FcmWakeSettings.lockedPreview(context) ||
             !ChatNotificationSettings.isCategoryEnabled(context, group = false)) return null
         val vault = KeystoreVault(context)
         val recipient = vault.loadIdentity()?.publicId ?: return null
         val device = vault.loadDeviceIdHex().lowercase()
-        val allowed = policy(context, recipient).getStringSet("allowed", null).orEmpty()
-        if (allowed.isEmpty()) return null
-        val list = GroupRemoteApi.pullNotificationPreviews(context) ?: return null
+        if (list == null) return null
         val (pk, sk) = vault.notificationPreviewKey(recipient, create = false) ?: return null
         return try {
             for (i in 0 until list.length()) {
                 val row = list.optJSONObject(i) ?: continue
                 val sender = row.optString("sender")
                 val msg = row.optString("messageId")
-                if (!sender.matches(accountPattern) || !msg.matches(messagePattern) || digest(sender) !in allowed) continue
+                if (sender != peer || msg != messageId || !msg.matches(messagePattern)) continue
                 val payload = row.optString("payload")
                 if (payload.length > 4096) continue
                 val fields = payload.split('|', limit = 5)

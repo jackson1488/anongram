@@ -60,7 +60,7 @@ interface IChatSession {
      */
     val mutedUntil: Long?
 
-    val isMuted: Boolean get() = mutedUntil != null
+    val isMuted: Boolean get() = mutedUntil?.let { it == 0L || it > System.currentTimeMillis() } == true
 
     fun withPinned(pinned: Boolean): IChatSession
     fun withArchived(archived: Boolean): IChatSession

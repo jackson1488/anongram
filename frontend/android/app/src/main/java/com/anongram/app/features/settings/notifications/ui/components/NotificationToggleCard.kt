@@ -53,7 +53,6 @@ internal fun NotificationToggleCard(modifier: Modifier = Modifier) {
     val enabled = remember(context, version) { ChatNotificationSettings.isEnabled(context) }
     val privateEnabled = remember(context, version) { ChatNotificationSettings.isCategoryEnabled(context, false) }
     val groupEnabled = remember(context, version) { ChatNotificationSettings.isCategoryEnabled(context, true) }
-    val fcm = remember(context) { mutableStateOf(FcmWakeSettings.enabled(context)) }
     val lockedAlert = remember(context) { mutableStateOf(FcmWakeSettings.lockedAlert(context)) }
     val lockedPreview = remember(context) { mutableStateOf(FcmWakeSettings.lockedPreview(context)) }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -67,32 +66,22 @@ internal fun NotificationToggleCard(modifier: Modifier = Modifier) {
             NotificationSwitch(strings.groups, groupEnabled) {
                 ChatNotificationSettings.setCategoryEnabled(context, true, it)
             }
-            if (FcmWakeSettings.available(context)) {
-                NotificationDivider()
-                NotificationSwitch(strings.fcmWake, fcm.value) {
-                    fcm.value = it
-                    FcmWakeSettings.setEnabled(context, it)
-                    lockedPreview.value = FcmWakeSettings.lockedPreview(context)
-                }
-                if (fcm.value) {
-                    NotificationDivider()
-                    NotificationSwitch(strings.fcmLockedAlert, lockedAlert.value) {
-                        lockedAlert.value = it
-                        FcmWakeSettings.setLockedAlert(context, it)
-                    }
-                    NotificationDivider()
-                    NotificationSwitch(strings.fcmLockedPreview, lockedPreview.value) {
-                        lockedPreview.value = it
-                        FcmWakeSettings.setLockedPreview(context, it)
-                    }
-                    Text(
-                        strings.fcmLockedPreviewHint,
-                        color = scheme.textSecondary,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                    )
-                }
+            NotificationDivider()
+            NotificationSwitch(strings.fcmLockedAlert, lockedAlert.value) {
+                lockedAlert.value = it
+                FcmWakeSettings.setLockedAlert(context, it)
             }
+            NotificationDivider()
+            NotificationSwitch(strings.fcmLockedPreview, lockedPreview.value) {
+                lockedPreview.value = it
+                FcmWakeSettings.setLockedPreview(context, it)
+            }
+            Text(
+                strings.fcmLockedPreviewHint,
+                color = scheme.textSecondary,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
         }
         NotificationPreferenceCards()
         com.anongram.app.features.push.ui.NotificationDeliveryStatus()

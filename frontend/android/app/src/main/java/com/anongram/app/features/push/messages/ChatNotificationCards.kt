@@ -58,6 +58,7 @@ internal object ChatNotificationCards {
             .setColor(theme.accent.toArgb())
             .setPublicVersion(base(context, channelId, time, open).setContentTitle(strings.newMessage).build())
             .setSilent(silent)
+            .setPriority(if (silent) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_DEFAULT)
         card.setDeleteIntent(testDismiss ?: ChatNotificationIntents.dismiss(context, token, thread.revision))
         if (grouped) card.setGroup(testGroup ?: GROUP)
             .setSortKey((Long.MAX_VALUE - thread.receivedAt.coerceAtLeast(0L)).toString().padStart(19, '0') + token)
@@ -189,7 +190,7 @@ internal object ChatNotificationCards {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(openIntent)
 
-    private fun theme(context: Context, chatId: String?): com.anongram.app.core.theme.AnonGramScheme {
+    internal fun theme(context: Context, chatId: String?): com.anongram.app.core.theme.AnonGramScheme {
         val scope = AnonGramEncryptedDb.scopeStateFlow.value
         val spec = PerChatThemeStore.state.value.takeIf { it.isReadyFor(scope) }?.themes?.get(chatId)
         if (spec != null) return ThemePaletteEngine.buildScheme("notification", "", spec)

@@ -63,6 +63,7 @@ internal object NotificationInboxSync {
             ChatsDbDao.chatUpdatesFlow.collect { chatId ->
                 if (AnonGramEncryptedDb.isUnlocked()) {
                     ChatMessageNotifications.discardIfRead(app, chatId)
+                    ChatMessageNotifications.refreshChat(app, chatId)
                     LockedPreview.capturePolicy(app)
                 }
             }
@@ -90,6 +91,7 @@ internal object NotificationInboxSync {
                         ChatMessageNotifications.refreshChat(app, chatId)
                     }
                 }
+                LockedPreview.capturePolicy(app)
                 previous = groups
             }
         }
@@ -104,7 +106,7 @@ internal object NotificationInboxSync {
         }
     }
 
-    fun enqueue(context: Context, replacePending: Boolean = false, wakeSignal: Boolean = false) {
+    fun enqueue(context: Context, replacePending: Boolean = false, wakeSignal: Boolean = false, socketHint: Boolean = false) {
         val app = context.applicationContext
         val vault = KeystoreVault(app)
         if (!vault.hasSession()) return
@@ -112,12 +114,12 @@ internal object NotificationInboxSync {
         if (account == "default") return
         val request = OneTimeWorkRequestBuilder<NotificationInboxWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInputData(workDataOf("account" to account, "fcm_wake" to wakeSignal))
+            .setInputData(workDataOf("account" to account, "fcm_wake" to wakeSignal, "socket_hint" to socketHint))
             .apply {
-                if (wakeSignal && android.os.Build.VERSION.SDK_INT >= 31) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                if ((wakeSignal || socketHint) && android.os.Build.VERSION.SDK_INT >= 31) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             }
             .build()
-        val workName = if (wakeSignal) "anongram-fcm-inbox-$account" else "anongram-notification-inbox-$account"
+        val workName = if (wakeSignal || socketHint) "anongram-fcm-inbox-$account" else "anongram-notification-inbox-$account"
         runCatching {
             WorkManager.getInstance(app).enqueueUniqueWork(
                 workName,
@@ -149,11 +151,8 @@ class NotificationInboxWorker(context: Context, parameters: WorkerParameters) : 
             com.anongram.app.features.settings.dev.data.DevModeStore.ensureInitialized(app)
             com.anongram.app.features.chats.group.data.DbGroupRepository.init(app)
             MultiDeviceChatSyncManager.backgroundTick(app)
-        } else if (wakeSignal) {
-            LockedWakeNotification.show(app)
-            val preview = LockedPreview.latest(app)
-            if (preview != null && AnonGramEncryptedDb.activeAccountScope == expected &&
-                !AnonGramEncryptedDb.isUnlocked()) LockedWakeNotification.show(app, preview)
+        } else if (wakeSignal || inputData.getBoolean("socket_hint", false)) {
+            LockedPreview.showPending(app, expected)
         }
         return Result.success()
     }
