@@ -4,10 +4,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.Person
-import androidx.core.graphics.drawable.IconCompat
 import com.anongram.app.MainActivity
 import com.anongram.app.R
 import com.anongram.app.features.push.messages.ChatNotificationChannels
@@ -46,16 +45,17 @@ internal object LockedWakeNotification {
                 .setSmallIcon(R.drawable.ic_notif_shield).setContentTitle(title).build())
             .apply {
                 if (name != null) {
-                    val sender = Person.Builder()
-                        .setName(name)
-                        .setIcon(IconCompat.createWithBitmap(
+                    val content = RemoteViews(context.packageName, R.layout.notification_locked_chat).apply {
+                        setImageViewBitmap(
+                            R.id.locked_chat_avatar,
                             ChatNotificationImages.avatar(name, avatar, ChatNotificationCards.theme(context, null))
-                        ))
-                        .build()
-                    val recipient = Person.Builder().setName(strings.you).build()
-                    setStyle(NotificationCompat.MessagingStyle(recipient)
-                        .setGroupConversation(false)
-                        .addMessage(body, System.currentTimeMillis(), sender))
+                        )
+                        setTextViewText(R.id.locked_chat_sender, name)
+                        setTextViewText(R.id.locked_chat_body, body)
+                    }
+                    setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                    setCustomContentView(content)
+                    setCustomHeadsUpContentView(content)
                 }
                 if (excerpt != null) {
                     setTimeoutAfter(10 * 60 * 1000L)
