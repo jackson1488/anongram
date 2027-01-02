@@ -4,7 +4,6 @@ import android.content.Context
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.features.auth.data.crypto.KeyGenerator
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
-import com.anongram.app.features.transfer.DEVICE_ENVELOPE_SHIELD_LEVEL
 import com.anongram.app.features.transfer.MultiDeviceWsCipher
 import com.anongram.app.features.transfer.RelayWsSyncClient
 import java.nio.charset.StandardCharsets
