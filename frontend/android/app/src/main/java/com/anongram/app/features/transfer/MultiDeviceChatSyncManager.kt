@@ -1,15 +1,11 @@
 package com.anongram.app.features.transfer
 
 import android.content.Context
-import com.anongram.app.features.chats.group.crypto.GroupKeyReceipts
-import com.anongram.app.features.chats.group.data.DbGroupRepository
-import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
-import com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
-import com.anongram.app.core.crypto.NativeCryptoBridge
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.LruCache
+import com.anongram.app.core.crypto.NativeCryptoBridge
 import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.core.db.schema.chats.PersistedChatMeta
@@ -20,10 +16,12 @@ import com.anongram.app.features.auth.data.remote.AuthRemoteApi
 import com.anongram.app.features.auth.data.remote.ServerConfigStore
 import com.anongram.app.features.auth.data.transfer.DeviceLinkCoordinator
 import com.anongram.app.features.auth.data.wipe.AccountWipeManager
-import com.anongram.app.features.chats.media.data.MediaVaultCategory
+import com.anongram.app.features.chats.group.crypto.GroupKeyReceipts
+import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
+import com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
+import com.anongram.app.features.chats.group.data.DbGroupRepository
 import com.anongram.app.features.chats.media.data.MediaVaultManager
 import com.anongram.app.features.chats.messages.domain.ChatMessage
-import com.anongram.app.features.chats.messages.domain.MessageAttachment
 import com.anongram.app.features.chats.messages.domain.MessageDirection
 import com.anongram.app.features.chats.messages.domain.MessageStatus
 import com.anongram.app.features.chats.saved.data.SavedSyncEvent
@@ -32,8 +30,16 @@ import com.anongram.app.features.contacts.data.InMemoryContactRepository
 import com.anongram.app.features.profile.avatar.ProfileAvatarStore
 import com.anongram.app.features.profile.data.ProfileMetaStore
 import com.anongram.app.features.settings.data_storage.data.AutoDownloadPreferences
+import com.anongram.app.features.transfer.sync.IncomingMessages
+import com.anongram.app.features.transfer.sync.LinkedDeviceSync
+import com.anongram.app.features.transfer.sync.OutgoingMedia
+import com.anongram.app.features.transfer.sync.ProfileSync
 import com.anongram.app.features.transfer.sync.RelayInbox
-import kotlinx.coroutines.sync.withPermit
+import com.anongram.app.features.transfer.sync.RelayOutbox
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,18 +52,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
-import javax.crypto.Cipher
-import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
+
+internal const val DEVICE_ENVELOPE_SHIELD_LEVEL = "dr_v1"
 
 /**
  * Координатор реальновременной E2EE-синхронизации чатов, медиафайлов (`vault://`)
@@ -65,23 +64,71 @@ import javax.crypto.spec.SecretKeySpec
  */
 object MultiDeviceChatSyncManager {
 
-    private const val SHIELD_LEVEL = "dr_v1"
-    private const val MAX_INLINE_MEDIA_BYTES = 6 * 1024 * 1024
-    private const val MAX_TOTAL_MEDIA_BYTES = 8 * 1024 * 1024
-
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val clientRef = AtomicReference<RelayWsSyncClient?>(null)
     private val recentMessageCache = LruCache<String, Boolean>(512)
-    private val outboxFlushMutex = Mutex()
     private val savedFlushMutex = Mutex()
-    private val mediaOutboxPrepareMutex = Mutex()
-    private val mediaUploadInProgress = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
-    private val outboxFlushInFlight = AtomicBoolean(false)
-    private val outboxFlushPending = AtomicBoolean(false)
-    private val outboxForceHttp = AtomicBoolean(false)
     private var periodicProfilePullJob: kotlinx.coroutines.Job? = null
     private var periodicHttpPullJob: kotlinx.coroutines.Job? = null
     private var wsAuthedObserverJob: kotlinx.coroutines.Job? = null
+    private val profileSync = ProfileSync(syncScope, clientRef::get, ::isUiForeground)
+    private val linkedDeviceSync = LinkedDeviceSync(
+        syncScope = syncScope,
+        currentClient = clientRef::get,
+        currentContext = { appContext },
+        loadCredentials = ::loadCredentials,
+        verifiedDeviceKeys = ::verifiedDeviceKeys,
+        sealDeviceFrame = { context, peer, plain, aad, targets ->
+            sealDeviceFrame(context, peer, plain, aad, targets)
+        },
+        sendEnvelopeHttpFallback = { context, credentials, frame ->
+            sendEnvelopeHttpFallback(context, credentials, frame)
+        }
+    )
+    private val incomingMessages = IncomingMessages(
+        syncScope = syncScope,
+        loadCredentials = ::loadCredentials,
+        isForeground = ::isUiForeground,
+        activeChatId = { activeOpenChatId },
+        rememberReceivedMessage = { key -> recentMessageCache.put(key, true) },
+        mirrorGroupMessage = { context, snapshot, message ->
+            syncScope.launch {
+                linkedDeviceSync.sendSiblingEncryptedControl(context, syncItem(snapshot, message))
+            }
+        },
+        sendPeerReadReceipt = { chatId, messageId -> sendPeerReadReceipt(chatId, messageId) },
+        sha256Tag = ::sha256Tag
+    )
+    private val outgoingMedia = OutgoingMedia(
+        loadCredentials = ::loadCredentials,
+        loadMyEd25519Seed = ::loadMyEd25519Seed,
+        expectedAcknowledgements = { context, chatId, credentials ->
+            val meta = ChatsDbDao.loadAllChatMeta()[chatId]
+            val peer = resolvePeerPublicId(chatId, meta, credentials.publicId)
+            val siblings = linkedDeviceSync.getSiblingTargets(context).size
+            val peers = if (peer != null) getPeerTargets(context, peer).size else 0
+            (siblings + peers).coerceAtLeast(1)
+        }
+    )
+
+    private val outbox = RelayOutbox(
+        syncScope = syncScope,
+        currentClient = clientRef::get,
+        loadCredentials = ::loadCredentials,
+        linkedDevices = linkedDeviceSync,
+        media = outgoingMedia,
+        getPeerTargets = ::getPeerTargets,
+        buildFrame = { recipient, aadPrefix, targets, body, context, expectedSender ->
+            buildMultiEnvelopeFrame(
+                recipient, aadPrefix, targets, body,
+                context = context ?: appContext, expectedSender = expectedSender
+            )
+        },
+        sendOverWebSocket = ::sealAndSend,
+        sendOverHttp = ::sendEnvelopeHttpFallback,
+        syncSavedMessages = ::syncSavedMessages
+    )
+
     private val relayInbox = RelayInbox(
         backgroundScope = syncScope,
         loadCredentials = ::loadCredentials,
@@ -237,12 +284,6 @@ object MultiDeviceChatSyncManager {
     @Volatile
     private var onDeviceRevokedCallback: ((String) -> Unit)? = null
 
-    @Volatile
-    private var cachedSiblings: List<Pair<String, ByteArray>> = emptyList()
-
-    @Volatile
-    private var lastSiblingsRefreshMs: Long = 0L
-
     /**
      * Запускает или переиспользует постоянный WebSocket-клиент для активной сессии
      * (и Master, и привязанные устройства).
@@ -311,9 +352,9 @@ object MultiDeviceChatSyncManager {
                         }
                     }
                     sendPresencePingNow(isAppForeground)
-                    pullOwnProfileFromServer(appCtx)
+                    profileSync.pullOwnProfileFromServer(appCtx)
                     publishPeerAclForKnownPeers(appCtx)
-                    queryKnownPeersPresence(appCtx)
+                    profileSync.queryKnownPeersPresence(appCtx)
                     flushPendingOutboxNow(appCtx)
                     RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
                     StreamedTransferManager.resumePendingReceiverLoopIfNeeded(appCtx)
@@ -347,7 +388,7 @@ object MultiDeviceChatSyncManager {
                 }
             },
             onEnvelopeAckResult = { trackingId, ok, err ->
-                handleEnvelopeAckResult(appCtx, trackingId, ok, err)
+                outbox.handleEnvelopeAckResult(appCtx, trackingId, ok, err)
             }
         )
         if (clientRef.compareAndSet(null, client)) {
@@ -413,9 +454,9 @@ object MultiDeviceChatSyncManager {
                 }
                 com.anongram.app.features.transfer.offline.transport.OfflineTransferCoordinator
                     .flushPendingRevocationsIfNeeded(appCtx)
-                refreshSiblings(appCtx, force = true)
-                pullOwnProfileFromServer(appCtx)
-                syncPeerProfilesFromServer(appCtx)
+                linkedDeviceSync.refreshSiblings(appCtx, force = true)
+                profileSync.pullOwnProfileFromServer(appCtx)
+                profileSync.syncPeerProfilesFromServer(appCtx)
                 if (pendingOutcome is com.anongram.app.features.auth.registration.data.PendingSyncOutcome.Registered) {
                     publishOwnAvatarUpdate(appCtx, onlyIfChanged = true)
                     publishOwnAppearanceUpdate(appCtx, onlyIfChanged = true)
@@ -428,7 +469,7 @@ object MultiDeviceChatSyncManager {
                 while (clientRef.get() === client) {
                     kotlinx.coroutines.delay(90_000L)
                     if (isAppForeground && com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) {
-                        pullOwnProfileFromServer(appCtx)
+                        profileSync.pullOwnProfileFromServer(appCtx)
                         publishHybridPrekeyIfNeeded(appCtx)
                     }
                 }
@@ -575,483 +616,75 @@ object MultiDeviceChatSyncManager {
         }
     }
 
-    /**
-     * Запрашивает недостающую историю чатов у Master-устройства (для не-мастер устройств).
-     */
-    /**
-     * Отправляет конкретному связанному устройству подписанный [DelegationCert] (или команду очистки),
-     * когда Master включает/выключает для него индивидуальное право «Подключать новые устройства».
-     */
     fun sendDeviceDelegationUpdate(
         context: Context,
         targetDeviceIdHex: String,
         delegationCertJson: String?
-    ) {
-        val appCtx = context.applicationContext
-        val cleanTarget = targetDeviceIdHex.trim().lowercase()
-        if (cleanTarget.isBlank()) return
-        syncScope.launch {
-            val creds = loadCredentials(appCtx) ?: return@launch
-            if (!creds.isMaster) return@launch
-            refreshSiblings(appCtx, force = true)
-            val targets = getSiblingTargets(appCtx).filter { it.first.equals(cleanTarget, true) }
-            if (targets.isEmpty()) return@launch
-            val bodyJson = JSONObject().apply {
-                put("kind", "device_delegation_update")
-                put("targetDeviceId", cleanTarget)
-                if (!delegationCertJson.isNullOrBlank()) {
-                    put("delegationCertJson", delegationCertJson)
-                } else {
-                    put("delegationCertJson", "")
-                }
-            }.toString().toByteArray(StandardCharsets.UTF_8)
-            val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, targets) ?: return@launch
-            val wrapsArr = JSONArray().apply {
-                sealed.wraps.forEach { w ->
-                    put(JSONObject().apply {
-                        put("targetDeviceId", w.targetDeviceId)
-                        put("wrappedCekB64", w.wrappedCekB64)
-                    })
-                }
-            }
-            val frame = JSONObject().apply {
-                put("type", "multi_envelope")
-                put("recipientId", creds.publicId)
-                put("shieldLevel", SHIELD_LEVEL)
-                put("ciphertextB64", sealed.ciphertextB64)
-                put("wraps", wrapsArr)
-            }
-            val client = clientRef.get()
-            if (client != null && isWsReady()) {
-                client.enqueueJson(frame)
-            } else {
-                sendEnvelopeHttpFallback(appCtx, creds, frame)
-            }
-        }
-    }
+    ) =
+        linkedDeviceSync.sendDeviceDelegationUpdate(context, targetDeviceIdHex, delegationCertJson)
 
-    /**
-     * Zero-Knowledge E2EE синхронизация добавления/обновления контакта между Master и связанными устройствами.
-     * Сервер получает исключительно шифротекст `multi_envelope` и никогда не видит данные контактов.
-     */
     fun publishContactUpsert(
         context: Context,
         contact: com.anongram.app.features.contacts.common.Contact
-    ) {
-        val appCtx = context.applicationContext
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        syncScope.launch {
-            val creds = loadCredentials(appCtx) ?: return@launch
-            refreshSiblings(appCtx, force = false)
-            val targets = getSiblingTargets(appCtx)
-            if (targets.isEmpty()) return@launch
-            val contactObj = JSONObject().apply {
-                put("id", contact.id)
-                put("name", contact.name)
-                put("fingerprint", contact.fingerprint)
-                put("publicIdHex", contact.publicIdHex)
-                put("handle", contact.handle ?: "")
-                put("bio", contact.bio ?: "")
-                put("note", contact.note)
-                put("avatarUri", contact.avatarUri ?: "")
-                put("isSasVerified", contact.isSasVerified)
-            }
-            val bodyJson = JSONObject().apply {
-                put("kind", "contact_upsert")
-                put("senderDeviceId", creds.deviceId)
-                put("contact", contactObj)
-            }.toString().toByteArray(StandardCharsets.UTF_8)
-            val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, targets) ?: return@launch
-            val wrapsArr = JSONArray().apply {
-                sealed.wraps.forEach { w ->
-                    put(JSONObject().apply {
-                        put("targetDeviceId", w.targetDeviceId)
-                        put("wrappedCekB64", w.wrappedCekB64)
-                    })
-                }
-            }
-            val frame = JSONObject().apply {
-                put("type", "multi_envelope")
-                put("recipientId", creds.publicId)
-                put("shieldLevel", SHIELD_LEVEL)
-                put("ciphertextB64", sealed.ciphertextB64)
-                put("wraps", wrapsArr)
-            }
-            val client = clientRef.get()
-            if (client != null && isWsReady()) {
-                client.enqueueJson(frame)
-            } else {
-                sendEnvelopeHttpFallback(appCtx, creds, frame)
-            }
-        }
-    }
+    ) =
+        linkedDeviceSync.publishContactUpsert(context, contact)
 
-    /**
-     * Zero-Knowledge E2EE синхронизация удаления контакта между устройствами аккаунта.
-     * На не-мастер устройстве с запрещённым `canDeleteContacts` отправка заблокирована локально,
-     * а Master дополнительно перепроверяет политику отправителя перед удалением.
-     */
     fun publishContactDelete(
         context: Context,
         ids: Set<String>
-    ) {
-        if (ids.isEmpty()) return
-        val appCtx = context.applicationContext
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        if (!com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canDeleteContacts) {
-            return
-        }
-        syncScope.launch {
-            val creds = loadCredentials(appCtx) ?: return@launch
-            refreshSiblings(appCtx, force = false)
-            val targets = getSiblingTargets(appCtx)
-            if (targets.isEmpty()) return@launch
-            val idsArr = JSONArray().apply {
-                ids.forEach { id -> if (id.isNotBlank()) put(id.trim()) }
-            }
-            val bodyJson = JSONObject().apply {
-                put("kind", "contact_delete")
-                put("senderDeviceId", creds.deviceId)
-                put("ids", idsArr)
-            }.toString().toByteArray(StandardCharsets.UTF_8)
-            val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, targets) ?: return@launch
-            val wrapsArr = JSONArray().apply {
-                sealed.wraps.forEach { w ->
-                    put(JSONObject().apply {
-                        put("targetDeviceId", w.targetDeviceId)
-                        put("wrappedCekB64", w.wrappedCekB64)
-                    })
-                }
-            }
-            val frame = JSONObject().apply {
-                put("type", "multi_envelope")
-                put("recipientId", creds.publicId)
-                put("shieldLevel", SHIELD_LEVEL)
-                put("ciphertextB64", sealed.ciphertextB64)
-                put("wraps", wrapsArr)
-            }
-            val client = clientRef.get()
-            if (client != null && isWsReady()) {
-                client.enqueueJson(frame)
-            } else {
-                sendEnvelopeHttpFallback(appCtx, creds, frame)
-            }
-        }
-    }
+    ) =
+        linkedDeviceSync.publishContactDelete(context, ids)
 
-    private val draftSyncJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    fun updateCachedSiblingDraftSync(deviceIdHex: String, allowed: Boolean) =
+        linkedDeviceSync.updateCachedSiblingDraftSync(deviceIdHex, allowed)
 
-    @Volatile
-    private var cachedDraftAllowedSiblingIds: Set<String> = emptySet()
+    fun pushExistingDraftsToDevice(context: Context, targetDeviceIdHex: String) =
+        linkedDeviceSync.pushExistingDraftsToDevice(context, targetDeviceIdHex)
 
-    /**
-     * Мгновенно обновляет локальный кэш устройств с разрешённой синхронизацией черновиков,
-     * когда Master переключает тумблер «Синхронизация черновиков» для конкретного устройства.
-     */
-    fun updateCachedSiblingDraftSync(deviceIdHex: String, allowed: Boolean) {
-        val clean = deviceIdHex.trim().lowercase()
-        if (clean.isEmpty()) return
-        cachedDraftAllowedSiblingIds = if (allowed) {
-            cachedDraftAllowedSiblingIds + clean
-        } else {
-            cachedDraftAllowedSiblingIds - clean
-        }
-    }
-
-    /**
-     * Досылает все текущие непустые локальные черновики конкретному устройству,
-     * когда Master только что включил для него «Синхронизация черновиков».
-     */
-    fun pushExistingDraftsToDevice(context: Context, targetDeviceIdHex: String) {
-        val cleanTarget = targetDeviceIdHex.trim().lowercase()
-        if (cleanTarget.isEmpty()) return
-        val appCtx = context.applicationContext
-        syncScope.launch {
-            kotlinx.coroutines.delay(450L)
-            val drafts = com.anongram.app.features.drafts.ChatDraftsRepository.instance.drafts.value.values
-            for (draft in drafts) {
-                if (draft.isEmpty) continue
-                val cid = draft.chatId.trim()
-                if (cid.isEmpty() || cid.startsWith("otp_") || cid.startsWith("dev_")) continue
-                val body = JSONObject().apply {
-                    put("kind", "chat_draft_sync")
-                    put("chatId", cid)
-                    put("text", draft.text)
-                    draft.replyToMessageId?.let { put("replyToMessageId", it) }
-                    draft.replyToSubIndex?.let { put("replyToSubIndex", it) }
-                    draft.replySnippet?.let { put("replySnippet", it) }
-                    put("updatedAtMs", draft.updatedAtEpochMs)
-                }
-                sendSiblingEncryptedControl(
-                    appCtx = appCtx,
-                    body = body,
-                    ephemeral = false,
-                    targetDeviceIdFilter = cleanTarget,
-                    replaceMsgTag = "draft_$cid"
-                )
-            }
-        }
-    }
-
-    /**
-     * Общий Zero-Knowledge E2EE-отправитель служебных команд синка сиблингам аккаунта.
-     * Если `ephemeral = true`, пакет отправляется ТОЛЬКО по активному WebSocket и не ложится в offline_envelopes.
-     */
-    private suspend fun sendSiblingEncryptedControl(
-        appCtx: Context,
-        body: JSONObject,
-        ephemeral: Boolean = false,
-        targetDeviceIdFilter: String? = null,
-        allowedDeviceIds: Set<String>? = null,
-        replaceMsgTag: String? = null
-    ) {
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        val client = clientRef.get()
-        if (ephemeral && (client == null || !isWsReady())) return
-        val creds = loadCredentials(appCtx) ?: return
-        val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[body.optString("chatId")]
-        if (group?.deliveryDevices == "MASTER_ONLY") return
-        refreshSiblings(appCtx, force = false)
-        val allTargets = getSiblingTargets(appCtx)
-        val targets = allTargets.filter { (devId, _) ->
-            val matchSingle = targetDeviceIdFilter.isNullOrBlank() || devId.equals(targetDeviceIdFilter, ignoreCase = true)
-            val matchSet = allowedDeviceIds == null || devId.lowercase() in allowedDeviceIds
-            matchSingle && matchSet
-        }
-        if (targets.isEmpty()) return
-        if (!body.has("senderDeviceId")) {
-            body.put("senderDeviceId", creds.deviceId)
-        }
-        val bodyBytes = body.toString().toByteArray(StandardCharsets.UTF_8)
-        val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-        val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyBytes, aad, targets) ?: return
-        val wrapsArr = JSONArray().apply {
-            sealed.wraps.forEach { w ->
-                put(JSONObject().apply {
-                    put("targetDeviceId", w.targetDeviceId)
-                    put("wrappedCekB64", w.wrappedCekB64)
-                })
-            }
-        }
-        val frame = JSONObject().apply {
-            put("type", "multi_envelope")
-            put("recipientId", creds.publicId)
-            put("shieldLevel", SHIELD_LEVEL)
-            put("ciphertextB64", sealed.ciphertextB64)
-            put("wraps", wrapsArr)
-            if (ephemeral) put("ephemeral", true)
-            if (!replaceMsgTag.isNullOrBlank()) {
-                put("clientMsgTag", replaceMsgTag)
-                put("retractMsgTag", replaceMsgTag)
-            }
-        }
-        if (client != null && isWsReady()) {
-            client.enqueueJson(frame)
-        } else if (!ephemeral) {
-            sendEnvelopeHttpFallback(appCtx, creds, frame)
-        }
-    }
-
-    /**
-     * E2EE-синхронизация архивации/разархивации чатов между устройствами аккаунта.
-     */
     fun publishChatArchiveSync(
         chatIds: Collection<String>,
         isArchived: Boolean,
         updatedAtMs: Long = System.currentTimeMillis()
-    ) {
-        val cleanIds = chatIds.map { it.trim() }.filter { it.isNotEmpty() && it != "0" && !it.startsWith("otp_") }.distinct()
-        if (cleanIds.isEmpty()) return
-        val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
-        syncScope.launch {
-            val body = JSONObject().apply {
-                put("kind", "chat_archive_sync")
-                put("chatIds", JSONArray(cleanIds))
-                put("isArchived", isArchived)
-                put("updatedAtMs", updatedAtMs)
-            }
-            sendSiblingEncryptedControl(appCtx, body)
-        }
-    }
+    ) =
+        linkedDeviceSync.publishChatArchiveSync(chatIds, isArchived, updatedAtMs)
 
-    /**
-     * E2EE-синхронизация настроек архива (`keepChatsArchived`, `autoArchiveUnknown`).
-     */
     fun publishArchiveSettingsSync(
         context: Context,
         keepChatsArchived: Boolean,
         autoArchiveUnknown: Boolean,
         updatedAtMs: Long = System.currentTimeMillis(),
         targetDeviceId: String? = null
-    ) {
-        val appCtx = context.applicationContext
-        syncScope.launch {
-            val body = JSONObject().apply {
-                put("kind", "archive_settings_sync")
-                put("keepChatsArchived", keepChatsArchived)
-                put("autoArchiveUnknown", autoArchiveUnknown)
-                put("updatedAtMs", updatedAtMs)
-            }
-            sendSiblingEncryptedControl(appCtx, body, targetDeviceIdFilter = targetDeviceId)
-        }
-    }
+    ) =
+        linkedDeviceSync.publishArchiveSettingsSync(context, keepChatsArchived, autoArchiveUnknown, updatedAtMs, targetDeviceId)
 
-    /**
-     * E2EE-синхронизация добавления/удаления из «Чёрного списка».
-     */
     fun publishBlacklistSync(
         context: Context,
         peerId: String,
         blocked: Boolean,
         updatedAtMs: Long = System.currentTimeMillis()
-    ) {
-        val cleanPeer = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.normalizePeerId(peerId)
-        if (cleanPeer.isEmpty() || cleanPeer == "0") return
-        val appCtx = context.applicationContext
-        if (!com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canEditPrivacy) {
-            return
-        }
-        syncScope.launch {
-            val body = JSONObject().apply {
-                put("kind", "blacklist_sync")
-                put("action", if (blocked) "block" else "unblock")
-                put("peerId", cleanPeer)
-                put("updatedAtMs", updatedAtMs)
-            }
-            sendSiblingEncryptedControl(appCtx, body)
-        }
-    }
+    ) =
+        linkedDeviceSync.publishBlacklistSync(context, peerId, blocked, updatedAtMs)
 
-    /**
-     * Отправляет полный снимок «Чёрного списка» конкретному связанному устройству (при history catch-up).
-     */
     suspend fun publishBlacklistSnapshotToDevice(
         context: Context,
         targetDeviceId: String
-    ) {
-        val appCtx = context.applicationContext
-        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
-        val blocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.value
-        if (blocked.isEmpty()) return
-        val body = JSONObject().apply {
-            put("kind", "blacklist_sync")
-            put("action", "snapshot")
-            put("peerIds", JSONArray(blocked.toList()))
-            put("updatedAtMs", System.currentTimeMillis())
-        }
-        sendSiblingEncryptedControl(appCtx, body, targetDeviceIdFilter = targetDeviceId)
-    }
+    ) =
+        linkedDeviceSync.publishBlacklistSnapshotToDevice(context, targetDeviceId)
 
-    /**
-     * E2EE-синхронизация статуса прочтения чатов (сбрасывает счётчик непрочитанных на других устройствах).
-     */
     fun publishChatReadSync(
         chatIds: Collection<String>,
         readUpToMs: Long = System.currentTimeMillis()
-    ) {
-        val cleanIds = chatIds.map { it.trim() }.filter { it.isNotEmpty() && it != "0" && !it.startsWith("otp_") }.distinct()
-        if (cleanIds.isEmpty()) return
-        val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
-        syncScope.launch {
-            val body = JSONObject().apply {
-                put("kind", "chat_read_sync")
-                put("chatIds", JSONArray(cleanIds))
-                put("readUpToMs", readUpToMs)
-            }
-            sendSiblingEncryptedControl(appCtx, body)
-        }
-    }
+    ) =
+        linkedDeviceSync.publishChatReadSync(chatIds, readUpToMs)
 
-    /**
-     * E2EE-синхронизация черновиков по живому WebSocket (с debounce ~700мс, ephemeral = true).
-     * Управляется Master-устройством индивидуально для каждого связанного устройства (`policy.canSyncDrafts`, дефолт OFF):
-     * - На связанном устройстве ничего не шлёт, если `canSyncDrafts == false`.
-     * - На Master шифрует и отправляет конверт ТОЛЬКО тем устройствам, у которых `canSyncDrafts == true`.
-     */
     fun scheduleDraftSync(
         draft: com.anongram.app.features.drafts.ChatDraft,
         immediate: Boolean = false
-    ) {
-        val cid = draft.chatId.trim()
-        if (cid.isEmpty() || cid.startsWith("otp_") || cid.startsWith("dev_")) return
-        val appCtx = appContext ?: AnonGramEncryptedDb.getAppContextOrNull() ?: return
-        val creds = loadCredentials(appCtx) ?: return
-        if (!creds.isMaster && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts) {
-            return
-        }
-        draftSyncJobs.remove(cid)?.cancel()
-        val job = syncScope.launch {
-            if (!immediate) {
-                kotlinx.coroutines.delay(550L)
-            }
-            if (!creds.isMaster && !com.anongram.app.features.settings.devices.remote.data.LocalDevicePermissionsStore.current().canSyncDrafts) {
-                return@launch
-            }
-            refreshSiblings(appCtx, force = false)
-            val allowedTargets = cachedDraftAllowedSiblingIds
-            if (allowedTargets.isEmpty()) return@launch
-            val body = JSONObject().apply {
-                put("kind", "chat_draft_sync")
-                put("chatId", cid)
-                put("text", draft.text)
-                draft.replyToMessageId?.let { put("replyToMessageId", it) }
-                draft.replyToSubIndex?.let { put("replyToSubIndex", it) }
-                draft.replySnippet?.let { put("replySnippet", it) }
-                put("updatedAtMs", draft.updatedAtEpochMs)
-            }
-            sendSiblingEncryptedControl(
-                appCtx = appCtx,
-                body = body,
-                ephemeral = false,
-                allowedDeviceIds = allowedTargets,
-                replaceMsgTag = "draft_$cid"
-            )
-        }
-        draftSyncJobs[cid] = job
-    }
+    ) =
+        linkedDeviceSync.scheduleDraftSync(draft, immediate)
 
-    fun requestHistoryCatchUpFromMaster(context: Context, sinceEpochMs: Long = 0L) {
-        val appCtx = context.applicationContext
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        syncScope.launch {
-            val creds = loadCredentials(appCtx) ?: return@launch
-            if (creds.isMaster) return@launch
-            val keys = verifiedDeviceKeys(appCtx,creds.publicId) ?: return@launch
-            val siblings = getSiblingTargets(appCtx).filter { keys.optString(it.first) == keys.optString("_master") }
-            if (siblings.isEmpty()) return@launch
-            val bodyJson = JSONObject().apply {
-                put("kind", "history_gap_request")
-                put("requesterDeviceId", creds.deviceId)
-                put("sinceEpochMs", sinceEpochMs)
-            }.toString().toByteArray(StandardCharsets.UTF_8)
-            val aad = "anongram/md-sync/v1|${creds.publicId}".toByteArray(StandardCharsets.UTF_8)
-            val sealed = sealDeviceFrame(appCtx, creds.publicId, bodyJson, aad, siblings) ?: return@launch
-            val wrapsArr = JSONArray().apply {
-                sealed.wraps.forEach { w ->
-                    put(JSONObject().apply {
-                        put("targetDeviceId", w.targetDeviceId)
-                        put("wrappedCekB64", w.wrappedCekB64)
-                    })
-                }
-            }
-            val frame = JSONObject().apply {
-                put("type", "multi_envelope")
-                put("recipientId", creds.publicId)
-                put("shieldLevel", SHIELD_LEVEL)
-                put("ciphertextB64", sealed.ciphertextB64)
-                put("wraps", wrapsArr)
-            }
-            val client = clientRef.get()
-            if (client != null && isWsReady()) {
-                client.enqueueJson(frame)
-            } else {
-                sendEnvelopeHttpFallback(appCtx, creds, frame)
-            }
-        }
-    }
+    fun requestHistoryCatchUpFromMaster(context: Context, sinceEpochMs: Long = 0L) =
+        linkedDeviceSync.requestHistoryCatchUpFromMaster(context, sinceEpochMs)
 
     fun publishChatActionForPeer(context: Context, chatId: String, kind: String) {
         val appCtx = context.applicationContext
@@ -1130,523 +763,32 @@ object MultiDeviceChatSyncManager {
             _deviceNetworkOnlineFlow.value &&
             _channelStateFlow.value != SyncChannelState.OFFLINE
 
-    fun publishHandleUpdate(context: Context, rawHandle: String) {
-        val appCtx = context.applicationContext
-        val clean = rawHandle.trim().removePrefix("@")
-            .filter { it.isLetterOrDigit() || it == '_' || it == '-' || it == '.' }
-            .take(32)
-        if (clean.isEmpty()) {
-            runCatching { KeystoreVault(appCtx).updateHandle(null) }
-            com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(appCtx, username = "")
-            if (isWsReady()) {
-                clientRef.get()?.enqueueJson(
-                    JSONObject().apply {
-                        put("type", "profile_handle_sync")
-                        put("handle", "")
-                    }
-                )
-            } else {
-                syncScope.launch { pushProfileHttpFallback(appCtx, handle = "") }
-            }
-            publishFullProfileSync(appCtx)
-            return
-        }
-        if (clean.length < 2) return
-        val formatted = "@$clean"
-        runCatching { KeystoreVault(appCtx).updateHandle(formatted) }
-        com.anongram.app.features.profile.data.ProfileMetaStore.saveFields(appCtx, username = formatted)
-        if (isWsReady()) {
-            clientRef.get()?.enqueueJson(
-                JSONObject().apply {
-                    put("type", "profile_handle_sync")
-                    put("handle", formatted)
-                }
-            )
-        } else {
-            syncScope.launch { pushProfileHttpFallback(appCtx, handle = formatted) }
-        }
-        publishFullProfileSync(appCtx)
-    }
+    fun publishHandleUpdate(context: Context, rawHandle: String) =
+        profileSync.publishHandleUpdate(context, rawHandle)
 
-    fun publishFullProfileSync(context: Context) {
-        val appCtx = context.applicationContext
-        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
-        ProfileMetaStore.ensureLoaded(appCtx)
-        val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
-        val hideLastSeen = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val hideAvatar = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val hideBio = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val hideBirthday = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowVoice = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VOICE_MESSAGES).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowVideo = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VIDEO_MESSAGES).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowCalls = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.CALLS).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowTyping = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val invitePolicy = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.INVITES).audience.name
+    fun publishFullProfileSync(context: Context) =
+        profileSync.publishFullProfileSync(context)
 
-        val vault = KeystoreVault(appCtx)
-        val identity = vault.loadIdentity()
-        val stored = ProfileMetaStore.profileFlow.value
-        val prefs = appCtx.getSharedPreferences(
-            AnonGramEncryptedDb.scopedPrefsName("anongram_profile_meta"),
-            Context.MODE_PRIVATE
-        )
+    fun publishPeerAclForPeer(context: Context, rawPeerId: String) =
+        profileSync.publishPeerAclForPeer(context, rawPeerId)
 
-        val rawHandle = stored?.username ?: prefs.getString("handle", null)
-            ?: identity?.handle ?: vault.loadHandle() ?: ""
-        val rawName = stored?.displayName?.takeIf { it.isNotBlank() }
-            ?: prefs.getString("display_name", null)?.takeIf { it.isNotBlank() }
-            ?: identity?.nickname?.takeIf { it.isNotBlank() && !it.equals("Anonymous", true) }
-            ?: rawHandle.removePrefix("@")
-        val rawBio = stored?.bio ?: prefs.getString("bio", null).orEmpty()
-        val rawBirthday = stored?.birthday ?: prefs.getString("birthday", null).orEmpty()
+    fun publishPeerAclForKnownPeers(context: Context) =
+        profileSync.publishPeerAclForKnownPeers(context)
 
-        val client = clientRef.get()
-        if (client != null && isWsReady()) {
-            client.enqueueJson(
-                JSONObject().apply {
-                    put("type", "profile_full_sync")
-                    put("displayName", rawName)
-                    put("handle", rawHandle)
-                    put("bio", rawBio)
-                    put("birthday", rawBirthday)
-                    put("hideLastSeen", hideLastSeen)
-                    put("hideAvatar", hideAvatar)
-                    put("hideBio", hideBio)
-                    put("hideBirthday", hideBirthday)
-                    put("allowVoice", allowVoice)
-                    put("allowVideo", allowVideo)
-                    put("allowCalls", allowCalls)
-                    put("allowTyping", allowTyping)
-                    put("invitePolicy", invitePolicy)
-                    put("online", isAppForeground)
-                }
-            )
-        } else {
-            syncScope.launch {
-                pushProfileHttpFallback(
-                    context = appCtx,
-                    displayName = rawName,
-                    handle = rawHandle,
-                    bio = rawBio,
-                    birthday = rawBirthday,
-                    hideLastSeen = hideLastSeen,
-                    hideAvatar = hideAvatar,
-                    hideBio = hideBio,
-                    hideBirthday = hideBirthday,
-                    allowVoice = allowVoice,
-                    allowVideo = allowVideo,
-                    allowCalls = allowCalls,
-                    allowTyping = allowTyping,
-                    invitePolicy = invitePolicy
-                )
-            }
-        }
-    }
+    suspend fun refreshSinglePeerProfileFromServer(context: Context, rawPeerId: String) =
+        profileSync.refreshSinglePeerProfileFromServer(context, rawPeerId)
 
-    fun publishPeerAclForPeer(context: Context, rawPeerId: String) {
-        val appCtx = context.applicationContext
-        val client = clientRef.get() ?: return
-        val clean = rawPeerId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-        if (clean.length < 16 || !clean.all { it in '0'..'9' || it in 'a'..'f' }) return
-        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
-        com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.ensureInitialized(appCtx)
-        val isContact = InMemoryContactRepository.contactsFlow.value.any {
-            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(
-                it.publicIdHex.ifBlank { it.id },
-                clean
-            )
-        }
-        val blocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.blockedIds.value.any {
-            com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, clean)
-        }
-        val allowVoice = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VOICE_MESSAGES, clean, isContact
-        )
-        val allowVideo = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VIDEO_MESSAGES, clean, isContact
-        )
-        val allowCalls = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.CALLS, clean, isContact
-        )
-        val allowTyping = !blocked && com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING, clean, isContact
-        )
-        val hideLastSeen = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN, clean, isContact
-        )
-        val hideAvatar = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS, clean, isContact
-        )
-        val hideBio = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO, clean, isContact
-        )
-        val hideBirthday = blocked || !com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.isAllowedForPeer(
-            com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY, clean, isContact
-        )
-        client.enqueueJson(
-            JSONObject().apply {
-                put("type", "peer_acl_sync")
-                put("targetPublicId", clean)
-                put("allowVoice", allowVoice)
-                put("allowVideo", allowVideo)
-                put("allowCalls", allowCalls)
-                put("allowTyping", allowTyping)
-                put("hideLastSeen", hideLastSeen)
-                put("hideAvatar", hideAvatar)
-                put("hideBio", hideBio)
-                put("hideBirthday", hideBirthday)
-                put("blocked", blocked)
-            }
-        )
-    }
+    fun queryPeerPresence(peerIds: Collection<String>) =
+        profileSync.queryPeerPresence(peerIds)
 
-    fun publishPeerAclForKnownPeers(context: Context) {
-        val appCtx = context.applicationContext
-        val myPid = KeystoreVault(appCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-        val ids = linkedSetOf<String>()
-        if (AnonGramEncryptedDb.isUnlocked()) {
-            ChatsDbDao.loadAllChatMeta().values.forEach { m ->
-                listOf(m.chatId, m.fingerprint).forEach { raw ->
-                    val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-                    if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
-                        ids += c
-                    }
-                }
-            }
-        }
-        InMemoryContactRepository.contactsFlow.value.forEach { contact ->
-            listOf(contact.publicIdHex, contact.fingerprint, contact.id).forEach { raw ->
-                val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-                if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
-                    ids += c
-                }
-            }
-        }
-        ids.forEach { publishPeerAclForPeer(appCtx, it) }
-    }
+    fun publishPrivacySync(context: Context) =
+        profileSync.publishPrivacySync(context)
 
-    private fun isAccountBurnedError(err: Throwable?): Boolean {
-        val http = err as? com.anongram.app.features.auth.data.remote.HttpApiException
-        if (http != null && http.statusCode == 410) return true
-        val msg = err?.message.orEmpty()
-        return msg.contains("account_burned", ignoreCase = true) ||
-            msg.contains("HTTP 410", ignoreCase = true)
-    }
+    fun publishOwnAvatarUpdate(context: Context, onlyIfChanged: Boolean = false) =
+        profileSync.publishOwnAvatarUpdate(context, onlyIfChanged)
 
-    private fun handlePeerAccountDeleted(
-        context: Context,
-        rawPublicId: String,
-        rawMasterVkHex: String = ""
-    ) {
-        val pid = rawPublicId.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
-        val vk = rawMasterVkHex.trim().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x").lowercase()
-        if (pid.isBlank() && vk.isBlank()) return
-        val identity = runCatching { KeystoreVault(context.applicationContext).loadIdentity() }.getOrNull()
-        val myPid = identity?.publicId?.trim()?.lowercase().orEmpty()
-        val myVk = identity?.masterVkHex?.trim()?.lowercase().orEmpty()
-        if ((pid.isNotBlank() && pid == myPid) || (vk.isNotBlank() && vk == myVk)) return
-        if (pid.isNotBlank() && vk.isNotBlank()) {
-            com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
-        }
-        if (pid.isNotBlank()) {
-            com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, pid)
-        }
-        if (vk.isNotBlank()) {
-            com.anongram.app.features.chats.direct.DeletedAccountsStore.markDeleted(context, vk)
-        }
-        com.anongram.app.features.chats.direct.PeerPresenceStore.markAccountDeleted(pid, vk)
-        com.anongram.app.features.profile.appearance.ProfileAppearanceStore.clearPeerAppearance(pid, vk)
-        syncScope.launch {
-            InMemoryContactRepository.wipeDeletedPeerByPublicId(pid, vk)
-            if (AnonGramEncryptedDb.isUnlocked()) {
-                ChatsDbDao.purgeDeletedPeerData(pid, vk)
-            }
-        }
-    }
-
-    suspend fun refreshSinglePeerProfileFromServer(context: Context, rawPeerId: String) {
-        val candidatePid = rawPeerId.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-        if (candidatePid.length !in 16..64 || !candidatePid.all { it in '0'..'9' || it in 'a'..'f' }) return
-        val appCtx = context.applicationContext
-        val myPid = KeystoreVault(appCtx).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-        if (candidatePid == myPid) return
-        val metaRes = AuthRemoteApi.fetchAccountProfileMeta(appCtx, candidatePid, myPid)
-        if (metaRes.isFailure && isAccountBurnedError(metaRes.exceptionOrNull())) {
-            handlePeerAccountDeleted(appCtx, candidatePid)
-            return
-        }
-        val remoteMeta = metaRes.getOrNull() ?: return
-        val canonicalPid = remoteMeta.publicId.ifBlank { candidatePid }
-        com.anongram.app.features.chats.direct.DeletedAccountsStore.unmarkActive(
-            appCtx, canonicalPid, candidatePid, remoteMeta.masterVkHex
-        )
-        com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
-            publicId = canonicalPid,
-            masterVkHex = remoteMeta.masterVkHex,
-            displayName = remoteMeta.displayName,
-            handle = remoteMeta.handle,
-            bio = remoteMeta.bio,
-            birthday = remoteMeta.birthday,
-            avatarSpec = remoteMeta.avatarSpec,
-            online = remoteMeta.online,
-            lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
-            hideLastSeen = remoteMeta.hideLastSeen,
-            hideAvatar = remoteMeta.hideAvatar,
-            hideBio = remoteMeta.hideBio,
-            hideBirthday = remoteMeta.hideBirthday,
-            allowVoice = remoteMeta.allowVoice,
-            allowVideo = remoteMeta.allowVideo,
-            allowCalls = remoteMeta.allowCalls,
-            allowTyping = remoteMeta.allowTyping,
-            isBlockedByPeer = remoteMeta.blocked
-        )
-        val spec = if (remoteMeta.hideAvatar || remoteMeta.blocked) null else remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-        InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, spec)
-        InMemoryContactRepository.updateHandleByPublicId(canonicalPid, if (remoteMeta.blocked) "" else remoteMeta.handle)
-        if (AnonGramEncryptedDb.isUnlocked()) {
-            ChatsDbDao.updatePeerAvatar(canonicalPid, spec, remoteMeta.masterVkHex)
-            if (!remoteMeta.blocked) {
-                val bestTitle = remoteMeta.displayName.takeIf { it.isNotBlank() }
-                    ?: remoteMeta.handle.removePrefix("@").takeIf { it.isNotBlank() }
-                if (bestTitle != null) {
-                    ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
-                }
-            }
-        }
-        if (remoteMeta.profileAppearanceJson.isNotBlank()) {
-            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(canonicalPid, remoteMeta.profileAppearanceJson)
-            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$canonicalPid", remoteMeta.profileAppearanceJson)
-        }
-    }
-
-    fun queryPeerPresence(peerIds: Collection<String>) {
-        val client = clientRef.get() ?: return
-        val clean = peerIds.map {
-            it.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-        }.filter { it.length in 16..64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }.distinct()
-        if (clean.isEmpty()) return
-        client.enqueueJson(
-            JSONObject().apply {
-                put("type", "presence_query")
-                put("peers", JSONArray(clean))
-            }
-        )
-    }
-
-    private fun queryKnownPeersPresence(context: Context) {
-        val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-        val ids = linkedSetOf<String>()
-        if (AnonGramEncryptedDb.isUnlocked()) {
-            ChatsDbDao.loadAllChatMeta().values.forEach { m ->
-                listOf(m.chatId, m.fingerprint).forEach { raw ->
-                    val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-                    if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
-                        ids += c
-                    }
-                }
-            }
-        }
-        InMemoryContactRepository.contactsFlow.value.forEach { contact ->
-            listOf(contact.publicIdHex, contact.fingerprint, contact.id).forEach { raw ->
-                val c = raw.trim().lowercase().removePrefix("dm_").removePrefix("p2p_").removePrefix("0x")
-                if (c.length in 16..64 && c.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } && c != myPid) {
-                    ids += c
-                }
-            }
-        }
-        if (ids.isNotEmpty()) {
-            queryPeerPresence(ids)
-        }
-    }
-
-    fun publishPrivacySync(context: Context) {
-        val appCtx = context.applicationContext
-        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.load(appCtx)
-        val policy = com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.state.value
-        val hideLastSeen = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.LAST_SEEN).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val hideAvatar = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.PROFILE_PHOTOS).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val hideBio = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIO).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val hideBirthday = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.BIRTHDAY).audience ==
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowVoice = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VOICE_MESSAGES).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowVideo = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.VIDEO_MESSAGES).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowCalls = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.CALLS).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val allowTyping = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.TYPING).audience !=
-            com.anongram.app.features.settings.privacy.data.PrivacyAudience.NOBODY
-        val invitePolicy = policy.ruleOf(com.anongram.app.features.settings.privacy.data.PrivacyRuleKey.INVITES).audience.name
-        val client = clientRef.get()
-        if (client != null && isWsReady()) {
-            client.enqueueJson(
-                JSONObject().apply {
-                    put("type", "privacy_sync")
-                    put("hideLastSeen", hideLastSeen)
-                    put("hideAvatar", hideAvatar)
-                    put("hideBio", hideBio)
-                    put("hideBirthday", hideBirthday)
-                    put("allowVoice", allowVoice)
-                    put("allowVideo", allowVideo)
-                    put("allowCalls", allowCalls)
-                    put("allowTyping", allowTyping)
-                    put("invitePolicy", invitePolicy)
-                    put("policyJson", com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.exportSyncJson(appCtx))
-                }
-            )
-        } else {
-            syncScope.launch {
-                pushProfileHttpFallback(
-                    context = appCtx,
-                    hideLastSeen = hideLastSeen,
-                    hideAvatar = hideAvatar,
-                    hideBio = hideBio,
-                    hideBirthday = hideBirthday,
-                    allowVoice = allowVoice,
-                    allowVideo = allowVideo,
-                    allowCalls = allowCalls,
-                    allowTyping = allowTyping,
-                    invitePolicy = invitePolicy
-                )
-            }
-        }
-    }
-
-    private suspend fun pushProfileHttpFallback(
-        context: Context,
-        displayName: String? = null,
-        handle: String? = null,
-        bio: String? = null,
-        birthday: String? = null,
-        hideLastSeen: Boolean? = null,
-        hideAvatar: Boolean? = null,
-        hideBio: Boolean? = null,
-        hideBirthday: Boolean? = null,
-        allowVoice: Boolean? = null,
-        allowVideo: Boolean? = null,
-        allowCalls: Boolean? = null,
-        allowTyping: Boolean? = null,
-        invitePolicy: String? = null
-    ) {
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        val appCtx = context.applicationContext
-        val vault = KeystoreVault(appCtx)
-        val identity = vault.loadIdentity() ?: return
-        val publicId = identity.publicId.trim().lowercase()
-        if (publicId.isBlank()) return
-        val nonce = AuthRemoteApi.fetchChallenge(appCtx, publicId, "profile_sync").getOrNull() ?: return
-        val isMaster = vault.isMasterDevice()
-        val deviceIdHex = if (isMaster) "" else vault.loadDeviceIdHex().lowercase()
-        val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
-        val payload = KeyGenerator.buildAuthSigningMessage(
-            action = "profile_sync",
-            publicId = publicId,
-            nonce = nonce,
-            extra = actorTag
-        )
-        var edHex = ""
-        var mlB64 = ""
-        if (isMaster) {
-            val phrase = vault.loadSeedPhrase() ?: return
-            val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
-            edHex = hybrid.ed25519Hex
-            mlB64 = hybrid.mldsaBase64
-        } else {
-            val seedHex = vault.loadDeviceSeedHex() ?: return
-            val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return
-            edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
-        }
-        AuthRemoteApi.publishAccountProfile(
-            context = appCtx,
-            publicId = publicId,
-            deviceIdHex = deviceIdHex,
-            nonce = nonce,
-            ed25519Hex = edHex,
-            mldsaBase64 = mlB64,
-            displayName = displayName,
-            handle = handle,
-            bio = bio,
-            birthday = birthday,
-            hideLastSeen = hideLastSeen,
-            hideAvatar = hideAvatar,
-            hideBio = hideBio,
-            hideBirthday = hideBirthday,
-            allowVoice = allowVoice,
-            allowVideo = allowVideo,
-            allowCalls = allowCalls,
-            allowTyping = allowTyping,
-            invitePolicy = invitePolicy
-        )
-    }
-
-    private suspend fun pullOwnProfileFromServer(context: Context) {
-        val appCtx = context.applicationContext
-        val vault = KeystoreVault(appCtx)
-        val identity = vault.loadIdentity() ?: return
-        val publicId = identity.publicId.trim().lowercase()
-        if (publicId.isBlank()) return
-        val meta = AuthRemoteApi.fetchAccountProfileMeta(appCtx, publicId, publicId).getOrNull() ?: return
-        // Не перезаписываем профиль чужого аккаунта, если пользователь успел переключиться пока шёл HTTP-запрос.
-        val expectedScope = AnonGramEncryptedDb.normalizeScope(publicId)
-        val currentPid = vault.loadIdentity()?.publicId?.trim()?.lowercase()
-        if (AnonGramEncryptedDb.activeAccountScope != expectedScope || currentPid != publicId) return
-
-        ProfileMetaStore.ensureLoaded(appCtx)
-        val cur = ProfileMetaStore.profileFlow.value
-        val srvName = meta.displayName.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val srvHandle = meta.handle.trim().takeIf { !it.equals("null", true) }
-        val srvBio = meta.bio.trim().takeIf { !it.equals("null", true) }
-        val srvBday = meta.birthday.trim().takeIf { !it.equals("null", true) }
-
-        val nameChanged = srvName != null && srvName != cur?.displayName.orEmpty()
-        val handleChanged = srvHandle != null && srvHandle != cur?.username.orEmpty()
-        val bioChanged = srvBio != null && srvBio != cur?.bio.orEmpty()
-        val bdayChanged = srvBday != null && srvBday != cur?.birthday.orEmpty()
-        if (nameChanged || handleChanged || bioChanged || bdayChanged) {
-            ProfileMetaStore.saveFields(
-                context = appCtx,
-                displayName = if (nameChanged) srvName else null,
-                username = if (handleChanged) srvHandle else null,
-                bio = if (bioChanged) srvBio else null,
-                birthday = if (bdayChanged) srvBday else null
-            )
-            if (nameChanged && srvName != null) vault.updateNickname(srvName)
-            if (handleChanged && srvHandle != null) vault.updateHandle(srvHandle.ifBlank { null })
-        }
-
-        if (meta.avatarSpec.isNotBlank() || meta.avatarsJson.isNotBlank()) {
-            ProfileAvatarStore.applyRemoteSelfAvatar(appCtx, meta.avatarSpec, meta.avatarsJson)
-        }
-        if (meta.profileAppearanceJson.isNotBlank()) {
-            com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemoteSelfAppearance(
-                appCtx,
-                meta.profileAppearanceJson
-            )
-        }
-        com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.applyRemoteSelfPrivacy(
-            context = appCtx,
-            hideLastSeen = meta.hideLastSeen,
-            hideAvatar = meta.hideAvatar,
-            hideBio = meta.hideBio,
-            hideBirthday = meta.hideBirthday,
-            allowVoice = meta.allowVoice,
-            allowVideo = meta.allowVideo,
-            allowCalls = meta.allowCalls,
-            allowTyping = meta.allowTyping
-        )
-        com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(appCtx)
-    }
+    fun publishOwnAppearanceUpdate(context: Context, onlyIfChanged: Boolean = false) =
+        profileSync.publishOwnAppearanceUpdate(context, onlyIfChanged)
 
     fun stop() {
         periodicProfilePullJob?.cancel()
@@ -1664,244 +806,8 @@ object MultiDeviceChatSyncManager {
             }
         }
         clientRef.getAndSet(null)?.stop()
-        cachedSiblings = emptyList()
-        cachedDraftAllowedSiblingIds = emptySet()
-        draftSyncJobs.values.forEach { it.cancel() }
-        draftSyncJobs.clear()
-        lastSiblingsRefreshMs = 0L
+        linkedDeviceSync.reset()
         PendingMediaDownloadStore.resetMemory()
-    }
-
-    private suspend fun restoreOwnProfileFromServerIfEmpty(context: Context) {
-        val vault = KeystoreVault(context)
-        val identity = vault.loadIdentity() ?: return
-        val publicId = identity.publicId.trim().lowercase()
-        if (publicId.isBlank()) return
-        val meta = AuthRemoteApi.fetchAccountProfileMeta(context, publicId).getOrNull() ?: return
-        val expectedScope = AnonGramEncryptedDb.normalizeScope(publicId)
-        val currentPid = vault.loadIdentity()?.publicId?.trim()?.lowercase()
-        if (AnonGramEncryptedDb.activeAccountScope != expectedScope || currentPid != publicId) return
-        ProfileMetaStore.ensureLoaded(context)
-        val cur = ProfileMetaStore.profileFlow.value
-        val curName = cur?.displayName?.trim().orEmpty()
-        val isGenericName = curName.isBlank() ||
-            curName.equals("Anon", true) ||
-            curName.equals("AnonUser", true) ||
-            curName.equals("Пользователь", true) ||
-            curName.startsWith("Anon_", ignoreCase = true)
-        val srvName = meta.displayName.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val srvHandle = meta.handle.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val srvBio = meta.bio.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val srvBday = meta.birthday.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-
-        val resolvedName = if (isGenericName && srvName != null) srvName else null
-        val resolvedHandle = if (cur?.username.isNullOrBlank() && srvHandle != null) srvHandle else null
-        val resolvedBio = if (cur?.bio.isNullOrBlank() && srvBio != null) srvBio else null
-        val resolvedBday = if (cur?.birthday.isNullOrBlank() && srvBday != null) srvBday else null
-
-        if (resolvedName != null || resolvedHandle != null || resolvedBio != null || resolvedBday != null) {
-            ProfileMetaStore.saveFields(
-                context = context,
-                displayName = resolvedName,
-                username = resolvedHandle,
-                bio = resolvedBio,
-                birthday = resolvedBday
-            )
-            resolvedName?.let { vault.updateNickname(it) }
-            resolvedHandle?.let { vault.updateHandle(it) }
-            com.anongram.app.features.auth.data.MultiAccountStore.syncCurrentIdentity(context)
-        }
-
-        ProfileAvatarStore.restoreFromServerIfEmpty(
-            context = context,
-            primarySpec = meta.avatarSpec,
-            avatarsJson = meta.avatarsJson
-        )
-        com.anongram.app.features.profile.appearance.ProfileAppearanceStore.restoreMyAppearanceFromServerIfEmpty(
-            context = context,
-            rawJson = meta.profileAppearanceJson
-        )
-    }
-
-    private suspend fun syncPeerProfilesFromServer(context: Context) {
-        if (!AnonGramEncryptedDb.isUnlocked()) return
-        val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
-        val peerPids = linkedSetOf<String>()
-        ChatsDbDao.loadAllChatMeta().values.forEach { m ->
-            val candidate = when {
-                m.chatId.startsWith("dm_") -> m.chatId.removePrefix("dm_")
-                else -> m.fingerprint.removePrefix("0x")
-            }.trim().lowercase()
-            if (candidate.length in 32..64 && candidate.all { it in '0'..'9' || it in 'a'..'f' } && candidate != myPid) {
-                peerPids += candidate
-            }
-        }
-        InMemoryContactRepository.contactsFlow.value.forEach { c ->
-            val candidate = c.publicIdHex.ifBlank { c.fingerprint.removePrefix("0x") }.trim().lowercase()
-            if (candidate.length in 32..64 && candidate.all { it in '0'..'9' || it in 'a'..'f' } && candidate != myPid) {
-                peerPids += candidate
-            }
-        }
-        for (pid in peerPids) {
-            val metaRes = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid)
-            if (metaRes.isFailure && isAccountBurnedError(metaRes.exceptionOrNull())) {
-                handlePeerAccountDeleted(context, pid)
-                continue
-            }
-            val remoteMeta = metaRes.getOrNull() ?: continue
-            val canonicalPid = remoteMeta.publicId.ifBlank { pid }
-            com.anongram.app.features.chats.direct.DeletedAccountsStore.unmarkActive(
-                context, canonicalPid, pid, remoteMeta.masterVkHex
-            )
-            com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
-                publicId = canonicalPid,
-                masterVkHex = remoteMeta.masterVkHex,
-                displayName = remoteMeta.displayName,
-                handle = remoteMeta.handle,
-                bio = remoteMeta.bio,
-                birthday = remoteMeta.birthday,
-                avatarSpec = remoteMeta.avatarSpec,
-                online = remoteMeta.online,
-                lastSeenMs = if (remoteMeta.lastSeenSec > 0L) remoteMeta.lastSeenSec * 1000L else 0L,
-                hideLastSeen = remoteMeta.hideLastSeen,
-                hideAvatar = remoteMeta.hideAvatar,
-                hideBio = remoteMeta.hideBio,
-                hideBirthday = remoteMeta.hideBirthday,
-                allowVoice = remoteMeta.allowVoice,
-                allowVideo = remoteMeta.allowVideo,
-                allowCalls = remoteMeta.allowCalls,
-                allowTyping = remoteMeta.allowTyping,
-                isBlockedByPeer = remoteMeta.blocked
-            )
-            val spec = if (remoteMeta.hideAvatar) null else remoteMeta.avatarSpec.trim().takeIf { it.isNotBlank() && !it.equals("null", true) }
-            InMemoryContactRepository.updateAvatarByPublicId(canonicalPid, spec)
-            ChatsDbDao.updatePeerAvatar(canonicalPid, spec, remoteMeta.masterVkHex)
-            val bestTitle = remoteMeta.displayName.takeIf { it.isNotBlank() }
-                ?: remoteMeta.handle.removePrefix("@").takeIf { it.isNotBlank() }
-            if (bestTitle != null) {
-                ChatsDbDao.updatePeerTitleIfNotContact(canonicalPid, remoteMeta.masterVkHex, bestTitle)
-            }
-            if (remoteMeta.profileAppearanceJson.isNotBlank()) {
-                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance(canonicalPid, remoteMeta.profileAppearanceJson)
-                com.anongram.app.features.profile.appearance.ProfileAppearanceStore.applyRemotePeerAppearance("dm_$canonicalPid", remoteMeta.profileAppearanceJson)
-            }
-        }
-    }
-
-    fun publishOwnAvatarUpdate(context: Context, onlyIfChanged: Boolean = false) {
-        val appCtx = context.applicationContext
-        syncScope.launch {
-            val vault = KeystoreVault(appCtx)
-            val identity = vault.loadIdentity() ?: return@launch
-            val publicId = identity.publicId.trim().lowercase()
-            if (publicId.isBlank()) return@launch
-            ProfileAvatarStore.ensureLoaded(appCtx)
-            val currentAvatar = ProfileAvatarStore.avatar.value
-            val spec = ProfileAvatarStore.encodeContactAvatarSpec(currentAvatar, appCtx).orEmpty()
-            val avatarsJson = ProfileAvatarStore.encodeAllAvatarsForServer(appCtx)
-
-            val prefs = appCtx.getSharedPreferences("anongram_avatar_sync_state", Context.MODE_PRIVATE)
-            val prefKey = "synced_av_$publicId"
-            val currentDigest = "${spec.length}:${spec.hashCode()}:${avatarsJson.hashCode()}"
-            if (onlyIfChanged && prefs.getString(prefKey, null) == currentDigest) {
-                return@launch
-            }
-
-            val nonce = AuthRemoteApi.fetchChallenge(appCtx, publicId, "set_avatar").getOrNull() ?: return@launch
-            val isMaster = vault.isMasterDevice()
-            val deviceIdHex = if (isMaster) "" else vault.loadDeviceIdHex().lowercase()
-            val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
-            val payload = KeyGenerator.buildAuthSigningMessage(
-                action = "set_avatar",
-                publicId = publicId,
-                nonce = nonce,
-                extra = "$actorTag:${spec.length}"
-            )
-
-            var edHex = ""
-            var mlB64 = ""
-            if (isMaster) {
-                val phrase = vault.loadSeedPhrase() ?: return@launch
-                val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
-                edHex = hybrid.ed25519Hex
-                mlB64 = hybrid.mldsaBase64
-            } else {
-                val seedHex = vault.loadDeviceSeedHex() ?: return@launch
-                val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return@launch
-                edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
-            }
-
-            val res = AuthRemoteApi.publishAccountAvatar(
-                context = appCtx,
-                publicId = publicId,
-                deviceIdHex = deviceIdHex,
-                avatarSpec = spec,
-                nonce = nonce,
-                ed25519Hex = edHex,
-                mldsaBase64 = mlB64,
-                avatarsJson = avatarsJson
-            )
-            if (res.isSuccess) {
-                prefs.edit().putString(prefKey, currentDigest).apply()
-            }
-        }
-    }
-
-    fun publishOwnAppearanceUpdate(context: Context, onlyIfChanged: Boolean = false) {
-        val appCtx = context.applicationContext
-        syncScope.launch {
-            val vault = KeystoreVault(appCtx)
-            val identity = vault.loadIdentity() ?: return@launch
-            val publicId = identity.publicId.trim().lowercase()
-            if (publicId.isBlank()) return@launch
-            val appearanceStore = com.anongram.app.features.profile.appearance.ProfileAppearanceStore
-            appearanceStore.ensureLoaded(appCtx)
-            val appearanceJson = appearanceStore.encodeAppearanceJson(appearanceStore.myAppearance.value)
-
-            val prefs = appCtx.getSharedPreferences("anongram_avatar_sync_state", Context.MODE_PRIVATE)
-            val prefKey = "synced_app_$publicId"
-            val currentDigest = "${appearanceJson.length}:${appearanceJson.hashCode()}"
-            if (onlyIfChanged && prefs.getString(prefKey, null) == currentDigest) {
-                return@launch
-            }
-
-            val nonce = AuthRemoteApi.fetchChallenge(appCtx, publicId, "set_appearance").getOrNull() ?: return@launch
-            val isMaster = vault.isMasterDevice()
-            val deviceIdHex = if (isMaster) "" else vault.loadDeviceIdHex().lowercase()
-            val actorTag = if (deviceIdHex.isBlank()) "master" else deviceIdHex
-            val payload = KeyGenerator.buildAuthSigningMessage(
-                action = "set_appearance",
-                publicId = publicId,
-                nonce = nonce,
-                extra = "$actorTag:${appearanceJson.length}"
-            )
-
-            var edHex = ""
-            var mlB64 = ""
-            if (isMaster) {
-                val phrase = vault.loadSeedPhrase() ?: return@launch
-                val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
-                edHex = hybrid.ed25519Hex
-                mlB64 = hybrid.mldsaBase64
-            } else {
-                val seedHex = vault.loadDeviceSeedHex() ?: return@launch
-                val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return@launch
-                edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload))
-            }
-
-            val res = AuthRemoteApi.publishAccountAppearance(
-                context = appCtx,
-                publicId = publicId,
-                deviceIdHex = deviceIdHex,
-                profileAppearanceJson = appearanceJson,
-                nonce = nonce,
-                ed25519Hex = edHex,
-                mldsaBase64 = mlB64
-            )
-            if (res.isSuccess) {
-                prefs.edit().putString(prefKey, currentDigest).apply()
-            }
-        }
     }
 
     /**
@@ -1913,10 +819,10 @@ object MultiDeviceChatSyncManager {
         if (clientRef.get() == null) return
         com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
         syncScope.launch {
-            refreshSiblings(appCtx, force = true)
-            pullOwnProfileFromServer(appCtx)
+            linkedDeviceSync.refreshSiblings(appCtx, force = true)
+            profileSync.pullOwnProfileFromServer(appCtx)
             relayInbox.pull(appCtx)
-            flushPendingOutboxForActiveAccount(appCtx)
+            outbox.flushPendingOutboxForActiveAccount(appCtx)
             syncSavedMessages(appCtx)
             RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
         }
@@ -1926,199 +832,11 @@ object MultiDeviceChatSyncManager {
         syncScope.launch { relayInbox.pull(context.applicationContext) }
     }
 
-    private fun handleEnvelopeAckResult(
-        appCtx: Context,
-        trackingId: String,
-        ok: Boolean,
-        err: String?
-    ) {
-        val parts = trackingId.split("|")
-        if (parts.size < 4) return
-        val scope = parts[0]
-        val chatId = parts[1]
-        val messageId = parts[2]
-        val kind = parts[3]
-        val readReceipt = kind == NotificationReadReceipts.KIND
-        if (kind == "sib_only" || kind == "peer" || readReceipt) {
-            if (ok) {
-                PendingOutboxStore.removeAndMarkDelivered(appCtx, scope, chatId, messageId, recordReceipt = !readReceipt)
-                if (!readReceipt) {
-                    AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(scope, chatId, messageId))
-                }
-            } else {
-                PendingOutboxStore.markAttempt(appCtx, scope, chatId, messageId, err ?: "ws_delivery_failed")
-                AnonBackgroundSyncScheduler.enqueueImmediate(appCtx)
-            }
-        }
-    }
-
-    fun flushPendingOutboxNow(context: Context, forceHttp: Boolean = false) {
-        val appCtx = context.applicationContext
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
-        if (forceHttp) {
-            outboxForceHttp.set(true)
-        }
-        if (!outboxFlushInFlight.compareAndSet(false, true)) {
-            outboxFlushPending.set(true)
-            return
-        }
-        syncScope.launch {
-            try {
-                do {
-                    outboxFlushPending.set(false)
-                    flushPendingOutboxForActiveAccount(appCtx)
-                    syncSavedMessages(appCtx)
-                } while (outboxFlushPending.get())
-            } finally {
-                outboxFlushInFlight.set(false)
-                if (outboxFlushPending.getAndSet(false)) {
-                    flushPendingOutboxNow(appCtx)
-                }
-            }
-        }
-    }
+    fun flushPendingOutboxNow(context: Context, forceHttp: Boolean = false) =
+        outbox.flushPendingOutboxNow(context, forceHttp)
 
     internal suspend fun flushNotificationReadReceiptsFromWorker(context: Context) {
-        flushPendingOutboxForActiveAccount(context, onlyReadReceipts = true)
-    }
-
-    private suspend fun flushPendingOutboxForActiveAccount(context: Context, onlyReadReceipts: Boolean = false) {
-        outboxFlushMutex.withLock {
-            val appCtx = context.applicationContext
-            val creds = loadCredentials(appCtx) ?: return
-            val accountScope = AnonGramEncryptedDb.normalizeScope(creds.publicId)
-            val items = PendingOutboxStore.listForAccount(appCtx, accountScope)
-            if (items.isEmpty()) return
-            if (onlyReadReceipts && (!AnonGramEncryptedDb.isUnlocked() ||
-                    AnonGramEncryptedDb.activeAccountScope != accountScope)) return
-            val siblingTargets = if (onlyReadReceipts) emptyList() else getSiblingTargets(appCtx)
-            val wsReady = isWsReady()
-            val forceHttp = onlyReadReceipts || outboxForceHttp.getAndSet(false)
-            var anyDeferred = false
-            for (item in items) {
-                val body = runCatching { JSONObject(item.baseBodyJson) }.getOrNull() ?: continue
-                val readReceipt = body.optString("kind") == NotificationReadReceipts.KIND
-                if (onlyReadReceipts && !readReceipt) continue
-                if (item.chatId == "0") {
-                    // Saved v2 replays the durable SQLCipher state; the old server-ACK outbox
-                    // must not bypass it or discard a newer revision.
-                    if (AnonGramEncryptedDb.isUnlocked() && AnonGramEncryptedDb.activeAccountScope == accountScope)
-                        PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, "0", item.messageId, recordReceipt = false)
-                    continue
-                }
-                if (body.optBoolean("_needsMediaUpload", false)) {
-                    val prepared = preparePendingOutboxBodyForSend(appCtx, body)
-                    if (!prepared) {
-                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "media_upload_pending")
-                        anyDeferred = true
-                        continue
-                    }
-                    PendingOutboxStore.enqueue(appCtx, item.copy(baseBodyJson = body.toString()))
-                }
-                val peerId = item.peerPublicId?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
-                val route = body.optString("_deliveryRoute")
-                body.remove("_deliveryRoute")
-                if (route == "own" || route == "peer") {
-                    val recipient = peerId ?: creds.publicId
-                    val targets = if (route == "own") siblingTargets else getPeerTargets(appCtx, recipient)
-                    if (route == "own" && targets.isEmpty() && hasFreshSiblingSnapshot() &&
-                        !body.has("_sealedCommand")) {
-                        PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = false)
-                        continue
-                    }
-                    val persistedFrame = body.optJSONObject("_sealedCommand")
-                    val frame = persistedFrame ?: buildMultiEnvelopeFrame(
-                        recipientPublicId = recipient,
-                        aadPrefix = if (route == "own") "anongram/md-sync/v1" else "anongram/p2p-sync/v1",
-                        targets = targets, body = body, context = appCtx, expectedSender = creds.publicId
-                    )
-                    if (frame == null) {
-                        anyDeferred = true
-                        continue
-                    }
-                    if (persistedFrame == null) {
-                        val stored = JSONObject(body.toString()).put("_deliveryRoute", route).put("_sealedCommand", frame)
-                        PendingOutboxStore.enqueue(appCtx, item.copy(baseBodyJson = stored.toString()))
-                    }
-                    val client = clientRef.get()
-                    if (wsReady && !forceHttp && item.attemptCount == 0 && client != null) {
-                        val ticket = when {
-                            readReceipt -> "${NotificationReadReceipts.KIND}|${frame.optJSONArray("wraps")?.length() ?: 0}"
-                            route == "own" -> "sib_only"
-                            else -> "peer"
-                        }
-                        client.enqueueJson(frame, trackingId = "$accountScope|${item.chatId}|${item.messageId}|$ticket")
-                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "ws_sent_awaiting_ack")
-                    } else if (sendEnvelopeHttpFallback(appCtx, creds, frame, requireAllTargets = readReceipt)) {
-                        PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = false)
-                    } else {
-                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "http_relay_failed")
-                        anyDeferred = true
-                    }
-                    continue
-                }
-                val preferWs = wsReady && !forceHttp && item.attemptCount == 0
-                if (siblingTargets.isNotEmpty()) {
-                    val track = if (peerId == null) "${accountScope}|${item.chatId}|${item.messageId}|sib_only" else null
-                    if (preferWs) {
-                        sealAndSend(creds.publicId, "anongram/md-sync/v1", siblingTargets, body, trackingId = track)
-
-                    } else {
-                        val frame = buildMultiEnvelopeFrame(creds.publicId, "anongram/md-sync/v1", siblingTargets, body)
-                        if (frame != null) {
-                            val ok = sendEnvelopeHttpFallback(appCtx, creds, frame)
-                            if (ok && peerId == null) {
-                                PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = true)
-                                AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(accountScope, item.chatId, item.messageId))
-                            } else if (!ok && peerId == null) {
-                                PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "http_relay_failed")
-                                anyDeferred = true
-                            }
-                        } else {
-                            anyDeferred = true
-                        }
-                    }
-                }
-                if (peerId != null) {
-                    val pTargets = getPeerTargets(appCtx, peerId)
-                    if (pTargets.isNotEmpty()) {
-                        if (preferWs) {
-                            sealAndSend(
-                                recipientPublicId = peerId,
-                                aadPrefix = "anongram/p2p-sync/v1",
-                                targets = pTargets,
-                                body = body,
-                                trackingId = "${accountScope}|${item.chatId}|${item.messageId}|peer"
-                            )
-                            PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "ws_sent_awaiting_ack")
-                        } else {
-                            val frame = buildMultiEnvelopeFrame(peerId, "anongram/p2p-sync/v1", pTargets, body)
-                            if (frame != null && sendEnvelopeHttpFallback(appCtx, creds, frame)) {
-                                PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = true)
-                                AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(accountScope, item.chatId, item.messageId))
-                            } else {
-                                PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "http_relay_failed")
-                                anyDeferred = true
-                            }
-                        }
-                    } else {
-                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "peer_devices_unavailable")
-                        anyDeferred = true
-                    }
-                } else if (siblingTargets.isEmpty()) {
-                    if (item.chatId == "0" && !hasFreshSiblingSnapshot()) {
-                        PendingOutboxStore.markAttempt(appCtx, accountScope, item.chatId, item.messageId, "own_devices_unavailable")
-                        anyDeferred = true
-                        continue
-                    }
-                    PendingOutboxStore.removeAndMarkDelivered(appCtx, accountScope, item.chatId, item.messageId, recordReceipt = true)
-                    AnonBackgroundSyncScheduler.emitDelivered(DeliveredMessageNotice(accountScope, item.chatId, item.messageId))
-                }
-            }
-            if (anyDeferred && !onlyReadReceipts) {
-                AnonBackgroundSyncScheduler.enqueueImmediate(appCtx)
-            }
-        }
+        outbox.flushPendingOutboxForActiveAccount(context, onlyReadReceipts = true)
     }
 
     /**
@@ -2144,8 +862,8 @@ object MultiDeviceChatSyncManager {
                 loadCredentials(ctx) == creds
             if (!stillActive()) return false
             if (com.anongram.app.features.auth.registration.data.PendingRegistrationSyncManager.isPending(ctx,creds.publicId)) return true
-            val targets = getSiblingTargets(ctx)
-            if (!stillActive() || !hasFreshSiblingSnapshot()) return true
+            val targets = linkedDeviceSync.getSiblingTargets(ctx)
+            if (!stillActive() || !linkedDeviceSync.hasFreshSiblingSnapshot()) return true
             val journal = SavedSyncJournal(db)
             journal.retainDevices(targets.map { it.first }.toSet())
             if (targets.isEmpty()) return false
@@ -2176,18 +894,9 @@ object MultiDeviceChatSyncManager {
                         // across our own devices would allow the first one to delete it.
                         val mediaRelay = JSONArray()
                         val mediaBlobs = JSONArray()
-                        val attached = if (collectMediaRefs(message.attachment).isEmpty()) true else
-                            mediaOutboxPrepareMutex.withLock {
-                                if (!stillActive()) return@withLock false
-                                try {
-                                    attachMediaArraysForAttachment(ctx,creds,message.id,message.attachment,
-                                        expectedAcks = 1,mediaRelay = mediaRelay,mediaBlobs = mediaBlobs)
-                                } catch (ce: kotlinx.coroutines.CancellationException) {
-                                    // A user may cancel the message's media upload. The delete
-                                    // tombstone will supersede this revision on the next pass.
-                                    if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(message.id)) false else throw ce
-                                }
-                            }
+                        val attached = outgoingMedia.attachSavedMedia(
+                            ctx, creds, message, mediaRelay, mediaBlobs, ::stillActive
+                        )
                         if (mediaRelay.length() > 0) body.put("mediaRelay",mediaRelay)
                         if (mediaBlobs.length() > 0) body.put("mediaBlobs",mediaBlobs)
                         body.put("savedMediaComplete",attached)
@@ -2259,14 +968,14 @@ object MultiDeviceChatSyncManager {
                 val payload = runCatching { JSONObject(payloadRaw) }.getOrNull() ?: return false
                 val incoming = payload.optLong("savedUpdatedAt") to payload.optString("savedUpdateId")
                 if (ChatsDbDao.isMessageDeletedTombstone("0",id) || epochMs <= ChatsDbDao.getChatClearedBefore("0")) return true
-                applyIncomingMessageUpsert(context,body,true,myPublicId)
+                incomingMessages.applyIncomingMessageUpsert(context,body,true,myPublicId)
                 val current = ChatsDbDao.savedRevision(id)
                 if (!ChatsDbDao.hasMessageInChat("0",id) || !SavedSyncEvent.isAtLeast(current,incoming)) return false
                 if (current != incoming) return true
                 val decoded = ChatsDbDao.decodeMessage(id,message.optString("direction","OUTGOING"),
                     message.optString("text"),message.optString("replyToId").ifBlank { null },
                     message.optInt("statusOrd",1),payloadRaw,epochMs,message.optBoolean("isEdited"))
-                collectMediaRefs(decoded.attachment).all { MediaVaultManager.getIndexedMetadata(it.fileId) != null }
+                outgoingMedia.hasAllLocalMedia(decoded.attachment)
             }
             "chat_msg_delete" -> {
                 val id = body.optString("messageId")
@@ -2312,7 +1021,7 @@ object MultiDeviceChatSyncManager {
             put("type", "multi_envelope")
             put("clientMsgId", envelopeId)
             put("recipientId", cleanRecipient)
-            put("shieldLevel", SHIELD_LEVEL)
+            put("shieldLevel", DEVICE_ENVELOPE_SHIELD_LEVEL)
             put("ciphertextB64", sealed.ciphertextB64)
             put("wraps", JSONArray().apply {
                 sealed.wraps.forEach { w ->
@@ -2532,7 +1241,7 @@ object MultiDeviceChatSyncManager {
             val activeGroup = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[chatId]
             val roster = activeGroup?.let(GroupRosterTrust::current)
             if (activeGroup != null && roster?.key(creds.publicId, creds.deviceId) == null) return@launch
-            val siblingTargets = if (activeGroup != null) emptyList() else getSiblingTargets(ctx)
+            val siblingTargets = if (activeGroup != null) emptyList() else linkedDeviceSync.getSiblingTargets(ctx)
             val peerTargets = if (peerPublicId != null) getPeerTargets(ctx, peerPublicId) else emptyList()
 
             val sanitizedMsg = if (message.forwardedFrom != null) {
@@ -2576,8 +1285,8 @@ object MultiDeviceChatSyncManager {
             }
 
             val isOutgoing = sanitizedMsg.direction == MessageDirection.OUTGOING
-            val needsOutbox = isOutgoing && (!sanitizedMsg.isEdited || chatId == "0") && (peerPublicId != null || siblingTargets.isNotEmpty() || (chatId == "0" && !hasFreshSiblingSnapshot()))
-            val hasMediaAttachments = collectMediaRefs(sanitizedMsg.attachment).isNotEmpty()
+            val needsOutbox = isOutgoing && (!sanitizedMsg.isEdited || chatId == "0") && (peerPublicId != null || siblingTargets.isNotEmpty() || (chatId == "0" && !linkedDeviceSync.hasFreshSiblingSnapshot()))
+            val hasMediaAttachments = outgoingMedia.hasMedia(sanitizedMsg.attachment)
             if (needsOutbox && hasMediaAttachments) {
                 baseBody.put("_needsMediaUpload", true)
                 PendingOutboxStore.enqueue(
@@ -2600,20 +1309,14 @@ object MultiDeviceChatSyncManager {
                 verified.memberIds().sumOf { id -> verified.devices(id)?.length() ?: 0 } - 1
             } ?: 0
             val expectedAcks = (siblingTargets.size + peerTargets.size + groupTargetCount).coerceAtLeast(1)
-            mediaUploadInProgress[sanitizedMsg.id] = true
-            val allMediaAttached = try {
-                attachMediaArraysForAttachment(
-                    ctx = ctx,
-                    creds = creds,
-                    messageId = sanitizedMsg.id,
-                    attachment = sanitizedMsg.attachment,
-                    expectedAcks = expectedAcks,
-                    mediaRelay = mediaRelay,
-                    mediaBlobs = mediaBlobs
-                )
-            } finally {
-                mediaUploadInProgress.remove(sanitizedMsg.id)
-            }
+            val allMediaAttached = outgoingMedia.attachInitialMedia(
+                ctx = ctx,
+                creds = creds,
+                message = sanitizedMsg,
+                expectedAcks = expectedAcks,
+                mediaRelay = mediaRelay,
+                mediaBlobs = mediaBlobs
+            )
             if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(sanitizedMsg.id)) {
                 recentMessageCache.remove(dedupKey)
                 PendingOutboxStore.removeAndMarkDelivered(
@@ -2915,27 +1618,10 @@ object MultiDeviceChatSyncManager {
                     createdAtMs = epochMs
                 )
             )
-            scheduleOutboxHttpFallback(ctx, accountScope, chatId, id)
+            outbox.scheduleOutboxHttpFallback(ctx, accountScope, chatId, id)
         }
         flushPendingOutboxNow(ctx)
         AnonBackgroundSyncScheduler.enqueueImmediate(ctx)
-    }
-
-    private fun scheduleOutboxHttpFallback(
-        ctx: Context,
-        accountScope: String,
-        chatId: String,
-        messageId: String
-    ) {
-        syncScope.launch {
-            kotlinx.coroutines.delay(650L)
-            val stillPending = PendingOutboxStore.listForAccount(ctx, accountScope)
-                .any { it.chatId == chatId && it.messageId == messageId }
-            if (stillPending && com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) {
-                clientRef.get()?.notifyNetworkAvailable()
-                flushPendingOutboxNow(ctx, forceHttp = true)
-            }
-        }
     }
 
     private suspend fun sealAndSend(
@@ -3205,7 +1891,7 @@ object MultiDeviceChatSyncManager {
                     com.anongram.app.features.chats.direct.PeerPresenceStore.registerAlias(pid, vk)
                 }
                 if (item.optBoolean("deleted", false)) {
-                    handlePeerAccountDeleted(context, pid, vk)
+                    profileSync.handlePeerAccountDeleted(context, pid, vk)
                     continue
                 }
                 com.anongram.app.features.chats.direct.DeletedAccountsStore.unmarkActive(context, pid, vk)
@@ -3283,8 +1969,8 @@ object MultiDeviceChatSyncManager {
                 syncScope.launch {
                     val myPid = KeystoreVault(context).loadIdentity()?.publicId?.trim()?.lowercase().orEmpty()
                     val metaRes = AuthRemoteApi.fetchAccountProfileMeta(context, pid, myPid)
-                    if (metaRes.isFailure && isAccountBurnedError(metaRes.exceptionOrNull())) {
-                        handlePeerAccountDeleted(context, pid, vk)
+                    if (metaRes.isFailure && profileSync.isAccountBurnedError(metaRes.exceptionOrNull())) {
+                        profileSync.handlePeerAccountDeleted(context, pid, vk)
                         return@launch
                     }
                     val remoteMeta = metaRes.getOrNull()
@@ -3493,7 +2179,7 @@ object MultiDeviceChatSyncManager {
         if (msgType == "account_deleted") {
             val pid = envelope.optString("publicId", "").trim().lowercase()
             val vk = envelope.optString("masterVkHex", "").trim().lowercase()
-            handlePeerAccountDeleted(context, pid, vk)
+            profileSync.handlePeerAccountDeleted(context, pid, vk)
             return
         }
         if (msgType == "typing") {
@@ -3830,7 +2516,7 @@ object MultiDeviceChatSyncManager {
                 if (!isSelfSync && senderId.isNotBlank()) {
                     com.anongram.app.features.chats.direct.DeletedAccountsStore.unmarkActive(context, senderId)
                 }
-                applyIncomingMessageUpsert(
+                incomingMessages.applyIncomingMessageUpsert(
                     context = context,
                     body = body,
                     isSelfSync = isSelfSync,
@@ -3847,7 +2533,7 @@ object MultiDeviceChatSyncManager {
                 if (page != null && page.length() in 1..32) {
                     for (index in 0 until page.length()) {
                         val item = page.optJSONObject(index) ?: continue
-                        applyIncomingMessageUpsert(context,item,true,creds.publicId)
+                        incomingMessages.applyIncomingMessageUpsert(context,item,true,creds.publicId)
                     }
                 } else if (body.optString("kind") == "history_complete_v1") {
                     val time = body.optLong("asOf").coerceAtMost(System.currentTimeMillis())
@@ -3957,7 +2643,7 @@ object MultiDeviceChatSyncManager {
                 }
             }
                 "chat_msg_delete_everyone" -> {
-                    val targetChatId = resolveAuthorizedChatId(
+                    val targetChatId = incomingMessages.resolveAuthorizedChatId(
                         rawChatId = body.optString("chatId", ""),
                         isSelfSync = isSelfSync,
                         senderId = senderId,
@@ -3983,7 +2669,7 @@ object MultiDeviceChatSyncManager {
                     } else if (!isSelfSync && kind == "chat_clear") {
                         return@withLock null
                     }
-                    val targetChatId = resolveAuthorizedChatId(
+                    val targetChatId = incomingMessages.resolveAuthorizedChatId(
                         rawChatId = body.optString("chatId", ""),
                         isSelfSync = isSelfSync,
                         senderId = senderId,
@@ -4007,7 +2693,7 @@ object MultiDeviceChatSyncManager {
                 if (!isSelfSync && (envelopeGroupId.isNotBlank() || body.optString("kind") == "chat_delete")) {
                     return@withLock null
                 }
-                val targetChatId = resolveAuthorizedChatId(
+                val targetChatId = incomingMessages.resolveAuthorizedChatId(
                     rawChatId = body.optString("chatId", ""),
                     isSelfSync = isSelfSync,
                     senderId = senderId
@@ -4121,7 +2807,7 @@ object MultiDeviceChatSyncManager {
                 val blocked = com.anongram.app.features.chats.user_profile.data.BlockedUsersStore.isBlocked(senderId)
                 if (!blocked && (groupId.isNotEmpty() || policy.readReceiptsEnabled)) {
                     val chatId = if (groupId.isEmpty()) {
-                        resolveAuthorizedChatId("", false, senderId)
+                        incomingMessages.resolveAuthorizedChatId("", false, senderId)
                     } else {
                         val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
                             ?: return@withLock null
@@ -4161,7 +2847,7 @@ object MultiDeviceChatSyncManager {
                 }
             }
             "chat_pin_sync" -> {
-                val targetChatId = resolveAuthorizedChatId(
+                val targetChatId = incomingMessages.resolveAuthorizedChatId(
                     rawChatId = body.optString("chatId", ""),
                     isSelfSync = isSelfSync,
                     senderId = senderId,
@@ -4200,10 +2886,7 @@ object MultiDeviceChatSyncManager {
                         if (pendingPol != null) {
                             pendingPol.canSyncDrafts
                         } else {
-                            if (cachedDraftAllowedSiblingIds.isEmpty()) {
-                                refreshSiblings(context, force = false)
-                            }
-                            senderDevId in cachedDraftAllowedSiblingIds
+                            linkedDeviceSync.isDraftSyncAllowed(context, senderDevId)
                         }
                     } else {
                         false
@@ -4229,7 +2912,7 @@ object MultiDeviceChatSyncManager {
         savedReceipt?.let { event ->
             syncScope.launch {
                 if (loadCredentials(context) == creds && AnonGramEncryptedDb.activeAccountScope == expectedScope) {
-                    sendSiblingEncryptedControl(context, JSONObject()
+                    linkedDeviceSync.sendSiblingEncryptedControl(context, JSONObject()
                         .put("kind","saved_ack_v2")
                         .put("eventKey",event.key)
                         .put("revision",event.revision), targetDeviceIdFilter = authenticatedSenderDeviceId)
@@ -4250,7 +2933,7 @@ object MultiDeviceChatSyncManager {
         sinceEpochMs: Long
     ) {
         if (!AnonGramEncryptedDb.isUnlocked()) return
-        val targets = getSiblingTargets(context).filter { it.first.equals(requesterDeviceId, ignoreCase = true) }
+        val targets = linkedDeviceSync.getSiblingTargets(context).filter { it.first.equals(requesterDeviceId, ignoreCase = true) }
         if (targets.isEmpty()) return
         // Досылаем актуальные настройки архива и снимок Чёрного списка при catch-up
         com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(context)
@@ -4267,7 +2950,7 @@ object MultiDeviceChatSyncManager {
         val allChats = ChatsDbDao.loadAllChatMeta()
         suspend fun send(body: JSONObject): Boolean {
             if (loadCredentials(context) != creds || !AnonGramEncryptedDb.isUnlocked()) return false
-            val allowed = getSiblingTargets(context).filter { it.first == requesterDeviceId }
+            val allowed = linkedDeviceSync.getSiblingTargets(context).filter { it.first == requesterDeviceId }
             if (allowed.isEmpty()) return false
             val frame = buildMultiEnvelopeFrame(creds.publicId,"anongram/md-sync/v1",allowed,body,
                 context = context, expectedSender = creds.publicId) ?: return false
@@ -4351,421 +3034,6 @@ object MultiDeviceChatSyncManager {
         }
     }
 
-    private fun resolveAuthorizedChatId(
-        rawChatId: String,
-        isSelfSync: Boolean,
-        senderId: String,
-        envelopeGroupId: String = ""
-    ): String? {
-        val cleanRaw = rawChatId.trim()
-        if (envelopeGroupId.isNotEmpty()) {
-            if (cleanRaw != envelopeGroupId || cleanRaw == "0" || cleanRaw.startsWith("otp_")) return null
-            val group = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[cleanRaw]
-                ?: return null
-            return cleanRaw.takeUnless { group.viewerBanned }
-        }
-        if (isSelfSync) {
-            return cleanRaw.takeIf { it.isNotBlank() && !it.startsWith("otp_") }
-        }
-        if (cleanRaw == "0") return null
-        val cleanSender = senderId.trim().lowercase()
-        if (cleanSender.isBlank()) return null
-        val existingChats = ChatsDbDao.loadAllChatMeta()
-        val groups = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value
-        val matched = existingChats.values.firstOrNull {
-            !it.chatType.startsWith("group", ignoreCase = true) && (
-                it.chatId == "dm_$cleanSender" ||
-                    it.fingerprint.removePrefix("0x").removePrefix("0X").equals(cleanSender, ignoreCase = true)
-                )
-        }?.chatId
-        val resolved = matched ?: "dm_$cleanSender"
-        return resolved.takeIf { !it.startsWith("otp_") && it !in groups &&
-            existingChats[it]?.chatType?.startsWith("group", ignoreCase = true) != true }
-    }
-
-    private fun applyIncomingMessageUpsert(
-        context: Context,
-        body: JSONObject,
-        isSelfSync: Boolean,
-        peerSenderPublicId: String,
-        envelopeGroupId: String = "",
-        historicalGroupDelivery: Boolean = false
-    ) {
-        val rawChatId = body.optString("chatId", "").ifBlank { return }
-        if (rawChatId.startsWith("otp_") || (rawChatId == "0" && !isSelfSync)) return
-        val groupId = if (isSelfSync && envelopeGroupId.isEmpty()) body.optString("groupId", "").trim() else envelopeGroupId
-        if (groupId == "0" || (rawChatId == "0" && groupId.isNotBlank())) return
-        val existingChats = ChatsDbDao.loadAllChatMeta()
-        val chatId = resolveAuthorizedChatId(rawChatId, isSelfSync, peerSenderPublicId, envelopeGroupId) ?: return
-        if (groupId.isNotBlank() && chatId != groupId) return
-
-        if (isSelfSync && groupId.isNotBlank()) {
-            if (com.anongram.app.core.db.AnonGramGroupsDb.isGroupDeletedTombstone(groupId)) return
-            val policy = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]?.deliveryDevices
-            if (policy == "MASTER_ONLY" && loadCredentials(context)?.isMaster != true) return
-        }
-        val mObj = body.optJSONObject("msg") ?: return
-        val payload = runCatching { JSONObject(mObj.optString("payloadRaw", "{}")) }.getOrNull() ?: return
-        val groupPeer = peerSenderPublicId.takeIf { !isSelfSync && groupId.isNotBlank() }
-        if (groupId.isNotBlank()) {
-            val repository = com.anongram.app.features.chats.group.data.DbGroupRepository
-            val group = repository.groupsFlow.value[groupId]
-            if (group?.viewerBanned == true) return
-            if (groupPeer != null && !historicalGroupDelivery) {
-                if (group == null) return
-                val permissions = repository.effectivePermissionsFor(group, groupPeer)
-                val serviceAction = payload.optString("serviceAction")
-                if (payload.optBoolean("isSystemEvent") || serviceAction.isNotBlank()) {
-                    val authorized = when (serviceAction) {
-                        "GROUP_CREATED" -> group.members.any {
-                            it.id.equals(groupPeer, ignoreCase = true) &&
-                                it.role == com.anongram.app.features.chats.group.domain.GroupMemberRole.OWNER
-                        }
-                        "TITLE_CHANGED", "AVATAR_UPDATED", "AVATAR_REMOVED" -> permissions.changeGroupInfo
-                        "MEMBER_REMOVED" -> permissions.removeMembers
-                        "MSG_DELETED_ADMIN" -> permissions.moderateMessages
-                        "MEMBER_JOINED_LINK", "MEMBER_LEFT" -> true
-                        else -> false
-                    }
-                    if (!authorized || !payload.optBoolean("isSystemEvent") || mObj.optBoolean("isEdited") ||
-                        mObj.optString("text").isNotEmpty() || payload.has("attachment")
-                    ) return
-                } else {
-                    val attachment = payload.optJSONObject("attachment")?.let(ChatsDbDao::decodeAttachmentJson)
-                    if (!permissions.allowsMessage(mObj.optString("text"), attachment)) return
-                }
-            }
-        }
-        val msgId = mObj.optString("id", "").ifBlank { return }
-        val isEdited = mObj.optBoolean("isEdited", false)
-        if (groupPeer != null && (msgId.startsWith("group_join_") || msgId.startsWith("group_welcome_"))) return
-        if (!ChatsDbDao.canReceiveMessage(chatId, msgId, groupPeer, isEdited)) return
-        val msgEpochMs = mObj.optLong("epochMs", System.currentTimeMillis())
-        if (ChatsDbDao.isMessageDeletedTombstone(chatId, msgId)) return
-        val clearedBefore = ChatsDbDao.getChatClearedBefore(chatId)
-        if (clearedBefore > 0L && msgEpochMs <= clearedBefore) return
-
-        if (chatId == "0" && isSelfSync) {
-            val incoming = runCatching { JSONObject(mObj.optString("payloadRaw", "{}")) }.getOrNull()
-            val at = incoming?.optLong("savedUpdatedAt") ?: 0L
-            val revision = incoming?.optString("savedUpdateId").orEmpty()
-            val local = ChatsDbDao.savedRevision(msgId)
-            if (local.first > at || (local.first == at && local.second > revision)) return
-        }
-
-        val attachmentIds = mutableMapOf<String, String>()
-        payload.optJSONObject("attachment")?.let { attachment ->
-            ChatsDbDao.visitAttachmentUris(attachment) { item, field ->
-                val receivedId = MediaVaultManager.extractFileId(item.optString(field))
-                if (receivedId == null) {
-                    item.remove(field)
-                } else {
-                    val localId = attachmentIds.getOrPut(receivedId) {
-                        if (isSelfSync) receivedId else
-                            "received-" + sha256Tag(JSONArray(listOf(chatId, peerSenderPublicId, receivedId)).toString())
-                    }
-                    item.put(field, MediaVaultManager.buildVaultUri(localId))
-                }
-            }
-        }
-        val decoded = ChatsDbDao.decodeMessage(
-            id = msgId,
-            senderId = mObj.optString("direction", "OUTGOING"),
-            body = mObj.optString("text", ""),
-            replyToId = mObj.optString("replyToId", "").ifEmpty { null },
-            statusOrd = mObj.optInt("statusOrd", 2),
-            payloadRaw = payload.toString(),
-            createdAt = msgEpochMs,
-            isEdited = isEdited
-        )
-        val metaObj = body.optJSONObject("chatMeta")
-        val senderMeta = body.optJSONObject("senderMeta")
-        val incomingSenderName = senderMeta?.optString("name", "")?.trim()
-            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-            ?: senderMeta?.optString("handle", "")?.trim()?.removePrefix("@")
-                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val incomingSenderAvatarSpec = senderMeta?.optString("avatarSpec", "")?.trim()
-            ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-        val isTargetChatOpen = !isSelfSync && isAppForeground && activeOpenChatId?.let {
-            it.equals(chatId, ignoreCase = true) ||
-                (groupId.isBlank() && com.anongram.app.features.chats.direct.PeerPresenceStore.matchesPeer(it, chatId))
-        } == true
-        val previousMessage = ChatsDbDao.loadMessage(chatId, decoded.id)
-        val cleanMsg = decoded.let { m ->
-            val base = m.copy(
-                forwardedFrom = null,
-                savedOrigin = m.savedOrigin.takeIf { isSelfSync && chatId == "0" },
-                savedTags = if (isSelfSync && chatId == "0") m.savedTags else emptySet(),
-                savedUpdatedAt = if (isSelfSync && chatId == "0") m.savedUpdatedAt else 0L,
-                savedUpdateId = if (isSelfSync && chatId == "0") m.savedUpdateId else ""
-            )
-            if (isSelfSync) {
-                // Сообщение уже прошло через сервер — у сиблинга (Master <-> Linked) никогда не должно висеть в «часах».
-                if (base.direction == MessageDirection.OUTGOING &&
-                    (base.status == MessageStatus.SENDING || base.status == MessageStatus.FAILED)
-                ) {
-                    base.copy(status = MessageStatus.SENT)
-                } else {
-                    base
-                }
-            } else {
-                val groupMember = if (groupId.isNotBlank()) {
-                    com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
-                        ?.members
-                        ?.firstOrNull {
-                            it.id.trim().lowercase().removePrefix("dm_") == peerSenderPublicId.lowercase()
-                        }
-                } else null
-                val peerMeta = com.anongram.app.features.chats.direct.PeerPresenceStore.peerStates.value[peerSenderPublicId.lowercase()]
-                val resolvedSenderName = groupMember?.name?.takeIf { it.isNotBlank() && !it.equals(peerSenderPublicId.take(10),true) }
-                    ?: incomingSenderName
-                    ?: peerMeta?.displayName?.takeIf { it.isNotBlank() }
-                    ?: base.senderName
-                val resolvedSenderAvatar = if (base.isSystemEvent || base.serviceAction != null) {
-                    base.senderAvatarUri
-                } else if (peerMeta?.peerHidesAvatar == true) {
-                    null
-                } else {
-                    incomingSenderAvatarSpec
-                        ?: peerMeta?.avatarSpec?.takeIf { it.isNotBlank() }
-                        ?: groupMember?.avatarUri?.takeIf { it.isNotBlank() }
-                        ?: base.senderAvatarUri
-                }
-                if (groupId.isNotBlank() && (!resolvedSenderName.isNullOrBlank() || !resolvedSenderAvatar.isNullOrBlank())) {
-                    com.anongram.app.features.chats.direct.PeerPresenceStore.applyFullPeerSnapshot(
-                        publicId = peerSenderPublicId,
-                        displayName = resolvedSenderName,
-                        avatarSpec = if (base.isSystemEvent || base.serviceAction != null) null else resolvedSenderAvatar
-                    )
-                }
-                val isSvc = base.isSystemEvent || base.serviceAction != null
-                base.copy(
-                    direction = MessageDirection.INCOMING,
-                    status = MessageStatus.READ,
-                    isUnread = !isSvc && !isTargetChatOpen && (previousMessage?.isUnread ?: true),
-                    senderId = if (groupId.isNotBlank()) peerSenderPublicId else base.senderId,
-                    senderName = if (groupId.isNotBlank()) resolvedSenderName else base.senderName,
-                    senderAvatarUri = if (groupId.isNotBlank()) resolvedSenderAvatar else base.senderAvatarUri
-                )
-            }
-        }
-
-        // Zero-Knowledge клиентская проверка приватности для входящих ГС и видеокружочков
-        if (!isSelfSync && peerSenderPublicId.isNotBlank()) {
-            com.anongram.app.features.chats.direct.PeerPresenceStore.markActive(peerSenderPublicId)
-            val isContact = InMemoryContactRepository.contactsFlow.value.any {
-                it.publicIdHex.equals(peerSenderPublicId, ignoreCase = true) ||
-                    it.id.equals(peerSenderPublicId, ignoreCase = true)
-            }
-            val att = cleanMsg.attachment
-            if (att is com.anongram.app.features.chats.messages.domain.MessageAttachment.Voice &&
-                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.shouldDeclineIncomingVoice(peerSenderPublicId, isContact)
-            ) {
-                return
-            }
-            if (att is com.anongram.app.features.chats.messages.domain.MessageAttachment.VideoCircle &&
-                com.anongram.app.features.settings.privacy.data.PrivacyPolicyStore.shouldDeclineIncomingVideo(peerSenderPublicId, isContact)
-            ) {
-                return
-            }
-        }
-
-        val dedupKey = "${chatId}|${cleanMsg.id}|${cleanMsg.isEdited}|${cleanMsg.text.hashCode()}|${cleanMsg.attachment?.hashCode() ?: 0}"
-        val alreadyStored = previousMessage != null
-        if (!ChatsDbDao.upsertMessage(chatId, cleanMsg, groupPeer)) return
-        recentMessageCache.put(dedupKey, true)
-
-        val existing = existingChats[chatId]
-        if (!isSelfSync && groupId.isNotBlank()) {
-            val groupObj = com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]
-            val groupAvatar = com.anongram.app.features.chats.group.data.GroupAvatarStore.primarySpecFor(groupId)
-                .takeIf { it.isNotBlank() } ?: existing?.avatarUri
-            val isSvc = cleanMsg.isSystemEvent || cleanMsg.serviceAction != null
-            val resolvedMeta = PersistedChatMeta(
-                chatId = chatId,
-                title = groupObj?.title?.takeIf { it.isNotBlank() } ?: existing?.title ?: "Group",
-                chatType = "group",
-                fingerprint = existing?.fingerprint ?: groupId,
-                lastPreview = cleanMsg.text.ifBlank { if (isSvc) "" else "Медиа" },
-                lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
-                unreadCount = (existing?.unreadCount ?: 0) + if (isTargetChatOpen || isSvc || alreadyStored) 0 else 1,
-                isPinned = existing?.isPinned ?: false,
-                isArchived = existing?.isArchived ?: false,
-                mutedUntilMs = existing?.mutedUntilMs,
-                isDeleted = false,
-                avatarUri = groupAvatar
-            )
-            ChatsDbDao.upsertChatMeta(resolvedMeta)
-        } else if (!isSelfSync) {
-            val senderAvatarSpec = senderMeta?.optString("avatarSpec", "")?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-            if (senderAvatarSpec != null) {
-                InMemoryContactRepository.updateAvatarByPublicId(peerSenderPublicId, senderAvatarSpec)
-            }
-            val senderName = senderMeta?.optString("name", "")?.trim()
-                ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                ?: senderMeta?.optString("handle", "")?.trim()?.removePrefix("@")
-                    ?.takeIf { it.isNotBlank() && !it.equals("null", true) }
-                ?: existing?.title
-                ?: "Anon ${peerSenderPublicId.take(6).uppercase()}"
-            val savedContact = InMemoryContactRepository.findByKeyOrId(peerSenderPublicId)
-                ?: InMemoryContactRepository.findByKeyOrId(chatId)
-            com.anongram.app.features.chats.archive.ArchiveSettingsStore.ensureInitialized(context)
-            val archiveCfg = com.anongram.app.features.chats.archive.ArchiveSettingsStore.state.value
-            val nowMs = System.currentTimeMillis()
-            val isChatMuted = existing?.mutedUntilMs?.let { it == Long.MAX_VALUE || it > nowMs } == true
-            val resolvedArchived = when {
-                existing != null && existing.isArchived -> archiveCfg.keepChatsArchived || isChatMuted
-                existing == null && savedContact == null -> archiveCfg.autoArchiveUnknown
-                else -> false
-            }
-            val resolvedMeta = PersistedChatMeta(
-                chatId = chatId,
-                title = savedContact?.name?.takeIf { it.isNotBlank() }
-                    ?: existing?.title?.takeIf { it.isNotBlank() && !it.startsWith("Anon ") }
-                    ?: senderName,
-                chatType = "direct",
-                fingerprint = peerSenderPublicId,
-                lastPreview = cleanMsg.text.ifBlank { "Медиа" },
-                lastTs = maxOf(cleanMsg.epochMs, existing?.lastTs ?: 0L),
-                unreadCount = if (isTargetChatOpen) 0 else (existing?.unreadCount ?: 0) + if (alreadyStored) 0 else 1,
-                isPinned = existing?.isPinned ?: false,
-                isArchived = resolvedArchived,
-                mutedUntilMs = existing?.mutedUntilMs,
-                isDeleted = false,
-                avatarUri = senderAvatarSpec ?: savedContact?.avatarUri ?: existing?.avatarUri
-            )
-            ChatsDbDao.upsertChatMeta(resolvedMeta)
-        } else if (metaObj != null || existing == null) {
-            val incomingTs = metaObj?.optLong("lastTs", cleanMsg.epochMs) ?: cleanMsg.epochMs
-            val defaultTitle = when {
-                chatId == "0" -> "Избранное"
-                chatId == "dev_alice" -> "Алиса"
-                chatId == "dev_bob" -> "Боб"
-                chatId == "dev_alice_bob" -> "Алиса и Боб"
-                else -> "Чат"
-            }
-            val resolvedMeta = PersistedChatMeta(
-                chatId = chatId,
-                title = metaObj?.optString("title", existing?.title ?: defaultTitle) ?: (existing?.title ?: defaultTitle),
-                chatType = metaObj?.optString("chatType", existing?.chatType ?: "direct") ?: (existing?.chatType ?: "direct"),
-                fingerprint = metaObj?.optString("fingerprint", existing?.fingerprint ?: "0x0000") ?: (existing?.fingerprint ?: "0x0000"),
-                lastPreview = metaObj?.optString("lastPreview", cleanMsg.text)?.ifBlank { cleanMsg.text } ?: cleanMsg.text,
-                lastTs = maxOf(incomingTs, existing?.lastTs ?: 0L),
-                unreadCount = existing?.unreadCount ?: 0,
-                isPinned = metaObj?.optBoolean("isPinned", existing?.isPinned ?: (chatId == "0")) ?: (existing?.isPinned ?: (chatId == "0")),
-                isArchived = metaObj?.optBoolean("isArchived", existing?.isArchived ?: false) ?: (existing?.isArchived ?: false),
-                mutedUntilMs = existing?.mutedUntilMs,
-                isDeleted = false,
-                avatarUri = TransferArchiveSerializer.portableAvatar(metaObj?.optString("avatarUri"))
-                    ?: existing?.avatarUri
-            )
-            if (existing == null || incomingTs >= existing.lastTs) ChatsDbDao.upsertChatMeta(resolvedMeta)
-        }
-
-        // The encrypted receive path already serializes these upserts. Only
-        // a new accepted message can play a local sound, never retry/history/edit.
-        val shouldPlayIncoming = !isSelfSync && !cleanMsg.isEdited &&
-            !cleanMsg.isSystemEvent && cleanMsg.serviceAction == null && !alreadyStored
-
-        val blobs = body.optJSONArray("mediaBlobs")
-        if (blobs != null) {
-            for (i in 0 until blobs.length()) {
-                val item = blobs.optJSONObject(i) ?: continue
-                val fileId = attachmentIds[item.optString("fileId", "")] ?: continue
-                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
-                val catFolder = item.optString("category", "files")
-                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
-                    ?: MediaVaultCategory.FILES
-                val mime = item.optString("mimeType", "application/octet-stream")
-                val dur = item.optLong("durationMs", 0L)
-                val bytes = runCatching { Base64.getDecoder().decode(item.optString("b64", "")) }.getOrNull()
-                    ?: continue
-                MediaVaultManager.encryptAndStore(
-                    context = context,
-                    chatId = chatId,
-                    category = cat,
-                    source = ByteArrayInputStream(bytes),
-                    mimeType = mime,
-                    durationMs = dur,
-                    fileId = fileId
-                )
-            }
-        }
-
-        val myPidForAck = KeystoreVault(context).loadIdentity()?.publicId?.lowercase().orEmpty()
-        val relayMedia = body.optJSONArray("mediaRelay")
-        val notificationMedia = mutableListOf<EphemeralMediaDescriptor>()
-        if (relayMedia != null) {
-            for (i in 0 until relayMedia.length()) {
-                val item = relayMedia.optJSONObject(i) ?: continue
-                val fileId = attachmentIds[item.optString("fileId", "")] ?: continue
-                val blobId = item.optString("blobId", "")
-                val mediaKeyB64 = item.optString("mediaKeyB64", "")
-                if (blobId.isBlank() || mediaKeyB64.isBlank()) continue
-                if (MediaVaultManager.getIndexedMetadata(fileId) != null) continue
-                val catFolder = item.optString("category", "files")
-                val cat = MediaVaultCategory.entries.firstOrNull { it.folderName == catFolder }
-                    ?: MediaVaultCategory.FILES
-                val mime = item.optString("mimeType", "application/octet-stream")
-                val dur = item.optLong("durationMs", 0L)
-                val sizeBytes = item.optLong("sizeBytes", 0L)
-                val thumbB64 = item.optString("thumbB64", "")
-                val desc = EphemeralMediaDescriptor(
-                    fileId = fileId,
-                    blobId = blobId,
-                    mediaKeyB64 = mediaKeyB64,
-                    categoryFolder = catFolder,
-                    mimeType = mime,
-                    durationMs = dur,
-                    sizeBytes = sizeBytes,
-                    thumbB64 = thumbB64,
-                    chatId = chatId,
-                    myPublicId = myPidForAck
-                )
-                notificationMedia.add(desc)
-                PendingMediaDownloadStore.enqueue(desc)
-                if (AutoDownloadPreferences.shouldAutoDownload(context, cat, sizeBytes)) {
-                    syncScope.launch {
-                        RelayMediaTransferManager.downloadAndStoreBlob(context, desc)
-                    }
-                }
-            }
-        }
-
-        if (shouldPlayIncoming && ChatsDbDao.hasMessageInChat(chatId, cleanMsg.id)) {
-            val posted = !isTargetChatOpen && runCatching {
-                val meta = ChatsDbDao.loadAllChatMeta()[chatId] ?: return@runCatching false
-                com.anongram.app.features.push.messages.ChatMessageNotifications.post(
-                    context, meta, cleanMsg, notificationMedia
-                )
-            }.getOrDefault(false)
-            if (!posted && isAppForeground) {
-                com.anongram.app.features.settings.notifications.sound.MessageSoundPlayer
-                    .playMessage(context,chatId,cleanMsg.id,outgoing=false)
-            }
-        }
-        if (!isSelfSync && groupId.isNotBlank() && loadCredentials(context)?.isMaster == true &&
-            com.anongram.app.features.chats.group.data.DbGroupRepository.groupsFlow.value[groupId]?.deliveryDevices == "LEGACY") {
-            val snapshot = ChatsDbDao.loadAllChatMeta()[chatId]
-            if (snapshot != null) syncScope.launch { sendSiblingEncryptedControl(context,syncItem(snapshot,cleanMsg)) }
-        }
-        ChatsDbDao.notifyChatUpdated(chatId)
-        if (isTargetChatOpen) {
-            sendPeerReadReceipt(chatId, cleanMsg.id)
-        }
-    }
-
-    private fun hasFreshSiblingSnapshot(): Boolean = lastSiblingsRefreshMs > 0L && System.currentTimeMillis() - lastSiblingsRefreshMs in 0L..15_000L
-
-    private suspend fun getSiblingTargets(context: Context): List<Pair<String, ByteArray>> {
-        val now = System.currentTimeMillis()
-        if (cachedSiblings.isEmpty() || now - lastSiblingsRefreshMs > 15_000L) {
-            refreshSiblings(context, force = false)
-        }
-        return if (System.currentTimeMillis() - lastSiblingsRefreshMs in 0L..15_000L) cachedSiblings else emptyList()
-    }
-
     private val passportVersionLock = Any()
     private val passportCache = java.util.concurrent.ConcurrentHashMap<String,Pair<Long,JSONObject>>()
 
@@ -4792,259 +3060,8 @@ object MultiDeviceChatSyncManager {
         return keys
     }
 
-    private suspend fun refreshSiblings(context: Context, force: Boolean) {
-        val now = System.currentTimeMillis()
-        if (!force && now - lastSiblingsRefreshMs < 5_000L) return
-        val creds = loadCredentials(context) ?: return
-        val snapshot = DeviceLinkCoordinator.fetchDevicesSnapshot(context).getOrNull() ?: return
-        val keys = verifiedDeviceKeys(context, creds.publicId) ?: return
-        val siblings = snapshot.devices.mapNotNull { dev ->
-            if (!keys.optString(dev.deviceIdHex.lowercase()).equals(dev.ed25519VkHex, true)) return@mapNotNull null
-            if (dev.revoked || dev.deviceIdHex.equals(creds.deviceId, ignoreCase = true)) {
-                null
-            } else {
-                val edPub = runCatching { KeyGenerator.hexToBytes(dev.ed25519VkHex) }.getOrNull()
-                if (edPub != null && edPub.size == 32) {
-                    dev.deviceIdHex.lowercase() to edPub
-                } else null
-            }
-        }
-        if (loadCredentials(context)?.publicId != creds.publicId) return
-        cachedSiblings = siblings
-        cachedDraftAllowedSiblingIds = snapshot.devices
-            .filter { !it.revoked && !it.deviceIdHex.equals(creds.deviceId, ignoreCase = true) }
-            .filter { dev ->
-                val pendingPol = com.anongram.app.features.settings.devices.remote.data.PendingDevicePolicyQueue
-                    .getPendingPolicy(context, creds.publicId, dev.deviceIdHex)
-                dev.role.equals("master", ignoreCase = true) ||
-                    (pendingPol?.canSyncDrafts ?: dev.policy.canSyncDrafts)
-            }
-            .map { it.deviceIdHex.lowercase() }
-            .toSet()
-        lastSiblingsRefreshMs = System.currentTimeMillis()
-    }
-
-    /**
-     * Загружает все `vault://`-вложения сообщения в ретранслятор (с ретраями и трекингом прогресса)
-     * или в inline-`mediaBlobs` (<= 6 МБ). Возвращает `true`, если ни одно вложение не потеряно.
-     */
-    private suspend fun attachMediaArraysForAttachment(
-        ctx: Context,
-        creds: RelayWsSyncClient.Credentials,
-        messageId: String,
-        attachment: MessageAttachment?,
-        expectedAcks: Int,
-        mediaRelay: JSONArray,
-        mediaBlobs: JSONArray
-    ): Boolean {
-        val refs = collectMediaRefs(attachment)
-        if (refs.isEmpty()) return true
-        val edSeed = loadMyEd25519Seed(ctx)
-        var totalInlineBytes = 0
-        var allAttached = true
-        try {
-            val networkAvailable = com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(ctx)
-            for (ref in refs) {
-                val info = MediaVaultManager.getIndexedMetadata(ref.fileId)
-                if (info == null) {
-                    allAttached = false
-                    continue
-                }
-                val maxAllowedBytes = 1024L * 1024L * 1024L
-                if (info.sizeBytes <= 0L || info.sizeBytes > maxAllowedBytes) {
-                    allAttached = false
-                    continue
-                }
-                val cat = info.category
-                val catFolder = cat.folderName
-                val mime = info.mimeType.ifBlank { ref.defaultMime }
-                val dur = info.durationMs
-                val vaultUri = MediaVaultManager.buildVaultUri(ref.fileId)
-                val isVisualFile = cat == MediaVaultCategory.FILES &&
-                    (mime.startsWith("image/", ignoreCase = true) || mime.startsWith("video/", ignoreCase = true))
-                val isVideoThumb = cat == MediaVaultCategory.VIDEO ||
-                    (cat == MediaVaultCategory.FILES && mime.startsWith("video/", ignoreCase = true))
-                val thumbB64 = if (cat == MediaVaultCategory.PHOTO || cat == MediaVaultCategory.VIDEO || isVisualFile) {
-                    RelayMediaTransferManager.generateMicroThumbB64(
-                        context = ctx,
-                        plainBytes = null,
-                        isVideo = isVideoThumb,
-                        vaultUri = vaultUri
-                    )
-                } else ""
-
-                var uploaded: EphemeralMediaDescriptor? = null
-                if (edSeed != null) {
-                    val attempts = if (!networkAvailable) 1 else if (info.sizeBytes > MAX_INLINE_MEDIA_BYTES) 2 else 2
-                    for (attempt in 1..attempts) {
-                        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(messageId)) {
-                            PendingMediaUploadStore.removeAndDeleteStage(ctx, ref.fileId)
-                            return false
-                        }
-                        uploaded = try {
-                            RelayMediaTransferManager.uploadEncryptedVaultBlob(
-                                context = ctx,
-                                publicId = creds.publicId,
-                                deviceIdHex = creds.deviceId,
-                                ed25519Seed = edSeed,
-                                fileId = ref.fileId,
-                                plainTotalLen = info.sizeBytes,
-                                categoryFolder = catFolder,
-                                mimeType = mime,
-                                durationMs = dur,
-                                expectedAcks = expectedAcks,
-                                thumbB64 = thumbB64,
-                                cancelTag = messageId,
-                                onEncryptProgress = { done, total ->
-                                    com.anongram.app.features.chats.media.MediaUploadTracker.updateEncryptProgress(
-                                        messageId = messageId,
-                                        uri = vaultUri,
-                                        processedBytes = done,
-                                        totalBytes = total
-                                    )
-                                },
-                                onProgress = { sent, total ->
-                                    val frac = if (total > 0L) sent.toFloat() / total.toFloat() else 0f
-                                    com.anongram.app.features.chats.media.MediaUploadTracker.updateUploadProgress(
-                                        messageId = messageId,
-                                        uri = vaultUri,
-                                        progress = frac,
-                                        processedBytes = sent,
-                                        totalBytes = total
-                                    )
-                                }
-                            )
-                        } catch (ce: kotlinx.coroutines.CancellationException) {
-                            PendingMediaUploadStore.removeAndDeleteStage(ctx, ref.fileId)
-                            throw ce
-                        } catch (_: Exception) {
-                            if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(messageId)) {
-                                PendingMediaUploadStore.removeAndDeleteStage(ctx, ref.fileId)
-                                return false
-                            }
-                            null
-                        }
-                        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(messageId)) {
-                            PendingMediaUploadStore.removeAndDeleteStage(ctx, ref.fileId)
-                            return false
-                        }
-                        if (uploaded != null || !com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(ctx)) break
-                        if (attempt < attempts) kotlinx.coroutines.delay(600L * attempt)
-                    }
-                }
-
-                if (uploaded != null) {
-                    mediaRelay.put(
-                        JSONObject().apply {
-                            put("fileId", uploaded.fileId)
-                            put("blobId", uploaded.blobId)
-                            put("mediaKeyB64", uploaded.mediaKeyB64)
-                            put("category", uploaded.categoryFolder)
-                            put("mimeType", uploaded.mimeType)
-                            put("durationMs", uploaded.durationMs)
-                            put("sizeBytes", uploaded.sizeBytes)
-                            if (uploaded.thumbB64.isNotBlank()) put("thumbB64", uploaded.thumbB64)
-                        }
-                    )
-                } else if (info.sizeBytes <= MAX_INLINE_MEDIA_BYTES &&
-                    totalInlineBytes + info.sizeBytes <= MAX_TOTAL_MEDIA_BYTES
-                ) {
-                    val bytes = MediaVaultManager.decryptToBytes(
-                        fileId = ref.fileId,
-                        cacheInRam = false,
-                        maxBytes = MAX_INLINE_MEDIA_BYTES
-                    )
-                    if (bytes != null) {
-                        totalInlineBytes += bytes.size
-                        mediaBlobs.put(
-                            JSONObject().apply {
-                                put("fileId", ref.fileId)
-                                put("category", catFolder)
-                                put("mimeType", mime)
-                                put("durationMs", dur)
-                                put("b64", Base64.getEncoder().encodeToString(bytes))
-                            }
-                        )
-                    } else {
-                        allAttached = false
-                    }
-                } else {
-                    allAttached = false
-                }
-            }
-        } finally {
-            edSeed?.fill(0)
-        }
-        return allAttached
-    }
-
-    /**
-     * Повторно прикрепляет E2EE-медиа для отложенного сообщения в `PendingOutboxStore`,
-     * у которого при первичной отправке не было сети для выгрузки на ретранслятор.
-     */
-    suspend fun preparePendingOutboxBodyForSend(context: Context, bodyObj: JSONObject): Boolean {
-        if (!bodyObj.optBoolean("_needsMediaUpload", false)) return true
-        if (!AnonGramEncryptedDb.isUnlocked()) return false
-        val mObj = bodyObj.optJSONObject("msg") ?: return false
-        val msgId = mObj.optString("id", "")
-        if (msgId.isNotBlank() && mediaUploadInProgress.containsKey(msgId)) return false
-        if (com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(msgId)) return false
-        return mediaOutboxPrepareMutex.withLock {
-            if (msgId.isNotBlank() && mediaUploadInProgress.containsKey(msgId)) return@withLock false
-            if (msgId.isNotBlank()) mediaUploadInProgress[msgId] = true
-            try {
-                val appCtx = context.applicationContext
-                val creds = loadCredentials(appCtx) ?: return@withLock false
-                val chatId = bodyObj.optString("chatId", "")
-                val decoded = ChatsDbDao.decodeMessage(
-                    id = msgId,
-                    senderId = mObj.optString("direction", "OUTGOING"),
-                    body = mObj.optString("text", ""),
-                    replyToId = mObj.optString("replyToId", "").ifEmpty { null },
-                    statusOrd = mObj.optInt("statusOrd", 1),
-                    payloadRaw = mObj.optString("payloadRaw", "{}"),
-                    createdAt = mObj.optLong("epochMs", System.currentTimeMillis()),
-                    isEdited = mObj.optBoolean("isEdited", false)
-                )
-                val meta = ChatsDbDao.loadAllChatMeta()[chatId]
-                val peerPid = resolvePeerPublicId(chatId, meta, creds.publicId)
-                val sibCount = getSiblingTargets(appCtx).size
-                val peerCount = if (peerPid != null) getPeerTargets(appCtx, peerPid).size else 0
-                val mediaRelay = JSONArray()
-                val mediaBlobs = JSONArray()
-                com.anongram.app.features.chats.media.MediaUploadTracker.bindContext(appCtx) { c, active ->
-                    if (active) com.anongram.app.features.chats.media.MediaUploadService.startOrSync(c)
-                }
-                com.anongram.app.features.chats.media.MediaUploadTracker.markMessageUploadingInitial(
-                    messageId = msgId,
-                    attachment = decoded.attachment,
-                    phase = com.anongram.app.features.chats.media.UploadPhase.UPLOADING
-                )
-                val ok = attachMediaArraysForAttachment(
-                    ctx = appCtx,
-                    creds = creds,
-                    messageId = msgId,
-                    attachment = decoded.attachment,
-                    expectedAcks = (sibCount + peerCount).coerceAtLeast(1),
-                    mediaRelay = mediaRelay,
-                    mediaBlobs = mediaBlobs
-                )
-                if (ok || com.anongram.app.features.chats.media.MediaUploadTracker.isMessageCancelled(msgId)) {
-                    PendingMediaUploadStore.removeByMessageIdAndCleanup(appCtx, msgId)
-                    com.anongram.app.features.chats.media.MediaUploadTracker.completeMessageUploads(msgId)
-                } else {
-                    com.anongram.app.features.chats.media.MediaUploadTracker.markMessageWaitingForNetwork(msgId)
-                }
-                if (!ok) return@withLock false
-                if (mediaRelay.length() > 0) bodyObj.put("mediaRelay", mediaRelay) else bodyObj.remove("mediaRelay")
-                if (mediaBlobs.length() > 0) bodyObj.put("mediaBlobs", mediaBlobs) else bodyObj.remove("mediaBlobs")
-                bodyObj.remove("_needsMediaUpload")
-                true
-            } finally {
-                if (msgId.isNotBlank()) mediaUploadInProgress.remove(msgId)
-            }
-        }
-    }
+    suspend fun preparePendingOutboxBodyForSend(context: Context, bodyObj: JSONObject): Boolean =
+        outgoingMedia.preparePendingOutboxBodyForSend(context, bodyObj)
 
     private fun loadCredentials(context: Context): RelayWsSyncClient.Credentials? {
         val vault = KeystoreVault(context)
@@ -5116,54 +3133,6 @@ object MultiDeviceChatSyncManager {
         }
     }
 
-    private data class MediaRef(
-        val fileId: String,
-        val category: MediaVaultCategory,
-        val defaultMime: String
-    )
-
-    private fun collectMediaRefs(att: MessageAttachment?): List<MediaRef> {
-        if (att == null) return emptyList()
-        val out = mutableListOf<MediaRef>()
-        fun addIfVault(uri: String?, cat: MediaVaultCategory, mime: String) {
-            val fid = MediaVaultManager.extractFileId(uri) ?: return
-            if (out.none { it.fileId == fid }) {
-                out += MediaRef(fid, cat, mime)
-            }
-        }
-        when (att) {
-            is MessageAttachment.Photo -> {
-                addIfVault(
-                    att.uri,
-                    if (att.isVideo) MediaVaultCategory.VIDEO else MediaVaultCategory.PHOTO,
-                    if (att.isVideo) "video/mp4" else "image/jpeg"
-                )
-                addIfVault(att.coverUri, MediaVaultCategory.PHOTO, "image/jpeg")
-            }
-            is MessageAttachment.MediaAlbum -> att.items.forEach { item ->
-                addIfVault(
-                    item.uri,
-                    if (item.isVideo) MediaVaultCategory.VIDEO else MediaVaultCategory.PHOTO,
-                    if (item.isVideo) "video/mp4" else "image/jpeg"
-                )
-                addIfVault(item.coverUri, MediaVaultCategory.PHOTO, "image/jpeg")
-            }
-            is MessageAttachment.Voice -> addIfVault(att.uri, MediaVaultCategory.VOICE, "audio/mp4")
-            is MessageAttachment.VideoCircle -> addIfVault(att.uri, MediaVaultCategory.VIDEO_NOTES, "video/mp4")
-            is MessageAttachment.File -> addIfVault(att.uri, MediaVaultCategory.FILES, "application/octet-stream")
-            is MessageAttachment.FileGroup -> att.items.forEach {
-                addIfVault(it.uri, MediaVaultCategory.FILES, "application/octet-stream")
-            }
-            is MessageAttachment.Music -> addIfVault(att.uri, MediaVaultCategory.MUSIC, "audio/mpeg")
-            is MessageAttachment.MusicGroup -> att.items.forEach {
-                addIfVault(it.uri, MediaVaultCategory.MUSIC, "audio/mpeg")
-            }
-            else -> Unit
-        }
-        return out
-    }
-
-    // The cache index is SHA-256 of the canonical hybrid master VK (checked in JNI).
     private data class VerifiedPrekey(val bytes: ByteArray, val until: Long)
     private val hybridPrekeyCache = java.util.concurrent.ConcurrentHashMap<String, VerifiedPrekey>()
     private val publishLock = Mutex()
