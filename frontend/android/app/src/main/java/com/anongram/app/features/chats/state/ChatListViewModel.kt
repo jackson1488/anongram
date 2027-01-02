@@ -2,15 +2,19 @@ package com.anongram.app.features.chats.state
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.common.MuteDuration
 import com.anongram.app.features.chats.data.ChatListRepository
 import com.anongram.app.features.chats.data.InMemoryChatListRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * State-холдер главного меню чатов: режим выбора, мьют с длительностью,
@@ -28,9 +32,10 @@ class ChatListViewModel(private val repository: ChatListRepository) : ViewModel(
     init {
         refresh()
         viewModelScope.launch {
-            repository.sessionsFlow.collect { updatedSessions ->
+            val dbScope = AnonGramEncryptedDb.scopeStateFlow
+            combine(dbScope, repository.hydratedScope, repository.sessionsFlow) { _, _, _ -> Unit }.collect {
                 _uiState.update { state ->
-                    state.copy(sessions = updatedSessions, isLoading = false)
+                    state.withLocalSessions(dbScope.value, repository.hydratedScope.value, repository.sessionsFlow.value)
                 }
             }
         }
@@ -38,9 +43,15 @@ class ChatListViewModel(private val repository: ChatListRepository) : ViewModel(
 
     fun refresh() {
         viewModelScope.launch {
-            val loaded = repository.loadSessions()
-            val drafts = repository.loadDrafts()
-            _uiState.update { it.copy(sessions = loaded, drafts = drafts, isLoading = false) }
+            val dbScope = AnonGramEncryptedDb.scopeStateFlow
+            val expected = dbScope.value
+            if (!expected.unlocked) return@launch
+            val drafts = withContext(Dispatchers.IO) {
+                if (expected != dbScope.value) return@withContext emptyMap()
+                repository.loadSessions()
+                repository.loadDrafts()
+            }
+            if (expected == dbScope.value) _uiState.update { it.copy(drafts = drafts) }
         }
     }
 

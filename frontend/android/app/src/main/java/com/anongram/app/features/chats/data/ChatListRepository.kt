@@ -1,5 +1,6 @@
 package com.anongram.app.features.chats.data
 
+import com.anongram.app.core.db.AnonGramEncryptedDb.DbScopeEvent
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.messages.domain.MessageAttachment
 
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
  */
 interface ChatListRepository {
     val sessionsFlow: StateFlow<List<IChatSession>>
+    val hydratedScope: StateFlow<DbScopeEvent?>
 
     suspend fun loadSessions(): List<IChatSession>
 

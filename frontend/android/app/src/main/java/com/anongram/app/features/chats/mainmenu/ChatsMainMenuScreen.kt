@@ -1,8 +1,12 @@
 package com.anongram.app.features.chats.mainmenu
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +34,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.anongram.app.core.db.AnonGramEncryptedDb
 import com.anongram.app.core.navigation.PhysicsSprings
 import com.anongram.app.core.theme.LocalAnonGramScheme
 import com.anongram.app.core.ui.AnonGramGlassHeaderColumn
@@ -68,9 +72,12 @@ import com.anongram.app.core.ui.AnonGramScreenSurface
 import com.anongram.app.features.chats.archive.i18n.ArchiveI18n
 import com.anongram.app.features.chats.common.IChatSession
 import com.anongram.app.features.chats.common.timeLabel
+import com.anongram.app.features.chats.data.ChatListCountStore
 import com.anongram.app.features.chats.mainmenu.components.ArchivePill
 import com.anongram.app.features.chats.mainmenu.components.ChatListDialogs
+import com.anongram.app.features.chats.mainmenu.components.ChatListHeaderHeight
 import com.anongram.app.features.chats.mainmenu.components.ChatListItemCard
+import com.anongram.app.features.chats.mainmenu.components.ChatListSkeleton
 import com.anongram.app.features.chats.mainmenu.components.ChatsFab
 import com.anongram.app.features.chats.mainmenu.components.ChatsTopBar
 import com.anongram.app.features.chats.mainmenu.components.EmptyChatsState
@@ -89,7 +96,9 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Главное меню «Чаты» (секция 1 из 5), Telegram-style: топбар с поиском,
@@ -111,12 +120,25 @@ fun ChatsMainMenuScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsState()
+    val dbScope by AnonGramEncryptedDb.scopeStateFlow.collectAsState()
+    val loading = state.isLoading || state.loadedScope != dbScope
     val scheme = LocalAnonGramScheme.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
+    val activeCount = remember(state.sessions) { state.sessions.count { !it.isArchived } }
+    LaunchedEffect(context, dbScope, loading, activeCount) {
+        if (!loading) {
+            val ready = dbScope
+            withContext(Dispatchers.IO) {
+                if (ready == AnonGramEncryptedDb.scopeStateFlow.value) {
+                    ChatListCountStore.write(context, ready.scope, activeCount)
+                }
+            }
+        }
+    }
     val audioController = remember { ChatAudioController.getInstance(context) }
     val audioPlayerState by audioController.state.collectAsState()
     var isMusicSheetOpen by remember { mutableStateOf(false) }
@@ -336,25 +358,14 @@ fun ChatsMainMenuScreen(
                 com.anongram.app.features.drafts.sortSessionsWithDrafts(state.activeSessions, richDrafts)
             }
 
-            when {
-                state.isLoading -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(
-                        color = scheme.accent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.padding(16.dp)
-                    )
-                }
-
-                else -> LazyColumn(
+            if (!loading) {
+                LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
                         start = 0.dp,
                         end = 0.dp,
-                        top = statusBarTop + 62.dp,
+                        top = statusBarTop + ChatListHeaderHeight,
                         bottom = 112.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(0.dp)
@@ -550,6 +561,10 @@ fun ChatsMainMenuScreen(
                         }
                     }
                 }
+            }
+
+            AnimatedVisibility(visible = loading, enter = EnterTransition.None, exit = fadeOut(tween(180))) {
+                ChatListSkeleton(dbScope.scope)
             }
         }
 

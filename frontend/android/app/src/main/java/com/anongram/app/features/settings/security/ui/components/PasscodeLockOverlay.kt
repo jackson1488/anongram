@@ -121,7 +121,8 @@ fun PasscodeLockOverlay(
     modifier: Modifier = Modifier,
     skipActionText: String? = null,
     onSkip: (() -> Unit)? = null,
-    onAccountSwitchWithPasscode: ((targetAccountId: String, rawPasscode: String) -> Boolean)? = null
+    onAccountSwitchWithPasscode: ((targetAccountId: String, rawPasscode: String) -> Boolean)? = null,
+    openingContent: (@Composable (accountScope: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scheme = LocalAnonGramScheme.current
@@ -165,6 +166,7 @@ fun PasscodeLockOverlay(
     var input by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
     var errorPulseCount by remember { mutableIntStateOf(0) }
+    var openingScope by remember { mutableStateOf<String?>(null) }
 
     val bruteForceEnabled = remember(mode) {
         mode == PasscodeScreenMode.UNLOCK && PasscodeStore.isBruteForceEnabled(context)
@@ -186,9 +188,25 @@ fun PasscodeLockOverlay(
         }
     }
 
+    fun beginOpening(account: String): Boolean {
+        if (openingScope != null) return false
+        openingScope = account
+        if (openingContent != null) keyboardController?.hide()
+        return true
+    }
+
+    suspend fun switchVerifiedAccount(account: String, passcode: String): Boolean {
+        val switch = onAccountSwitchWithPasscode ?: return false
+        if (!beginOpening(account)) return false
+        val switched = withContext(Dispatchers.IO) { switch(account, passcode) }
+        if (!switched) openingScope = null
+        return switched
+    }
+
     fun openDbInBackground(passcode: String) {
         val appCtx = context.applicationContext
         val account = AnonGramEncryptedDb.activeAccountScope
+        if (!beginOpening(account)) return
         scope.launch {
             val opened = withContext(Dispatchers.IO) {
                 runCatching { PasscodeStore.unlockAccount(appCtx,passcode,account) }.isSuccess
@@ -196,6 +214,7 @@ fun PasscodeLockOverlay(
             if (opened && account == AnonGramEncryptedDb.activeAccountScope) {
                 onSuccess()
             } else {
+                openingScope = null
                 errorText = passcodeStrings.openFailed
                 errorPulseCount += 1
             }
@@ -297,7 +316,7 @@ fun PasscodeLockOverlay(
     // Мгновенная авторазблокировка в режиме UNLOCK, проверка защиты от перебора,
     // и мгновенное подтверждение / сброс на шаг 1 при создании код-пароля
     LaunchedEffect(input, mode, lockoutRemainingSec, firstStepPasscode) {
-        if (lockoutRemainingSec > 0L || input.isEmpty()) return@LaunchedEffect
+        if (lockoutRemainingSec > 0L || input.isEmpty() || openingScope != null) return@LaunchedEffect
         if (mode == PasscodeScreenMode.UNLOCK) {
             val candidate = input
             val ok = withContext(Dispatchers.Default) {
@@ -314,9 +333,7 @@ fun PasscodeLockOverlay(
                     PasscodeStore.findMatchingOtherAccount(context, candidate, ids)
                 }
                 if (matchedAccount != null && input == candidate) {
-                    val switched = withContext(Dispatchers.IO) {
-                        onAccountSwitchWithPasscode.invoke(matchedAccount, candidate)
-                    }
+                    val switched = switchVerifiedAccount(matchedAccount, candidate)
                     if (switched) {
                         PasscodeStore.resetFailedAttempts(context)
                         input = ""
@@ -380,7 +397,7 @@ fun PasscodeLockOverlay(
     fun submitCreateOrDone() {
         val current = input
         if (mode == PasscodeScreenMode.UNLOCK) {
-            if (current.isEmpty()) return
+            if (current.isEmpty() || openingScope != null) return
             scope.launch {
                 val ok = withContext(Dispatchers.Default) {
                     PasscodeStore.verifyPasscode(context, current)
@@ -396,11 +413,7 @@ fun PasscodeLockOverlay(
                             PasscodeStore.findMatchingOtherAccount(context, current, ids)
                         }
                     } else null
-                    val switched = if (matchedAccount != null && onAccountSwitchWithPasscode != null) {
-                        withContext(Dispatchers.IO) {
-                            onAccountSwitchWithPasscode.invoke(matchedAccount, current)
-                        }
-                    } else false
+                    val switched = matchedAccount != null && switchVerifiedAccount(matchedAccount, current)
 
                     if (switched) {
                         input = ""
@@ -449,6 +462,20 @@ fun PasscodeLockOverlay(
                 errorPulseCount += 1
             }
         }
+    }
+
+    val accountOpening = openingScope
+    if (accountOpening != null && openingContent != null) {
+        Box(
+            modifier = modifier.fillMaxSize().clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+        ) {
+            openingContent(accountOpening)
+        }
+        return
     }
 
     Box(

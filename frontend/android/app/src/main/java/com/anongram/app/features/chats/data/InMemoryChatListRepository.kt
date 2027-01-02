@@ -1,6 +1,7 @@
 package com.anongram.app.features.chats.data
 
 import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.core.db.AnonGramEncryptedDb.DbScopeEvent
 import com.anongram.app.core.db.schema.chats.ChatsDbDao
 import com.anongram.app.core.db.schema.chats.PersistedChatMeta
 import com.anongram.app.features.chats.common.ChatSecurityTier
@@ -48,6 +49,8 @@ class InMemoryChatListRepository(
 
     private val _sessionsFlow = MutableStateFlow<List<IChatSession>>(emptyList())
     override val sessionsFlow: StateFlow<List<IChatSession>> = _sessionsFlow.asStateFlow()
+    private val _hydratedScope = MutableStateFlow<DbScopeEvent?>(null)
+    override val hydratedScope: StateFlow<DbScopeEvent?> = _hydratedScope.asStateFlow()
 
     init {
         AnonGramEncryptedDb.addScopeResetListener { _, _ ->
@@ -64,6 +67,7 @@ class InMemoryChatListRepository(
                         lastMessageAttachment = null
                     )
                 )
+                _hydratedScope.value = null
                 _sessionsFlow.value = emptyList()
             }
         }
@@ -71,7 +75,7 @@ class InMemoryChatListRepository(
         scope.launch {
             AnonGramEncryptedDb.scopeStateFlow.collect { ev ->
                 if (ev.unlocked) {
-                    hydrateFromDbLocked()
+                    hydrateFromDbLocked(ev)
                 }
             }
         }
@@ -91,11 +95,12 @@ class InMemoryChatListRepository(
         }
     }
 
-    private fun hydrateFromDbLocked() {
-        if (!AnonGramEncryptedDb.isUnlocked()) return
+    private fun hydrateFromDbLocked(expected: DbScopeEvent = AnonGramEncryptedDb.scopeStateFlow.value) {
+        if (!expected.unlocked || expected != AnonGramEncryptedDb.scopeStateFlow.value) return
         val dbMeta = ChatsDbDao.loadAllChatMeta()
         var changed = false
         synchronized(sessions) {
+            if (expected != AnonGramEncryptedDb.scopeStateFlow.value) return
             if (sessions.removeAll {
                     DevAiChatEngine.isDevSession(it.id) || (it.id != "0" && it !is GroupChatSession && it.id !in dbMeta)
                 }) {
@@ -131,10 +136,11 @@ class InMemoryChatListRepository(
                     changed = true
                 }
             }
-            if (changed || _sessionsFlow.value.isEmpty()) {
+            if (changed || _hydratedScope.value != expected) {
                 sortSessionsLocked()
                 _sessionsFlow.value = sessions.toList()
             }
+            _hydratedScope.value = expected
         }
     }
 

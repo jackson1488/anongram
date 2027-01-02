@@ -12,6 +12,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -63,6 +64,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anongram.app.core.db.AnonGramEncryptedDb
+import com.anongram.app.features.chats.mainmenu.components.ChatListSkeleton
 import com.anongram.app.core.i18n.AppLanguage
 import com.anongram.app.core.i18n.LanguageSettingsStore
 import kotlinx.coroutines.Dispatchers
@@ -495,7 +497,12 @@ class MainActivity : FragmentActivity() {
                                     )
                                 }
 
-                                if (passcodeEnabled && !isUnlocked) {
+                                AnimatedVisibility(
+                                    visible = passcodeEnabled && !isUnlocked,
+                                    enter = EnterTransition.None,
+                                    exit = fadeOut(tween(180)),
+                                    modifier = Modifier.fillMaxSize().zIndex(80f)
+                                ) {
                                     PasscodeLockOverlay(
                                         mode = PasscodeScreenMode.UNLOCK,
                                         allowBack = false,
@@ -509,7 +516,7 @@ class MainActivity : FragmentActivity() {
                                             com.anongram.app.features.auth.data.MultiAccountStore
                                                 .switchAccount(applicationContext, targetId, rawPasscode = rawPasscode)
                                         },
-                                        modifier = Modifier.zIndex(80f)
+                                        openingContent = { account -> ChatListSkeleton(account) }
                                     )
                                 }
                             }
