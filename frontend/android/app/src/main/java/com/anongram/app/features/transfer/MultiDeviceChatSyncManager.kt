@@ -2,6 +2,7 @@ package com.anongram.app.features.transfer
 
 import android.content.Context
 import com.anongram.app.features.chats.group.crypto.GroupKeyReceipts
+import com.anongram.app.features.chats.group.data.DbGroupRepository
 import com.anongram.app.features.chats.group.crypto.GroupRosterTrust
 import com.anongram.app.features.chats.group.crypto.GroupSenderKeyCipher
 import com.anongram.app.core.crypto.NativeCryptoBridge
@@ -31,6 +32,7 @@ import com.anongram.app.features.contacts.data.InMemoryContactRepository
 import com.anongram.app.features.profile.avatar.ProfileAvatarStore
 import com.anongram.app.features.profile.data.ProfileMetaStore
 import com.anongram.app.features.settings.data_storage.data.AutoDownloadPreferences
+import com.anongram.app.features.transfer.sync.RelayInbox
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -80,15 +82,33 @@ object MultiDeviceChatSyncManager {
     private var periodicProfilePullJob: kotlinx.coroutines.Job? = null
     private var periodicHttpPullJob: kotlinx.coroutines.Job? = null
     private var wsAuthedObserverJob: kotlinx.coroutines.Job? = null
-    private val httpPullMutex = Mutex()
-    private var httpPullCursor: HttpPullCursor? = null
-
-    private data class HttpPullCursor(
-        val credentials: RelayWsSyncClient.Credentials,
-        val endpoint: String,
-        var nextNonce: String? = null,
-        var nonceDeadline: Long = 0L,
-        val acks: MutableSet<Long> = linkedSetOf()
+    private val relayInbox = RelayInbox(
+        backgroundScope = syncScope,
+        loadCredentials = ::loadCredentials,
+        applyEnvelope = { context, envelope ->
+            if (envelope.optString("groupId").isNotBlank()) {
+                DbGroupRepository.init(context)
+            }
+            processEncryptedEnvelopeSequentially(context, envelope)
+        },
+        acknowledgeOverWebSocket = { sequences ->
+            val client = clientRef.get()
+            if (client != null && isWsReady()) {
+                client.sendAckEnvelopes(sequences)
+                true
+            } else {
+                false
+            }
+        },
+        onPullResult = { success ->
+            val socketReady = isWsReady()
+            if (success) {
+                _wsHealthyFlow.value = true
+                _channelStateFlow.value = if (socketReady) SyncChannelState.AUTHED else SyncChannelState.DEGRADED
+            } else if (!socketReady) {
+                _channelStateFlow.value = SyncChannelState.OFFLINE
+            }
+        }
     )
     private val networkCallbackRef = AtomicReference<ConnectivityManager.NetworkCallback?>(null)
 
@@ -423,10 +443,10 @@ object MultiDeviceChatSyncManager {
                         val wsAuthed = isWsReady()
                         if (!wsAuthed) {
                             client.forceReconnectIfNeeded()
-                            pullOfflineEnvelopesHttpFallback(appCtx)
+                            relayInbox.pull(appCtx)
                         } else if (tick % 4 == 0) {
                             client.forceReconnectIfNeeded()
-                            pullOfflineEnvelopesHttpFallback(appCtx)
+                            relayInbox.pull(appCtx)
                         }
                         if (tick % 4 == 0) flushPendingOutboxNow(appCtx)
                     }
@@ -550,7 +570,7 @@ object MultiDeviceChatSyncManager {
         if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled()) return
         com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
         syncScope.launch {
-            pullOfflineEnvelopesHttpFallback(appCtx)
+            relayInbox.pull(appCtx)
             flushPendingOutboxNow(appCtx, forceHttp = !isWsReady())
         }
     }
@@ -1077,7 +1097,7 @@ object MultiDeviceChatSyncManager {
             activeOpenChatId?.let(ChatsDbDao::notifyChatUpdated)
             clientRef.get()?.forceReconnectIfNeeded()
             syncScope.launch {
-                pullOfflineEnvelopesHttpFallback(context.applicationContext)
+                relayInbox.pull(context.applicationContext)
                 flushPendingOutboxNow(context.applicationContext)
             }
             presenceHeartbeatJob = syncScope.launch {
@@ -1895,7 +1915,7 @@ object MultiDeviceChatSyncManager {
         syncScope.launch {
             refreshSiblings(appCtx, force = true)
             pullOwnProfileFromServer(appCtx)
-            pullOfflineEnvelopesHttpFallback(appCtx)
+            relayInbox.pull(appCtx)
             flushPendingOutboxForActiveAccount(appCtx)
             syncSavedMessages(appCtx)
             RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
@@ -1903,7 +1923,7 @@ object MultiDeviceChatSyncManager {
     }
 
     internal fun retryGroupInbox(context: Context) {
-        syncScope.launch { pullOfflineEnvelopesHttpFallback(context.applicationContext) }
+        syncScope.launch { relayInbox.pull(context.applicationContext) }
     }
 
     private fun handleEnvelopeAckResult(
@@ -2455,111 +2475,13 @@ object MultiDeviceChatSyncManager {
                 com.anongram.app.features.chats.group.data.DbGroupRepository.syncFromServer(appCtx)
             }
         }
-        pullOfflineEnvelopesHttpFallback(appCtx)
+        relayInbox.pull(appCtx)
         flushPendingOutboxNow(appCtx)
         RelayMediaTransferManager.retryEligiblePendingDownloads(appCtx)
     }
 
     internal suspend fun pullNotificationInbox(context: Context): Boolean =
-        pullOfflineEnvelopesHttpFallback(context)
-
-    private suspend fun signAndPull(
-        context: Context, cursor: HttpPullCursor, ackOnly: Boolean = false
-    ): AuthRemoteApi.RelayPullPage? {
-        val creds = cursor.credentials
-        if (loadCredentials(context) != creds ||
-            ServerConfigStore.getApiBaseUrl(context) != cursor.endpoint) return null
-        val vault = KeystoreVault(context)
-        val deviceIdHex = if (creds.isMaster) "" else creds.deviceId.lowercase()
-        val nonce = cursor.nextNonce?.takeIf {
-            android.os.SystemClock.elapsedRealtime() < cursor.nonceDeadline
-        } ?: AuthRemoteApi.fetchChallenge(context, creds.publicId, "relay_pull").getOrNull() ?: return null
-        cursor.nextNonce = null
-        if (loadCredentials(context) != creds ||
-            ServerConfigStore.getApiBaseUrl(context) != cursor.endpoint) return null
-        val payload = KeyGenerator.buildAuthSigningMessage(
-            action = "relay_pull",
-            publicId = creds.publicId,
-            nonce = nonce,
-            extra = deviceIdHex.ifBlank { "master" }
-        )
-        val edHex: String
-        val mlB64: String
-        if (creds.isMaster) {
-            val phrase = vault.loadSeedPhrase() ?: return null
-            val hybrid = KeyGenerator.signHybridWithSeedPhrase(phrase, payload)
-            edHex = hybrid.ed25519Hex
-            mlB64 = hybrid.mldsaBase64
-        } else {
-            val seedHex = vault.loadDeviceSeedHex() ?: return null
-            val bytes = runCatching { KeyGenerator.hexToBytes(seedHex) }.getOrNull() ?: return null
-            try { edHex = KeyGenerator.bytesToHex(KeyGenerator.signEd25519(bytes, payload)) }
-            finally { bytes.fill(0) }
-            mlB64 = ""
-        }
-        val sentAcks = cursor.acks.take(200)
-        return AuthRemoteApi.pullRelayEnvelopesHttp(
-            context, creds.publicId, deviceIdHex, nonce, edHex, mlB64,
-            sinceSeq = 0L, ackSeqs = sentAcks, ackOnly = ackOnly
-        ).getOrNull()?.also { response ->
-            cursor.nextNonce = response.nextNonce
-            cursor.nonceDeadline = android.os.SystemClock.elapsedRealtime() + 90_000
-            cursor.acks.removeAll(sentAcks.toSet())
-        }
-    }
-
-    private suspend fun pullOfflineEnvelopesHttpFallback(context: Context): Boolean = httpPullMutex.withLock {
-        if (!com.anongram.app.features.settings.dev.data.DevModeStore.isNetworkEnabled(context)) return@withLock true
-        if (!AnonGramEncryptedDb.isUnlocked()) return@withLock false
-        val creds = loadCredentials(context) ?: return@withLock false
-        val scope = AnonGramEncryptedDb.scopeStateFlow.value
-        val endpoint = ServerConfigStore.getApiBaseUrl(context)
-        val cursor = httpPullCursor?.takeIf { it.credentials == creds && it.endpoint == endpoint }
-            ?: HttpPullCursor(creds, endpoint).also { httpPullCursor = it }
-
-        for (pageIndex in 0 until 25) {
-            val page = signAndPull(context, cursor)
-            if (page == null) {
-                if (!isWsReady()) _channelStateFlow.value = SyncChannelState.OFFLINE
-                return@withLock false
-            }
-            if (loadCredentials(context) != creds || AnonGramEncryptedDb.scopeStateFlow.value != scope) break
-            _wsHealthyFlow.value = true
-            _channelStateFlow.value = if (isWsReady()) SyncChannelState.AUTHED else SyncChannelState.DEGRADED
-            if (page.envelopes.isEmpty()) break
-
-            val acked = mutableListOf<Long>()
-            for (envelope in page.envelopes) {
-                if (AnonGramEncryptedDb.scopeStateFlow.value != scope) break
-                try {
-                    if (envelope.optString("groupId").isNotBlank()) {
-                        com.anongram.app.features.chats.group.data.DbGroupRepository.init(context)
-                    }
-                    processEncryptedEnvelopeSequentially(context, envelope)?.takeIf { it > 0L }?.let(acked::add)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    // An unapplied envelope stays queued for the next sync.
-                }
-            }
-            if (acked.isEmpty()) break
-            val wsClient = clientRef.get()
-            if (wsClient != null && isWsReady()) wsClient.sendAckEnvelopes(acked)
-            else cursor.acks.addAll(acked)
-            if (!page.hasMore) break
-        }
-        if (cursor.acks.isNotEmpty()) {
-            syncScope.launch {
-                kotlinx.coroutines.delay(100)
-                httpPullMutex.withLock {
-                    if (httpPullCursor === cursor && cursor.acks.isNotEmpty()) {
-                        signAndPull(context, cursor, ackOnly = true)
-                    }
-                }
-            }
-        }
-        true
-    }
+        relayInbox.pull(context)
 
     fun publishMessageUpsert(chatId: String, message: ChatMessage, forceRetry: Boolean = false) {
         if (chatId.startsWith("otp_") || com.anongram.app.features.devai.DevAiChatEngine.isDevSession(chatId)) return
@@ -3707,7 +3629,7 @@ object MultiDeviceChatSyncManager {
         if (msgType == "sync_complete") {
             if (envelope.optBoolean("hasMore", false)) {
                 syncScope.launch {
-                    pullOfflineEnvelopesHttpFallback(context)
+                    relayInbox.pull(context)
                 }
             }
             return
